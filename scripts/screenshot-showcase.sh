@@ -35,7 +35,11 @@ from pathlib import Path
 
 
 def health():
-    return {"service": "orbit", "endpoint": "/health", "status": "ok"}
+    return {
+        "service": "orbit",
+        "endpoint": "/health",
+        "status": "starting",
+    }
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -106,8 +110,9 @@ printf '\n\033[1;32m✓\033[0m  Workspace checks passed\n'
 exec cat
 SH
 git add service.py test_service.py agent.sh agent-review.sh runner.sh
-git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add workspace health endpoint'
-sed -i '/def health():/a\    # Shared readiness payload for the service and test pane.' service.py
+# Keep the demo log and diff readable in the narrower Agent pane beside the board.
+git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add health endpoint'
+sed -i 's/"status": "starting"/"status": "ok"/' service.py
 cat > "$scratch/ui.toml" <<'TOML'
 font_family = "DejaVu Sans Mono"
 font_size = 14
