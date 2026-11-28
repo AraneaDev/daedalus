@@ -53,7 +53,7 @@ Use the shell preset to try the workbench immediately. To use Claude, Codex or a
 corresponding CLI and choose its preset with the agent picker.
 Select a preset or press `Enter` in the picker to add an agent in this workspace.
 Press `Shift+Enter` to replace the selected Agent pane. Docker and Compose are needed only
-for container workflows. [View the agent picker](docs/images/add-agent-2560.png).
+for container workflows. [View the agent picker](docs/images/add-agent.png).
 
 Choose **+ Workspace** to enter a name and a project folder on the daemon host. If the daemon
 refuses the folder, the form keeps your entries and selects the folder for correction.
@@ -69,7 +69,7 @@ that lacks project setup support, Daedalus saves them in the client's local conf
 **Save & launch** also opens the selected assignment in its own terminal. Switching workspaces
 restores your selected terminal.
 
-![Workspace Settings showing launch presets and fixed navigation](docs/images/workspace-settings-2560.png)
+![Launch presets in Workspace settings with the navigation sidebar visible](docs/images/workspace-settings.png)
 
 **Since you left** shows observed agent activity, command exits and changes in service status.
 Select a pane event to open the terminal that produced it while that terminal is available.
@@ -96,7 +96,7 @@ Add the **Cargo Test** or **Cargo Check** templates in **Settings → Custom wid
 Cargo from the bottom bar. Use **Unpin** to hide a widget from the bar. To save an editable
 runner command in the pane launcher, open **Settings → Launch presets** and choose **+ Command**.
 
-![Full Windows workbench with Codex and Claude tabs, terminal output, and the Cargo bottom bar](docs/images/windows-agent-tabs.png)
+![Windows workbench with Codex and Claude tabs, a test handoff, and Cargo buttons](docs/images/windows-agent-tabs.png)
 
 Configure project widget defaults in the daemon checkout’s `.daedalus.toml`. For example:
 
@@ -127,7 +127,7 @@ labels inherit the project configuration.
 Removing a widget leaves its terminal running.
 When an agent asks for input, its workspace is highlighted in amber with a **Needs reply** badge.
 
-![Workspace Widgets settings with service and runner presets and details](docs/images/pane-widgets-2560.png)
+![Pane widget settings with service and runner presets](docs/images/pane-widgets.png)
 
 ### Custom widgets and shared workspaces
 
@@ -172,10 +172,10 @@ sources, highlight rules, icons, and actions. Set `display.style` to `badge`, `b
 or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
 command action to run its arguments in a terminal.
 
-![Worktree widget open in the editor with appearance and element controls](docs/images/widget-editor-2560.png)
+![Worktree widget open in the editor with appearance and element controls](docs/images/widget-editor.png)
 
-[Browse the widget list](docs/images/custom-widgets-2560.png) or
-[view the appearance editor](docs/images/widget-appearance-2560.png).
+[Browse the widget list](docs/images/custom-widgets.png) or
+[view the appearance editor](docs/images/widget-appearance.png).
 
 Commands run from the workspace directory on the daemon host. Configure a refresh
 interval or use manual refresh. Advanced definitions also support refreshing when a
@@ -195,7 +195,7 @@ setup and future updates to teammates. Preview an import before applying it. Rep
 updates retain local changes and offer a choice when the same field changed on
 both sides. Live terminals stay open.
 
-![Daedalus workbench previewing a shared workspace before import](docs/images/workspace-import.png)
+![Workspace import preview showing the incoming assignments and Apply button](docs/images/workspace-import.png)
 
 The CLI and desktop save workbench changes through the daemon. It caches open
 workspace documents and reads their saved state again when it reopens them.
@@ -298,7 +298,7 @@ shows it automatically. In its **Agents** tab, register panes and pick an orches
 The **Activity** tab shows recent messages and results. Auto-start queues tasks for participating
 agents to claim when ready. You can reach these controls from **Settings → Agent dispatch**.
 
-![Agent board showing a selected orchestrator, a proposal awaiting approval, and active work](docs/images/agent-coordination-2560.png)
+![Agent board showing a selected orchestrator, a proposal awaiting approval, and active work](docs/images/agent-coordination.png)
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
@@ -359,11 +359,11 @@ notification pings, or `reduced_motion = true` for a static activity indicator.
 
 To inspect a project image, select its PNG path in terminal output and click **Preview image**
 or press `Ctrl+Shift+I`.
-The daemon reads the file from the workspace and sends a thumbnail to the client. Click the panel
-or repeat the shortcut to close it. The preview supports regular PNG files up to 12 MiB and
-4096 × 4096 pixels on Unix daemons, including Ubuntu in WSL.
+The daemon reads the file from the workspace and sends a thumbnail up to 192 pixels on its
+longest edge. Click the panel or repeat the shortcut to close it. The preview supports regular
+PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu in WSL.
 
-![Terminal preview of the selected health report PNG](docs/images/image-preview.png)
+![Selected health-report.png path beside a preview showing latency and checks passed](docs/images/image-preview.png)
 
 ## Keybindings (`daedalus-ui`)
 
@@ -619,8 +619,9 @@ library and exercises both backends with terminal transcripts.
 
 ## Development
 
-Regenerate the 2560×1440 workbench, Settings, and agent screenshots on Linux with
-`scripts/screenshots.sh --showcase`. Run `scripts/screenshots.sh` for the five Linux walkthroughs.
+Run `scripts/screenshots.sh --showcase` on Linux to capture the full workbench and
+the individual Settings and agent views. Run `scripts/screenshots.sh` for the five
+Linux walkthroughs.
 The scripts use Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, and a working Mesa software
 renderer on a private display. The showcase also uses xwininfo, curl, and jq.
 
