@@ -34,6 +34,19 @@ impl<'a> FooterWidget<'a> {
         })
     }
 
+    pub(super) fn appearance_sample(
+        name: &'a str,
+        display: &'a WidgetDisplay,
+        result: &'a WidgetResult,
+    ) -> Self {
+        Self {
+            name,
+            display: Some(display),
+            action: None,
+            result: Some(result),
+        }
+    }
+
     pub(super) fn style(&self) -> WidgetStyle {
         self.display
             .filter(|display| display.elements.is_empty())
@@ -118,16 +131,18 @@ impl<'a> FooterWidget<'a> {
             (WidgetSurface::Flat, _) => (None, None),
             (WidgetSurface::Outline, _) => (None, Some(accent)),
             (WidgetSurface::Automatic, WidgetStyle::Button) => {
-                (Some(accent.with_alpha(0.18)), Some(accent))
+                (Some(accent.with_alpha(0.13)), Some(accent))
             }
             (WidgetSurface::Automatic, WidgetStyle::Led) => (None, custom_accent),
-            (WidgetSurface::Automatic, _) => (Some(theme.bg_sidebar), custom_accent),
+            (WidgetSurface::Automatic, _) => {
+                (Some(theme.text_primary.with_alpha(0.055)), custom_accent)
+            }
         };
         if let Some(fill) = fill {
-            quads.push(QuadInstance::new(bounds, fill).rounded(5. * scale, 0., 0.));
+            quads.push(QuadInstance::new(bounds, fill).rounded(7. * scale, 0., 0.));
         }
         if let Some(edge) = edge {
-            quads.push(QuadInstance::new(bounds, edge).rounded(5. * scale, scale, 0.));
+            quads.push(QuadInstance::new(bounds, edge).rounded(7. * scale, scale, 0.));
         }
         if let Some(row) = row {
             paint_cells(quads, row, theme, accent, scale);
@@ -162,28 +177,47 @@ fn paint_cells(
     let inset = row.text_inset * scale;
     for cell in &row.cells {
         let bounds = cell.bounds;
+        let control = Rect::new(
+            bounds.x,
+            bounds.y + 2. * scale,
+            bounds.width,
+            bounds.height - 4. * scale,
+        );
         match cell.kind {
             WidgetFooterCellKind::Button => push_control(
                 quads,
-                bounds,
-                accent.with_alpha(0.18),
+                control,
+                accent.with_alpha(0.13),
                 accent,
                 scale,
-                5. * scale,
+                6. * scale,
+            ),
+            WidgetFooterCellKind::Counter => quads.push(
+                QuadInstance::new(control, theme.text_primary.with_alpha(0.035)).rounded(
+                    6. * scale,
+                    0.,
+                    0.,
+                ),
             ),
             WidgetFooterCellKind::Progress { value, max } => {
                 let track = Rect::new(
                     bounds.x + inset,
-                    bounds.bottom() - 4. * scale,
+                    bounds.bottom() - 5. * scale,
                     bounds.width - 2. * inset,
-                    2. * scale,
+                    3. * scale,
                 );
-                quads.push(QuadInstance::new(track, theme.border_unfocused));
+                let radius = track.height * 0.5;
+                quads
+                    .push(QuadInstance::new(track, theme.border_unfocused).rounded(radius, 0., 0.));
                 if let Some(value) = value.filter(|_| max > 0) {
                     let width = track.width * (value.min(max) as f32 / max as f32);
                     if width > 0. {
                         let filled = Rect { width, ..track };
-                        quads.push(QuadInstance::new(filled, accent));
+                        quads.push(QuadInstance::new(filled, accent).rounded(
+                            radius.min(width * 0.5),
+                            0.,
+                            0.,
+                        ));
                     }
                 }
             }
@@ -215,5 +249,12 @@ fn paint_status_light(
         size,
         size,
     );
+    let halo = Rect::new(
+        dot.x - 2. * scale,
+        dot.y - 2. * scale,
+        size + 4. * scale,
+        size + 4. * scale,
+    );
+    quads.push(QuadInstance::new(halo, color.with_alpha(0.11)).rounded(halo.width * 0.5, 0., 0.));
     quads.push(QuadInstance::new(dot, color).rounded(size * 0.5, 0., 0.));
 }

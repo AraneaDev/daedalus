@@ -250,7 +250,8 @@ pub(crate) fn create_worktree_for_registration(
     base_dir: &Path,
 ) -> Result<CreatedWorktree, String> {
     let target = prepare_worktree_target(repo_dir, branch, base_dir)?;
-    let new_branch = add_worktree(&target.repo_root, &target.path, branch, create_branch)?;
+    let new_branch = add_worktree(&target.repo_root, &target.path, branch, create_branch)
+        .map_err(|error| describe_failed_worktree_add(&target, error))?;
     confirm_created_worktree(target, new_branch)
 }
 
@@ -365,11 +366,42 @@ fn add_worktree(
 
     if !add_out.status.success() {
         return Err(format!(
-            "git worktree add failed: {}",
+            "git worktree add failed ({}): {}",
+            add_out.status,
             add_out.stderr.trim()
         ));
     }
     Ok(new_branch)
+}
+
+fn find_added_worktree(
+    repo_root: &Path,
+    canonical_target: &Path,
+) -> Result<Option<GitWorktreeInfo>, String> {
+    Ok(discover_worktrees(repo_root)?
+        .into_iter()
+        .find(|worktree| canonicalize_path(&worktree.path) == canonical_target))
+}
+
+fn describe_failed_worktree_add(target: &WorktreeTarget, error: String) -> String {
+    let path = target.path.display();
+    match find_added_worktree(&target.repo_root, &canonicalize_path(&target.path)) {
+        Ok(Some(worktree)) => {
+            let branch = worktree
+                .branch
+                .map(|branch| format!(" on branch '{branch}'"))
+                .unwrap_or_default();
+            format!(
+                "{error}. Git still lists a checkout at {path}{branch}. Inspect it with git worktree list, then open the checkout or clean it up before retrying"
+            )
+        }
+        Ok(None) if !target.path.exists() => error,
+        Ok(None) | Err(_) => {
+            format!(
+                "{error}. A checkout may remain at {path}. Inspect it with git worktree list before retrying"
+            )
+        }
+    }
 }
 
 fn confirm_created_worktree(
@@ -383,10 +415,8 @@ fn confirm_created_worktree(
             target.path.display()
         )
     };
-    let info = discover_worktrees(&target.repo_root)
+    let info = find_added_worktree(&target.repo_root, &canonical_target)
         .map_err(|error| format!("{error}. {}", recovery()))?
-        .into_iter()
-        .find(|wt| canonicalize_path(&wt.path) == canonical_target)
         .ok_or_else(|| {
             format!(
                 "created worktree was not found in git worktree list. {}",
@@ -847,6 +877,40 @@ detached\r\n";
                 .contains("no longer matches")
         );
         assert_eq!(current_branch(&path).as_deref(), Some("advanced"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_creation_reports_checkout_left_by_failed_hook() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        let hooks = root.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        run_git_test(
+            &repo,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let hook = hooks.join("post-checkout");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\necho keep > hook-output\necho checkout-hook-failed >&2\nexit 7\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let base = root.path().join("worktrees");
+        let target = base.join("repo").join("failing-hook");
+        let error = create_worktree(&repo, "failing-hook", true, &base).unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(target.join("hook-output")).unwrap(),
+            "keep\n"
+        );
+        assert_eq!(current_branch(&target).as_deref(), Some("failing-hook"));
+        assert!(error.contains("checkout-hook-failed"), "{error}");
+        assert!(error.contains(target.to_str().unwrap()), "{error}");
+        assert!(error.contains("git worktree list"), "{error}");
     }
 
     #[cfg(unix)]

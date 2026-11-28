@@ -268,7 +268,7 @@ pub(super) fn emit_spawned_pane(
 ) {
     // A new daemon's missing preset represents an unrecognized executable. Older
     // daemons can omit the tag even when the launch command has a known preset.
-    if !conn.agent_launch_metadata_supported && summary.launch_preset.is_none() {
+    if !conn.capabilities.agent_launch_metadata_supported && summary.launch_preset.is_none() {
         summary.launch_preset = legacy_preset.map(|preset| preset.short_name().to_owned());
     }
     sink.emit(UiEvent::PaneSpawned {
@@ -310,7 +310,8 @@ async fn spawn_workspace_panes(
         return Ok(());
     }
     let uses_ensure = ws.default_panes_pending.is_some();
-    let client_retries_fallback = !uses_ensure || !conn.default_pane_fallback_supported;
+    let client_retries_fallback =
+        !uses_ensure || !conn.capabilities.default_pane_fallback_supported;
     for (role, command, mut agent_preset) in
         resolve_pane_launch_specs(requested_agent, ws.manifest.as_ref())
     {
@@ -506,7 +507,7 @@ mod tests {
             let (client, mut server) = ipc_pair().await;
             let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
             let mut conn = RpcConnection::new(client, sink.clone());
-            conn.default_pane_fallback_supported = supported;
+            conn.capabilities.default_pane_fallback_supported = supported;
             let ws = pending_workspace(pending, vec!["missing-agent".to_owned()]);
             let spawn = async {
                 let result =

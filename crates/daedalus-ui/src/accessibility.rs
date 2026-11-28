@@ -1,7 +1,9 @@
+mod agent_board;
 mod workspace_form;
 pub(super) use workspace_form::workspace_action;
 mod setup_review;
 pub(super) use setup_review::setup_action;
+mod active_workspace;
 mod choice_dialogs;
 mod close_workspace;
 mod overlays;
@@ -17,7 +19,6 @@ use accesskit::{
     Action, ActionData, ActionRequest, Live, Node, NodeId, Role, TextPosition, TextSelection,
     TreeId, TreeInfo, TreeUpdate,
 };
-use daedalus_proto::{AgentState, PaneRole, PaneStatus};
 use daedalus_ui::input::{UiAction, filter_modal_text};
 #[cfg(test)]
 use daedalus_ui::layout::overlays::{worktree_input_rect, worktree_modal_rect};
@@ -159,7 +160,11 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             ),
         )
     } else if overlay == Some(ActiveOverlay::Settings) {
-        (SETTINGS, "Workspace settings", state.settings.heading())
+        (
+            SETTINGS,
+            state.settings.dialog_title(),
+            state.settings.heading(),
+        )
     } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
         (
             NEW_WORKSPACE,
@@ -175,9 +180,9 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     } else if overlay == Some(ActiveOverlay::AgentPicker) {
         (
             PICKER,
-            "Select agent preset",
+            "Add agent",
             format!(
-                "Selected {}. Use Up and Down to choose, Enter to switch, Shift+Enter to add, or Escape to cancel.",
+                "Selected {}. Use Up and Down to choose, Enter to add, Shift+Enter to replace the current agent, or Escape to cancel.",
                 state.picker.selected_preset().label()
             ),
         )
@@ -382,94 +387,19 @@ pub(super) fn workbench_tree_with_layout(
             search_bar,
         )
     } else if let Some(ws) = state.active_workspace() {
-        let mut workspace = named(Role::Group, format!("Workspace {}", ws.name));
-        let mut description = Vec::new();
-        if let Some(repo) = &ws.project.repository {
-            description.push(format!("Repository {}", repo.display()));
-        }
-        for row in daedalus_ui::sidebar_content::workspace_details(ws) {
-            use daedalus_ui::sidebar_content::SidebarRow;
-            match row {
-                SidebarRow::Heading(text) | SidebarRow::Detail(text, None) => {
-                    description.push(text)
-                }
-                SidebarRow::Detail(text, Some(level)) => {
-                    description.push(format!("{text}, {level:?}"))
-                }
-                SidebarRow::Workspace(_) => {}
-            }
-        }
-        description.extend(state.recap_rows(ws).into_iter().map(|row| row.label));
-        workspace.set_description(description.join(". "));
-        let mut open_settings = named(Role::Button, "Workspace settings");
-        open_settings.add_action(Action::Click);
-        let mut toggle_layout = named(
-            Role::Button,
-            if state.zoomed {
-                "Split view"
-            } else {
-                "Focus view"
-            },
-        );
-        toggle_layout.add_action(Action::Click);
-        workspace.push_child(TOGGLE_LAYOUT);
-        nodes.push((TOGGLE_LAYOUT, toggle_layout));
-        controls.append_cargo(state, &mut workspace, &mut nodes);
-        if state.connection == ConnectionState::Connected {
-            let mut launch = named(Role::Button, "Launch or stop a session");
-            launch.add_action(Action::Click);
-            workspace.push_child(OPEN_SESSIONS);
-            nodes.push((OPEN_SESSIONS, launch));
-        }
-        workspace.push_child(OPEN_SETTINGS);
-        nodes.push((OPEN_SETTINGS, open_settings));
         root.push_child(WORKSPACE);
-        let mut focus = OPEN_SETTINGS;
-        if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, &mut nodes)
-            && let Some(pane) = state.pane_for_role(state.focused_role)
-        {
-            let label = match state.focused_role {
-                PaneRole::Agent => "Agent pane",
-                PaneRole::Service => "Service pane",
-                PaneRole::Runner => "Runner pane",
-            };
-            let status = match pane.summary.status {
-                PaneStatus::Starting => "Starting".to_owned(),
-                PaneStatus::Idle => "Idle".to_owned(),
-                PaneStatus::Busy => "Busy".to_owned(),
-                PaneStatus::Exited { code: Some(code) } => format!("Exited with code {code}"),
-                PaneStatus::Exited { code: None } => "Exited".to_owned(),
-            };
-            let label = if state.session_names.contains_key(&pane.summary.id)
-                || state
-                    .workspace_panes(ws)
-                    .filter(|p| p.role == pane.summary.role)
-                    .count()
-                    > 1
-            {
-                format!("{tab_label}, {label} in {}", ws.name)
-            } else {
-                format!("{label} in {}", ws.name)
-            };
-            let mut terminal = named(Role::Terminal, label);
-            let description = match pane.summary.agent_state {
-                Some(AgentState::WaitingForApproval) => {
-                    format!("{status}. Agent waiting for approval")
-                }
-                Some(agent) => format!("{status}. Agent {agent}"),
-                None => status,
-            };
-            terminal.set_description(description);
-            workspace.push_child(id);
-            nodes.push((id, terminal));
-            focus = id;
-        }
-        nodes.push((WORKSPACE, workspace));
-        focus
+        active_workspace::append_active_workspace(state, ws, controls, &mut nodes)
     } else if state.workspace_list_loaded {
         OPEN_NEW_WORKSPACE
     } else {
         WINDOW
+    };
+    let focus = if state.active_overlay().is_none() {
+        layout
+            .and_then(|layout| agent_board::append(state, layout, scale, &mut root, &mut nodes))
+            .unwrap_or(focus)
+    } else {
+        focus
     };
     nodes.push((WINDOW, root));
     TreeUpdate {
@@ -480,11 +410,19 @@ pub(super) fn workbench_tree_with_layout(
     }
 }
 
+pub(super) fn agent_board_action(
+    layout: &WorkspaceLayout,
+    request: &ActionRequest,
+) -> Option<daedalus_ui::agent_board::Action> {
+    agent_board::action(layout, request)
+}
+
 #[cfg(test)]
 mod tests {
     use super::workspace_form::{control_node, form_node};
     use super::*;
     use accesskit::Invalid;
+    use daedalus_proto::{AgentState, PaneRole, PaneStatus};
     use daedalus_ui::assignments::CargoPreset;
     use daedalus_ui::workspace_form::{Control, WorkspaceFormAction};
     fn action(state: &AppState, request: &ActionRequest) -> Option<UiAction> {
@@ -656,7 +594,7 @@ mod tests {
         );
         assert_eq!(
             controls.choice_action(&mut state, &request(Action::Click)),
-            Some(UiAction::PickerConfirm)
+            Some(UiAction::PickerAdd)
         );
         state.picker.close();
         state.open_picker_with(AgentPreset::Shell);

@@ -48,10 +48,10 @@ async fn workbench_configuration_survives_reconnect_and_rejects_a_stale_write() 
         let mut client = IpcStream::connect(&sock).await.unwrap();
         assert!(matches!(
             send_rpc(&mut client, 5, ClientMessage::Ping).await,
-            ResponsePayload::Pong {
+            ResponsePayload::Pong(daedalus_proto::PongInfo {
                 persistence_health: Some(daedalus_proto::PersistenceHealth::Durable),
                 ..
-            }
+            })
         ));
         let id = match workspace_id {
             Some(id) => id,
@@ -2667,7 +2667,7 @@ async fn local_bind_does_not_require_auth() {
     let mut client = IpcStream::connect(&endpoint).await.unwrap();
     assert!(matches!(
         send_rpc(&mut client, 1, ClientMessage::Ping).await,
-        ResponsePayload::Pong { .. }
+        ResponsePayload::Pong(_)
     ));
     shutdown.send(()).unwrap();
     task.await.unwrap().unwrap();
@@ -2724,14 +2724,14 @@ async fn tcp_wsl2_bridge_rpc_round_trip() {
         ResponsePayload::Ok
     );
     match send_rpc(&mut client, 1, ClientMessage::Ping).await {
-        ResponsePayload::Pong {
+        ResponsePayload::Pong(daedalus_proto::PongInfo {
             version,
             vt_backend,
             isolation_mode,
             journal_supported,
             inspect_setup_supported,
             ..
-        } => {
+        }) => {
             assert!(inspect_setup_supported);
             assert!(journal_supported);
             assert_eq!(version, env!("CARGO_PKG_VERSION"));
@@ -2885,7 +2885,7 @@ async fn auth_token_rejects_unauthenticated_and_allows_authenticated_clients() {
 
     assert!(matches!(
         send_rpc(&mut c1, 6, ClientMessage::Ping).await,
-        ResponsePayload::Pong { .. }
+        ResponsePayload::Pong(_)
     ));
     assert!(matches!(
         send_rpc(&mut c1, 7, ClientMessage::ListWorkspaces).await,
@@ -2911,7 +2911,7 @@ async fn auth_token_rejects_unauthenticated_and_allows_authenticated_clients() {
     );
     assert!(matches!(
         send_rpc(&mut c2, 3, ClientMessage::Ping).await,
-        ResponsePayload::Pong { .. }
+        ResponsePayload::Pong(_)
     ));
 
     let _ = shutdown_tx.send(());
@@ -3597,13 +3597,13 @@ async fn ping_reports_project_capabilities_and_home() {
     let (sock, shutdown_tx, handle) = start_unix_test_daemon(&dir).await;
     let mut client = IpcStream::connect(&sock).await.unwrap();
     match send_rpc(&mut client, 1, ClientMessage::Ping).await {
-        ResponsePayload::Pong {
+        ResponsePayload::Pong(daedalus_proto::PongInfo {
             recent_projects_supported,
             project_setup_supported,
             persistence_health,
             home_dir,
             ..
-        } => {
+        }) => {
             assert!(recent_projects_supported);
             assert!(project_setup_supported);
             assert_eq!(
@@ -4126,10 +4126,10 @@ async fn opted_in_client_reconciles_workspace_and_pane_membership() {
 
     assert!(matches!(
         send_rpc(&mut watcher, 1, ClientMessage::Ping).await,
-        ResponsePayload::Pong {
+        ResponsePayload::Pong(daedalus_proto::PongInfo {
             workspace_membership_supported: true,
             ..
-        }
+        })
     ));
     assert_eq!(
         send_rpc(&mut watcher, 2, ClientMessage::WatchWorkspaceMembership).await,
@@ -4249,7 +4249,7 @@ async fn opted_in_client_reconciles_workspace_and_pane_membership() {
         read_frame::<_, ServerMessage>(&mut legacy).await.unwrap(),
         Some(ServerMessage::Response {
             id: 7,
-            result: Ok(ResponsePayload::Pong { .. })
+            result: Ok(ResponsePayload::Pong(_))
         })
     ));
     drop(watcher);
@@ -4437,12 +4437,12 @@ async fn rejected_snapshot_reports_temporary_workspace_changes() {
         assert_eq!(std::fs::read(state).unwrap(), bytes);
         assert!(matches!(
             pong,
-            ResponsePayload::Pong {
+            ResponsePayload::Pong(daedalus_proto::PongInfo {
                 persistence_health: Some(
                     daedalus_proto::PersistenceHealth::TemporarySnapshotRejected
                 ),
                 ..
-            }
+            })
         ));
         shutdown.send(()).unwrap();
         task.await.unwrap().unwrap();

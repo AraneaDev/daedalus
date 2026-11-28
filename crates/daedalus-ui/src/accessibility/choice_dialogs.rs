@@ -166,7 +166,7 @@ impl ChoiceControls {
         let confirm = match choice {
             Choice::Preset(preset) if AgentPreset::ALL.get(index) == Some(preset) => {
                 state.picker.selected_index = index;
-                UiAction::PickerConfirm
+                UiAction::PickerAdd
             }
             Choice::Session(cached) => {
                 let index = state

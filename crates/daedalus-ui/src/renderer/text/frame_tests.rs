@@ -70,7 +70,7 @@ fn dialog_titles_and_actions_share_their_type_scale() {
         })
     };
     frame.state.settings.begin(vec![]);
-    let settings = sizes(&mut frame, "Workspace assignments", "Cancel");
+    let settings = sizes(&mut frame, "Workspace settings", "Cancel");
     frame.state.settings.open = false;
     frame.state.worktree_modal.open();
     let worktree = sizes(&mut frame, "New Git Worktree", "Cancel (Esc)");
@@ -84,7 +84,7 @@ fn preset_and_action_pickers_replace_the_previous_selection_and_empty_hint() {
     frame.state.picker.open = true;
     frame.state.picker.selected_index = 1;
     let labels = frame.labels(1200., 800.);
-    assert_eq!(labels[0], "Agent preset");
+    assert_eq!(labels[0], "Add agent");
     assert!(labels.contains(&format!("▸ {}", AgentPreset::ALL[1].label())));
     assert!(labels.contains(&format!("  {}", AgentPreset::ALL[0].label())));
     frame.state.picker.open = false;
@@ -244,13 +244,20 @@ fn widget_editor_aligns_full_width_field_values() {
     settings.set_focus(Control::CustomSave);
 
     for size in [(1000., 800.), (420., 600.)] {
-        frame.labels(size.0, size.1);
-        let value_positions = ["Git worktree", "main:branch", "main:changes"].map(|value| {
+        let value_positions = [
+            (Control::CustomName, "Git worktree"),
+            (Control::CustomSummary, "main:branch"),
+            (Control::CustomDetails, "main:changes"),
+        ]
+        .map(|(control, value)| {
+            // Compact settings can scroll longer forms. Focus brings the field into view.
+            frame.state.settings.set_focus(control);
+            frame.labels(size.0, size.1);
             frame
                 .renderer
                 .modal_items
                 .iter()
-                .find(|item| item.buffer.lines[0].text() == value)
+                .find(|item| item.buffer.lines[0].text().strip_suffix('│') == Some(value))
                 .unwrap_or_else(|| panic!("missing {value} at {size:?}"))
                 .left
         });
@@ -854,9 +861,19 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
     assert!(status_text.left > dot.rect[0] + dot.rect[2]);
     let action = row.cells[4].bounds;
     assert!(quads.iter().any(|quad| quad.rect
-        == [action.x, action.y, action.width, action.height]
+        == [action.x, action.y + 2., action.width, action.height - 4.]
         && quad.color == theme.border_focused.to_array()
         && quad.style[1] > 0.));
+    let counter = row.cells[2].bounds;
+    assert!(quads.iter().any(|quad| quad.rect
+        == [
+            counter.x,
+            counter.y + 2.,
+            counter.width,
+            counter.height - 4.
+        ]
+        && quad.color == theme.text_primary.with_alpha(0.035).to_array()
+        && quad.style[0] > 0.));
     let progress = row.cells[3].bounds;
     assert!(quads.iter().any(|quad| {
         let [x, y, width, _] = quad.rect;
@@ -1100,7 +1117,9 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
         1.,
         (8., 19.),
     );
-    for bounds in [build, row.cells[2].bounds] {
+    let button = row.cells[2].bounds;
+    let button_surface = Rect::new(button.x, button.y + 2., button.width, button.height - 4.);
+    for bounds in [build, button_surface] {
         assert!(quads.iter().any(|quad| quad.rect
             == [bounds.x, bounds.y, bounds.width, bounds.height]
             && quad.color == accent
@@ -1122,9 +1141,15 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
             && quad.color == theme.status_busy.to_array()
     }));
     let progress = row.cells[1].bounds;
+    assert!(progress.width > build.width * 0.5);
+    assert_eq!(button.right(), build.right() - 2.);
     assert!(quads.iter().any(|quad| {
         let [x, y, _, height] = quad.rect;
-        x == progress.x + 4. && progress.contains(x, y) && height == 2. && quad.color == accent
+        x == progress.x + 4.
+            && progress.contains(x, y)
+            && height == 3.
+            && quad.color == accent
+            && quad.style[0] > 0.
     }));
     for bounds in [endpoint, flat] {
         assert!(

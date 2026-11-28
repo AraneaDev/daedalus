@@ -248,7 +248,10 @@ impl DaedalusApp {
         if self.state.connection != ConnectionState::Connected
             || !self.request_workbench_as(
                 id,
-                WorkbenchOperation::WidgetButton(widget.clone()),
+                WorkbenchOperation::WidgetButton {
+                    widget: widget.clone(),
+                    revision,
+                },
                 ClientMessage::ActivateWidget {
                     workspace_id: id,
                     widget,

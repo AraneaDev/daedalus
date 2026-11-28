@@ -197,7 +197,7 @@ impl SettingsDialog {
         if self.custom.sharing { 6 } else { 8 }
     }
 
-    pub(super) fn append_detail_rows(&self, rows: &mut Vec<Vec<Control>>) {
+    pub(in crate::settings) fn append_detail_rows(&self, rows: &mut Vec<Vec<Control>>) {
         let lines = self.detail_line_count();
         let page_size = self.detail_page_size();
         let start = self.custom.detail_page * page_size;

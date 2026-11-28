@@ -50,6 +50,10 @@ pub struct SetupInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    AgentBus {
+        workspace_id: WorkspaceId,
+        request: crate::agent_bus::Request,
+    },
     Ping,
     Authenticate {
         token: String,
@@ -317,44 +321,51 @@ impl PersistenceHealth {
     }
 }
 
+/// Daemon metadata and features negotiated by the Ping RPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PongInfo {
+    pub version: String,
+    pub vt_backend: String,
+    pub isolation_mode: String,
+    #[serde(default)]
+    pub journal_supported: bool,
+    #[serde(default)]
+    pub inspect_setup_supported: bool,
+    #[serde(default)]
+    pub recent_projects_supported: bool,
+    #[serde(default)]
+    pub project_setup_supported: bool,
+    #[serde(default)]
+    pub image_preview_supported: bool,
+    #[serde(default)]
+    pub paste_supported: bool,
+    #[serde(default)]
+    pub workbench_supported: bool,
+    #[serde(default)]
+    pub workspace_membership_supported: bool,
+    #[serde(default)]
+    pub runner_assignment_supported: bool,
+    #[serde(default)]
+    pub guarded_runner_assignment_supported: bool,
+    #[serde(default)]
+    pub home_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub resolved_import_preview_supported: bool,
+    #[serde(default)]
+    pub agent_launch_metadata_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_pane_fallback_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_health: Option<PersistenceHealth>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_board_supported: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
-    Pong {
-        version: String,
-        vt_backend: String,
-        isolation_mode: String,
-        #[serde(default)]
-        journal_supported: bool,
-        #[serde(default)]
-        inspect_setup_supported: bool,
-        #[serde(default)]
-        recent_projects_supported: bool,
-        #[serde(default)]
-        project_setup_supported: bool,
-        #[serde(default)]
-        image_preview_supported: bool,
-        #[serde(default)]
-        paste_supported: bool,
-        #[serde(default)]
-        workbench_supported: bool,
-        #[serde(default)]
-        workspace_membership_supported: bool,
-        #[serde(default)]
-        runner_assignment_supported: bool,
-        #[serde(default)]
-        guarded_runner_assignment_supported: bool,
-        #[serde(default)]
-        home_dir: Option<PathBuf>,
-        #[serde(default)]
-        resolved_import_preview_supported: bool,
-        #[serde(default)]
-        agent_launch_metadata_supported: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        default_pane_fallback_supported: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        persistence_health: Option<PersistenceHealth>,
-    },
+    AgentBus(crate::agent_bus::Reply),
+    Pong(PongInfo),
     ImagePreview(ImagePreview),
     RecentProjects(Vec<RecentProject>),
     ProjectSetupConflict(ProjectSetupBaseline),
@@ -468,6 +479,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn named_pong_matches_the_previous_wire_variant() {
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        enum PreviousPayload {
+            Pong {
+                version: String,
+                vt_backend: String,
+                isolation_mode: String,
+                #[serde(default)]
+                journal_supported: bool,
+                #[serde(default)]
+                inspect_setup_supported: bool,
+                #[serde(default)]
+                recent_projects_supported: bool,
+                #[serde(default)]
+                project_setup_supported: bool,
+                #[serde(default)]
+                image_preview_supported: bool,
+                #[serde(default)]
+                paste_supported: bool,
+                #[serde(default)]
+                workbench_supported: bool,
+                #[serde(default)]
+                workspace_membership_supported: bool,
+                #[serde(default)]
+                runner_assignment_supported: bool,
+                #[serde(default)]
+                guarded_runner_assignment_supported: bool,
+                #[serde(default)]
+                home_dir: Option<PathBuf>,
+                #[serde(default)]
+                resolved_import_preview_supported: bool,
+                #[serde(default)]
+                agent_launch_metadata_supported: bool,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                default_pane_fallback_supported: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                persistence_health: Option<PersistenceHealth>,
+            },
+        }
+        for advertised in [false, true] {
+            let old = PreviousPayload::Pong {
+                version: "0.0.23".into(),
+                vt_backend: "builtin".into(),
+                isolation_mode: "local".into(),
+                journal_supported: advertised,
+                inspect_setup_supported: true,
+                recent_projects_supported: advertised,
+                project_setup_supported: true,
+                image_preview_supported: advertised,
+                paste_supported: true,
+                workbench_supported: advertised,
+                workspace_membership_supported: true,
+                runner_assignment_supported: advertised,
+                guarded_runner_assignment_supported: true,
+                home_dir: advertised.then(|| PathBuf::from("fixture-home")),
+                resolved_import_preview_supported: advertised,
+                agent_launch_metadata_supported: true,
+                default_pane_fallback_supported: advertised,
+                persistence_health: advertised.then_some(PersistenceHealth::Durable),
+            };
+
+            let old_bytes = rmp_serde::to_vec_named(&old).unwrap();
+            let current: ResponsePayload = rmp_serde::from_slice(&old_bytes).unwrap();
+            let ResponsePayload::Pong(info) = &current else {
+                panic!("expected Pong");
+            };
+            assert_eq!(info.journal_supported, advertised);
+            assert_eq!(info.default_pane_fallback_supported, advertised);
+            let current_bytes = rmp_serde::to_vec_named(&current).unwrap();
+            assert_eq!(current_bytes, old_bytes);
+            assert_eq!(
+                rmp_serde::from_slice::<PreviousPayload>(&current_bytes).unwrap(),
+                old
+            );
+        }
+    }
+
+    #[test]
     fn pong_without_new_fields_decodes_with_defaults() {
         #[derive(Serialize)]
         enum OldPayload {
@@ -485,7 +574,7 @@ mod tests {
         .unwrap();
         let decoded: ResponsePayload = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
-            ResponsePayload::Pong {
+            ResponsePayload::Pong(PongInfo {
                 recent_projects_supported,
                 project_setup_supported,
                 paste_supported,
@@ -497,7 +586,7 @@ mod tests {
                 persistence_health,
                 home_dir,
                 ..
-            } => {
+            }) => {
                 assert!(!recent_projects_supported);
                 assert!(!project_setup_supported);
                 assert!(!paste_supported);

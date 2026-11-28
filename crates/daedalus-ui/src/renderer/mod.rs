@@ -1097,15 +1097,16 @@ pub(crate) mod tests {
         let branch_rect = sidebar_branch_badge_rect(row_rect, "wt1 · feat/auth", 1.0);
         let ext_y = row_rect.y + 90.0;
 
-        // Worktree slot uses the same focused outline as the Info badge
-        let info_border = theme.border_focused.with_alpha(0.65).to_array();
+        // Branch metadata has a quiet inset surface separate from the status accents.
         assert!(quads.iter().any(|q| {
-            q.color == info_border
+            q.color == theme.bg_window.to_array()
                 && (q.rect[0] - branch_rect.x).abs() < 1e-3
                 && (q.rect[1] - branch_rect.y).abs() < 1e-3
+                && q.style[1] == 0.0
         }));
 
         // Sidebar should render the 2 most recent external status badges (Warn + Error) on the badge row
+        let info_border = theme.border_focused.with_alpha(0.65).to_array();
         let warn_border = theme.status_busy.with_alpha(0.65).to_array();
         let err_border = theme.status_err.with_alpha(0.65).to_array();
         assert!(
@@ -1331,8 +1332,8 @@ pub(crate) mod tests {
         sidebar_pill.y = sidebar.y + 62.0;
         assert!(quads.iter().any(|quad| quad.rect
             == [sidebar.x, sidebar.y, sidebar.width, sidebar.height]
-            && quad.color == theme.status_busy.with_alpha(0.75).to_array()
-            && quad.style[1] > 0.0));
+            && quad.color == theme.status_busy.with_alpha(0.085).to_array()
+            && quad.style[1] == 0.0));
         let header_pill =
             pane_agent_state_pill_rect(layout.pane(PaneRole::Agent).unwrap(), "Approval", 1.0)
                 .unwrap();
@@ -1451,26 +1452,27 @@ pub(crate) mod tests {
         let (mut state, layout) = make_state_with_agent_row();
         let (w, h) = (1200., 800.);
         let theme = Theme::dark();
-        let assert_focus = |state: &AppState, controls: Vec<(bool, Rect)>, inset: f32| {
-            let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
-            assert!(controls.iter().any(|(focused, _)| *focused));
-            for (focused, rect) in controls {
-                let expected = if focused {
-                    theme.border_focused
-                } else {
-                    theme.border_unfocused
-                };
-                let outline = [
-                    rect.x + inset,
-                    rect.y + inset,
-                    rect.width - 2. * inset,
-                    rect.height - 2. * inset,
-                ];
-                assert!(quads[base as usize..].iter().any(|q| q.rect == outline
-                    && q.style[1] == 1.0
-                    && q.color == expected.to_array()));
-            }
-        };
+        let assert_focus =
+            |state: &AppState, controls: Vec<(bool, Rect)>, inset: f32, idle_alpha: f32| {
+                let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
+                assert!(controls.iter().any(|(focused, _)| *focused));
+                for (focused, rect) in controls {
+                    let expected = if focused {
+                        theme.border_focused
+                    } else {
+                        theme.border_unfocused.with_alpha(idle_alpha)
+                    };
+                    let outline = [
+                        rect.x + inset,
+                        rect.y + inset,
+                        rect.width - 2. * inset,
+                        rect.height - 2. * inset,
+                    ];
+                    assert!(quads[base as usize..].iter().any(|q| q.rect == outline
+                        && q.style[1] == 1.0
+                        && q.color == expected.to_array()));
+                }
+            };
         state.workspace_form.begin(std::path::Path::new("/repo"));
         state.workspace_form.focus = crate::workspace_form::Control::Folder;
         assert_focus(
@@ -1482,6 +1484,7 @@ pub(crate) mod tests {
                 .map(|(c, r)| (c == state.workspace_form.focus, r))
                 .collect(),
             2.,
+            1.,
         );
         state.workspace_form.open = false;
         state.setup_review.begin(
@@ -1510,6 +1513,7 @@ pub(crate) mod tests {
                 .map(|(c, r)| (c == state.setup_review.focus, r))
                 .collect(),
             0.,
+            1.,
         );
         state.setup_review.open = false;
         state.settings.begin(vec![]);
@@ -1522,9 +1526,11 @@ pub(crate) mod tests {
             state
                 .settings
                 .controls(state.settings.modal_rect(w, h, 1.))
+                .filter(|(c, _)| !c.is_settings_navigation())
                 .map(|(c, r)| (c == state.settings.focus, r))
                 .collect(),
-            2.,
+            0.,
+            0.7,
         );
     }
 }

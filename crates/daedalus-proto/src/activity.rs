@@ -115,11 +115,11 @@ mod tests {
         let pong: ResponsePayload = rmp_serde::from_slice(&bytes).unwrap();
         assert!(matches!(
             pong,
-            ResponsePayload::Pong {
+            ResponsePayload::Pong(crate::PongInfo {
                 journal_supported: false,
                 inspect_setup_supported: false,
                 ..
-            }
+            })
         ));
     }
 }

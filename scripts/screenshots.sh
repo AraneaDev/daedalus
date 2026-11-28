@@ -3,15 +3,35 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
+showcase_out=
+if [[ ${1:-} == --showcase ]]; then
+    if (( $# > 2 )); then
+        echo 'Usage: scripts/screenshots.sh --showcase [output-dir]' >&2
+        exit 2
+    fi
+    mkdir -p -- "${2:-$root/docs/images}"
+    showcase_out=$(cd -- "${2:-$root/docs/images}" && pwd)
+fi
 cd "$root"
 if [[ ${1:-} != --capture ]]; then
-    for tool in xvfb-run xauth xdotool import convert python3; do
+    dependencies=(xvfb-run xauth xdotool import python3)
+    if [[ -n $showcase_out ]]; then
+        dependencies+=(xwininfo identify curl jq)
+    else
+        dependencies+=(convert)
+    fi
+    for tool in "${dependencies[@]}"; do
         if ! command -v "$tool" >/dev/null; then
             echo "Screenshot capture requires $tool." >&2
             exit 1
         fi
     done
     cargo build --locked --workspace
+    if [[ -n $showcase_out ]]; then
+        bin=$(cargo metadata --format-version 1 --no-deps --locked | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"] + "/debug")')
+        exec xvfb-run -a -s '-screen 0 2560x1440x24 -nolisten tcp' \
+            bash "$root/scripts/screenshot-showcase.sh" "$bin" "$showcase_out"
+    fi
     exec xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' "$root/scripts/screenshots.sh" --capture
 fi
 

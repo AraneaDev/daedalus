@@ -3,13 +3,14 @@ use std::time::Instant;
 
 use clap::ValueEnum;
 use daedalus_proto::{
-    AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, GridSnapshot, PaneId,
-    PaneRole, PaneStatus, PaneSummary, PortMapping, SearchMatch, ServerEvent, WorkspaceId,
-    WorkspaceInfo,
+    AgentState, ContainerHealth, GitWorkspaceStatus, PaneId, PaneRole, PaneStatus, PaneSummary,
+    PortMapping, SearchMatch, WorkspaceId,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod daemon_updates;
 mod dialogs;
+mod membership;
 mod pane;
 mod search;
 mod widgets;
@@ -160,6 +161,7 @@ pub struct AppState {
     pub setup_review: crate::setup_review::SetupReview,
     pub workspace_form: crate::workspace_form::WorkspaceForm,
     pub settings: crate::settings::SettingsDialog,
+    pub agent_board: crate::agent_board::AgentBoard,
     pub workspace_widgets: HashMap<WorkspaceId, crate::workspace_widgets::WorkspaceWidgets>,
     pub workbench_capable: bool,
     pub workbench: Option<(WorkspaceId, daedalus_proto::workbench::WorkbenchState)>,
@@ -257,6 +259,7 @@ impl AppState {
             setup_review: Default::default(),
             workspace_form: Default::default(),
             settings: Default::default(),
+            agent_board: Default::default(),
             workspace_widgets: HashMap::new(),
             workbench_capable: false,
             workbench: None,
@@ -871,251 +874,6 @@ impl AppState {
         self.toast = Some((message.into(), is_error, Instant::now()));
     }
 
-    /// Replaces the workspace list while preserving cached `PaneViewState` for still-existing panes.
-    pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
-        self.workspace_list_loaded = true;
-        let previous_focus = self.focused_pane_id();
-        let previously_empty = self
-            .active_workspace()
-            .is_some_and(|workspace| workspace.panes.is_empty());
-        let workspaces: Vec<_> = workspaces
-            .into_iter()
-            .map(|ws| self.cache_workspace(ws))
-            .collect();
-        let live_panes: HashSet<_> = workspaces
-            .iter()
-            .flat_map(|ws| ws.panes.iter().copied())
-            .collect();
-        self.panes.retain(|id, _| live_panes.contains(id));
-        self.last_sent_sizes.retain(|id, _| live_panes.contains(id));
-        if self
-            .search
-            .as_ref()
-            .is_some_and(|search| !live_panes.contains(&search.pane_id))
-        {
-            self.search = None;
-        }
-
-        self.workspace_focus
-            .retain(|id, _| workspaces.iter().any(|ws| ws.id == *id));
-        self.selected_panes.retain(|_, id| live_panes.contains(id));
-        self.test_workspaces
-            .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
-        self.workspaces = workspaces;
-        self.spawning_workspaces
-            .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
-        if self.close_modal.open
-            && self
-                .close_modal
-                .workspace_id
-                .is_none_or(|id| !self.workspaces.iter().any(|ws| ws.id == id))
-        {
-            self.close_modal.close();
-        }
-        let active = self
-            .active_workspace_id
-            .filter(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
-        if let Some(workspace_id) = active {
-            if let Some(pane_id) = previous_focus.filter(|id| live_panes.contains(id)) {
-                // Keep the existing focus even if the user never explicitly selected
-                // this role's tab and the daemon appended a sibling.
-                self.select_role_pane(workspace_id, self.focused_role, pane_id);
-            } else if previous_focus.is_some() || previously_empty {
-                self.focus_available_session();
-            }
-        } else {
-            self.settings.open = false;
-            self.failure_recipients = None;
-            self.action_palette.close();
-            self.active_workspace_id = None;
-            self.focused_role = PaneRole::Agent;
-            if let Some(ws) = self.workspaces.first() {
-                self.select_workspace(ws.id);
-            }
-        }
-    }
-
-    /// Inserts or updates a single workspace and synchronizes its pane summaries.
-    pub fn upsert_workspace(&mut self, ws: WorkspaceInfo) {
-        let ws = self.cache_workspace(ws);
-        self.panes
-            .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
-        let ws_id = ws.id;
-        if let Some(existing) = self.workspaces.iter_mut().find(|item| item.id == ws_id) {
-            *existing = ws;
-        } else {
-            self.workspaces.push(ws);
-        }
-        if self.active_workspace_id.is_none() {
-            self.active_workspace_id = Some(ws_id);
-        }
-    }
-
-    fn cache_workspace(&mut self, workspace: WorkspaceInfo) -> WorkspaceView {
-        workspace.map_panes(|summary| self.cache_pane(summary).summary.id)
-    }
-
-    fn cache_pane(&mut self, mut summary: PaneSummary) -> &mut PaneViewState {
-        use std::collections::hash_map::Entry;
-        match self.panes.entry(summary.id) {
-            Entry::Vacant(entry) => entry.insert(PaneViewState::from_summary(summary)),
-            Entry::Occupied(entry) => {
-                let view = entry.into_mut();
-                // A list response has no grid sequence. Keep dimensions paired with the
-                // displayed grid until a sequenced snapshot or delta replaces them.
-                if view.grid_received {
-                    summary.cols = view.summary.cols;
-                    summary.rows = view.summary.rows;
-                }
-                if summary.role == PaneRole::Runner
-                    && let Some(preset) = summary
-                        .launch_preset
-                        .as_deref()
-                        .and_then(crate::assignments::CargoPreset::from_launch_tag)
-                {
-                    view.cargo_preset = Some(preset);
-                }
-                if let Some(preset) = PaneViewState::agent_launch_preset(&summary) {
-                    view.agent_preset = Some(preset);
-                }
-                view.summary = summary;
-                view
-            }
-        }
-    }
-
-    /// Records the new pane in workspace order and preserves an existing terminal grid.
-    pub fn register_pane(&mut self, summary: PaneSummary, select_tab: bool) {
-        if let Some(ws) = self
-            .workspaces
-            .iter_mut()
-            .find(|ws| ws.id == summary.workspace_id)
-            && !ws.panes.contains(&summary.id)
-        {
-            ws.panes.push(summary.id);
-        }
-        if select_tab {
-            self.select_role_pane(summary.workspace_id, summary.role, summary.id);
-        }
-        self.cache_pane(summary);
-    }
-
-    fn invalidate_history_search(&mut self, pane_id: PaneId) {
-        if let Some(search) = &mut self.search
-            && search.pane_id == pane_id
-        {
-            search.invalidate_results();
-            search.total_scrollback = self.panes[&pane_id].scrollback_len;
-        }
-    }
-
-    /// Returns the pane to resync if newer updates arrived before the snapshot.
-    pub fn apply_grid_snapshot(&mut self, snapshot: GridSnapshot) -> Option<PaneId> {
-        let pane_id = snapshot.pane_id;
-        let pane = self.panes.get_mut(&pane_id)?;
-        if snapshot.seq < pane.last_seq || snapshot.history_generation < pane.history_generation {
-            return Some(pane_id);
-        }
-        if pane.apply_snapshot(snapshot) {
-            self.invalidate_history_search(pane_id);
-        }
-        None
-    }
-
-    /// Applies a `ServerEvent` from `daedalusd`.
-    /// Returns `Some(pane_id)` when `ServerEvent::ResyncRequired` requires a fresh `GetSnapshot`.
-    pub fn apply_server_event(&mut self, event: ServerEvent) -> Option<PaneId> {
-        match event {
-            ServerEvent::GridDelta(delta) => {
-                let pane_id = delta.pane_id;
-                if let Some(pane) = self.panes.get_mut(&pane_id)
-                    && pane.apply_delta(delta)
-                {
-                    self.invalidate_history_search(pane_id);
-                }
-                None
-            }
-            ServerEvent::PaneStatusChanged {
-                pane_id,
-                status,
-                cwd,
-            } => {
-                if let Some(pane) = self.panes.get_mut(&pane_id) {
-                    pane.summary.status = status;
-                    if cwd.is_some() {
-                        pane.summary.cwd = cwd;
-                    }
-                }
-
-                None
-            }
-            ServerEvent::CommandFinished {
-                pane_id,
-                command: _,
-                exit_code,
-                has_failure_trace,
-            } => {
-                if let Some(pane) = self.panes.get_mut(&pane_id) {
-                    pane.summary.last_exit_code = Some(exit_code);
-                    pane.summary.has_failure_trace = has_failure_trace;
-                    if !has_failure_trace {
-                        pane.last_failure_trace = None;
-                    }
-                }
-
-                None
-            }
-            ServerEvent::PaneExited { pane_id, exit_code } => {
-                let status = PaneStatus::Exited { code: exit_code };
-                if let Some(pane) = self.panes.get_mut(&pane_id) {
-                    pane.summary.status = status;
-                    if exit_code.is_some() {
-                        pane.summary.last_exit_code = exit_code;
-                    }
-                }
-
-                None
-            }
-            ServerEvent::ResyncRequired { pane_id } => Some(pane_id),
-            ServerEvent::WorkspaceRuntimeUpdated {
-                workspace_id,
-                bound_ports,
-                containers,
-                git_status,
-                git_branch,
-            } => {
-                self.apply_workspace_runtime(
-                    workspace_id,
-                    bound_ports,
-                    containers,
-                    git_status,
-                    git_branch,
-                );
-                None
-            }
-            ServerEvent::AgentStateChanged {
-                workspace_id,
-                pane_id,
-                state,
-            } => {
-                self.apply_agent_state(workspace_id, pane_id, state);
-                None
-            }
-            ServerEvent::ExternalStatusUpdated {
-                workspace_id,
-                status,
-            } => {
-                if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
-                    upsert_external_status(&mut ws.external_statuses, status);
-                }
-                None
-            }
-            ServerEvent::ProjectSetupChanged { .. }
-            | ServerEvent::WorkbenchChanged { .. }
-            | ServerEvent::WorkspaceMembershipChanged => None,
-        }
-    }
-
     /// Moves focus directionally across the fixed 3-pane semantic layout:
     /// `Agent` (left) <-> `Service` (right-top) / `Runner` (right-bottom).
     pub fn focus_direction(&mut self, dir: FocusDirection, stacked: bool) -> PaneRole {
@@ -1136,24 +894,6 @@ impl AppState {
         self.focused_role = next;
         next
     }
-}
-
-const MAX_EXTERNAL_STATUSES: usize = 16;
-
-fn upsert_external_status(statuses: &mut Vec<ExternalStatus>, status: ExternalStatus) {
-    if let Some(pos) = statuses
-        .iter()
-        .position(|existing| existing.source == status.source)
-    {
-        statuses.remove(pos);
-    }
-    if status.label.trim().is_empty() {
-        return;
-    }
-    if statuses.len() >= MAX_EXTERNAL_STATUSES {
-        statuses.remove(0);
-    }
-    statuses.push(status);
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 use super::footer_widget::FooterWidget;
 use super::{
     agent_tab_mark, banner_appearance, overlay_quads::collect_overlay_quads, pane,
-    push_chrome_badge, push_control, push_rect_border, push_status_chip, quads::QuadInstance,
-    sidebar, sidebar::SidebarCards,
+    push_chrome_badge, push_control, push_status_chip, quads::QuadInstance, sidebar,
+    sidebar::SidebarCards,
 };
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout, sidebar_workspace_close_rect};
@@ -60,10 +60,11 @@ pub(super) fn collect_prepared_quads(
     }
 
     if let Some(toggle) = layout.sidebar_toggle {
-        quads.push(QuadInstance::new(toggle, theme.bg_header));
+        quads.push(QuadInstance::new(toggle, theme.bg_sidebar));
         let settings = state.active_workspace_id.map(|_| {
             crate::layout::settings_button(toggle, cards.and_then(|cards| cards.list.arrows), s)
         });
+        let primary = layout.run_tests_button.or(layout.launch_button);
         for button in [
             layout.layout_button,
             layout.run_tests_button,
@@ -79,12 +80,28 @@ pub(super) fn collect_prepared_quads(
                 (button.width - 2. * s).max(0.),
                 (button.height - 8. * s).max(0.),
             );
-            quads.push(QuadInstance::new(surface, theme.bg_sidebar).rounded(5. * s, 0., 0.));
+            let accented = primary == Some(button);
+            let (fill, stroke) = if accented {
+                (
+                    theme.border_focused.with_alpha(0.12),
+                    theme.border_focused.with_alpha(0.32),
+                )
+            } else {
+                (theme.bg_header, theme.border_unfocused.with_alpha(0.65))
+            };
+            push_control(&mut quads, surface, fill, stroke, border_w, 6. * s);
         }
     }
 
     if let Some(bar) = layout.cargo_bar.or(layout.widget_bar) {
-        quads.push(QuadInstance::new(bar, theme.bg_header));
+        quads.push(QuadInstance::new(bar, theme.bg_sidebar));
+        quads.push(QuadInstance::from_xywh(
+            bar.x,
+            bar.y,
+            bar.width,
+            border_w,
+            theme.border_unfocused,
+        ));
         for (_, button) in layout.cargo_buttons(s) {
             quads.push(QuadInstance::new(button, theme.bg_sidebar).rounded(5. * s, 0., 0.));
         }
@@ -211,6 +228,62 @@ pub(super) fn collect_prepared_quads(
         );
         quads.push(QuadInstance::new(body, theme.bg_sidebar).rounded(5. * s, 0., 0.));
     }
+    use crate::agent_board::{Appearance, header_button};
+    let paint_board_item = |quads: &mut Vec<QuadInstance>, item: &crate::agent_board::Item| {
+        let focused =
+            item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
+        let (fill, stroke) = match item.appearance {
+            Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
+            Appearance::Primary | Appearance::Selected => (
+                theme.border_focused.with_alpha(0.10),
+                theme
+                    .border_focused
+                    .with_alpha(if focused { 1.0 } else { 0.45 }),
+            ),
+            Appearance::Button => (
+                theme.bg_header,
+                if focused {
+                    theme.border_focused
+                } else {
+                    theme.border_unfocused
+                },
+            ),
+            _ => return,
+        };
+        push_control(quads, item.rect, fill, stroke, border_w, 6. * s);
+    };
+    if let Some(header) = layout.workspace_header {
+        quads.push(QuadInstance::new(header, theme.bg_header));
+        quads.push(QuadInstance::from_xywh(
+            header.x,
+            header.bottom() - border_w,
+            header.width,
+            border_w,
+            theme.border_unfocused,
+        ));
+        paint_board_item(
+            &mut quads,
+            &header_button(header, s, layout.agent_board.is_some()),
+        );
+    }
+    if let Some(board) = &layout.agent_board {
+        quads.push(QuadInstance::new(board.bounds, theme.bg_pane));
+        quads.push(QuadInstance::from_xywh(
+            board.bounds.x,
+            board.bounds.y,
+            border_w,
+            board.bounds.height,
+            theme.border_unfocused,
+        ));
+        for item in board
+            .items
+            .iter()
+            .filter(|item| item.rect.bottom() <= board.bounds.bottom())
+        {
+            paint_board_item(&mut quads, item);
+        }
+    }
+
     let base_quad_count = quads.len() as u32;
 
     collect_overlay_quads(
@@ -241,52 +314,33 @@ pub(super) fn collect_sidebar_quads(
         sidebar.y,
         border_w,
         sidebar.height,
-        theme.border_unfocused,
+        theme.border_unfocused.with_alpha(0.72),
     ));
 
     for (idx, card) in cards.indices.iter().copied().zip(&cards.cards) {
         let ws = &state.workspaces[idx];
         let row_rect = card.rect;
         let is_active = state.active_workspace_id == Some(ws.id);
-        if card.needs_reply {
-            quads.push(QuadInstance::new(row_rect, theme.bg_header).rounded(8.0 * s, 0.0, 0.));
-            quads.push(
-                QuadInstance::new(
-                    row_rect,
-                    theme
-                        .status_busy
-                        .with_alpha(if is_active { 0.20 } else { 0.12 }),
-                )
-                .rounded(8.0 * s, 0.0, 0.),
-            );
-            quads.push(
-                QuadInstance::new(row_rect, theme.status_busy.with_alpha(0.75)).rounded(
-                    8.0 * s,
-                    border_w,
-                    0.,
-                ),
-            );
-        } else if is_active {
-            quads.push(QuadInstance::new(row_rect, theme.bg_header).rounded(8.0 * s, 0.0, 0.38));
-        } else {
-            quads.push(
-                QuadInstance::new(row_rect, theme.bg_pane.with_alpha(0.55)).rounded(
-                    8.0 * s,
-                    0.0,
-                    0.0,
-                ),
-            );
+        if is_active || card.needs_reply {
+            let fill = if card.needs_reply {
+                theme
+                    .status_busy
+                    .with_alpha(if is_active { 0.085 } else { 0.05 })
+            } else {
+                theme.bg_header
+            };
+            quads.push(QuadInstance::new(row_rect, fill).rounded(8.0 * s, 0.0, 0.));
         }
         if is_active {
             quads.push(
                 QuadInstance::from_xywh(
                     row_rect.x,
                     row_rect.y + 6.0 * s,
-                    3.0 * s,
+                    2.0 * s,
                     (row_rect.height - 12.0 * s).max(0.0),
                     theme.border_focused,
                 )
-                .rounded(1.5 * s, 0.0, 0.0),
+                .rounded(s, 0.0, 0.0),
             );
         }
 
@@ -305,15 +359,13 @@ pub(super) fn collect_sidebar_quads(
 
         // Sidebar workspace `×` close button
         let close_rect = sidebar_workspace_close_rect(row_rect, s);
-        quads.push(QuadInstance::new(
-            close_rect,
-            theme.bg_window.with_alpha(0.55),
-        ));
-        push_rect_border(
+        push_control(
             quads,
             close_rect,
+            theme.text_primary.with_alpha(0.035),
+            theme.border_unfocused.with_alpha(0.48),
             border_w,
-            theme.border_unfocused.with_alpha(0.75),
+            4. * s,
         );
 
         for badge in &card.badges {
@@ -325,6 +377,12 @@ pub(super) fn collect_sidebar_quads(
                 ));
             } else if badge.kind == sidebar::BadgeKind::Agent {
                 push_status_chip(quads, badge.rect, badge.color);
+            } else if badge.kind == sidebar::BadgeKind::Branch {
+                quads.push(QuadInstance::new(badge.rect, theme.bg_window).rounded(
+                    4.0 * s,
+                    0.0,
+                    0.0,
+                ));
             } else {
                 push_chrome_badge(quads, badge.rect, theme, border_w, badge.border);
             }
@@ -336,8 +394,8 @@ pub(super) fn collect_sidebar_quads(
         push_control(
             quads,
             new_btn,
-            theme.bg_header,
-            theme.border_unfocused,
+            theme.text_primary.with_alpha(0.045),
+            theme.border_unfocused.with_alpha(0.65),
             border_w,
             6.0 * s,
         );
@@ -348,8 +406,8 @@ pub(super) fn collect_sidebar_quads(
         push_control(
             quads,
             new_wt_btn,
-            theme.bg_header,
-            theme.border_unfocused,
+            theme.border_focused.with_alpha(0.09),
+            theme.border_focused.with_alpha(0.30),
             border_w,
             6.0 * s,
         );

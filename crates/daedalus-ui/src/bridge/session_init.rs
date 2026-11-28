@@ -33,6 +33,7 @@ struct Capabilities {
     journal: bool,
     project_setups: bool,
     recent_projects: bool,
+    agent_board: bool,
     home_dir: Option<std::path::PathBuf>,
 }
 
@@ -45,6 +46,7 @@ impl Capabilities {
             home_dir: self.home_dir,
             project_setups: self.project_setups,
             recent_projects: self.recent_projects,
+            agent_board: self.agent_board,
         });
     }
 }
@@ -65,57 +67,31 @@ async fn negotiate(
             )));
         }
     }
-    let ResponsePayload::Pong {
-        persistence_health,
-        journal_supported,
-        inspect_setup_supported,
-        recent_projects_supported,
-        project_setup_supported,
-        image_preview_supported,
-        paste_supported,
-        workbench_supported,
-        workspace_membership_supported,
-        runner_assignment_supported,
-        guarded_runner_assignment_supported,
-        resolved_import_preview_supported,
-        agent_launch_metadata_supported,
-        default_pane_fallback_supported,
-        home_dir,
-        ..
-    } = conn.call(ClientMessage::Ping).await?
-    else {
+    let ResponsePayload::Pong(info) = conn.call(ClientMessage::Ping).await? else {
         return Err(RpcError::Proto(ProtoError::InvalidRequest(
             "Unexpected response to daemon handshake.".into(),
         )));
     };
-    conn.inspect_setup_supported = inspect_setup_supported;
-    conn.recent_projects_supported = recent_projects_supported;
-    conn.image_preview_supported = image_preview_supported;
-    conn.project_setup_supported = project_setup_supported;
-    conn.paste_supported = paste_supported;
-    conn.workbench_supported = workbench_supported;
-    conn.runner_assignment_supported = runner_assignment_supported;
-    conn.guarded_runner_assignment_supported = guarded_runner_assignment_supported;
-    conn.resolved_import_preview_supported = resolved_import_preview_supported;
-    conn.agent_launch_metadata_supported = agent_launch_metadata_supported;
-    conn.default_pane_fallback_supported = default_pane_fallback_supported;
     let _ = conn
         .call(ClientMessage::Subscribe {
             pane_ids: None,
-            project_setup_events: project_setup_supported,
+            project_setup_events: info.project_setup_supported,
         })
         .await?;
-    if workspace_membership_supported {
+    if info.workspace_membership_supported {
         conn.call(ClientMessage::WatchWorkspaceMembership).await?;
     }
-    Ok(Capabilities {
-        persistence_health,
-        workbench: workbench_supported,
-        journal: journal_supported,
-        project_setups: project_setup_supported,
-        recent_projects: recent_projects_supported,
-        home_dir,
-    })
+    let capabilities = Capabilities {
+        persistence_health: info.persistence_health,
+        workbench: info.workbench_supported,
+        journal: info.journal_supported,
+        project_setups: info.project_setup_supported,
+        recent_projects: info.recent_projects_supported,
+        agent_board: info.agent_board_supported,
+        home_dir: info.home_dir.clone(),
+    };
+    conn.capabilities = info;
+    Ok(capabilities)
 }
 
 async fn hydrate_initial_workspaces(

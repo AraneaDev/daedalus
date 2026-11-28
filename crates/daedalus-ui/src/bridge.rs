@@ -90,7 +90,10 @@ pub enum WorkbenchOperation {
         widget: String,
         detail_session: uuid::Uuid,
     },
-    WidgetButton(String),
+    WidgetButton {
+        widget: String,
+        revision: u64,
+    },
     ImportPreview(uuid::Uuid),
     Import,
     Export(PathBuf),
@@ -106,6 +109,11 @@ pub enum AssignmentLaunch {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    AgentBoard {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        request: daedalus_proto::agent_bus::Request,
+    },
     Workbench {
         workspace_id: WorkspaceId,
         operation: WorkbenchOperation,
@@ -242,6 +250,11 @@ pub enum UiCommand {
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum UiEvent {
+    AgentBoard {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
+    },
     WorkbenchCapability(bool),
     Workbench {
         workspace_id: WorkspaceId,
@@ -276,6 +289,7 @@ pub enum UiEvent {
         home_dir: Option<PathBuf>,
         project_setups: bool,
         recent_projects: bool,
+        agent_board: bool,
     },
     RecentProjectsLoaded(Vec<daedalus_proto::RecentProject>),
     ProjectSetupChanged {
@@ -566,10 +580,11 @@ async fn session_loop(
     let membership = conn.membership_notifications();
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
+    let mut agent_board = JoinSet::new();
     let mut recents = JoinSet::new();
     let mut images = JoinSet::new();
     let mut next_image: Option<image_requests::ImageRequest> = None;
-    let mut refresh_recents = conn.recent_projects_supported;
+    let mut refresh_recents = conn.capabilities.recent_projects_supported;
     loop {
         if refresh_recents && recents.is_empty() {
             recent_projects::request(&mut recents, endpoint, auth_token);
@@ -587,6 +602,7 @@ async fn session_loop(
             }
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = repo_status.join_next(), if repo_status.has_job() => {}
+            Some(Ok(event)) = agent_board.join_next(), if !agent_board.is_empty() => sink.emit(event),
             Some(result) = images.join_next(), if !images.is_empty() => {
                 match result {
                     Ok(event) => sink.emit(event),
@@ -614,11 +630,11 @@ async fn session_loop(
                     return;
                 }
                 if matches!(cmd, UiCommand::RefreshRecentProjects) {
-                    refresh_recents = conn.recent_projects_supported;
+                    refresh_recents = conn.capabilities.recent_projects_supported;
                     continue;
                 }
                 if let UiCommand::PreviewImage { workspace_id, pane_id, token, path } = cmd {
-                    if conn.image_preview_supported {
+                    if conn.capabilities.image_preview_supported {
                         next_image = Some(image_requests::ImageRequest {
                             workspace_id, pane_id, token, path,
                         });
@@ -631,7 +647,37 @@ async fn session_loop(
                     }
                     continue;
                 }
-                if conn.workbench_supported && (repo_status.dispatch(&cmd) || widgets.dispatch(&cmd)) {
+                if let UiCommand::AgentBoard { workspace_id, ticket, request } = cmd {
+                    let endpoint = endpoint.to_owned();
+                    let token = auth_token.map(str::to_owned);
+                    agent_board.spawn(async move {
+                        use daedalus_proto::agent_bus::{Request, Reply};
+                        let call = |request| async {
+                            background_rpc::request(
+                                &endpoint, token.as_deref(), "agent board",
+                                ClientMessage::AgentBus { workspace_id, request },
+                            ).await
+                        };
+                        let operation = async {
+                            if request != Request::Board {
+                                let response = call(request).await?;
+                                if !matches!(response, ResponsePayload::AgentBus(_)) {
+                                    return Err("Unexpected agent action response.".into());
+                                }
+                            }
+                            match call(Request::Board).await? {
+                                ResponsePayload::AgentBus(Reply::Board(board)) => Ok(board),
+                                _ => Err("Unexpected agent board response.".into()),
+                            }
+                        };
+                        let result = tokio::time::timeout(Duration::from_secs(5), operation)
+                            .await
+                            .unwrap_or_else(|_| Err("Agent board request timed out. Refresh to confirm its result.".into()));
+                        UiEvent::AgentBoard { workspace_id, ticket, result: Box::new(result) }
+                    });
+                    continue;
+                }
+                if conn.capabilities.workbench_supported && (repo_status.dispatch(&cmd) || widgets.dispatch(&cmd)) {
                     continue;
                 }
                 let close_id = match &cmd {
@@ -743,9 +789,9 @@ async fn handle_command(
             operation,
             request,
         } => {
-            if conn.workbench_supported {
+            if conn.capabilities.workbench_supported {
                 let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
-                    && !conn.resolved_import_preview_supported
+                    && !conn.capabilities.resolved_import_preview_supported
                 {
                     Err("Upgrade the daemon to review and apply a workspace with conflicts.".into())
                 } else {
@@ -762,6 +808,7 @@ async fn handle_command(
                 });
             }
         }
+        UiCommand::AgentBoard { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateManualWorkspace {
             session,

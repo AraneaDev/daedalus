@@ -1,8 +1,10 @@
+use crate::process::tree::ProcessTree;
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -11,14 +13,6 @@ pub(super) struct GitOutput {
     pub(super) status: ExitStatus,
     pub(super) stdout: String,
     pub(super) stderr: String,
-}
-
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
-    })
 }
 
 pub(super) fn run_git_with_timeout(repo_dir: &Path, args: &[&OsStr]) -> Result<GitOutput, String> {
@@ -30,68 +24,143 @@ pub(super) fn run_git_with_timeout_for(
     args: &[&OsStr],
     timeout: Duration,
 ) -> Result<GitOutput, String> {
-    let mut cmd = crate::background_command("git");
-    cmd.arg("-C").arg(repo_dir);
-    for arg in args {
-        cmd.arg(arg);
-    }
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
+    let mut command = crate::background_command("git");
+    command
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn git: {e}"))?;
+    // These public Git helpers are synchronous. Calls from within a Tokio
+    // runtime need a separate thread to drive cancellable pipe reads.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::Builder::new()
+            .spawn(move || capture_git(command, timeout))
+            .map_err(|error| format!("failed to start Git capture: {error}"))?
+            .join()
+            .map_err(|_| "Git capture thread panicked".to_string())?;
+    }
+    capture_git(command, timeout)
+}
 
-    let stdout_handle = child.stdout.take().map(spawn_reader);
-    let stderr_handle = child.stderr.take().map(spawn_reader);
+fn capture_git(command: std::process::Command, timeout: Duration) -> Result<GitOutput, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("failed to start Git capture: {error}"))?;
+    let result = runtime.block_on(capture_git_output(Command::from(command), timeout));
+    // Windows wraps synchronous process pipes in blocking tasks. Avoid
+    // waiting for them on runtime drop if an inherited pipe remains open.
+    runtime.shutdown_background();
+    result
+}
 
-    let deadline = Instant::now() + timeout;
-    let mut poll_interval = Duration::from_millis(1);
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
-                    return Err(format!(
-                        "git command timed out after {}s",
-                        timeout.as_secs()
-                    ));
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(poll_interval.min(remaining));
-                poll_interval = (poll_interval * 2).min(Duration::from_millis(10));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("failed waiting for git: {e}"));
-            }
-        }
+async fn capture_git_output(mut command: Command, timeout: Duration) -> Result<GitOutput, String> {
+    let (mut child, tree) = ProcessTree::spawn(command.kill_on_drop(true))
+        .await
+        .map_err(|error| format!("failed to spawn git: {error}"))?;
+    let mut stdout = child.stdout.take().ok_or("Git stdout was not captured")?;
+    let mut stderr = child.stderr.take().ok_or("Git stderr was not captured")?;
+    let mut stdout_bytes = Vec::new();
+    let mut stderr_bytes = Vec::new();
+    let execution = async {
+        // Wait for both pipes before reaping the root, keeping its process
+        // group ID allocated if a descendant is still holding a pipe open.
+        tokio::try_join!(
+            stdout.read_to_end(&mut stdout_bytes),
+            stderr.read_to_end(&mut stderr_bytes),
+        )?;
+        child.wait().await
     };
+    let error = match tokio::time::timeout(timeout, execution).await {
+        Ok(Ok(status)) => {
+            tree.complete();
+            return Ok(GitOutput {
+                status,
+                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            });
+        }
+        Ok(Err(error)) => format!("failed to collect git output: {error}"),
+        Err(_) => format!("git command timed out after {}s", timeout.as_secs()),
+    };
+    drop(stdout);
+    drop(stderr);
+    drop(tree);
+    let _ = child.start_kill();
+    // Reap the terminated direct child without extending the capture into an
+    // unbounded wait. The pipe reads are already canceled.
+    let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
+    Err(error)
+}
 
-    let stdout_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::worktree::tests::init_temp_repo;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
 
-    Ok(GitOutput {
-        status,
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-    })
+    fn checkout_hook_times_out(script: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        let hooks = root.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch hook-started\n{script}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = root.path().join("checkout");
+        let start = Instant::now();
+        let result = run_git_with_timeout_for(
+            &repo,
+            &[
+                OsStr::new("-c"),
+                OsStr::new(&format!("core.hooksPath={}", hooks.display())),
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("--detach"),
+                target.as_os_str(),
+            ],
+            Duration::from_secs(1),
+        );
+        assert!(target.join("hook-started").exists());
+        assert!(
+            matches!(&result, Err(error) if error.contains("timed out")),
+            "Git should time out while its hook's output is still open",
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn checkout_deadline_covers_inherited_output() {
+        checkout_hook_times_out("sleep 4 &\nexit 0");
+    }
+
+    #[test]
+    fn checkout_deadline_covers_a_still_running_git_process() {
+        checkout_hook_times_out("sleep 4");
+    }
+
+    #[test]
+    fn captures_stdout_stderr_and_exit_status() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        let result = run_git_with_timeout(
+            &repo,
+            &[
+                OsStr::new("-c"),
+                OsStr::new("alias.capture=!echo stdout; echo stderr >&2; exit 7"),
+                OsStr::new("capture"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(result.status.code(), Some(7));
+        assert_eq!(result.stdout, "stdout\n");
+        assert_eq!(result.stderr, "stderr\n");
+    }
 }

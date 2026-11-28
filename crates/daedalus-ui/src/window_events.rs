@@ -122,7 +122,14 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                         }
                         accesskit_winit::WindowEvent::ActionRequested(request) => {
                             if self.accessibility_active {
-                                if let Some(action) =
+                                if self.state.active_overlay().is_none()
+                                    && let Some(action) =
+                                        self.compute_current_layout().as_ref().and_then(|layout| {
+                                            accessibility::agent_board_action(layout, &request)
+                                        })
+                                {
+                                    self.activate_agent_board(action);
+                                } else if let Some(action) =
                                     accessibility::setup_action(&mut self.state, &request)
                                 {
                                     self.handle_setup_action(action);
@@ -298,6 +305,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                             self.history.presented();
                         }
                         self.record_painted_widget_footer(&layout);
+                        self.pointer.painted_agent_board = self
+                            .state
+                            .active_workspace_id
+                            .zip(layout.agent_board.clone());
                     }
                     Ok(false) => {}
                     Err(RenderError::Reconfigure) => {
@@ -327,6 +338,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_workbench();
+        self.poll_agent_board(Instant::now());
         self.sync_history_visit();
         if let Some(cmd) = self.history.request(Instant::now())
             && let UiCommand::ReadActivity { token, .. } = cmd
@@ -389,6 +401,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .into_iter()
             .chain(self.history.deadline())
             .chain(self.widget_refresh_at)
+            .chain(self.agent_board_deadline())
             .min()
         {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));

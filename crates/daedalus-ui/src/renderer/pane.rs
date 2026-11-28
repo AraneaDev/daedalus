@@ -50,17 +50,27 @@ pub(super) fn collect_pane_quads(
         grid.decorations(quads);
         grid.cursor(quads, pane, is_focused);
     }
-    // Pane outer border (focused pane highlighted in accent blue)
-    let border_color = if is_focused {
-        theme.border_focused.with_alpha(0.52)
-    } else {
-        theme.border_unfocused
-    };
-    quads.push(QuadInstance::new(pane_rect.outer, border_color).rounded(
-        8.0 * scale_factor,
-        border_w,
-        0.0,
-    ));
+    quads.push(
+        QuadInstance::new(pane_rect.outer, theme.border_unfocused.with_alpha(0.82)).rounded(
+            8.0 * scale_factor,
+            border_w,
+            0.0,
+        ),
+    );
+    if is_focused && !state.zoomed {
+        let header = pane_rect.header;
+        let inset = 7.0 * scale_factor;
+        quads.push(
+            QuadInstance::from_xywh(
+                header.x + border_w,
+                header.y + inset,
+                2.0 * scale_factor,
+                (header.height - 2.0 * inset).max(0.0),
+                theme.border_focused,
+            )
+            .rounded(scale_factor, 0.0, 0.0),
+        );
+    }
 }
 
 fn collect_pane_chrome(
@@ -82,9 +92,9 @@ fn collect_pane_chrome(
         QuadInstance::new(pane_rect.header, theme.bg_header).rounded(8.0 * scale_factor, 0.0, 0.45),
     );
 
-    // Role / status dot in pane header
+    // Terminal status stays separate from the focus indicator.
     let dot_color = pane_state.map_or_else(
-        || theme.role_accent(pane_rect.role),
+        || theme.text_muted,
         |p| status_dot_color(p.summary.status, theme),
     );
     let dot_size = 7.0 * scale_factor;
@@ -115,7 +125,7 @@ fn collect_pane_chrome(
     // Action pill background + border
     if let Some(pill) = pane_rect.action_pill {
         let border = match pane_rect.role {
-            PaneRole::Agent => theme.border_focused.with_alpha(0.55),
+            PaneRole::Agent => theme.border_unfocused,
             PaneRole::Runner => theme.status_err.with_alpha(0.75),
             PaneRole::Service => theme.border_unfocused,
         };
@@ -128,7 +138,7 @@ fn collect_pane_chrome(
         pane_rect.header.bottom() - border_w,
         pane_rect.header.width,
         border_w,
-        theme.border_unfocused,
+        theme.border_unfocused.with_alpha(0.78),
     ));
 }
 

@@ -353,11 +353,17 @@ async fn dispatch_request(
     msg: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        } => Ok(ResponsePayload::AgentBus(
+            registry.agent_bus(workspace_id, request).await?,
+        )),
         ClientMessage::Ping => {
             let vt_backend = create_vt_engine(VtConfig::default())
                 .backend_name()
                 .to_string();
-            Ok(ResponsePayload::Pong {
+            Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 vt_backend,
                 isolation_mode: registry.isolation_mode().as_str().to_string(),
@@ -374,9 +380,10 @@ async fn dispatch_request(
                 resolved_import_preview_supported: true,
                 agent_launch_metadata_supported: true,
                 default_pane_fallback_supported: true,
+                agent_board_supported: true,
                 persistence_health: Some(registry.persistence_health().await),
                 home_dir: std::env::home_dir(),
-            })
+            }))
         }
         ClientMessage::Authenticate { .. } => Ok(ResponsePayload::Ok),
         ClientMessage::CreateManualWorkspace { name, root_dir } => {

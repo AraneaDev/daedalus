@@ -7,10 +7,9 @@ impl TextRenderer {
     pub(super) fn build_settings_items(&mut self, state: &AppState, theme: &Theme, w: f32, h: f32) {
         let dpi = self.scale_factor;
         let modal = state.settings.modal_rect(w, h, dpi);
-        let scale = dpi
-            .min(state.settings.content_scale(modal))
-            .min(modal.width / 420.0);
         let dialog = &state.settings;
+        let layout = dialog.layout(modal, dpi);
+        let scale = layout.unit;
         let glyph_width =
             self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
@@ -32,52 +31,141 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        let unit = dialog.content_scale(modal);
-        let row = |y: f32, height: f32| {
-            Rect::new(
-                modal.x + modal.width * 0.025,
-                modal.y + y,
-                modal.width * 0.95,
-                height,
-            )
-        };
-        let heading = row(0.0, 48.0 * unit);
-        let count_width = (105.0 * scale).min(heading.width * 0.30);
-        let custom_heading = dialog.is_custom_page().then(|| dialog.heading());
         line(
-            if let Some(title) = &custom_heading {
-                title
-            } else if dialog.is_pane_widgets_page() {
-                "Workspace widgets"
-            } else {
-                "Workspace assignments"
-            },
-            Rect::new(
-                heading.x,
-                heading.y,
-                heading.width - count_width,
-                heading.height,
-            ),
+            dialog.dialog_title(),
+            layout.title,
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
             true,
             false,
         );
+        let section = layout.section;
+        let position = dialog.position_label();
+        let count_width = if position.is_empty() {
+            0.
+        } else {
+            (105.0 * scale).min(section.width * 0.30)
+        };
         line(
-            &dialog.position_label(),
-            Rect::new(
-                heading.right() - count_width,
-                heading.y,
-                count_width,
-                heading.height,
-            ),
-            super::CHROME_SUB_FONT_SIZE_LOGICAL,
-            theme.text_muted,
-            false,
+            &dialog.heading(),
+            Rect {
+                width: section.width - count_width,
+                ..section
+            },
+            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
+            theme.text_primary,
             true,
+            false,
         );
-        for (c, r) in dialog.controls(modal) {
+        if !position.is_empty() {
+            line(
+                &position,
+                Rect {
+                    x: section.right() - count_width,
+                    width: count_width,
+                    ..section
+                },
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                theme.text_muted,
+                false,
+                true,
+            );
+        }
+        let line_height = layout.guidance.height * 0.5;
+        for (index, message) in dialog.guidance().into_iter().enumerate() {
+            line(
+                message,
+                Rect {
+                    y: layout.guidance.y + index as f32 * line_height,
+                    height: line_height,
+                    ..layout.guidance
+                },
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                theme.text_muted,
+                false,
+                false,
+            );
+        }
+        if let Some(sample) = layout
+            .preview
+            .and_then(|preview| dialog.appearance_sample(preview, scale))
+        {
+            line(
+                "Appearance preview",
+                sample.label,
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                theme.text_muted,
+                false,
+                false,
+            );
+            let widget = crate::renderer::footer_widget::FooterWidget::appearance_sample(
+                &sample.result.label,
+                &sample.display,
+                &sample.result,
+            );
+            let dot_inset = if widget.shows_status_light() {
+                15. * scale
+            } else {
+                0.
+            };
+            let text_rect = Rect {
+                x: sample.bounds.x + dot_inset,
+                width: sample.bounds.width - dot_inset,
+                ..sample.bounds
+            };
+            let title = widget.title();
+            line(
+                &title,
+                text_rect,
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                theme.text_primary,
+                true,
+                !widget.shows_status_light(),
+            );
+        }
+        for &(c, r) in &layout.controls {
             let active = dialog.focus == c || dialog.page_selected(c);
+            if c.is_settings_navigation() {
+                let in_rail = layout.rail.is_some();
+                let dispatch = in_rail && c == crate::settings::Control::AgentDispatch;
+                let label_rect = if dispatch {
+                    Rect {
+                        width: r.width - 24. * scale,
+                        ..r
+                    }
+                } else {
+                    r
+                };
+                line(
+                    &dialog.label(c),
+                    label_rect,
+                    CHROME_FONT_SIZE_LOGICAL,
+                    if !dialog.enabled(c) {
+                        theme.text_muted
+                    } else if dialog.page_selected(c) {
+                        theme.border_focused
+                    } else {
+                        theme.text_primary
+                    },
+                    active,
+                    !in_rail,
+                );
+                if dispatch {
+                    line(
+                        "›",
+                        Rect {
+                            x: label_rect.right(),
+                            width: 24. * scale,
+                            ..r
+                        },
+                        CHROME_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        true,
+                    );
+                }
+                continue;
+            }
 
             if let Some(caption) = c
                 .field_label()
@@ -121,7 +209,17 @@ impl TextRenderer {
                 );
                 continue;
             }
-            let label = dialog.label(c);
+            let mut label = dialog.label(c);
+            if matches!(
+                c,
+                crate::settings::Control::ServiceWidget | crate::settings::Control::RunnerWidget
+            ) && r.width < 170. * scale
+                && label.starts_with("Remove ")
+            {
+                // The adjacent preset identifies the role on narrow layouts.
+                // AccessKit still exposes the full label.
+                label = "Remove".into();
+            }
             let read_only = dialog.is_read_only_text(c);
             let enabled = dialog.enabled(c);
             let color = if read_only {
@@ -144,17 +242,20 @@ impl TextRenderer {
                 !read_only,
             );
         }
-        line(
-            dialog.hint(),
-            row(modal.height - 87.0 * unit, 32.0 * unit),
-            CHROME_SUB_FONT_SIZE_LOGICAL,
-            if dialog.error.is_some() {
-                theme.status_err
-            } else {
-                theme.text_muted
-            },
-            false,
-            false,
-        );
+        let hint = dialog.hint();
+        if !hint.is_empty() {
+            line(
+                hint,
+                layout.hint,
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                if dialog.error.is_some() {
+                    theme.status_err
+                } else {
+                    theme.text_muted
+                },
+                false,
+                false,
+            );
+        }
     }
 }

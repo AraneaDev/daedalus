@@ -67,8 +67,8 @@ fn translate_picker_key(key: &Key, mods: ModifiersState, is_macos: bool) -> UiAc
     match key {
         Key::Named(NamedKey::ArrowUp) => UiAction::PickerUp,
         Key::Named(NamedKey::ArrowDown) => UiAction::PickerDown,
-        Key::Named(NamedKey::Enter) if mods.shift_key() => UiAction::PickerAdd,
-        Key::Named(NamedKey::Enter) => UiAction::PickerConfirm,
+        Key::Named(NamedKey::Enter) if mods.shift_key() => UiAction::PickerConfirm,
+        Key::Named(NamedKey::Enter) => UiAction::PickerAdd,
         Key::Named(NamedKey::Escape) => UiAction::PickerCancel,
         Key::Character(ch) if !mods.control_key() && !mods.alt_key() && !mods.super_key() => {
             if ch.eq_ignore_ascii_case("k") {

@@ -64,10 +64,30 @@ impl DaedalusApp {
         let cargo = cargo_presets.contains(&true);
         let show_footer =
             (cargo || widget_document.is_some()) && size.height as f32 >= footer_height * 5.;
-        let height = size.height as f32 - if show_footer { footer_height } else { 0. };
+        use daedalus_ui::{agent_board, layout::Rect};
+        let width = size.width as f32;
+        let full_height = size.height as f32;
+        let header =
+            if self.state.active_workspace_id.is_some() && full_height >= 160. * scale_factor {
+                40. * scale_factor
+            } else {
+                0.
+            };
+        let dock = if header > 0. && agent_board::is_visible(&self.state) {
+            if width >= 820. * scale_factor {
+                (width * 0.35).clamp(324. * scale_factor, 520. * scale_factor)
+            } else {
+                width
+            }
+        } else {
+            0.
+        };
+        let terminal_width = (width - dock).max(1.);
+        let show_footer = show_footer && dock < width;
+        let height = (full_height - header - if show_footer { footer_height } else { 0. }).max(1.);
         let mut layout = compute_split_layout(
             &LayoutInput {
-                window_w: size.width as f32,
+                window_w: terminal_width,
                 window_h: height,
                 scale_factor,
                 cell_w,
@@ -80,8 +100,40 @@ impl DaedalusApp {
             },
             &self.pointer.splits,
         );
+        if header > 0. {
+            layout.workspace_header = Some(Rect::new(0., 0., width, header));
+            let shift = |rect: &mut Rect| rect.y += header;
+            for rect in [
+                &mut layout.sidebar,
+                &mut layout.sidebar_toggle,
+                &mut layout.banner,
+                &mut layout.compact_recap,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                shift(rect);
+            }
+            for pane in &mut layout.panes {
+                shift(&mut pane.outer);
+                shift(&mut pane.header);
+                shift(&mut pane.viewport);
+                if let Some(rect) = &mut pane.action_pill {
+                    shift(rect);
+                }
+            }
+        }
+        if dock > 0. {
+            let bounds = Rect::new(width - dock, header, dock, full_height - header);
+            layout.agent_board = Some(agent_board::layout(&self.state, bounds, scale_factor));
+            if dock == width {
+                layout.panes.clear();
+                layout.sidebar = None;
+                layout.sidebar_toggle = None;
+            }
+        }
         if show_footer {
-            let bar = daedalus_ui::layout::Rect::new(0., height, size.width as f32, footer_height);
+            let bar = Rect::new(0., header + height, terminal_width, footer_height);
             if cargo {
                 layout.cargo_bar = Some(bar);
                 layout.cargo_presets = cargo_presets;

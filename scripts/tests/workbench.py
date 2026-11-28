@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,6 +48,87 @@ def running(binary, args, project, env):
                     process.wait()
 
 
+def dbus(connection, destination, path, method, *arguments):
+    result = subprocess.run(
+        [
+            "dbus-send",
+            connection,
+            "--print-reply",
+            "--reply-timeout=1000",
+            f"--dest={destination}",
+            path,
+            method,
+            *arguments,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=3,
+    )
+    # A control can disappear between calls while the view updates.
+    return result.stdout if result.returncode == 0 else ""
+
+
+class Accessibility:
+    ROOT = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
+
+    def __init__(self):
+        reply = dbus(
+            "--session", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus.GetAddress"
+        )
+        address = re.search(r'string "([^"]+)"', reply)
+        assert address, f"AT-SPI bus unavailable: {reply}"
+        self.connection = f"--bus={address[1]}"
+
+    def call(self, node, interface, *arguments):
+        return dbus(self.connection, *node, interface, *arguments)
+
+    def children(self, node):
+        return re.findall(
+            r'string "([^"]+)"\s+object path "([^"]+)"',
+            self.call(node, "org.a11y.atspi.Accessible.GetChildren"),
+        )
+
+    def name(self, node):
+        reply = self.call(
+            node,
+            "org.freedesktop.DBus.Properties.Get",
+            "string:org.a11y.atspi.Accessible",
+            "string:Name",
+        )
+        match = re.search(r'string "([^"]*)"', reply)
+        return match[1] if match else ""
+
+    def find(self, root, label, *, prefix=False):
+        nodes = deque(self.children(root))
+        while nodes:
+            node = nodes.popleft()
+            name = self.name(node)
+            if name.startswith(label) if prefix else name == label:
+                return node
+            nodes.extend(self.children(node))
+        return None
+
+    def window(self):
+        for app in self.children(self.ROOT):
+            window = self.find(app, "Daedalus Workbench")
+            if window:
+                return window
+        return None
+
+    def center(self, node, *, button):
+        if button:
+            actions = self.call(node, "org.a11y.atspi.Action.GetActions")
+            if 'string "click"' not in actions:
+                return None
+        reply = self.call(node, "org.a11y.atspi.Component.GetExtents", "uint32:0")
+        bounds = [int(value) for value in re.findall(r"int32 (-?\d+)", reply)]
+        if len(bounds) == 4:
+            x, y, width, height = bounds
+            if width > 0 and height > 0:
+                return x + width // 2, y + height // 2
+        return None
+
+
 class Workbench:
     def __init__(self, screen, process):
         self.screen = screen
@@ -66,6 +149,8 @@ class Workbench:
         self.window = until("mapped workbench", visible_window)
         self.window.set_input_focus(X.RevertToParent, X.CurrentTime)
         screen.sync()
+        self.a11y = Accessibility()
+        self.tree = until("accessible workbench", self.a11y.window)
 
     def key(self, *names):
         keys = [self.screen.keysym_to_keycode(XK.string_to_keysym(n)) for n in names]
@@ -84,34 +169,21 @@ class Workbench:
             xtest.fake_input(self.screen, event, 1)
         self.screen.sync()
 
-    def pixel(self, x, y):
-        return self.pixels(x, y, 1, 1)[:3]
+    def find(self, label, *, prefix=False):
+        return self.a11y.find(self.tree, label, prefix=prefix)
 
-    def pixels(self, x, y, width, height):
-        return self.window.get_image(x, y, width, height, X.ZPixmap, 0xFFFFFFFF).data
+    def wait_control(self, label, *, prefix=False):
+        return until(label, lambda: self.find(label, prefix=prefix))
 
-    def text_mask(self, x, y, width, height):
-        # Keep the text shape when a dialog resize shifts its background gradient.
-        return bytes(green > 100 for green in self.pixels(x, y, width, height)[1::4])
+    def wait_absent(self, label, *, prefix=False):
+        until(f"{label} to close", lambda: not self.find(label, prefix=prefix))
 
-    def wait_dialog(self, position, visible=True):
-        # Sample the straight top edge, clear of the rounded corner.
-        x, y = position
-        border = bytes.fromhex("42332b")
-        transition = "open" if visible else "close"
-        until(
-            f"dialog at {position} to {transition}",
-            lambda: (self.pixel(x + 20, y) == border) == visible,
-        )
+    def click_control(self, label, *, prefix=False, button=True):
+        def target():
+            node = self.find(label, prefix=prefix)
+            return self.a11y.center(node, button=button) if node else None
 
-    def review_ready(self):
-        # During installation the terminal can temporarily occupy these coordinates.
-        # The enabled Open workspace button has a green fill in the review dialog.
-        return self.action_enabled(820, 663)
-
-    def action_enabled(self, x, y):
-        blue, green, red = self.pixel(x, y)
-        return green > 180 and green > red + 50 and green > blue + 30
+        self.click(*until(f"enabled, visible {label}", target))
 
     def close(self, process):
         event = protocol.event.ClientMessage(
@@ -210,70 +282,53 @@ def exercise(binaries, scratch, screen):
     # The UI suggests the daemon host's home as the folder, not its own working dir.
     with running(binaries / "daedalusd", args, project, dict(env, HOME=str(project))):
         until("daemon", lambda: cli("ping").returncode == 0)
-        project_dialog = (460, 332)
-        review_dialog = (370, 200)
-        recent_dialog = (460, 292)
-        assignments_dialog = (395, 234)
+        project_dialog = "Set up workspace · Choose project"
         with running(
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.wait_dialog(project_dialog)
+            ui.wait_control(project_dialog)
             ui.key("Escape")
-            ui.wait_dialog(project_dialog, visible=False)
+            ui.wait_absent(project_dialog)
             assert "panes=" not in cli("workspace", "list").stdout
             ui.shortcut("n")
-            ui.wait_dialog(project_dialog)
+            ui.wait_control(project_dialog)
             ui.key("Return")
-            ui.wait_dialog(review_dialog)
-            ui.click(752, 524)  # Install here
+            ui.wait_control("Review environment")
+            ui.click_control("Install here")
             until(
                 "tool installation", lambda: os.access(scratch / "bin/codex", os.X_OK)
             )
-            # The install button disappears after the daemon rechecks the executable.
-            until(
-                "install action removed",
-                lambda: ui.review_ready() and ui.pixel(752, 518) == ui.pixel(384, 518),
-            )
-            ui.click(710, 588)  # Install project dependencies
+            ui.wait_absent("Install here")
+            ui.click_control("Install project dependencies", prefix=True)
             until("project dependencies", lambda: (project / "node_modules").is_dir())
-            until(
-                "dependency action removed",
-                lambda: ui.review_ready() and ui.pixel(710, 588) == ui.pixel(384, 588),
-            )
-            ui.click(922, 660)  # Open workspace
+            ui.wait_absent("Install project dependencies", prefix=True)
+            ui.click_control("Open workspace")
             until("agent launched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
             assert not (project / "test-runs").exists()
-            ui.wait_dialog(review_dialog, visible=False)
-            until(
-                "active workspace",
-                lambda: ui.pixel(1209, 74) == bytes.fromhex("b2e589"),
-            )
+            ui.wait_absent("Review environment")
+            ui.wait_control("Workspace orbit")
+            ui.wait_control("Run tests")
             ui.shortcut("t")
             runs = project / "test-runs"
             until(
                 "on-demand test", lambda: runs.exists() and runs.read_text() == "ran\n"
             )
-            # Capture the rendered Run tests control after the action succeeded.
-            tests_button = ui.pixels(1310, 0, 64, 30)
             ui.shortcut("s")
-            ui.wait_dialog(assignments_dialog)
-            ui.click(850, 304)  # Widgets page
-            ui.wait_dialog((395, 274))
-            ui.click(720, 385)  # Add service widget
-            ui.wait_dialog((395, 254))
-            ui.click(720, 365)  # Service preset
-            ui.click(630, 404)  # Service label
+            ui.click_control("Pane widgets")
+            ui.click_control("+ Add service widget")
+            ui.click_control("Service preset", prefix=True)
+            ui.click_control("Service label", button=False)
             ui.key("a")
             ui.key("p")
             ui.key("i")
-            ui.click(720, 444)  # Runner status preset: Cargo Test
-            ui.click(720, 444)  # Runner status preset: Cargo Check
-            ui.click(530, 525)  # Show duration
-            ui.click(530, 525)  # Hide duration
-            ui.click(890, 525)  # Show warnings
-            unsaved_hint = ui.text_mask(430, 565, 165, 20)
+            ui.click_control("Runner preset", prefix=True)
+            ui.wait_control("Runner preset   Cargo Test   ↻")
+            ui.click_control("Runner preset   Cargo Test   ↻")
+            ui.click_control("Duration · Default")
+            ui.click_control("Duration · Show")
+            ui.click_control("Warnings · Default")
             ui.key("Control_L", "s")
 
             def widget_settings():
@@ -297,17 +352,9 @@ def exercise(binaries, scratch, screen):
                 "show_duration": False,
                 "show_warnings": True,
             }
-            saved_hint = until(
-                "widget save acknowledged",
-                lambda: (
-                    hint
-                    if (hint := ui.text_mask(430, 565, 165, 20)) != unsaved_hint
-                    and ui.action_enabled(1000, 603)
-                    else None
-                ),
-            )
-            ui.click(910, 365)  # Remove service widget
-            ui.wait_dialog((395, 274))
+            ui.wait_control("Done")
+            ui.click_control("Remove service widget")
+            ui.wait_control("+ Add service widget")
             ui.key("Control_L", "s")
             until(
                 "removed service widget",
@@ -316,28 +363,19 @@ def exercise(binaries, scratch, screen):
             assert widget_settings()["service"] == {}
             assert widget_settings()["runner"] == saved["runner"]
             assert not list((scratch / "config").glob("*/config.widgets/*.toml"))
-            until(
-                "widget removal acknowledged",
-                lambda: (
-                    ui.text_mask(430, 545, 165, 20) == saved_hint
-                    and ui.action_enabled(1000, 583)
-                ),
-            )
+            ui.wait_control("Done")
             ui.key("Escape")
-            ui.wait_dialog((395, 274), visible=False)
+            ui.wait_absent("Save widgets")
             ui.shortcut("s")
-            ui.wait_dialog(assignments_dialog)
-            ui.click(975, 304)  # Custom widgets
-            ui.wait_dialog((395, 334))
-            ui.click(558, 440)  # New widget
-            ui.wait_dialog((395, 154))
-            ui.click(550, 264)  # Git Worktree template
+            ui.click_control("Custom widgets")
+            ui.click_control("+ New widget")
+            ui.click_control("Template · Blank ↻")
+            ui.wait_control("Template · Git Worktree ↻")
             capture(ui, "widget-editor.png")
-            ui.click(500, 584)  # Appearance
-            ui.wait_dialog((395, 274))
-            ui.click(910, 384)  # Spacious density
-            ui.click(545, 426)  # Flat surface
-            ui.click(942, 592)  # Add widget
+            ui.click_control("Appearance")
+            ui.click_control("Spacious")
+            ui.click_control("Flat surface")
+            ui.click_control("Add widget")
             until(
                 "custom widget stored on the daemon",
                 lambda: (
@@ -354,12 +392,9 @@ def exercise(binaries, scratch, screen):
                     project / ".daedalus-workspace.toml",
                 )
                 assert export.returncode == 0, export.stderr
-                ui.wait_dialog((395, 294))
-                ui.click(875, 400)  # Import / export
-                ui.wait_dialog((395, 254))
-                ui.click(720, 482)  # Preview the shared repo file
-                # Review rows can wrap, which changes the final dialog height.
-                ui.wait_dialog((395, 254), visible=False)
+                ui.click_control("Import / export")
+                ui.click_control("Preview shared repo file")
+                ui.wait_control("Apply workspace")
                 capture(ui, "workspace-import.png")
             ui.key("Escape")
             created = cli("widget", "list", "--dir", project, "--json")
@@ -397,14 +432,39 @@ def exercise(binaries, scratch, screen):
                 cargo_patch,
             )
             assert created.returncode == 0, created.stderr
-            until(
-                "Cargo button rendered",
-                lambda: ui.pixel(40, 871) == bytes.fromhex("f24dd3"),
-            )
-            ui.click(65, 883)
+            ui.click_control("Run Cargo Test")
             until(
                 "Cargo button ran tests", lambda: (project / "cargo-test-ran").exists()
             )
+            subprocess.run(["git", "init", "-q", project], env=env, check=True)
+            diff_patch = scratch / "git-button.json"
+            diff_patch.write_text(
+                json.dumps(
+                    {
+                        "pinned": True,
+                        "definition": {
+                            "display": {
+                                "elements": [{"kind": "button", "action": "open"}]
+                            }
+                        },
+                    }
+                )
+            )
+            changed = cli(
+                "widget",
+                "configure",
+                git_widget["id"],
+                "--dir",
+                project,
+                "--patch",
+                diff_patch,
+            )
+            assert changed.returncode == 0, changed.stderr
+            ui.click_control("View diff")
+            ui.wait_control("Widget output")
+            assert not ui.find("Settings sections")
+            ui.click_control("Close")
+            ui.wait_absent("Widget output")
             ui.close(client)
 
         # Reconnect to the daemon and run the saved assignment again.
@@ -412,12 +472,8 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            until(
-                "workspace card", lambda: ui.pixel(1209, 74) == bytes.fromhex("b2e589")
-            )
-            until(
-                "Run tests control", lambda: ui.pixels(1310, 0, 64, 30) == tests_button
-            )
+            ui.wait_control("Workspace orbit")
+            ui.wait_control("Run tests")
             ui.shortcut("t")
             until("restored test assignment", lambda: runs.read_text() == "ran\nran\n")
             listing = cli("workspace", "list")
@@ -441,17 +497,65 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.wait_dialog(recent_dialog)
-            ui.click(720, 349)  # The recent project
+            ui.wait_control(project_dialog)
+            ui.click_control("orbit, ", prefix=True)
             until("agent relaunched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
-            ui.wait_dialog(recent_dialog, visible=False)
-            until(
-                "reopened workspace",
-                lambda: ui.pixel(1209, 74) == bytes.fromhex("b2e589"),
-            )
+            ui.wait_absent(project_dialog)
+            ui.wait_control("Workspace orbit")
             assert cli("workspace", "list").stdout.count("panes=") == 1
+            exercise_agent_board(ui, cli)
             ui.close(client)
+
+
+def exercise_agent_board(ui, cli):
+    listing = cli("workspace", "list", "--json")
+    assert listing.returncode == 0, listing.stderr
+    workspace = json.loads(listing.stdout)[0]["id"]
+
+    def agent(*args):
+        result = cli("agent", *args, "--workspace", workspace)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    ui.shortcut("p")
+    ui.click_control("codex — OpenAI Codex CLI")
+    ui.wait_control("Agent coordination")
+    ui.click_control("Agents")
+    ui.click_control("Join board")
+    until("first board participant", lambda: len(agent("board")["participants"]) == 1)
+    ui.wait_control("Set orchestrator")
+    ui.click_control("Join board")
+    until("both board participants", lambda: len(agent("board")["participants"]) == 2)
+    ui.click_control("Set orchestrator")
+    lead = until("orchestrator selected", lambda: agent("board")["orchestrator"])
+    worker = next(
+        member["name"]
+        for member in agent("board")["participants"]
+        if member["name"] != lead
+    )
+
+    ui.click_control("Tasks")
+    goal = "Review the workspace checks"
+    proposal = agent("dispatch", lead, worker, goal, "--done-when", "Checks pass")
+    assert proposal["kind"] == "proposed"
+    assert agent("next", worker)["task"] is None
+    ui.click_control("Approve")
+    ui.wait_control("Open terminal")
+    claimed = agent("next", worker)["task"]
+    assert claimed["id"] == proposal["task"]["id"]
+    agent("finish", worker, claimed["id"], "completed", "Checks passed")
+    ui.wait_absent("Open terminal")
+
+    ui.click_control("Auto-start")
+    until("Auto-start mode", lambda: agent("board")["mode"] == "auto_start")
+    goal = "Review the follow-up"
+    task = agent("dispatch", lead, worker, goal, "--done-when", "Review is complete")
+    assert task["kind"] == "dispatched"
+    assert not agent("board")["proposals"]
+    ui.wait_control("Open terminal")
+    ui.click_control("Activity")
+    ui.wait_absent("Open terminal")
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

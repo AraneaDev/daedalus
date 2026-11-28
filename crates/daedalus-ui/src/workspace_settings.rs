@@ -151,6 +151,11 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::OpenAgents => {
+                self.state.settings.open = false;
+                self.open_agent_board();
+                return;
+            }
             SettingsAction::Save(entries) => (entries, None),
             SettingsAction::Launch(entries, id) => (entries, Some(id)),
             SettingsAction::SaveWidgets(widgets) => {

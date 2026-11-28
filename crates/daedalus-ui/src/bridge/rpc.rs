@@ -25,17 +25,7 @@ const WORKTREE_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<ResponsePayload, ProtoError>>>>>;
 
 pub(super) struct RpcConnection {
-    pub(super) inspect_setup_supported: bool,
-    pub(super) recent_projects_supported: bool,
-    pub(super) image_preview_supported: bool,
-    pub(super) project_setup_supported: bool,
-    pub(super) paste_supported: bool,
-    pub(super) workbench_supported: bool,
-    pub(super) runner_assignment_supported: bool,
-    pub(super) guarded_runner_assignment_supported: bool,
-    pub(super) resolved_import_preview_supported: bool,
-    pub(super) agent_launch_metadata_supported: bool,
-    pub(super) default_pane_fallback_supported: bool,
+    pub(super) capabilities: daedalus_proto::PongInfo,
     membership: Arc<Notify>,
     write_tx: mpsc::UnboundedSender<Request>,
     pending: PendingMap,
@@ -147,17 +137,7 @@ impl RpcConnection {
         });
 
         Self {
-            inspect_setup_supported: false,
-            recent_projects_supported: false,
-            project_setup_supported: false,
-            image_preview_supported: false,
-            paste_supported: false,
-            workbench_supported: false,
-            runner_assignment_supported: false,
-            guarded_runner_assignment_supported: false,
-            resolved_import_preview_supported: false,
-            agent_launch_metadata_supported: false,
-            default_pane_fallback_supported: false,
+            capabilities: Default::default(),
             membership,
             write_tx,
             pending,

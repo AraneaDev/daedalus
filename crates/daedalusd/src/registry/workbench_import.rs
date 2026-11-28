@@ -320,6 +320,135 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn linked_import_offers_a_choice_for_incompatible_command_execution() {
+        use daedalus_proto::workbench::{
+            NamedAction, WidgetAction, WidgetDefinition, WidgetInstance, WorkspaceCommand,
+        };
+
+        fn action(document: &mut WorkspaceDocument) -> &mut NamedAction {
+            &mut document.widgets[0].definition.as_mut().unwrap().actions[0]
+        }
+
+        let dir = TempDir::new().unwrap();
+        let registry = registry(dir.path());
+        let file = dir.path().join(SHARED_WORKSPACE_FILE);
+        let mut base = WorkspaceDocument::new("Fixture".into());
+        base.widgets.push(WidgetInstance {
+            id: "report".into(),
+            name: "Report".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                actions: vec![NamedAction {
+                    id: "run".into(),
+                    label: "Run".into(),
+                    action: WidgetAction::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["echo".into()],
+                            env: vec![],
+                            timeout_seconds: None,
+                        },
+                        run_in_runner: false,
+                    },
+                }],
+                ..Default::default()
+            }),
+        });
+        std::fs::write(&file, serialize_workspace(&base).unwrap()).unwrap();
+        let creation = registry
+            .preview_workspace_creation(dir.path().into(), WorkspaceImportSource::Repo, true)
+            .await
+            .unwrap();
+        let workspace = registry.apply_workspace_creation(creation).await.unwrap();
+        let mut local = base.clone();
+        let local_action = action(&mut local);
+        local_action.label = "Run report".into();
+        let WidgetAction::Command { run_in_runner, .. } = &mut local_action.action else {
+            panic!("expected a command action");
+        };
+        *run_in_runner = true;
+        let Change::Applied(saved) = registry
+            .update_workbench(workspace.id, Some(1), local)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a saved local revision");
+        };
+
+        let mut incoming = base;
+        let WidgetAction::Command { command, .. } = &mut action(&mut incoming).action else {
+            panic!("expected a command action");
+        };
+        command.argv.push("report".into());
+        command.env.push("CI".into());
+        command.timeout_seconds = Some(10);
+        let text = serialize_workspace(&incoming).unwrap();
+        std::fs::write(&file, &text).unwrap();
+
+        let preview = registry
+            .preview_workspace_import(workspace.id, WorkspaceImportSource::Repo, true)
+            .await
+            .unwrap();
+        let [conflict] = preview.conflicts.as_slice() else {
+            panic!(
+                "expected one execution-context conflict, got {:?}",
+                preview.conflicts
+            );
+        };
+        assert_eq!(
+            conflict.path,
+            "/widgets/report/definition/actions/run/$execution_context"
+        );
+        assert!(matches!(
+            registry
+                .apply_workspace_import(workspace.id, saved.revision, incoming.clone(), true, BTreeMap::new())
+                .await,
+            Err(ProtoError::InvalidRequest(message)) if message.contains(&conflict.path)
+        ));
+        assert_eq!(registry.workbench(workspace.id).await.unwrap(), saved);
+
+        for choice in [ConflictChoice::Local, ConflictChoice::Incoming] {
+            let resolution = BTreeMap::from([(conflict.path.clone(), choice)]);
+            let mut resolved = registry
+                .resolve_workspace_import(
+                    workspace.id,
+                    saved.revision,
+                    incoming.clone(),
+                    true,
+                    resolution,
+                )
+                .await
+                .unwrap();
+            assert!(resolved.conflicts.is_empty());
+            let action = action(&mut resolved.proposed);
+            assert_eq!(action.label, "Run report");
+            let WidgetAction::Command {
+                command,
+                run_in_runner,
+            } = &action.action
+            else {
+                panic!("expected a command action");
+            };
+            assert_eq!(command.argv, ["echo", "report"]);
+            assert_eq!(*run_in_runner, choice == ConflictChoice::Local);
+            if *run_in_runner {
+                assert!(command.env.is_empty());
+                assert_eq!(command.timeout_seconds, None);
+            } else {
+                assert_eq!(command.env, ["CI"]);
+                assert_eq!(command.timeout_seconds, Some(10));
+            }
+        }
+
+        let unlinked = registry
+            .preview_workspace_import(workspace.id, WorkspaceImportSource::Text(text), false)
+            .await
+            .unwrap();
+        assert!(unlinked.conflicts.is_empty());
+        assert_eq!(unlinked.proposed, incoming);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn imported_assignment_is_ready_when_membership_is_published() {

@@ -30,8 +30,26 @@ impl SettingsDialog {
         {
             return vec![
                 pages,
-                vec![CustomStyle, CustomDensity],
-                vec![CustomSurface, CustomStatusPresentation],
+                vec![
+                    StyleChoice(WidgetStyle::Badge),
+                    StyleChoice(WidgetStyle::Button),
+                    StyleChoice(WidgetStyle::Led),
+                ],
+                vec![
+                    DensityChoice(WidgetDensity::Compact),
+                    DensityChoice(WidgetDensity::Standard),
+                    DensityChoice(WidgetDensity::Spacious),
+                ],
+                vec![
+                    SurfaceChoice(WidgetSurface::Automatic),
+                    SurfaceChoice(WidgetSurface::Flat),
+                    SurfaceChoice(WidgetSurface::Outline),
+                ],
+                vec![
+                    StatusChoice(WidgetStatusPresentation::LightAndText),
+                    StatusChoice(WidgetStatusPresentation::Light),
+                    StatusChoice(WidgetStatusPresentation::Text),
+                ],
                 vec![CustomAccent],
                 vec![CustomIcon, CustomWidth],
                 vec![CustomAppearanceBack, CustomSave],
@@ -83,7 +101,31 @@ impl SettingsDialog {
                     _ => "Exit status",
                 }
             ),
-            CustomPreview => "Test preview".into(),
+            CustomPreview => "Run test".into(),
+            StyleChoice(style) => match style {
+                WidgetStyle::Badge => "Badge",
+                WidgetStyle::Button => "Button",
+                WidgetStyle::Led => "LED",
+            }
+            .into(),
+            DensityChoice(density) => match density {
+                WidgetDensity::Compact => "Compact",
+                WidgetDensity::Standard => "Standard",
+                WidgetDensity::Spacious => "Spacious",
+            }
+            .into(),
+            SurfaceChoice(surface) => match surface {
+                WidgetSurface::Automatic => "Automatic surface",
+                WidgetSurface::Flat => "Flat surface",
+                WidgetSurface::Outline => "Outline surface",
+            }
+            .into(),
+            StatusChoice(status) => match status {
+                WidgetStatusPresentation::LightAndText => "Light + text",
+                WidgetStatusPresentation::Light => "Light only",
+                WidgetStatusPresentation::Text => "Text only",
+            }
+            .into(),
             CustomAppearance => "Appearance".into(),
             CustomAppearanceBack => "Back to form".into(),
             CustomDensity => format!(
@@ -183,10 +225,30 @@ impl SettingsDialog {
                 if let Some(draft) = &mut editor.draft {
                     draft.editing_appearance = control == CustomAppearance;
                     self.focus = if draft.editing_appearance {
-                        CustomStyle
+                        StyleChoice(draft.definition.display.style)
                     } else {
                         CustomAppearance
                     };
+                }
+            }
+            StyleChoice(style) => {
+                if let Some(draft) = &mut editor.draft {
+                    draft.definition.display.style = style;
+                }
+            }
+            DensityChoice(density) => {
+                if let Some(draft) = &mut editor.draft {
+                    draft.definition.display.appearance.density = density;
+                }
+            }
+            SurfaceChoice(surface) => {
+                if let Some(draft) = &mut editor.draft {
+                    draft.definition.display.appearance.surface = surface;
+                }
+            }
+            StatusChoice(status) => {
+                if let Some(draft) = &mut editor.draft {
+                    draft.definition.display.appearance.status = status;
                 }
             }
             CustomDensity => {

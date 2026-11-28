@@ -1,9 +1,12 @@
 pub(super) mod action;
+pub(super) mod agent_bus;
 pub(crate) mod diagnostics;
+mod document_io;
 pub(super) mod pane;
 pub(crate) mod service;
 pub(crate) mod status;
 pub(super) mod widget;
 pub(crate) mod workspace;
 pub(super) mod workspace_config;
+mod workspace_target;
 pub(crate) mod worktree;

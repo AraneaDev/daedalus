@@ -59,6 +59,8 @@ enum Commands {
         #[command(subcommand)]
         action: commands::widget::Action,
     },
+    /// Coordinate opted-in agent panes in a workspace.
+    Agent(commands::agent_bus::Agent),
     Worktree {
         #[command(subcommand)]
         action: WorktreeAction,
@@ -428,18 +430,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Commands::Ping => match client.request(ClientMessage::Ping).await? {
-            ResponsePayload::Pong {
+            ResponsePayload::Pong(daedalus_proto::PongInfo {
                 version,
                 vt_backend,
                 isolation_mode,
                 ..
-            } => {
+            }) => {
                 println!("daedalusd v{version} (vt={vt_backend}, isolation={isolation_mode})");
             }
             other => return Err(unexpected_response(other)),
         },
         Commands::Workspace { action } => commands::workspace::execute(&mut client, action).await?,
         Commands::Widget { action } => action.run(&mut client).await?,
+        Commands::Agent(agent) => agent.run(&mut client).await?,
         Commands::Worktree { action } => commands::worktree::execute(&mut client, action).await?,
         Commands::Status { action } => commands::status::execute(&mut client, action).await?,
         Commands::Pane { action } => commands::pane::execute(&mut client, action).await?,
@@ -471,6 +474,27 @@ mod tests {
     use super::*;
     use crate::commands::service::{render_launchd_plist, resolve_daedalusd_binary};
     use std::path::Path;
+
+    #[test]
+    fn agent_bridge_accepts_dispatch_flags() {
+        Cli::try_parse_from([
+            "daedalus-ctl",
+            "agent",
+            "dispatch",
+            "lead",
+            "reviewer",
+            "Review the patch",
+            "--done-when",
+            "Review findings are posted",
+            "--artifact",
+            "abc123",
+            "--artifact",
+            "Cargo.toml",
+            "--dir",
+            ".",
+        ])
+        .expect("parse agent dispatch");
+    }
 
     #[test]
     fn parses_phase3_cli_subcommands_and_flags() {
@@ -833,7 +857,10 @@ mod tests {
     fn parses_service_print_launchd_cli_flags() {
         let default_cmd = Cli::try_parse_from(["daedalus-ctl", "service", "print-launchd"])
             .expect("parse service print-launchd");
-        assert!(default_cmd.socket.is_none());
+        assert_eq!(
+            default_cmd.socket,
+            std::env::var_os("DAEDALUS_SOCKET").map(PathBuf::from)
+        );
         assert!(matches!(
             default_cmd.command,
             Commands::Service {

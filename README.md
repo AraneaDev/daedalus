@@ -1,10 +1,10 @@
 # Daedalus
 
-Daedalus is a native workbench for running a coding agent, a development service, and tests side by
+Daedalus is a native workbench for running coding agents, development services, and tests side by
 side. Each Git worktree has its own panes, ports, and Compose project. A persistent daemon owns the
 processes, so you can close the window and reconnect later.
 
-![Split workbench showing an agent reviewing a Git diff, service output, and a test run](docs/images/workbench.png)
+![Split workbench showing an agent reviewing a Git diff, service output, and a test run](docs/images/workbench-2560.png)
 
 ## Install
 
@@ -51,15 +51,16 @@ The UI starts the local daemon and opens the agent terminal. Select a named tab 
 Choose **Split** or press `Ctrl+Shift+Z`, then drag the dividers to resize the panes.
 Use the shell preset to try the workbench immediately. To use Claude, Codex or agy, install the
 corresponding CLI and choose its preset with the agent picker.
-Press `Shift+Enter` in the picker to start an
-additional agent in this workspace. Docker and Compose are needed only for container workflows.
+Select a preset or press `Enter` in the picker to add an agent in this workspace.
+Press `Shift+Enter` to replace the selected Agent pane. Docker and Compose are needed only
+for container workflows. [View the agent picker](docs/images/add-agent-2560.png).
 
 Choose **+ Workspace** to enter a name and a project folder on the daemon host. If the daemon
 refuses the folder, the form keeps your entries and selects the folder for correction.
 The sidebar groups linked worktrees under their repository and lists tools detected in each
 workspace root. It recognizes Compose, Cargo, npm, Composer, Python, and Make. Opening a mixed
 project shows each tool and preserves the commands you set in `.daedalus.toml`.
-In **Settings**, add any number of named agents or commands. For example, add a Codex agent named
+In **Settings → Launch presets**, add named agents or commands. For example, add a Codex agent named
 “Reviewer” and a runner named “Unit tests”. For the runner, enter `cargo` as the executable
 and `test` as its first argument. Each argument has its own field, so a value containing spaces
 stays a single argument.
@@ -68,7 +69,7 @@ that lacks project setup support, Daedalus saves them in the client's local conf
 **Save & launch** also opens the selected assignment in its own terminal. Switching workspaces
 restores your selected terminal.
 
-![Workspace assignments showing a Codex agent named Reviewer](docs/images/workspace-settings.png)
+![Workspace Settings showing launch presets and fixed navigation](docs/images/workspace-settings-2560.png)
 
 **Since you left** shows observed agent activity, command exits and changes in service status.
 Select a pane event to open the terminal that produced it while that terminal is available.
@@ -93,7 +94,7 @@ and Claude sessions have distinct tab marks alongside their session names.
 
 Add the **Cargo Test** or **Cargo Check** templates in **Settings → Custom widgets** to run
 Cargo from the bottom bar. Use **Unpin** to hide a widget from the bar. To save an editable
-runner command in the pane launcher, open **Settings → Assignments** and choose **+ Command**.
+runner command in the pane launcher, open **Settings → Launch presets** and choose **+ Command**.
 
 ![Full Windows workbench with Codex and Claude tabs, terminal output, and the Cargo bottom bar](docs/images/windows-agent-tabs.png)
 
@@ -119,34 +120,36 @@ Direct Cargo test and check manifest commands select their preset automatically.
 summaries accumulate across crates. Final status follows command completion. The `service` preset
 includes an observed workspace port when available. Choose `command` for process status alone.
 
-Open **Settings → Widgets** to add or remove a service or runner widget, choose presets, set labels,
-and control runner duration and warnings. **Save widgets** saves the overrides to the daemon for
-this workspace. Older daemons use local settings. Default values and blank labels inherit the
-project configuration.
+Open **Settings → Pane widgets** to add or remove a service or runner widget, choose presets,
+set labels, and control runner duration and warnings. **Save widgets** saves the overrides to
+the daemon for this workspace. Older daemons use local settings. Default values and blank
+labels inherit the project configuration.
 Removing a widget leaves its terminal running.
 When an agent asks for input, its workspace is highlighted in amber with a **Needs reply** badge.
 
-![Workspace Widgets settings with service and runner presets and details](docs/images/workspace-widgets.png)
+![Workspace Widgets settings with service and runner presets and details](docs/images/pane-widgets-2560.png)
 
 ### Custom widgets and shared workspaces
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
-Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Test preview**
+Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Run test**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. Open **View widget details** in Custom widgets
 to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
 templates start a runner terminal when clicked.
+**View diff** opens the Git patch in an output dialog with page controls for longer results.
 
-Use **Style** to switch between a **Badge**, an outlined **Button**, and an **LED** with
+Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
 Choose the click action separately. **Save as template** saves the style, sources, and
 actions together for reuse.
 
-Open **Appearance** in the widget editor to set an icon, a `#RRGGBB` accent, density,
-preferred width, surface style, or status presentation. A preferred width is measured in
-logical pixels and can shrink with the bottom bar. The accent styles borders and controls.
+Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
+The appearance editor shows a local sample as you edit. **Run test** evaluates live data.
+A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
+styles borders and controls.
 Status presentation applies to standalone LEDs and Status elements. They use the theme's
 status colors and keep their text available to assistive technology in light-only mode.
 
@@ -169,7 +172,10 @@ sources, highlight rules, icons, and actions. Set `display.style` to `badge`, `b
 or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
 command action to run its arguments in a terminal.
 
-![Daedalus workbench with the Git Worktree template open in the widget editor](docs/images/widget-editor.png)
+![Worktree widget open in the editor with appearance and element controls](docs/images/widget-editor-2560.png)
+
+[Browse the widget list](docs/images/custom-widgets-2560.png) or
+[view the appearance editor](docs/images/widget-appearance-2560.png).
 
 Commands run from the workspace directory on the daemon host. Configure a refresh
 interval or use manual refresh. Advanced definitions also support refreshing when a
@@ -283,6 +289,64 @@ daedalus-ctl pane spawn WORKSPACE_UUID --role service -- \
   python3 -m http.server 18765 --bind 127.0.0.1 --directory examples/workbench/public
 ```
 
+## Agent coordination
+
+The agent bridge gives already-open agent panes a shared task board, inbox, and timeline.
+The **Agents** button opens the native board, and a workspace with multiple open agent panes
+shows it automatically. In its **Agents** tab, register panes and pick an orchestrator. Use
+**Tasks** to approve or reject proposals. In **Dispatch settings**, choose approval or Auto-start.
+The **Activity** tab shows recent messages and results. Auto-start queues tasks for participating
+agents to claim when ready. You can reach these controls from **Settings → Agent dispatch**.
+
+![Agent board showing a selected orchestrator, a proposal awaiting approval, and active work](docs/images/agent-coordination-2560.png)
+
+Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
+chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
+Inside a Daedalus pane, `agent join NAME` uses the pane and workspace IDs from its environment.
+Each command uses the daemon's existing authentication and prints JSON.
+
+```sh
+daedalus-ctl agent join lead LEAD_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent join builder BUILDER_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent join reviewer REVIEWER_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent orchestrator lead --workspace WORKSPACE_UUID
+daedalus-ctl agent dispatch lead builder 'Fix the report' \
+  --done-when 'The report regression test passes' --artifact src/report.rs \
+  --workspace WORKSPACE_UUID
+daedalus-ctl agent board --workspace WORKSPACE_UUID
+daedalus-ctl agent approve TASK_UUID --workspace WORKSPACE_UUID
+```
+
+New dispatches require approval by default. Use the board to review a proposal, then approve it
+to put the task in the participant's queue or reject it with `agent reject TASK_UUID`. To queue
+new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
+require-approval` to switch back. Existing proposals remain pending until explicitly decided.
+
+Give the coding agent its participant name and workspace ID so it can claim work from its
+pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
+goal, completion condition, and artifact references. A pending task stays queued while its recipient
+has a claimed task. Any joined participant can message another participant directly.
+
+```sh
+daedalus-ctl agent next builder --wait 30 --workspace WORKSPACE_UUID
+daedalus-ctl agent finish builder TASK_UUID completed 'Tests pass at commit abc123' \
+  --workspace WORKSPACE_UUID
+daedalus-ctl agent send builder reviewer 'Patch ready at abc123' --workspace WORKSPACE_UUID
+daedalus-ctl agent inbox reviewer --workspace WORKSPACE_UUID
+daedalus-ctl agent timeline --follow --workspace WORKSPACE_UUID
+```
+
+Use `blocked` in place of `completed` to report a blocker. On a persistent daemon, the approval
+mode, proposals, active tasks, and last 512 events survive restarts. When an agent pane exits, join
+its replacement under the same name to resume its task. Read successive pages with `--after`
+and the returned cursor.
+Use `agent cancel lead TASK_UUID --workspace WORKSPACE_UUID` to cancel abandoned tasks.
+Use `agent leave NAME --workspace WORKSPACE_UUID` to remove a participant after their tasks
+are resolved.
+Participant names identify work within the daemon's shared trust model. Clients connected to the
+daemon can change the approval mode and decide proposals. Each coding agent calls `agent next`
+when it can take work.
+
 ## Terminal links, activity and image previews
 
 Hover over an HTTP or HTTPS link to see its destination. Ctrl-click opens the destination in the
@@ -309,6 +373,7 @@ or repeat the shortcut to close it. The preview supports regular PNG files up to
 | `Ctrl+Shift+H/J/K/L` | Directional focus across panes |
 | `Ctrl+Shift+Z` | Toggle pane zoom |
 | `Ctrl+Shift+B` | Toggle workspace sidebar |
+| `Ctrl+Shift+G` | Toggle the agent board. Escape returns keyboard focus to the terminal. |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next / previous workspace |
 | `Ctrl+Shift+S` | Edit workspace assignments |
 | `Ctrl+Shift+U` | Open the Launch menu to start saved sessions or stop live terminals |
@@ -554,9 +619,10 @@ library and exercises both backends with terminal transcripts.
 
 ## Development
 
-Regenerate the README screenshots on Linux with `scripts/screenshots.sh`. It uses Xvfb, xauth,
-xdotool, ImageMagick, Python 3, Git, and a working Mesa software renderer to capture a disposable
-example project on a private display.
+Regenerate the 2560×1440 workbench, Settings, and agent screenshots on Linux with
+`scripts/screenshots.sh --showcase`. Capture the other scenes with `scripts/screenshots.sh`.
+The scripts use Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, and a working Mesa software
+renderer on a private display. The showcase also uses xwininfo, curl, and jq.
 
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 
@@ -568,6 +634,17 @@ cargo test --workspace --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
 cargo build --workspace --locked
 ```
+
+Dependabot checks Cargo and GitHub Actions weekly. Run `cargo update --dry-run` to inspect
+compatible lockfile updates. To run that same advisory check before each commit in this
+checkout, enable the repository hook and set:
+
+```sh
+git config --local daedalus.checkDependencyUpdates true
+```
+
+The opt-in check contacts the registry and reports available updates. It leaves your lockfile
+and commit untouched, including when the registry is unavailable.
 
 Linux CI also checks Markdown structure and local links, Python lint and formatting, packaging
 scripts, workflow definitions and the RustSec advisory database. To run the same checks, install
@@ -591,7 +668,7 @@ erasure, and workbench state, run on Linux:
 
 ```sh
 rustup toolchain install 1.94.1 --profile minimal --component llvm-tools-preview
-cargo install cargo-llvm-cov --version 0.9.0 --locked
+cargo install cargo-llvm-cov --version 0.9.2 --locked
 cargo install cargo-mutants --version 27.1.0 --locked
 RUSTUP_TOOLCHAIN=1.94.1 scripts/check-test-quality.sh
 ```

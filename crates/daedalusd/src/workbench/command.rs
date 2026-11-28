@@ -1,14 +1,16 @@
+mod git;
 mod json_fields;
 mod output;
-mod process_tree;
 
 use super::runtime::SourceFields;
+use crate::process::tree::ProcessTree;
 use daedalus_proto::WorkspaceInfo;
 use daedalus_proto::workbench::{CommandOutput, WorkspaceCommand};
-use process_tree::ProcessTree;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
+
+pub(crate) use git::git_diff;
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
 

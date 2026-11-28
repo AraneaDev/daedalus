@@ -867,6 +867,18 @@ mod tests {
                 false,
                 false
             ),
+            UiAction::PickerAdd
+        );
+        assert_eq!(
+            t_linux_mode(
+                &named_key(NamedKey::Enter),
+                Some("\r"),
+                ModifiersState::SHIFT,
+                true,
+                false,
+                false,
+                false
+            ),
             UiAction::PickerConfirm
         );
         assert_eq!(

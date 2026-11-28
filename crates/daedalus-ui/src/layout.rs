@@ -204,6 +204,8 @@ pub struct NamedTab {
 /// Computed rectangles for the sidebar, optional top banner, and visible semantic panes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceLayout {
+    pub workspace_header: Option<Rect>,
+    pub agent_board: Option<crate::agent_board::BoardLayout>,
     pub insight_rows: Vec<(PaneRole, Rect)>,
     pub compact_recap: Option<Rect>,
     pub close_tab: Option<(PaneId, Rect)>,
@@ -347,7 +349,7 @@ impl WorkspaceLayout {
             self.sidebar_content.as_ref().and_then(|list| list.arrows),
             scale,
         );
-        let width = (52. * scale).min((settings.x - header.x) * 0.7);
+        let width = (60. * scale).min((settings.x - header.x) * 0.7);
         self.launch_button = Some(Rect::new(
             settings.x - width,
             header.y,
@@ -413,40 +415,15 @@ impl WorkspaceLayout {
         if entries.is_empty() || available < 1. {
             return;
         }
-        let capacity = ((available / (100. * scale)).floor() as usize)
-            .max(3)
-            .min(entries.len());
-        let index = entries
-            .iter()
-            .position(|(id, _)| Some(*id) == focused)
-            .unwrap_or(0);
-        let overflow = entries.len() > capacity || (entries.len() >= 3 && available < 150. * scale);
-        let visible = if overflow { capacity - 2 } else { capacity };
-        let start = (index / visible * visible).min(entries.len() - visible);
-        let compact = overflow && available < 300. * scale;
-        let arrow_width = if compact {
-            (available / 4.).min(26. * scale)
-        } else {
-            0.
-        };
-        let width = if compact {
-            (available - 2. * arrow_width) / visible as f32
-        } else {
-            (available / capacity as f32).min(148. * scale)
-        };
-        let preferred_extra = |label: &str, close_width: f32| {
-            let text_width = unicode_width::UnicodeWidthStr::width(label) as f32 * 9.;
-            let preferred = (text_width + 2. * TAB_LABEL_PADDING + 36. + close_width).min(240.);
-            (preferred * scale - width).max(0.)
-        };
-        // Keep the selected tab readable first, then fit longer labels into any spare width.
-        let mut spare = (available - width * capacity as f32).max(0.);
-        let selected_extra = if !overflow && focused == Some(entries[index].0) {
-            preferred_extra(&entries[index].1, TAB_CLOSE_LOGICAL_WIDTH).min(spare)
-        } else {
-            0.
-        };
-        spare -= selected_extra;
+        let NamedTabPage {
+            start,
+            end,
+            width,
+            arrow_width,
+            compact,
+            mut spare,
+            selected_extra,
+        } = named_tab_page(entries, focused, available, scale);
         let mut x = left;
         let mut push = |kind, label: String, w| {
             self.named_tabs.push(NamedTab {
@@ -456,30 +433,30 @@ impl WorkspaceLayout {
             });
             x += w;
         };
-        if overflow {
+        if let Some(arrow_width) = arrow_width {
             push(
                 TabKind::PreviousPage(entries[(start + entries.len() - 1) % entries.len()].0),
                 if compact { "‹" } else { "‹ Prev" }.into(),
-                if compact { arrow_width } else { width },
+                arrow_width,
             );
         }
-        for (id, label) in &entries[start..start + visible] {
-            let extra = if overflow {
+        for (id, label) in &entries[start..end] {
+            let extra = if arrow_width.is_some() {
                 0.
             } else if Some(*id) == focused {
                 selected_extra
             } else {
-                let extra = preferred_extra(label, 0.).min(spare);
+                let extra = preferred_tab_extra(label, 0., width, scale).min(spare);
                 spare -= extra;
                 extra
             };
             push(TabKind::Session(*id), label.clone(), width + extra);
         }
-        if overflow {
+        if let Some(arrow_width) = arrow_width {
             push(
-                TabKind::NextPage(entries[(start + visible) % entries.len()].0),
+                TabKind::NextPage(entries[end % entries.len()].0),
                 if compact { "›" } else { "Next ›" }.into(),
-                if compact { arrow_width } else { width },
+                arrow_width,
             );
         }
         if let Some(id) = focused
@@ -502,6 +479,63 @@ impl WorkspaceLayout {
     pub fn pane(&self, role: PaneRole) -> Option<&PaneRect> {
         self.panes.iter().find(|p| p.role == role)
     }
+}
+
+struct NamedTabPage {
+    start: usize,
+    end: usize,
+    width: f32,
+    arrow_width: Option<f32>,
+    compact: bool,
+    spare: f32,
+    selected_extra: f32,
+}
+
+fn named_tab_page(
+    entries: &[(PaneId, String)],
+    focused: Option<PaneId>,
+    available: f32,
+    scale: f32,
+) -> NamedTabPage {
+    let capacity = ((available / (100. * scale)).floor() as usize)
+        .max(3)
+        .min(entries.len());
+    let index = entries
+        .iter()
+        .position(|(id, _)| Some(*id) == focused)
+        .unwrap_or(0);
+    let overflow = entries.len() > capacity || (entries.len() >= 3 && available < 150. * scale);
+    let visible = if overflow { capacity - 2 } else { capacity };
+    let start = (index / visible * visible).min(entries.len() - visible);
+    let compact = overflow && available < 300. * scale;
+    let compact_arrow_width = (available / 4.).min(26. * scale);
+    let width = if compact {
+        (available - 2. * compact_arrow_width) / visible as f32
+    } else {
+        (available / capacity as f32).min(148. * scale)
+    };
+    // Keep the selected tab readable first, then fit longer labels into any spare width.
+    let spare = (available - width * capacity as f32).max(0.);
+    let selected_extra = if !overflow && focused == Some(entries[index].0) {
+        preferred_tab_extra(&entries[index].1, TAB_CLOSE_LOGICAL_WIDTH, width, scale).min(spare)
+    } else {
+        0.
+    };
+    NamedTabPage {
+        start,
+        end: start + visible,
+        width,
+        arrow_width: overflow.then_some(if compact { compact_arrow_width } else { width }),
+        compact,
+        spare: spare - selected_extra,
+        selected_extra,
+    }
+}
+
+fn preferred_tab_extra(label: &str, close_width: f32, width: f32, scale: f32) -> f32 {
+    let text_width = unicode_width::UnicodeWidthStr::width(label) as f32 * 9.;
+    let preferred = (text_width + 2. * TAB_LABEL_PADDING + 36. + close_width).min(240.);
+    (preferred * scale - width).max(0.)
 }
 
 /// Result of hit-testing a physical pixel coordinate against a `WorkspaceLayout`.
@@ -874,6 +908,8 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
     };
 
     WorkspaceLayout {
+        workspace_header: None,
+        agent_board: None,
         insight_rows: Vec::new(),
         widget_bar: None,
         widget_buttons: Vec::new(),

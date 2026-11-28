@@ -1,4 +1,5 @@
 pub mod activity_history;
+pub mod agent_board;
 pub mod assignments;
 pub mod bridge;
 pub mod config;

@@ -80,7 +80,7 @@ async fn repo_status_timeout_does_not_block_input_and_rechecks_only_the_latest_w
     let (event_tx, mut events) = mpsc::unbounded_channel();
     let sink: Arc<dyn UiEventSink> = Arc::new(Sink(event_tx));
     let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
-    conn.workbench_supported = true;
+    conn.capabilities.workbench_supported = true;
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let first = WorkspaceId::new();
     let latest = WorkspaceId::new();

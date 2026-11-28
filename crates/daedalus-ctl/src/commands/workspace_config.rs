@@ -1,4 +1,6 @@
+use super::document_io::{edit_text, read_input, write_output};
 use super::workspace::{persistence_warning, print_persistence_warning};
+use super::workspace_target::Target;
 use crate::client::{ClientError, DaemonClient};
 use crate::{resolve_dir, unexpected_response};
 use clap::Args;
@@ -8,33 +10,7 @@ use daedalus_proto::workbench::{
 };
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::collections::BTreeMap;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
-#[derive(Debug, Args)]
-pub(super) struct Target {
-    #[arg(long, conflicts_with = "dir")]
-    workspace: Option<uuid::Uuid>,
-    #[arg(long, conflicts_with = "workspace")]
-    dir: Option<PathBuf>,
-}
-
-impl Target {
-    pub async fn resolve(self, client: &mut DaemonClient) -> Result<WorkspaceId, ClientError> {
-        if let Some(id) = self.workspace {
-            return Ok(WorkspaceId(id));
-        }
-        match client
-            .request(ClientMessage::ResolveWorkspaceDirectory {
-                root_dir: resolve_dir(self.dir)?,
-            })
-            .await?
-        {
-            ResponsePayload::WorkspaceResolved(workspace) => Ok(workspace.id),
-            response => Err(unexpected_response(response)),
-        }
-    }
-}
+use std::path::PathBuf;
 
 #[derive(Debug, Args)]
 pub(crate) struct Configure {
@@ -364,47 +340,6 @@ async fn export(client: &mut DaemonClient, id: WorkspaceId) -> Result<String, Cl
         ResponsePayload::WorkbenchToml(text) => Ok(text),
         response => Err(unexpected_response(response)),
     }
-}
-
-pub(super) fn read_input(path: &Path) -> Result<String, ClientError> {
-    if path == Path::new("-") {
-        let mut text = String::new();
-        std::io::stdin().lock().read_to_string(&mut text)?;
-        Ok(text)
-    } else {
-        Ok(std::fs::read_to_string(path)?)
-    }
-}
-
-pub(super) fn edit_text(text: &str) -> Result<String, ClientError> {
-    let folder = tempfile::tempdir()?;
-    let path = folder.path().join("definition.toml");
-    std::fs::write(&path, text)?;
-    let editor = std::env::var_os("VISUAL")
-        .or_else(|| std::env::var_os("EDITOR"))
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "notepad.exe".into()
-            } else {
-                "vi".into()
-            }
-        });
-    if !std::process::Command::new(editor)
-        .arg(&path)
-        .status()?
-        .success()
-    {
-        return Err("The editor exited before saving a definition.".into());
-    }
-    Ok(std::fs::read_to_string(path)?)
-}
-
-pub(super) fn write_output(path: Option<&Path>, text: &str) -> Result<(), ClientError> {
-    match path.filter(|path| *path != Path::new("-")) {
-        Some(path) => std::fs::write(path, text)?,
-        None => print!("{text}"),
-    }
-    Ok(())
 }
 
 pub(super) fn print_state(state: &WorkbenchState, json: bool) -> Result<(), ClientError> {

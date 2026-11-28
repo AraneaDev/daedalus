@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod accessibility;
+mod agent_coordination;
 mod daemon_events;
 mod dialog_actions;
 mod pointer;
@@ -44,6 +45,7 @@ enum ScrollTarget {
     Sidebar,
     Presets,
     Settings,
+    AgentBoard,
     Recipients,
     Actions,
     Pane(PaneId),
@@ -607,7 +609,10 @@ impl DaedalusApp {
             }
             return;
         }
-        if overlay.is_none() && self.handle_recap_key(logical_key, repeat) {
+        if overlay.is_none()
+            && (self.agent_board_key(logical_key, repeat)
+                || self.handle_recap_key(logical_key, repeat))
+        {
             self.key_repeats.suppress(physical_key);
             return;
         }
@@ -660,6 +665,7 @@ impl DaedalusApp {
                 | ActiveOverlay::CloseWorkspace,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()
+                && self.state.agent_board.focused.is_none()
                 && !text.is_empty()
                 && !text.chars().all(char::is_control) =>
             {
@@ -795,8 +801,15 @@ impl DaedalusApp {
             }
             ActiveOverlay::Settings => {
                 let steps = self.wheel_scroll.steps(ScrollTarget::Settings, delta, 30.);
-                if steps != 0 {
-                    self.state.settings.scroll(steps as f32);
+                if steps != 0
+                    && let Some(metrics) = metrics
+                {
+                    self.state.settings.scroll_at(
+                        steps,
+                        metrics.size.width as f32,
+                        metrics.size.height as f32,
+                        scale,
+                    );
                     self.request_redraw();
                 }
             }
@@ -844,6 +857,21 @@ impl DaedalusApp {
         let scale_factor = metrics.scale_factor;
         let (cell_w, cell_h) = metrics.cell;
         let layout = self.layout_for(metrics);
+        if layout.agent_board.as_ref().is_some_and(|board| {
+            board
+                .bounds
+                .contains(self.pointer.position.0, self.pointer.position.1)
+        }) {
+            let steps =
+                self.wheel_scroll
+                    .steps(ScrollTarget::AgentBoard, delta, 30. * scale_factor);
+            if steps != 0 {
+                self.activate_agent_board(daedalus_ui::agent_board::Action::Page(
+                    steps.saturating_neg(),
+                ));
+            }
+            return;
+        }
 
         if layout
             .preview_panel(&self.state, scale_factor)

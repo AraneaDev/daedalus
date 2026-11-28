@@ -1,12 +1,14 @@
 use super::{bounds, editable_field, named};
-use accesskit::{Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, TreeId};
+use accesskit::{
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
+};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 fn id(dialog: &SettingsDialog, offset: u64) -> NodeId {
     // A distinct namespace keeps callbacks from earlier forms and assignments isolated.
-    NodeId((1 << 62) | ((dialog.revision() & ((1 << 56) - 1)) << 6) | offset)
+    NodeId((1 << 62) | ((dialog.revision() & ((1 << 55) - 1)) << 7) | offset)
 }
 
 fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
@@ -22,16 +24,40 @@ pub(super) fn fields(
     dialog: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
     modal: Rect,
+    scale: f32,
 ) -> NodeId {
     dialog.set_bounds(bounds(modal));
-    let error_id = id(settings, 63);
+    let layout = settings.layout(modal, scale);
+    let nav_id = id(settings, 124);
+    let heading_id = id(settings, 125);
+    let guidance_id = id(settings, 126);
+    let error_id = id(settings, 127);
+    let mut navigation = named(Role::Navigation, "Settings sections");
+    navigation.set_bounds(bounds(layout.navigation));
+    let mut heading = named(Role::Heading, settings.heading());
+    heading.set_bounds(bounds(layout.section));
+    let mut guidance = named(Role::Label, settings.guidance().join(" "));
+    guidance.set_bounds(bounds(layout.guidance));
+    if !settings.is_standalone_output() {
+        dialog.push_child(nav_id);
+    }
+    dialog.push_child(heading_id);
+    dialog.push_child(guidance_id);
+    nodes.push((heading_id, heading));
+    nodes.push((guidance_id, guidance));
     if let Some(error) = &settings.error {
         let mut alert = named(Role::Alert, error);
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
     }
-    for (index, (control, rect)) in settings.controls(modal).enumerate() {
+    let controls = layout.controls;
+    for &(control, rect) in &controls {
+        let index = settings
+            .control_order()
+            .position(|current| current == control)
+            .unwrap_or_default();
+
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
         let mut node = match control {
@@ -49,7 +75,7 @@ pub(super) fn fields(
                     editable_field(
                         &label,
                         settings.value(control).unwrap_or_default(),
-                        id(settings, 32 + index as u64),
+                        id(settings, 64 + index as u64),
                         settings.selection(control),
                         nodes,
                     )
@@ -76,6 +102,24 @@ pub(super) fn fields(
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
+                if matches!(
+                    control,
+                    Control::AssignmentsPage
+                        | Control::WidgetsPage
+                        | Control::CustomWidgetsPage
+                        | Control::SelectAssignment(_)
+                        | Control::SelectWidget(_)
+                        | Control::StyleChoice(_)
+                        | Control::DensityChoice(_)
+                        | Control::SurfaceChoice(_)
+                        | Control::StatusChoice(_)
+                ) {
+                    button.set_toggled(if settings.page_selected(control) {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    });
+                }
                 if enabled {
                     button.add_action(Action::Click);
                 }
@@ -89,10 +133,26 @@ pub(super) fn fields(
         }
         node.set_bounds(bounds(rect));
         let node_id = id(settings, index as u64);
-        dialog.push_child(node_id);
+        if control.is_settings_navigation() {
+            navigation.push_child(node_id);
+        } else {
+            dialog.push_child(node_id);
+        }
         nodes.push((node_id, node));
     }
-    control_id(settings, settings.focus)
+    if !settings.is_standalone_output() {
+        nodes.push((nav_id, navigation));
+    }
+    if controls
+        .iter()
+        .any(|(control, _)| *control == settings.focus)
+    {
+        control_id(settings, settings.focus)
+    } else {
+        controls
+            .first()
+            .map_or(NodeId(0), |(control, _)| control_id(settings, *control))
+    }
 }
 
 pub(crate) fn settings_action(
@@ -167,9 +227,26 @@ mod tests {
         for (w, h, scale) in [(320., 480., 1.), (2400., 1600., 2.)] {
             let update = crate::accessibility::tree(&state, w, h, scale);
             assert_eq!(update.focus, control_id(&state.settings, Control::Add));
+            let (_, navigation) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Navigation)
+                .unwrap();
+            assert!(
+                navigation
+                    .children()
+                    .contains(&control_id(&state.settings, Control::AssignmentsPage))
+            );
+            let (_, heading) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Heading)
+                .unwrap();
+            assert_eq!(heading.label(), Some("Launch presets"));
             for (control, r) in state
                 .settings
-                .controls(state.settings.modal_rect(w, h, scale))
+                .layout(state.settings.modal_rect(w, h, scale), scale)
+                .controls
             {
                 let node_id = control_id(&state.settings, control);
                 let n = &update.nodes.iter().find(|(i, _)| *i == node_id).unwrap().1;

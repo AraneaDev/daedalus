@@ -1537,26 +1537,12 @@ async fn workspace_recent_reports_unsupported_daemon() {
             &mut stream,
             &ServerMessage::Response {
                 id: req.id,
-                result: Ok(ResponsePayload::Pong {
+                result: Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
                     version: "0.0.1".into(),
                     vt_backend: "test".into(),
                     isolation_mode: "test".into(),
-                    journal_supported: false,
-                    inspect_setup_supported: false,
-                    project_setup_supported: false,
-                    image_preview_supported: false,
-                    paste_supported: false,
-                    workbench_supported: false,
-                    workspace_membership_supported: false,
-                    runner_assignment_supported: false,
-                    guarded_runner_assignment_supported: false,
-                    resolved_import_preview_supported: false,
-                    agent_launch_metadata_supported: false,
-                    default_pane_fallback_supported: false,
-                    persistence_health: None,
-                    home_dir: None,
-                    recent_projects_supported: false,
-                }),
+                    ..Default::default()
+                })),
             },
         )
         .await
@@ -1565,6 +1551,7 @@ async fn workspace_recent_reports_unsupported_daemon() {
     let output = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let output = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"))
             .kill_on_drop(true)
+            .env_remove("DAEDALUS_AUTH_TOKEN")
             .arg("--socket")
             .arg(endpoint)
             .args(["workspace", "recent"])
@@ -1787,26 +1774,14 @@ mod workspace_import_peer {
     use std::time::Duration;
 
     fn pong(persistence_health: Option<PersistenceHealth>) -> ResponsePayload {
-        ResponsePayload::Pong {
+        ResponsePayload::Pong(daedalus_proto::PongInfo {
             version: "0.0.1".into(),
             vt_backend: "test".into(),
             isolation_mode: "test".into(),
-            journal_supported: false,
-            inspect_setup_supported: false,
-            project_setup_supported: false,
-            image_preview_supported: false,
-            paste_supported: false,
             workbench_supported: true,
-            workspace_membership_supported: false,
-            runner_assignment_supported: false,
-            guarded_runner_assignment_supported: false,
-            resolved_import_preview_supported: false,
-            agent_launch_metadata_supported: false,
-            default_pane_fallback_supported: false,
             persistence_health,
-            home_dir: None,
-            recent_projects_supported: false,
-        }
+            ..Default::default()
+        })
     }
 
     async fn import(

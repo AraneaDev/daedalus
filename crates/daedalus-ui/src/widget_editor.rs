@@ -145,6 +145,16 @@ impl WidgetEditor {
         }
     }
 
+    pub(crate) fn select(&mut self, index: usize) {
+        if let Some(widget) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.document.widgets.get(index))
+        {
+            self.selection = WidgetSelection::Selected(widget.id.clone());
+        }
+    }
+
     pub fn move_selection(&mut self, step: isize) {
         let Some(state) = &self.state else { return };
         let widgets = &state.document.widgets;
@@ -156,7 +166,7 @@ impl WidgetEditor {
             || if step < 0 { count - 1 } else { 0 },
             |index| (index as isize + step).rem_euclid(count),
         );
-        self.selection = WidgetSelection::Selected(widgets[index as usize].id.clone());
+        self.select(index as usize);
     }
 
     pub fn edit(&mut self) {
@@ -259,22 +269,34 @@ impl WidgetEditor {
             }
         }
         if self.showing_details
-            && self.selected().is_some_and(|selected| {
-                let previous = self
-                    .state
-                    .as_ref()
-                    .and_then(|state| state.document.widget_definition(selected));
-                let next = snapshot
-                    .document
-                    .widgets
-                    .iter()
-                    .find(|widget| widget.id == selected.id)
-                    .and_then(|widget| snapshot.document.widget_definition(widget));
-                previous != next
-            })
+            && let Some(selected) = self.selected()
         {
-            self.detail_page = 0;
-            self.detail_action_page = 0;
+            let previous = self
+                .state
+                .as_ref()
+                .and_then(|state| state.document.widget_definition(selected));
+            let next_widget = snapshot
+                .document
+                .widgets
+                .iter()
+                .find(|widget| widget.id == selected.id);
+            let next = next_widget.and_then(|widget| snapshot.document.widget_definition(widget));
+            let definition_changed = previous != next;
+            let widget_changed = Some(selected) != next_widget || definition_changed;
+            let clear_action_output = self.action_output && widget_changed;
+            if widget_changed {
+                self.detail_session = Some(uuid::Uuid::new_v4());
+            }
+            if definition_changed || clear_action_output {
+                self.detail_page = 0;
+            }
+            if definition_changed {
+                self.detail_action_page = 0;
+            }
+            if clear_action_output {
+                self.action_output = false;
+                self.preview = None;
+            }
         }
         let widgets = &snapshot.document.widgets;
         match &self.selection {

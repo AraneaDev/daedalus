@@ -1,0 +1,404 @@
+use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Reply, Task};
+use daedalusd::server::DaemonServer;
+use daedalusd::supervisor::{IsolationMode, Supervisor};
+use std::path::Path;
+use std::process::Output;
+use tokio::process::Command;
+use tokio::sync::oneshot;
+
+fn ctl(socket: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"));
+    command
+        .arg("--socket")
+        .arg(socket)
+        .env_remove("DAEDALUS_AUTH_TOKEN")
+        .kill_on_drop(true);
+    command
+}
+
+fn stdout(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn agent(socket: &Path, workspace: &str, args: &[&str]) -> Command {
+    let mut command = ctl(socket);
+    command
+        .arg("agent")
+        .args(args)
+        .args(["--workspace", workspace]);
+    command
+}
+
+async fn request(socket: &Path, workspace: &str, args: &[&str]) -> Reply {
+    let output = agent(socket, workspace, args).output().await.unwrap();
+    serde_json::from_str(&stdout(output)).unwrap()
+}
+
+async fn spawn_agent(socket: &Path, workspace: &str) -> String {
+    #[cfg(unix)]
+    let shell = "/bin/sh";
+    #[cfg(windows)]
+    let shell = "cmd.exe";
+    stdout(
+        ctl(socket)
+            .args([
+                "pane", "spawn", workspace, "--role", "agent", "--shell", shell,
+            ])
+            .output()
+            .await
+            .unwrap(),
+    )
+}
+
+async fn dispatch(socket: &Path, workspace: &str, args: &[&str]) -> Task {
+    let Reply::Dispatched { task } = request(socket, workspace, args).await else {
+        panic!("expected a dispatched task");
+    };
+    task
+}
+
+#[tokio::test]
+async fn agent_next_wait_bounds_an_in_flight_claim() {
+    use daedalus_proto::transport::IpcListener;
+    use daedalus_proto::{
+        ClientMessage, Request, ResponsePayload, ServerMessage, WorkspaceId, read_frame,
+        write_frame,
+    };
+    use std::time::Duration;
+
+    let workspace = WorkspaceId::new();
+    let mut listener = IpcListener::bind(Path::new("tcp://127.0.0.1:0"))
+        .await
+        .unwrap();
+    let socket = listener.local_endpoint();
+    for wait in ["0", "1"] {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let mut command = agent(
+                &socket,
+                &workspace.to_string(),
+                &["next", "worker", "--wait", wait],
+            );
+            let claim = async |stream: &mut daedalus_proto::transport::IpcStream| {
+                let request: Request = read_frame(stream).await.unwrap().unwrap();
+                assert!(matches!(
+                    request.payload,
+                    ClientMessage::AgentBus {
+                        request: daedalus_proto::agent_bus::Request::Claim { .. },
+                        ..
+                    }
+                ));
+                request.id
+            };
+            let client = command
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stream = listener.accept().await.unwrap();
+            let first = claim(&mut stream).await;
+            let empty = Reply::Claimed { task: None };
+            write_frame(
+                &mut stream,
+                &ServerMessage::Response {
+                    id: first,
+                    result: Ok(ResponsePayload::AgentBus(empty.clone())),
+                },
+            )
+            .await
+            .unwrap();
+
+            if wait == "0" {
+                assert!(
+                    read_frame::<_, Request>(&mut stream)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                let output = client.wait_with_output().await.unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Reply>(&stdout(output)).unwrap(),
+                    empty
+                );
+            } else {
+                claim(&mut stream).await;
+                let output = client.wait_with_output().await.unwrap();
+                assert!(!output.status.success());
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("may have claimed a task")
+                );
+            }
+        })
+        .await
+        .expect("claim must finish within its wait budget");
+    }
+}
+
+#[tokio::test]
+async fn orchestrator_dispatches_to_already_open_panes_and_workers_report_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("daemon.sock");
+    #[cfg(windows)]
+    let isolation = IsolationMode::WindowsProcessTree;
+    #[cfg(not(windows))]
+    let isolation = IsolationMode::PgidFallback;
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        Supervisor::with_mode(isolation),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+
+    let workspace = stdout(
+        ctl(&socket)
+            .args(["workspace", "create", "Agent bridge", "--dir"])
+            .arg(directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    let lead = spawn_agent(&socket, &workspace).await;
+    let builder = spawn_agent(&socket, &workspace).await;
+    let reviewer = spawn_agent(&socket, &workspace).await;
+
+    for (name, pane) in [("lead", &lead), ("builder", &builder)] {
+        assert!(matches!(
+            request(&socket, &workspace, &["join", name, pane]).await,
+            Reply::Updated { .. }
+        ));
+    }
+    let output = ctl(&socket)
+        .env("DAEDALUS_PANE_ID", &reviewer)
+        .env("DAEDALUS_WORKSPACE_ID", &workspace)
+        .args(["agent", "join", "reviewer"])
+        .output()
+        .await
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_str::<Reply>(&stdout(output)).unwrap(),
+        Reply::Updated { .. }
+    ));
+    request(&socket, &workspace, &["orchestrator", "lead"]).await;
+    let Reply::Members {
+        orchestrator,
+        participants,
+    } = request(&socket, &workspace, &["list"]).await
+    else {
+        panic!("expected workspace participants");
+    };
+    assert_eq!(orchestrator.as_deref(), Some("lead"));
+    assert_eq!(participants.len(), 3);
+    assert!(participants.iter().all(|participant| participant.online));
+
+    let rejected = agent(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "builder",
+            "reviewer",
+            "Premature review",
+            "--done-when",
+            "Reviewed",
+        ],
+    )
+    .output()
+    .await
+    .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("orchestrator"));
+
+    let Reply::Proposed { task } = request(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "lead",
+            "builder",
+            "Fix the report",
+            "--done-when",
+            "Checks pass",
+            "--artifact",
+            "src/report.rs",
+        ],
+    )
+    .await
+    else {
+        panic!("dispatch should require approval by default");
+    };
+    let Reply::Proposed { task: rejected } = request(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "lead",
+            "reviewer",
+            "Discard this proposal",
+            "--done-when",
+            "Reviewed",
+        ],
+    )
+    .await
+    else {
+        panic!("expected a second proposal");
+    };
+    let Reply::Board(board) = request(&socket, &workspace, &["board"]).await else {
+        panic!("expected a task board");
+    };
+    assert_eq!(board.mode, ApprovalMode::RequireApproval);
+    assert_eq!(board.proposals, [task.clone(), rejected.clone()]);
+    assert!(board.tasks.is_empty());
+    assert_eq!(
+        request(&socket, &workspace, &["next", "builder"]).await,
+        Reply::Claimed { task: None }
+    );
+
+    request(&socket, &workspace, &["reject", &rejected.id.to_string()]).await;
+    request(&socket, &workspace, &["approval-mode", "auto-start"]).await;
+    let Reply::Board(board) = request(&socket, &workspace, &["board"]).await else {
+        panic!("expected a task board");
+    };
+    assert_eq!(board.mode, ApprovalMode::AutoStart);
+    assert_eq!(board.proposals, std::slice::from_ref(&task));
+    assert_eq!(
+        request(&socket, &workspace, &["approve", &task.id.to_string()]).await,
+        Reply::Dispatched { task: task.clone() }
+    );
+
+    let queued = dispatch(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "lead",
+            "builder",
+            "Update examples",
+            "--done-when",
+            "Examples run",
+        ],
+    )
+    .await;
+    assert_eq!(task.artifacts, ["src/report.rs"]);
+    assert!(!task.claimed);
+    let Reply::Claimed {
+        task: Some(claimed),
+    } = request(&socket, &workspace, &["next", "builder"]).await
+    else {
+        panic!("expected the first task");
+    };
+    assert_eq!(claimed.id, task.id);
+    assert!(claimed.claimed);
+    let Reply::Inbox { tasks, .. } = request(&socket, &workspace, &["inbox", "builder"]).await
+    else {
+        panic!("expected the builder inbox");
+    };
+    assert_eq!(tasks, [claimed, queued.clone()]);
+
+    let task_id = task.id.to_string();
+    request(
+        &socket,
+        &workspace,
+        &[
+            "finish",
+            "builder",
+            &task_id,
+            "completed",
+            "Checks passed at fixture commit abc123",
+        ],
+    )
+    .await;
+    request(
+        &socket,
+        &workspace,
+        &["send", "builder", "reviewer", "Ready for review at abc123"],
+    )
+    .await;
+    assert!(matches!(
+        request(&socket, &workspace, &["next", "builder"]).await,
+        Reply::Claimed { task: Some(next) } if next.id == queued.id
+    ));
+    let review = dispatch(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "lead",
+            "reviewer",
+            "Review the patch",
+            "--done-when",
+            "Review posted",
+            "--artifact",
+            "abc123",
+        ],
+    )
+    .await;
+    let Reply::Inbox { tasks, messages } =
+        request(&socket, &workspace, &["inbox", "reviewer"]).await
+    else {
+        panic!("expected the reviewer inbox");
+    };
+    assert_eq!(tasks, std::slice::from_ref(&review));
+    assert!(matches!(
+        messages.events.as_slice(),
+        [event] if matches!(&event.kind, EventKind::Message { from, to, text }
+            if from == "builder" && to == "reviewer" && text == "Ready for review at abc123")
+    ));
+    assert!(matches!(
+        request(&socket, &workspace, &["next", "reviewer"]).await,
+        Reply::Claimed { task: Some(task) } if task.id == review.id && task.artifacts == ["abc123"]
+    ));
+    request(
+        &socket,
+        &workspace,
+        &[
+            "finish",
+            "reviewer",
+            &review.id.to_string(),
+            "completed",
+            "Approved fixture commit abc123",
+        ],
+    )
+    .await;
+
+    let Reply::Timeline { page } = request(&socket, &workspace, &["timeline"]).await else {
+        panic!("expected the workspace timeline");
+    };
+    assert!(!page.gap);
+    assert!(
+        page.events
+            .windows(2)
+            .all(|events| events[0].sequence < events[1].sequence)
+    );
+    assert!(page.events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::TaskFinished { name, task: id, outcome: Outcome::Completed, result }
+            if name == "builder" && *id == task.id && result.ends_with("abc123")
+    )));
+    assert!(page.events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::TaskFinished { name, task: id, outcome: Outcome::Completed, result }
+            if name == "reviewer" && *id == review.id && result.ends_with("abc123")
+    )));
+    assert!(!page.events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::TaskDispatched { task } if task.goal == "Premature review"
+    )));
+    assert!(matches!(
+        request(&socket, &workspace, &["timeline", "--after", &page.cursor.to_string()]).await,
+        Reply::Timeline { page } if page.events.is_empty() && !page.gap
+    ));
+
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}

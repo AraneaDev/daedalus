@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+# Capture the current workspace and widget screens on the private display created by screenshots.sh.
+set -euo pipefail
+
+bin=$1
+out=$2
+width=2560
+height=1440
+scratch=$(mktemp -d)
+daemon_pid=
+ui_pid=
+cleanup() {
+    if [[ -n $ui_pid ]]; then kill "$ui_pid" 2>/dev/null || true; wait "$ui_pid" 2>/dev/null || true; fi
+    if [[ -n $daemon_pid ]]; then kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+export XDG_RUNTIME_DIR="$scratch/runtime" XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state"
+export DAEDALUS_SOCKET="$scratch/daemon.sock" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export WINIT_X11_SCALE_FACTOR=1.5
+unset WAYLAND_DISPLAY DAEDALUS_AUTH_TOKEN
+mkdir -p "$out" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$scratch/orbit-services"
+chmod 700 "$XDG_RUNTIME_DIR"
+cd "$scratch/orbit-services"
+
+git init -q -b feature/healthcheck
+demo_port=$(python3 -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 0)); print(sock.getsockname()[1])')
+cat > service.py <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import sys
+import time
+from pathlib import Path
+
+
+def health():
+    return {"service": "orbit", "endpoint": "/health", "status": "ok"}
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        payload = json.dumps(health()).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1])
+    server = HTTPServer(("127.0.0.1", port), HealthHandler)
+    while not Path(".git/shot-ready").exists():
+        time.sleep(.05)
+    print("\033[2J\033[Horbit health API  ·  local development", flush=True)
+    print(f"Listening on http://127.0.0.1:{port}", flush=True)
+    print("GET /health → workspace readiness status\n", flush=True)
+    server.serve_forever()
+PY
+cat > test_service.py <<'PY'
+import unittest
+from service import health
+
+
+class HealthTests(unittest.TestCase):
+    def test_service_name(self):
+        self.assertEqual(health()["service"], "orbit")
+
+    def test_address(self):
+        self.assertEqual(health()["endpoint"], "/health")
+
+    def test_readiness(self):
+        self.assertEqual(health()["status"], "ok")
+PY
+cat > agent.sh <<'SH'
+while [ ! -f .git/shot-ready ]; do sleep .05; done
+printf '\033[2J\033[H'
+printf '\033[1;36morbit\033[0m  local worktree  ·  readiness probe\n\n'
+printf '\033[2m$\033[0m git status --short --branch\n'
+git status --short --branch
+printf '\n\033[2m$\033[0m git --no-pager log -1 --oneline\n'
+git --no-pager log -1 --oneline
+printf '\n\033[2m$\033[0m git diff -- service.py\n'
+git --no-pager diff --color=always -- service.py
+printf '\n\033[1;32m✓\033[0m  Review the readiness probe and rerun workspace checks.\n'
+printf '\n\033[1;36morbit\033[0m %s ' '❯'
+exec cat
+SH
+cat > agent-review.sh <<'SH'
+while [ ! -f .git/shot-ready ]; do sleep .05; done
+printf '\033[2J\033[H'
+printf '\033[1;35mreview\033[0m  readiness probe\n\n'
+printf '\033[2m$\033[0m git diff --stat\n'
+git --no-pager diff --stat
+printf '\n\033[1;32m✓\033[0m  Verify the local health endpoint and test results.\n'
+printf '\n\033[1;35mreview\033[0m %s ' '❯'
+exec cat
+SH
+cat > runner.sh <<'SH'
+while [ ! -f .git/shot-ready ]; do sleep .05; done
+printf '\033[2J\033[H'
+printf '\033[2m$\033[0m python3 -B -m unittest -v\n'
+python3 -B -m unittest -v
+printf '\n\033[1;32m✓\033[0m  Workspace checks passed\n'
+exec cat
+SH
+git add service.py test_service.py agent.sh agent-review.sh runner.sh
+git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add workspace health endpoint'
+sed -i '/def health():/a\    # Shared readiness payload for the service and test pane.' service.py
+cat > "$scratch/ui.toml" <<'TOML'
+font_family = "DejaVu Sans Mono"
+font_size = 14
+reduced_motion = true
+TOML
+cat > "$scratch/workspace.toml" <<'TOML'
+version = 1
+name = "Orbit"
+[layout]
+split_view = true
+[layout.splits]
+column = 602
+right_row = 512
+[pane_widgets.service]
+label = "Health API"
+[pane_widgets.runner]
+label = "Workspace checks"
+show_duration = false
+
+[[widgets]]
+id = "worktree"
+name = "Worktree"
+pinned = true
+[widgets.definition.display.appearance]
+accent = "#88B8FF"
+surface = "outline"
+status = "light"
+[[widgets.definition.sources]]
+id = "git"
+kind = "git"
+[[widgets.definition.display.elements]]
+kind = "label"
+text = "Worktree"
+[[widgets.definition.display.elements]]
+kind = "status"
+[[widgets.definition.display.elements]]
+kind = "counter"
+source = "git"
+field = "changed_files"
+label = "Changed"
+[[widgets.definition.display.elements]]
+kind = "button"
+action = "diff"
+[[widgets.definition.actions]]
+id = "diff"
+kind = "diff"
+label = "View diff"
+[[widgets.definition.rules]]
+field = { source = "git", field = "changed_files" }
+condition = { kind = "greater_than", value = 0 }
+level = "warn"
+
+[[widgets]]
+id = "checks"
+name = "Checks"
+pinned = true
+[widgets.definition.display.appearance]
+accent = "#B6A3F7"
+surface = "outline"
+status = "light"
+[[widgets.definition.sources]]
+id = "board"
+kind = "command"
+command = { argv = ["printf", '{"passed":3}'] }
+output = { kind = "json" }
+[[widgets.definition.display.elements]]
+kind = "label"
+text = "Checks"
+[[widgets.definition.display.elements]]
+kind = "status"
+[[widgets.definition.display.elements]]
+kind = "counter"
+source = "board"
+field = "json.passed"
+label = "Passed"
+[[widgets.definition.display.elements]]
+kind = "button"
+action = "test"
+[[widgets.definition.actions]]
+id = "test"
+label = "Run tests"
+kind = "command"
+run_in_runner = true
+command = { argv = ["sh", "runner.sh"] }
+
+[[widgets]]
+id = "service"
+name = "Health API"
+pinned = true
+[widgets.definition.display]
+style = "led"
+primary_action = "open"
+[widgets.definition.display.appearance]
+accent = "#67D0AC"
+surface = "automatic"
+status = "light_and_text"
+width = 242
+[[widgets.definition.sources]]
+id = "http"
+kind = "port"
+port = DEMO_PORT
+[[widgets.definition.actions]]
+id = "open"
+kind = "logs"
+role = "service"
+label = "Health API"
+
+[[widgets]]
+id = "release"
+name = "Release checklist"
+pinned = true
+[widgets.definition.display.appearance]
+accent = "#F4C27C"
+surface = "outline"
+status = "light"
+[[widgets.definition.sources]]
+id = "checklist"
+kind = "command"
+command = { argv = ["printf", '{"verified":7}'] }
+output = { kind = "json" }
+[[widgets.definition.display.elements]]
+kind = "label"
+text = "Release checklist"
+[[widgets.definition.display.elements]]
+kind = "progress"
+source = "checklist"
+field = "json.verified"
+label = "Verified"
+max = 10
+
+[[widgets]]
+id = "validate"
+name = "Validate config"
+pinned = true
+[widgets.definition.display]
+style = "button"
+primary_action = "validate"
+[widgets.definition.display.appearance]
+accent = "#70C9E3"
+surface = "automatic"
+width = 174
+[[widgets.definition.actions]]
+id = "validate"
+kind = "command"
+label = "Validate config"
+command = { argv = ["python3", "-B", "-m", "unittest", "-q"] }
+TOML
+sed -i "s/DEMO_PORT/$demo_port/" "$scratch/workspace.toml"
+"$bin/daedalusd" --runtime-dir "$scratch/daemon" --state-file "$scratch/state.json" \
+    --events-socket "$scratch/events.sock" >"$scratch/daemon.log" 2>&1 &
+daemon_pid=$!
+for ((i=0; i<150; i++)); do
+    if "$bin/daedalus-ctl" ping >/dev/null 2>&1; then break; fi
+    if ! kill -0 "$daemon_pid" 2>/dev/null; then cat "$scratch/daemon.log" >&2; exit 1; fi
+    sleep .1
+done
+workspace=$("$bin/daedalus-ctl" workspace import --new "$PWD" --file "$scratch/workspace.toml")
+[[ "$workspace" =~ ^[[:xdigit:]-]{36}$ ]]
+reviewer=$("$bin/daedalus-ctl" pane spawn "$workspace" --role agent --cols 120 --rows 48 -- sh agent-review.sh)
+lead=$("$bin/daedalus-ctl" pane spawn "$workspace" --role agent --cols 120 --rows 48 -- sh agent.sh)
+"$bin/daedalus-ctl" agent join reviewer "$reviewer" --workspace "$workspace"
+"$bin/daedalus-ctl" agent join lead "$lead" --workspace "$workspace"
+"$bin/daedalus-ctl" agent orchestrator lead --workspace "$workspace"
+active=$("$bin/daedalus-ctl" agent dispatch lead reviewer "Review the readiness endpoint" \
+    --done-when "Endpoint response and tests are confirmed" --workspace "$workspace")
+active_id=$(jq -er '.task.id' <<<"$active")
+"$bin/daedalus-ctl" agent approve "$active_id" --workspace "$workspace"
+"$bin/daedalus-ctl" agent next reviewer --workspace "$workspace"
+"$bin/daedalus-ctl" agent dispatch lead reviewer "Check service restart handling" \
+    --done-when "The readiness check recovers after restart" --workspace "$workspace"
+"$bin/daedalus-ctl" pane spawn "$workspace" --role service --cols 80 --rows 24 -- python3 -u service.py "$demo_port"
+"$bin/daedalus-ctl" pane spawn "$workspace" --role runner --cols 80 --rows 24 -- sh runner.sh
+for widget in checks release; do
+    "$bin/daedalus-ctl" widget refresh "$widget" --workspace "$workspace" --json >"$scratch/$widget.json"
+done
+"$bin/daedalus-ui" --dir "$PWD" --config "$scratch/ui.toml" --agent shell --no-auto-spawn >"$scratch/ui.log" 2>&1 &
+ui_pid=$!
+
+window=
+for ((i=0; i<200; i++)); do
+    window=$(xwininfo -name 'Daedalus Workbench' 2>/dev/null | awk '/Window id/{id=$4} /Map State: IsViewable/{print id}' || true)
+    if [[ -n $window ]]; then break; fi
+    if ! kill -0 "$ui_pid" 2>/dev/null; then break; fi
+    sleep .1
+done
+if [[ -z $window ]]; then
+    cat "$scratch/ui.log" "$scratch/daemon.log" >&2
+    exit 1
+fi
+xdotool windowsize "$window" "$width" "$height"
+xdotool windowfocus "$window"
+sleep 1
+touch .git/shot-ready
+health_url="http://127.0.0.1:$demo_port/health"
+for ((i=0; i<30; i++)); do
+    if curl -fSs "$health_url" >/dev/null 2>&1; then break; fi
+    sleep .1
+done
+for ((i=0; i<3; i++)); do
+    curl -fSs "$health_url" >/dev/null
+    sleep .12
+done
+for ((i=0; i<40; i++)); do
+    "$bin/daedalus-ctl" widget results --workspace "$workspace" --json >"$scratch/results.json"
+    if jq -e 'any(.[]; .id == "service" and .result.level == "ok")' "$scratch/results.json" >/dev/null; then break; fi
+    sleep .25
+done
+if ! jq -e 'any(.[]; .id == "service" and .result.level == "ok")' "$scratch/results.json" >/dev/null; then
+    jq -r 'map({id, level: .result.level, summary: .result.summary})' "$scratch/results.json" >&2
+    cat "$scratch/daemon.log" "$scratch/ui.log" >&2
+    exit 1
+fi
+# Allow the desktop's widget event and the board poll to render before the first capture.
+sleep 2
+
+capture() {
+    local screenshot="$scratch/$1-2560.png"
+    sleep .6
+    import -window "$window" -strip "$screenshot"
+    if [[ $(identify -format '%wx%h' "$screenshot") != "${width}x${height}" ]]; then
+        echo "Unexpected resolution for $1." >&2
+        exit 1
+    fi
+}
+click() {
+    xdotool mousemove --window "$window" "$1" "$2" click 1
+    xdotool mousemove "$((width - 1))" "$((height - 1))"
+}
+
+# Coordinates below use the fixed physical window size and X11 scale above.
+xdotool mousemove "$((width - 1))" "$((height - 1))"
+capture agent-coordination
+click 2465 30
+capture workbench
+xdotool key ctrl+shift+p
+capture add-agent
+xdotool key Escape
+sleep .2
+xdotool key ctrl+shift+s
+capture workspace-settings
+click 730 386
+capture pane-widgets
+click 730 449
+capture custom-widgets
+click 1160 681
+capture widget-editor
+click 1160 933
+capture widget-appearance
+
+install -m644 "$scratch/"*-2560.png "$out/"
+printf 'Captured eight %s×%s workspace screenshots in %s\n' "$width" "$height" "$out"

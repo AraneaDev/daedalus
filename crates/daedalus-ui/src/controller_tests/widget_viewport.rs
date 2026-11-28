@@ -225,15 +225,231 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
         widget: 0,
         element: 1,
     });
-    assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
-        if matches!(request.as_ref(), ClientMessage::ActivateWidget { widget, action: Some(action), revision: 1, .. }
-            if widget == "widget-0" && action == "diff")));
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected a widget action");
+    };
+    assert!(
+        matches!(request.as_ref(), ClientMessage::ActivateWidget { widget, action: Some(action), revision: 1, .. }
+        if widget == "widget-0" && action == "diff")
+    );
     assert!(!w.app.state.settings.open);
+
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation,
+        response: Box::new(Ok(ResponsePayload::WidgetAction(
+            WidgetActionResult::Output(WidgetResult {
+                label: "Untracked files".into(),
+                level: StatusLevel::Ok,
+                details: vec![("Untracked files".into(), "notes.txt".into())],
+                element_values: Default::default(),
+            }),
+        ))),
+    });
+    let settings = &mut w.app.state.settings;
+    assert!(settings.custom.showing_details);
+    assert!(settings.custom.action_output);
+    assert_eq!(settings.dialog_title(), "Widget output");
+    assert_eq!(settings.label(Control::Cancel), "Close");
+    assert_eq!(
+        settings.control_order().collect::<Vec<_>>(),
+        vec![Control::CustomDetail(0), Control::Cancel]
+    );
+    assert_eq!(
+        settings.label(Control::CustomDetail(0)),
+        "Untracked files · notes.txt"
+    );
+    let cancel = settings.activate(Control::Cancel);
+    w.app.handle_settings_action(cancel);
 
     w.app.activate_session(HitTarget::CustomWidget(Some(0)));
     assert!(w.app.state.settings.custom.showing_details);
+    assert_eq!(w.app.state.settings.dialog_title(), "Workspace settings");
     assert!(w.commands.try_iter().all(|command| !matches!(command,
         UiCommand::Workbench { request, .. } if matches!(*request, ClientMessage::ActivateWidget { .. }))));
+}
+
+#[test]
+fn delayed_footer_output_does_not_open_the_revised_widget() {
+    let mut w = Workbench::new();
+    let ws = workspace("Revised widget");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut state = widgets(&[true]);
+    let definition = state.document.widgets[0].definition.as_mut().unwrap();
+    definition.actions[0].action = WidgetAction::Diff;
+    definition.display.primary_action = Some(definition.actions[0].id.clone());
+    w.app.state.workbench = Some((id, state.clone()));
+
+    w.app.activate_widget(Some(0));
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected a footer action");
+    };
+    assert!(matches!(
+        request.as_ref(),
+        ClientMessage::ActivateWidget { revision: 1, .. }
+    ));
+
+    state.revision = 2;
+    state.document.widgets[0].name = "Edited widget".into();
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation: WorkbenchOperation::Read,
+        response: Box::new(Ok(ResponsePayload::Workbench(state))),
+    });
+    assert_eq!(w.app.state.workbench.as_ref().unwrap().1.revision, 2);
+
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation,
+        response: Box::new(Ok(ResponsePayload::WidgetAction(
+            WidgetActionResult::Output(WidgetResult {
+                label: "Earlier action completed".into(),
+                level: StatusLevel::Ok,
+                details: vec![("Diff".into(), "notes.txt".into())],
+                element_values: Default::default(),
+            }),
+        ))),
+    });
+    assert!(!w.app.state.settings.open);
+    assert!(!w.app.state.settings.custom.action_output);
+    assert!(matches!(&w.app.state.toast, Some((message, false, _))
+        if message == "Earlier action completed"));
+}
+
+#[test]
+fn footer_output_is_cleared_when_the_displayed_widget_changes() {
+    let mut w = Workbench::new();
+    let ws = workspace("Revised widget");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut state = widgets(&[true]);
+    let definition = state.document.widgets[0].definition.as_mut().unwrap();
+    definition.actions[0].action = WidgetAction::Diff;
+    definition.display.primary_action = Some(definition.actions[0].id.clone());
+    w.app.state.workbench = Some((id, state.clone()));
+
+    w.app.activate_widget(Some(0));
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected a footer action");
+    };
+    let output = WidgetResult {
+        label: "Earlier action completed".into(),
+        level: StatusLevel::Ok,
+        details: vec![("Diff".into(), "notes.txt".into())],
+        element_values: Default::default(),
+    };
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation,
+        response: Box::new(Ok(ResponsePayload::WidgetAction(
+            WidgetActionResult::Output(output.clone()),
+        ))),
+    });
+    assert!(w.app.state.settings.custom.action_output);
+
+    state.revision = 2;
+    state.document.name = "Edited workspace".into();
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation: WorkbenchOperation::Read,
+        response: Box::new(Ok(ResponsePayload::Workbench(state.clone()))),
+    });
+    assert_eq!(w.app.state.settings.custom.preview, Some(output));
+    assert!(w.app.state.settings.custom.action_output);
+
+    state.revision = 3;
+    state.document.widgets[0].name = "Edited widget".into();
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation: WorkbenchOperation::Read,
+        response: Box::new(Ok(ResponsePayload::Workbench(state))),
+    });
+    assert!(w.app.state.settings.custom.showing_details);
+    assert!(!w.app.state.settings.custom.action_output);
+    assert!(w.app.state.settings.custom.preview.is_none());
+}
+
+#[test]
+fn pending_settings_output_requires_the_same_widget_after_a_snapshot() {
+    for edit_widget in [false, true] {
+        let mut w = Workbench::new();
+        let ws = workspace("Settings widget");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        let mut state = widgets(&[true]);
+        let definition = state.document.widgets[0].definition.as_mut().unwrap();
+        definition.actions[0].action = WidgetAction::Diff;
+        w.app.state.workbench = Some((id, state.clone()));
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+
+        let action = w.app.state.settings.activate(Control::CustomViewAction(0));
+        w.app.handle_settings_action(action);
+        let UiCommand::Workbench {
+            operation, request, ..
+        } = w.command()
+        else {
+            panic!("expected a Settings action");
+        };
+        assert!(matches!(*request, ClientMessage::InvokeWidgetAction { .. }));
+
+        state.revision = 2;
+        if edit_widget {
+            let widget = &mut state.document.widgets[0];
+            widget.name = "Edited widget".into();
+            widget.definition.as_mut().unwrap().actions[0].action = WidgetAction::Terminal {
+                role: PaneRole::Agent,
+            };
+        } else {
+            state.document.name = "Edited workspace".into();
+        }
+        let widget_name = state.document.widgets[0].name.clone();
+        w.app.handle_daemon_event(UiEvent::Workbench {
+            workspace_id: id,
+            operation: WorkbenchOperation::Read,
+            response: Box::new(Ok(ResponsePayload::Workbench(state))),
+        });
+        assert_eq!(w.app.state.settings.heading(), widget_name);
+
+        let result = WidgetResult {
+            label: "Earlier diff completed".into(),
+            level: StatusLevel::Ok,
+            details: vec![("Diff".into(), "notes.txt".into())],
+            element_values: Default::default(),
+        };
+        w.app.handle_daemon_event(UiEvent::Workbench {
+            workspace_id: id,
+            operation,
+            response: Box::new(Ok(ResponsePayload::WidgetAction(
+                WidgetActionResult::Output(result.clone()),
+            ))),
+        });
+        let editor = &w.app.state.settings.custom;
+        assert!(editor.showing_details);
+        assert_eq!(editor.action_output, !edit_widget);
+        assert_eq!(editor.preview.as_ref(), (!edit_widget).then_some(&result));
+
+        if edit_widget {
+            w.commands.try_iter().for_each(drop);
+            let action = w.app.state.settings.activate(Control::CustomViewAction(0));
+            w.app.handle_settings_action(action);
+            assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+                if matches!(*request, ClientMessage::InvokeWidgetAction { .. })));
+        }
+    }
 }
 
 #[test]

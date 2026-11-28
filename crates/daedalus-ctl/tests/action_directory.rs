@@ -34,6 +34,7 @@ async fn old_daemon_directory_lookup_explains_id_alternative() {
             }
         });
         let output = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"))
+            .env_remove("DAEDALUS_AUTH_TOKEN")
             .arg("--socket")
             .arg(endpoint)
             .args(["action", "run", "build", "--dir"])

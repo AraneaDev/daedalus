@@ -1,3 +1,5 @@
+pub mod patch_schema;
+
 use crate::{Assignment, PaneRole, StatusLevel, WidgetConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -209,7 +211,11 @@ pub enum WidgetSource {
         #[serde(default)]
         output: CommandOutput,
     },
-    /// Preserves summary behavior for widgets migrated from role-based settings.
+    /// Reads runtime fields for the selected pane role.
+    ///
+    /// Custom pane sources retain `config` for round-trip compatibility and
+    /// sample fields independently of it. Built-in pane summaries apply their
+    /// role appearance through [`PaneWidgets`].
     Pane {
         role: PaneRole,
         config: WidgetConfig,
