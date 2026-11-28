@@ -1,6 +1,6 @@
 use super::{WidgetTarget, instances::Change, print_json};
 use crate::client::{ClientError, DaemonClient};
-use crate::commands::workspace_config::{read_input, write_output};
+use crate::commands::document_io::{read_input, write_output};
 use crate::unexpected_response;
 use clap::Subcommand;
 use daedalus_proto::workbench::{WidgetLibrary, WidgetTemplate};

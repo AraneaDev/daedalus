@@ -185,7 +185,7 @@ impl DaedalusApp {
             Some(OverlayClick::WorkspaceForm(action)) => self.handle_workspace_form(action),
             Some(OverlayClick::Settings(action)) => self.handle_settings_action(action),
             Some(OverlayClick::ConfirmAction) => self.confirm_workspace_action(),
-            Some(OverlayClick::ApplyPreset(preset)) => self.apply_agent_preset(preset, false),
+            Some(OverlayClick::ApplyPreset(preset)) => self.apply_agent_preset(preset, true),
             Some(OverlayClick::Action(action)) => self.handle_ui_action(action),
             None => return false,
         }

@@ -166,7 +166,7 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         action: WidgetActionResult,
     ) {
-        if matches!(operation, WorkbenchOperation::WidgetButton(_))
+        if matches!(operation, WorkbenchOperation::WidgetButton { .. })
             && self.state.active_workspace_id != Some(id)
         {
             return;
@@ -197,14 +197,21 @@ impl DaedalusApp {
                 }
             }
             WidgetActionResult::Output(result) => {
-                if let WorkbenchOperation::WidgetButton(widget) = &operation {
-                    let index = self.state.workbench.as_ref().and_then(|(_, state)| {
-                        state
-                            .document
-                            .widgets
-                            .iter()
-                            .position(|item| item.id == *widget)
-                    });
+                if let WorkbenchOperation::WidgetButton { widget, revision } = &operation {
+                    let index = self
+                        .state
+                        .workbench
+                        .as_ref()
+                        .filter(|(workspace, state)| {
+                            *workspace == id && state.revision == *revision
+                        })
+                        .and_then(|(_, state)| {
+                            state
+                                .document
+                                .widgets
+                                .iter()
+                                .position(|item| item.id == *widget)
+                        });
                     if !result.details.is_empty()
                         && !self.state.settings.open
                         && let Some(index) = index

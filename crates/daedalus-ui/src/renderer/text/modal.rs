@@ -25,7 +25,7 @@ enum PickerKind {
 impl PickerKind {
     fn header(self, modal: Rect, theme: &Theme, s: f32) -> [ChromeLineSpec<'static>; 2] {
         let (title, hint) = match self {
-            Self::Preset => ("Agent preset", "Enter switches · Shift+Enter adds"),
+            Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
             Self::Action => ("Workspace actions", "↑↓ choose · Enter runs · Esc"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),

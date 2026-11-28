@@ -1,7 +1,7 @@
 use super::{Rect, WIDGET_BUTTON_GAP_LOGICAL, WIDGET_BUTTON_MIN_LOGICAL_WIDTH, WorkspaceLayout};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{
-    WidgetDefinition, WidgetDensity, WidgetElement, WidgetResult, WidgetSnapshot,
+    WidgetDefinition, WidgetDensity, WidgetElement, WidgetInstance, WidgetResult, WidgetSnapshot,
     WidgetStatusPresentation, WorkspaceDocument,
 };
 use unicode_width::UnicodeWidthStr;
@@ -26,6 +26,7 @@ pub(crate) fn widget_status_text_inset(inset: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetFooterCellKind {
     Text,
+    Counter,
     Status(Option<StatusLevel>),
     Progress { value: Option<u64>, max: u64 },
     Button,
@@ -120,12 +121,25 @@ impl RowContent {
 
     fn into_row(self, widget: usize, bounds: Rect, scale: f32) -> WidgetFooterRow {
         let gutter = self.gutter * scale;
+        let extra = (bounds.width - self.width(scale)).max(0.);
+        let flexible = self
+            .cells
+            .iter()
+            .rposition(|cell| matches!(cell.kind, WidgetFooterCellKind::Progress { .. }))
+            .or_else(|| {
+                self.cells.iter().position(|cell| {
+                    self.status != WidgetStatusPresentation::Light
+                        && matches!(cell.kind, WidgetFooterCellKind::Status(_))
+                })
+            });
         let mut left = bounds.x + gutter;
         let cells = self
             .cells
             .into_iter()
-            .map(|cell| {
-                let width = cell.min_logical_width * scale;
+            .enumerate()
+            .map(|(index, cell)| {
+                let width = cell.min_logical_width * scale
+                    + if flexible == Some(index) { extra } else { 0. };
                 let bounds = Rect::new(left, bounds.y, width, bounds.height);
                 left += width + gutter;
                 WidgetFooterCell {
@@ -181,8 +195,8 @@ impl CellContent {
                 let label = field.label.as_deref().unwrap_or(&field.field);
                 (
                     format!("{label}: {value}"),
-                    Kind::Text,
-                    text_width(label) + text_width(": Unavailable"),
+                    Kind::Counter,
+                    text_width(label) + text_width(": 00000"),
                 )
             }
             WidgetElement::Progress { field, max } => {
@@ -199,7 +213,7 @@ impl CellContent {
                 (
                     text,
                     Kind::Progress { value, max: *max },
-                    text_width(label) + value_width.max(text_width(": Unavailable")),
+                    text_width(label) + value_width.max(text_width(": —")),
                 )
             }
             WidgetElement::Button { action } => {
@@ -230,6 +244,82 @@ fn text_width(text: &str) -> f32 {
     UnicodeWidthStr::width(text) as f32 * CHROME_GLYPH_LOGICAL_WIDTH
 }
 
+fn allocate_footer_slots(
+    document: &WorkspaceDocument,
+    reports: &[WidgetSnapshot],
+    pinned: Vec<(usize, &WidgetInstance)>,
+    room: f32,
+    scale: f32,
+) -> Vec<FooterSlot> {
+    let gap = WIDGET_BUTTON_GAP_LOGICAL * scale;
+    let minimum = WIDGET_BUTTON_MIN_LOGICAL_WIDTH * scale;
+    let max = ((room + gap) / (minimum + gap)) as usize;
+    if max == 0 || pinned.is_empty() {
+        return Vec::new();
+    }
+    let overflow = pinned.len() > max;
+    let visible = if overflow { max - 1 } else { pinned.len() };
+    let count = visible + usize::from(overflow);
+    let width_budget = room - (count as f32 - 1.) * gap;
+    let mut spare = (width_budget - count as f32 * minimum).max(0.);
+    let mut slots = Vec::with_capacity(count);
+
+    // Reserve each compact slot and the minimum size for any composition that fits.
+    for (index, widget) in pinned.into_iter().take(visible) {
+        let mut slot = FooterSlot {
+            widget: Some(index),
+            width: minimum,
+            preferred_width: None,
+            row: None,
+        };
+        if let Some(definition) = document.widget_definition(widget) {
+            slot.preferred_width = definition
+                .display
+                .appearance
+                .width
+                .map(|width| f32::from(width) * scale);
+            let result = reports
+                .iter()
+                .find(|report| report.id == widget.id)
+                .map(|report| &report.result);
+            if let Some(row) = RowContent::build(definition, result) {
+                let width = row.width(scale).max(minimum);
+                let extra = width - minimum;
+                if extra <= spare {
+                    spare -= extra;
+                    slot.width = width;
+                    slot.row = Some(row);
+                }
+            }
+        }
+        slots.push(slot);
+    }
+    if overflow {
+        slots.push(FooterSlot {
+            widget: None,
+            width: minimum,
+            preferred_width: None,
+            row: None,
+        });
+    }
+
+    // Apply preferences only after the other slots and compositions have room.
+    for slot in &mut slots {
+        if let Some(preferred_width) = slot.preferred_width {
+            let extra = (preferred_width - slot.width).clamp(0., spare);
+            slot.width += extra;
+            spare -= extra;
+        }
+    }
+    let flexible_count = slots.iter().filter(|slot| slot.flexible()).count().max(1);
+    let flexible_width =
+        (minimum + spare / flexible_count as f32).min(WIDGET_BUTTON_MAX_LOGICAL_WIDTH * scale);
+    for slot in slots.iter_mut().filter(|slot| slot.flexible()) {
+        slot.width = flexible_width;
+    }
+    slots
+}
+
 impl WorkspaceLayout {
     pub fn widget_row(&self, index: Option<usize>) -> Option<&WidgetFooterRow> {
         let index = index?;
@@ -258,81 +348,15 @@ impl WorkspaceLayout {
             .last()
             .map_or(bar.x + gap, |(_, rect)| rect.right() + gap);
         let room = (bar.right() - start - gap).max(0.);
-        let minimum = WIDGET_BUTTON_MIN_LOGICAL_WIDTH * scale;
-        let max = ((room + gap) / (minimum + gap)) as usize;
-        if max == 0 || pinned.is_empty() {
-            return;
-        }
-        let overflow = pinned.len() > max;
-        let visible = if overflow { max - 1 } else { pinned.len() };
-        let count = visible + usize::from(overflow);
-        let width_budget = room - (count as f32 - 1.) * gap;
-        let mut spare = (width_budget - count as f32 * minimum).max(0.);
-        let mut slots = Vec::with_capacity(count);
-
-        // Reserve each compact slot and the minimum size for any composition that fits.
-        for (index, widget) in pinned.into_iter().take(visible) {
-            let mut slot = FooterSlot {
-                widget: Some(index),
-                width: minimum,
-                preferred_width: None,
-                row: None,
-            };
-            if let Some(definition) = document.widget_definition(widget) {
-                slot.preferred_width = definition
-                    .display
-                    .appearance
-                    .width
-                    .map(|width| f32::from(width) * scale);
-                let result = reports
-                    .iter()
-                    .find(|report| report.id == widget.id)
-                    .map(|report| &report.result);
-                if let Some(row) = RowContent::build(definition, result) {
-                    let width = row.width(scale).max(minimum);
-                    let extra = width - minimum;
-                    if extra <= spare {
-                        spare -= extra;
-                        slot.width = width;
-                        slot.row = Some(row);
-                    }
-                }
-            }
-            slots.push(slot);
-        }
-        if overflow {
-            slots.push(FooterSlot {
-                widget: None,
-                width: minimum,
-                preferred_width: None,
-                row: None,
-            });
-        }
-
-        // Apply preferences only after the other slots and compositions have room.
-        for slot in &mut slots {
-            if let Some(preferred_width) = slot.preferred_width {
-                let extra = (preferred_width - slot.width).clamp(0., spare);
-                slot.width += extra;
-                spare -= extra;
-            }
-        }
-        let flexible_count = slots.iter().filter(|slot| slot.flexible()).count().max(1);
-        let flexible_width =
-            (minimum + spare / flexible_count as f32).min(WIDGET_BUTTON_MAX_LOGICAL_WIDTH * scale);
+        let slots = allocate_footer_slots(document, reports, pinned, room, scale);
         let mut x = start;
         for slot in slots {
-            let width = if slot.flexible() {
-                flexible_width
-            } else {
-                slot.width
-            };
-            let bounds = Rect::new(x, bar.y + gap, width, bar.height - gap * 2.);
+            let bounds = Rect::new(x, bar.y + gap, slot.width, bar.height - gap * 2.);
             self.widget_buttons.push((slot.widget, bounds));
             if let (Some(widget), Some(row)) = (slot.widget, slot.row) {
                 self.widget_rows.push(row.into_row(widget, bounds, scale));
             }
-            x += width + gap;
+            x += slot.width + gap;
         }
     }
 }

@@ -1,3 +1,4 @@
+mod agent_board;
 mod chrome;
 #[cfg(test)]
 mod frame_tests;
@@ -434,6 +435,7 @@ impl TextRenderer {
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);
+        self.build_agent_board_items(state, layout, theme);
 
         self.prepare_base_text_pass(device, queue, &visible_panes, theme);
         self.prepare_overlay_text_pass(device, queue, state, layout, theme, (screen_w, screen_h));

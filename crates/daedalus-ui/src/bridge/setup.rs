@@ -17,7 +17,7 @@ pub(super) async fn inspect(
     root_dir: PathBuf,
     executables: Vec<String>,
 ) -> Result<(), RpcError> {
-    let result = if !conn.inspect_setup_supported {
+    let result = if !conn.capabilities.inspect_setup_supported {
         Err("Update the daemon on the workspace host to use guided setup.".into())
     } else {
         match conn
@@ -96,8 +96,8 @@ pub(super) async fn launch_assignment(
     };
     let use_saved_runner = match launch {
         AssignmentLaunch::Direct => false,
-        AssignmentLaunch::SavedRunner => conn.runner_assignment_supported,
-        AssignmentLaunch::ReviewedRunner => conn.guarded_runner_assignment_supported,
+        AssignmentLaunch::SavedRunner => conn.capabilities.runner_assignment_supported,
+        AssignmentLaunch::ReviewedRunner => conn.capabilities.guarded_runner_assignment_supported,
     };
     let summary = if use_saved_runner {
         match conn
@@ -180,7 +180,7 @@ pub(super) async fn save_project_setup(
     entries: Vec<Assignment>,
     request_id: u64,
 ) -> Result<(), RpcError> {
-    let result = if conn.project_setup_supported {
+    let result = if conn.capabilities.project_setup_supported {
         store_on_daemon(
             conn,
             workspace_id,
@@ -213,7 +213,7 @@ pub(super) async fn save_workspace_settings(
     expected: ProjectSetupBaseline,
     request_id: u64,
 ) -> Result<(), RpcError> {
-    let result = if conn.project_setup_supported {
+    let result = if conn.capabilities.project_setup_supported {
         store_on_daemon(conn, workspace_id, &entries, expected).await?
     } else {
         Err(SetupSaveError::Other(
@@ -240,7 +240,7 @@ pub(super) async fn apply(
     launch: Vec<String>,
     expected: ProjectSetupBaseline,
 ) -> Result<(), RpcError> {
-    let stored = if conn.project_setup_supported {
+    let stored = if conn.capabilities.project_setup_supported {
         store_on_daemon(conn, workspace_id, &entries, expected).await?
     } else {
         match assignments::save_if_current(workspace_id, &entries, &expected) {
@@ -258,7 +258,7 @@ pub(super) async fn apply(
                 SetupSaveError::Other(message) => message,
             }),
         });
-        if conflict && conn.project_setup_supported {
+        if conflict && conn.capabilities.project_setup_supported {
             super::reconcile_membership(conn, sink).await?;
         }
         return Ok(());
@@ -330,7 +330,8 @@ async fn launch_entries(
     let mut failures = Vec::new();
     for entry in entries {
         let name = entry.name.clone();
-        let launch = if conn.project_setup_supported && entry.role == PaneRole::Runner {
+        let launch = if conn.capabilities.project_setup_supported && entry.role == PaneRole::Runner
+        {
             AssignmentLaunch::ReviewedRunner
         } else {
             AssignmentLaunch::Direct

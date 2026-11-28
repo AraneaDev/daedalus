@@ -52,6 +52,7 @@ pub(super) struct PointerState {
     terminal_press: Option<TerminalPress>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
+    pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
 
 struct PaintedWidgetFooter {
@@ -124,7 +125,14 @@ impl DaedalusApp {
     }
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
-        if !self.dispatch_overlay_click(metrics) {
+        if self.dispatch_overlay_click(metrics) {
+            return;
+        }
+        if let Some(action) = self.agent_board_action_at(metrics) {
+            self.state.agent_board.focused = Some(action.clone());
+            self.activate_agent_board(action);
+        } else {
+            self.state.agent_board.focused = None;
             self.handle_viewport_click(metrics);
         }
     }
@@ -370,6 +378,14 @@ impl DaedalusApp {
                     Some(Divider::Column) => CursorIcon::ColResize,
                     Some(_) => CursorIcon::RowResize,
                     None if self.pointer.hovered_url.is_some() => CursorIcon::Pointer,
+                    None if viewport_available
+                        && matches!(
+                            target,
+                            HitTarget::CustomWidget(_) | HitTarget::WidgetElementAction { .. }
+                        ) =>
+                    {
+                        CursorIcon::Pointer
+                    }
                     None => CursorIcon::Default,
                 });
             }

@@ -1,7 +1,9 @@
+mod agent_bridge;
 mod panes;
 mod persistence;
 mod projects;
 mod status;
+mod widget_actions;
 mod widget_runtime;
 mod workbench_config;
 mod workbench_import;
@@ -216,6 +218,7 @@ pub struct Registry {
     shell_integration: ShellIntegration,
     event_tx: broadcast::Sender<ServerEvent>,
     state_store: Option<StateStore>,
+    agent_bus: crate::agent_bus::Store,
     pub(crate) workbench_store: WorkbenchStore,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
     deferred_workspaces: Arc<RwLock<Vec<PersistedWorkspace>>>,
@@ -242,16 +245,17 @@ impl Registry {
         event_tx: broadcast::Sender<ServerEvent>,
         state_store: Option<StateStore>,
     ) -> Self {
-        let workbench_directory = state_store
-            .as_ref()
-            .and_then(|store| store.path().parent())
-            .map(|parent| parent.join("workbench"));
+        let state_directory = state_store.as_ref().and_then(|store| store.path().parent());
+        let workbench_directory = state_directory.map(|parent| parent.join("workbench"));
+        let agent_bus =
+            crate::agent_bus::Store::new(state_directory.map(|parent| parent.join("agent-bus")));
         Self {
             journal_epoch: WorkspaceId::new(),
             supervisor,
             shell_integration,
             event_tx,
             state_store,
+            agent_bus,
             workbench_store: WorkbenchStore::new(workbench_directory),
             persist_lock: Arc::new(Mutex::new(persistence::PersistenceWriteState::Unchecked)),
             deferred_workspaces: Default::default(),
@@ -711,9 +715,12 @@ impl Registry {
                 return Err(error);
             }
         } else {
-            if let Some(workspace) = self.workspaces.write().await.remove(&workspace_id) {
+            let workspace = self.workspaces.write().await.remove(&workspace_id);
+            if let Some(workspace) = workspace {
                 workspace.widget_commands.close();
-                self.workbench_store.evict_workspace(workspace_id);
+                let store = self.workbench_store.clone();
+                let _ =
+                    tokio::task::spawn_blocking(move || store.evict_workspace(workspace_id)).await;
             }
             self.project_setups
                 .write()
@@ -2129,6 +2136,209 @@ SHARED_KEY = "from_manifest"
         assert_eq!(loaded.workspaces[0].id, original.id);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_workspace_releases_publication_before_waiting_for_workbench_eviction() {
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let state_path = dir.path().join("state.json");
+        let (events, _) = broadcast::channel(16);
+        let registry = Arc::new(Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            events.clone(),
+            Some(StateStore::new(state_path.clone())),
+        ));
+        let mut ids = Vec::new();
+        for name in ["blocked", "closing", "unrelated"] {
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            ids.push(
+                registry
+                    .create_workspace(name.into(), root, HashMap::new())
+                    .await
+                    .unwrap()
+                    .id,
+            );
+        }
+        let [blocked, closing, unrelated] = ids[..] else {
+            unreachable!()
+        };
+        let workbench_dir = dir.path().join("workbench");
+        std::fs::create_dir_all(&workbench_dir).unwrap();
+        let fifo = workbench_dir.join(format!("{blocked}.json"));
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let reader = registry.clone();
+        let read = tokio::spawn(async move { reader.workbench(blocked).await });
+        let writer = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new().write(true).open(fifo).unwrap()
+        })
+        .await
+        .unwrap();
+
+        let mut subscription = events.subscribe();
+        let closer = registry.clone();
+        let close =
+            tokio::spawn(async move { closer.close_workspace(closing, false, false, false).await });
+        let observed = tokio::time::timeout(Duration::from_secs(3), async {
+            assert!(matches!(
+                subscription.recv().await.unwrap(),
+                ServerEvent::WorkspaceMembershipChanged
+            ));
+            registry
+                .agent_bus(unrelated, daedalus_proto::agent_bus::Request::List)
+                .await
+                .unwrap();
+            let snapshot = StateStore::new(state_path)
+                .load_snapshot()
+                .unwrap()
+                .unwrap();
+            assert!(
+                !snapshot
+                    .workspaces
+                    .iter()
+                    .any(|workspace| workspace.id == closing)
+            );
+        })
+        .await;
+        let eviction_pending = !close.is_finished();
+        drop(writer);
+        assert!(read.await.unwrap().is_err());
+        close.await.unwrap().unwrap();
+        assert!(eviction_pending);
+        observed.expect("close should publish while unrelated Workbench I/O is blocked");
+    }
+
+    #[tokio::test]
+    async fn agent_bus_snapshot_follows_the_durable_workspace_registration() {
+        use daedalus_proto::agent_bus::{Reply, Request};
+
+        let dir = TempDir::new().unwrap();
+        let state_path = dir.path().join("state.json");
+        let create_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(dir.path()).unwrap(),
+                broadcast::channel(8).0,
+                Some(StateStore::new(state_path.clone())),
+            )
+        };
+        let registry = create_registry();
+        let workspace = registry
+            .create_workspace("project".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap();
+        let pane = registry
+            .spawn_pane(
+                workspace.id,
+                PaneRole::Agent,
+                Some(interactive_shell_command()),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        registry
+            .agent_bus(
+                workspace.id,
+                Request::Join {
+                    name: "worker".into(),
+                    pane: pane.id,
+                },
+            )
+            .await
+            .unwrap();
+        let snapshot = dir.path().join(format!("agent-bus/{}.json", workspace.id));
+        let original_snapshot = std::fs::read(&snapshot).unwrap();
+
+        let backup = dir.path().join("state.saved");
+        std::fs::rename(&state_path, &backup).unwrap();
+        std::fs::create_dir(&state_path).unwrap();
+        assert!(
+            registry
+                .close_workspace(workspace.id, false, false, false)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&snapshot).unwrap(), original_snapshot);
+        std::fs::remove_dir(&state_path).unwrap();
+        std::fs::rename(backup, &state_path).unwrap();
+
+        registry.close_all().await;
+        assert_eq!(std::fs::read(&snapshot).unwrap(), original_snapshot);
+        let restarted = create_registry();
+        assert_eq!(restarted.restore_persisted_workspaces().await.unwrap(), 1);
+        assert!(matches!(
+            restarted.agent_bus(workspace.id, Request::List).await.unwrap(),
+            Reply::Members { participants, .. } if participants.len() == 1 && participants[0].name == "worker"
+        ));
+        restarted
+            .close_workspace(workspace.id, false, false, false)
+            .await
+            .unwrap();
+        assert!(!snapshot.exists());
+        let reopened = restarted
+            .create_workspace("project".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap();
+        assert_ne!(workspace.id, reopened.id);
+        assert_eq!(
+            restarted
+                .agent_bus(reopened.id, Request::List)
+                .await
+                .unwrap(),
+            Reply::Members {
+                orchestrator: None,
+                participants: vec![],
+            }
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn cancelled_agent_bus_request_keeps_workspace_lifecycle_locked() {
+        use daedalus_proto::agent_bus::Request;
+
+        let dir = TempDir::new().unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(8).0,
+            Some(StateStore::new(dir.path().join("state.json"))),
+        ));
+        let workspace = registry
+            .create_workspace("project".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap();
+        let id = workspace.id;
+        let lifecycle = Arc::clone(&registry.workspaces.read().await[&id].lifecycle);
+        let bus_dir = dir.path().join("agent-bus");
+        std::fs::create_dir(&bus_dir).unwrap();
+        let fifo = bus_dir.join(format!("{id}.json"));
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+
+        let requester = registry.clone();
+        let request = tokio::spawn(async move { requester.agent_bus(id, Request::List).await });
+        let writer = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new().write(true).open(fifo).unwrap()
+        })
+        .await
+        .unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        let still_locked = lifecycle.try_lock_owned().is_err();
+        drop(writer);
+
+        registry
+            .close_workspace(id, false, false, false)
+            .await
+            .unwrap();
+        assert!(still_locked);
+    }
+
     #[tokio::test]
     async fn rejected_snapshots_survive_workspace_mutations() {
         for original in [br#"{ "version": 99 }"#.as_slice(), b"{invalid json"] {
@@ -2146,6 +2356,10 @@ SHARED_KEY = "from_manifest"
                 .create_workspace("temporary".into(), dir.path().into(), HashMap::new())
                 .await
                 .unwrap();
+            let agent_bus_dir = dir.path().join("agent-bus");
+            std::fs::create_dir(&agent_bus_dir).unwrap();
+            let agent_snapshot = agent_bus_dir.join(format!("{}.json", ws.id));
+            std::fs::write(&agent_snapshot, b"preserve unexamined agent state").unwrap();
             assert!(matches!(
                 registry.set_project_setup(ws.id, Vec::new()).await,
                 Err(ProtoError::IoError(_))
@@ -2155,6 +2369,10 @@ SHARED_KEY = "from_manifest"
                 .await
                 .unwrap();
             assert_eq!(std::fs::read(state_file).unwrap(), original);
+            assert_eq!(
+                std::fs::read(agent_snapshot).unwrap(),
+                b"preserve unexamined agent state"
+            );
         }
     }
 

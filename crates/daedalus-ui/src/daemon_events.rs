@@ -20,6 +20,11 @@ impl DaedalusApp {
 
     fn on_daemon_disconnected(&mut self) {
         self.state.persistence_health = None;
+        self.state.agent_board.pending = None;
+        self.state.agent_board.deferred = None;
+        self.state.agent_board.snapshot = None;
+        self.state.agent_board.error = Some("Reconnect to review agent tasks.".into());
+        self.state.agent_board.refresh_at = None;
         self.state.pending_image_preview = None;
         self.pause_layout_saves();
         self.seeding_workbench.clear();
@@ -57,6 +62,13 @@ impl DaedalusApp {
         }
         self.sync_history_visit();
         match event {
+            UiEvent::AgentBoard {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                self.receive_agent_board(workspace_id, ticket, *result);
+            }
             UiEvent::WorkbenchCapability(supported) => self.state.workbench_capable = supported,
             UiEvent::Workbench {
                 workspace_id,
@@ -87,7 +99,9 @@ impl DaedalusApp {
                 home_dir,
                 project_setups,
                 recent_projects,
+                agent_board,
             } => {
+                self.state.agent_board.supported = agent_board;
                 self.state.persistence_health = persistence_health;
                 self.daemon_home = home_dir;
                 self.project_setups.set_daemon_backed(project_setups);

@@ -13,6 +13,7 @@ struct Workbench {
     root: TempDir,
 }
 
+mod agent_board;
 mod coverage_paths;
 mod membership;
 mod sessions;
@@ -1120,7 +1121,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     let (modal, rows) = preset_picker_layout(1440., 900., 1., w.app.state.picker.selected_index);
     click(&mut w.app, picker_item_rect(modal, 0, 1.));
     assert!(
-        matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, .. }
+        matches!(w.command(), UiCommand::AddAgent { workspace_id, preset, .. }
             if workspace_id == second.id && preset == AgentPreset::ALL[rows.start])
     );
     click(&mut w.app, list.new_worktree);
@@ -1812,6 +1813,7 @@ fn daemon_capabilities(w: &mut Workbench, project_setups: bool) {
         home_dir: None,
         project_setups,
         recent_projects: true,
+        agent_board: false,
     });
 }
 
@@ -2179,6 +2181,7 @@ fn startup_without_dir_never_uses_working_directory() {
         home_dir: Some("/home/dev".into()),
         project_setups: true,
         recent_projects: true,
+        agent_board: false,
     });
     w.app.handle_ui_action(UiAction::NewWorkspace);
     assert_eq!(form_folder(&w), "/home/dev");
@@ -2195,6 +2198,7 @@ fn startup_without_dir_never_uses_working_directory() {
         home_dir: Some("/home/dev".into()),
         project_setups: true,
         recent_projects: true,
+        agent_board: false,
     });
     w.app.handle_ui_action(UiAction::NewWorkspace);
     assert_eq!(form_folder(&w), "/p");
@@ -2208,6 +2212,7 @@ fn worktree_fallback_uses_folder_suggestion() {
         home_dir: Some("/home/dev".into()),
         project_setups: true,
         recent_projects: true,
+        agent_board: false,
     });
     w.app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![]));
     w.app.handle_workspace_form(WorkspaceFormAction::Cancel);
@@ -2245,6 +2250,7 @@ fn start_screen_with_recent(w: &mut Workbench, has_setup: bool) {
         home_dir: None,
         project_setups: true,
         recent_projects: true,
+        agent_board: false,
     });
     w.app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![]));
     w.app
@@ -2527,6 +2533,7 @@ fn recent_list_is_cleared_when_the_daemon_has_no_recent_projects() {
         home_dir: None,
         project_setups: false,
         recent_projects: false,
+        agent_board: false,
     });
     assert!(w.app.state.workspace_form.recent().is_empty());
 }
@@ -3020,6 +3027,7 @@ fn temporary_persistence_warning_clears_on_healthy_or_legacy_reconnect() {
             home_dir: None,
             recent_projects: false,
             project_setups: false,
+            agent_board: false,
         });
         w.app.handle_daemon_event(UiEvent::Connected);
         assert_eq!(

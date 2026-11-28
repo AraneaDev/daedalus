@@ -5,24 +5,22 @@ use super::{
     CHROME_SUB_FONT_SIZE_LOGICAL, CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect, Theme,
     WorkspaceLayout, truncate_right_with_ellipsis,
 };
-use crate::layout::footer::{
-    WidgetFooterCellKind, WidgetFooterRow, widget_status_text_inset, widget_text_inset,
-};
 use crate::layout::{PaneRect, sidebar_workspace_close_rect};
-use crate::renderer::footer_widget::{FooterWidget, status_color};
 use crate::renderer::sidebar::{Badge, BadgeKind, Card};
 use crate::renderer::{
     SidebarCards, active_external_detail_preview, banner_appearance, format_ports_summary,
 };
 use crate::state::WorkspaceView;
-use daedalus_proto::workbench::{WidgetDensity, WidgetStatusPresentation, WidgetStyle};
 use daedalus_proto::{PaneRole, PaneStatus};
+
+mod footer;
 
 fn workspace_disclosure_labels(
     expanded: bool,
     workspace: Option<&str>,
+    branch: Option<&str>,
     remote_host: Option<&str>,
-) -> [Option<String>; 5] {
+) -> [Option<String>; 6] {
     let arrow = if expanded { "▾" } else { "▸" };
     let current = workspace.filter(|_| !expanded);
     let title = if let Some(name) = current {
@@ -32,6 +30,9 @@ fn workspace_disclosure_labels(
     };
     [
         remote_host.map(|host| format!("{title}  [REMOTE: {host}]")),
+        current
+            .zip(branch)
+            .map(|(name, branch)| format!("{arrow} {name} · {branch}")),
         Some(title),
         current.map(|name| format!("{arrow} {name}")),
         Some(format!("{arrow} List")),
@@ -163,73 +164,8 @@ impl TextRenderer {
         self.build_sidebar_text(state, layout, theme, cards);
         self.build_compact_recap_text(state, layout, theme);
         self.build_banner_text(state, layout, theme);
+        self.build_footer_text(state, layout, theme);
         let s = self.scale_factor;
-        for (preset, button) in layout.cargo_buttons(s) {
-            self.push_chrome_button(ChromeLineSpec {
-                text: preset.label(),
-                bounds: button,
-                left: button.x + 4. * s,
-                top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (button.width - 8. * s).max(1.),
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                color: theme.border_focused,
-                bold: true,
-            });
-        }
-        for &(index, bounds) in &layout.widget_buttons {
-            if let Some(row) = layout.widget_row(index) {
-                self.build_widget_row_text(row, theme);
-                continue;
-            }
-            let widget = FooterWidget::get(state, index);
-            let style = widget
-                .as_ref()
-                .map_or(WidgetStyle::default(), FooterWidget::style);
-            let title = widget
-                .as_ref()
-                .map_or_else(|| "More widgets".into(), FooterWidget::title);
-            let text_inset = widget.as_ref().map_or_else(
-                || widget_text_inset(WidgetDensity::Standard),
-                FooterWidget::text_inset,
-            );
-            let inset = if widget
-                .as_ref()
-                .is_some_and(FooterWidget::shows_status_light)
-            {
-                widget_status_text_inset(text_inset)
-            } else {
-                text_inset
-            } * s;
-            let color = match (style, widget.as_ref()) {
-                (WidgetStyle::Badge, Some(widget)) => {
-                    widget.status_color(theme, theme.text_primary)
-                }
-                (WidgetStyle::Led, Some(widget))
-                    if widget.status_presentation() == WidgetStatusPresentation::Text =>
-                {
-                    widget.status_color(theme, theme.text_primary)
-                }
-                _ => theme.text_primary,
-            };
-            let spec = ChromeLineSpec {
-                text: &title,
-                bounds,
-                left: bounds.x + inset,
-                top: bounds.y + (bounds.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (bounds.width - inset - text_inset * s).max(1.),
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                color,
-                bold: style == WidgetStyle::Button
-                    || widget.is_some_and(|widget| widget.action.is_some()),
-            };
-            if style == WidgetStyle::Led {
-                self.push_chrome_line(spec);
-            } else {
-                self.push_chrome_button(spec);
-            }
-        }
         for &(role, rect) in &layout.insight_rows {
             if let Some(text) = state.focused_widget_label(role) {
                 self.push_chrome_line(ChromeLineSpec {
@@ -258,45 +194,6 @@ impl TextRenderer {
         }
     }
 
-    fn build_widget_row_text(&mut self, row: &WidgetFooterRow, theme: &Theme) {
-        let scale = self.scale_factor;
-        let trailing = row.text_inset * scale;
-        for cell in &row.cells {
-            if matches!(cell.kind, WidgetFooterCellKind::Status(_))
-                && row.status == WidgetStatusPresentation::Light
-            {
-                continue;
-            }
-            let bounds = cell.bounds;
-            let leading = cell.kind.leading_text_inset(row.text_inset, row.status) * scale;
-            let button = matches!(cell.kind, WidgetFooterCellKind::Button);
-            let progress = matches!(cell.kind, WidgetFooterCellKind::Progress { .. });
-            let color = match cell.kind {
-                WidgetFooterCellKind::Status(level) => {
-                    status_color(level, theme, theme.text_primary)
-                }
-                _ => theme.text_primary,
-            };
-            let spec = ChromeLineSpec {
-                text: &cell.text,
-                bounds,
-                left: bounds.x + leading,
-                top: bounds.y + (bounds.height - CHROME_LINE_HEIGHT_LOGICAL * scale) * 0.5
-                    - if progress { 2. * scale } else { 0. },
-                max_w: bounds.width - leading - trailing,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                color,
-                bold: button,
-            };
-            if button {
-                self.push_chrome_button(spec);
-            } else {
-                self.push_chrome_line(spec);
-            }
-        }
-    }
-
     fn build_sidebar_toggle_text(
         &mut self,
         state: &AppState,
@@ -318,10 +215,11 @@ impl TextRenderer {
                     max_w: button.width - 6. * s,
                     font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                    color: theme.border_focused,
-                    bold: true,
+                    color: theme.text_primary,
+                    bold: false,
                 });
                 let mut left = button.x;
+                let primary = layout.run_tests_button.or(layout.launch_button);
                 for (target, label) in [
                     (layout.launch_button, "Launch"),
                     (layout.run_tests_button, "Run tests"),
@@ -339,8 +237,12 @@ impl TextRenderer {
                         max_w: target.width - 6. * s,
                         font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                         line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                        color: theme.border_focused,
-                        bold: true,
+                        color: if primary == Some(target) {
+                            theme.border_focused
+                        } else {
+                            theme.text_primary
+                        },
+                        bold: primary == Some(target),
                     });
                     left = target.x;
                 }
@@ -350,9 +252,11 @@ impl TextRenderer {
             }
             let inset = (toggle.width * 0.12).clamp(3.0 * s, 10.0 * s);
             let max_w = (toggle.width - 2.0 * inset).max(1.0);
+            let workspace = state.active_workspace();
             let labels = workspace_disclosure_labels(
                 layout.sidebar.is_some(),
-                state.active_workspace().map(|ws| ws.name.as_str()),
+                workspace.map(|ws| ws.name.as_str()),
+                workspace.and_then(|ws| ws.git_branch.as_deref()),
                 state.remote_host.as_deref(),
             );
             for label in labels.into_iter().flatten() {
@@ -419,7 +323,7 @@ impl TextRenderer {
                 let status_label;
                 let (text, color, bold) = match row {
                     SidebarRow::Workspace(_) => continue,
-                    SidebarRow::Heading(text) => (text, theme.text_primary, true),
+                    SidebarRow::Heading(text) => (text, theme.text_muted, true),
                     SidebarRow::Detail(text, None) => (text, theme.text_muted, false),
                     SidebarRow::Detail(text, Some(level)) => {
                         status_label = widget_status_label(*level, text);
@@ -717,13 +621,12 @@ impl TextRenderer {
         let left_x = row_rect.x + 22.0 * s;
 
         let name_max_w = card.title_width;
-        let title_color = if is_active {
-            theme.text_primary
+        let title_size = if is_active && card.full {
+            16.0
         } else {
-            theme.text_primary.scale_luminance(0.85)
+            CHROME_FONT_SIZE_LOGICAL
         };
-
-        let glyph_width = self.cell_w * CHROME_FONT_SIZE_LOGICAL / self.font_size_logical;
+        let glyph_width = self.cell_w * title_size / self.font_size_logical;
         let title = truncate_right_with_ellipsis(&ws.name, (name_max_w / glyph_width) as usize);
         self.push_chrome_line(ChromeLineSpec {
             text: &title,
@@ -731,9 +634,9 @@ impl TextRenderer {
             top: row_rect.y + 6.0 * s,
             max_w: name_max_w,
             bounds: Rect::new(left_x, row_rect.y, name_max_w, row_rect.height),
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL,
+            font_size_logical: title_size,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-            color: title_color,
+            color: theme.text_primary,
             bold: is_active,
         });
 
@@ -774,7 +677,15 @@ impl TextRenderer {
                     PaneStatus::Exited { .. } => "exited",
                 })
                 .unwrap_or("none");
-            let subtitle = format!("{dir_name} · agent:{agent_status}");
+            let subtitle = if card
+                .badges
+                .iter()
+                .any(|badge| badge.kind == super::super::sidebar::BadgeKind::Agent)
+            {
+                dir_name.to_owned()
+            } else {
+                format!("{dir_name} · Agent {agent_status}")
+            };
             self.push_chrome_line(ChromeLineSpec {
                 text: &subtitle,
                 left: left_x,
@@ -790,8 +701,8 @@ impl TextRenderer {
 
         // Line 3: Bound ports summary + Docker container health
         let (ports_label, has_ports) = format_ports_summary(&ws.bound_ports);
-        let ports_left = row_rect.x + 10.0 * s;
-        let ports_max_w = card.ports_width;
+        let ports_left = left_x;
+        let ports_max_w = (card.ports_width - 12. * s).max(1.);
         self.push_chrome_line(ChromeLineSpec {
             text: &ports_label,
             left: ports_left,
@@ -805,12 +716,12 @@ impl TextRenderer {
             } else {
                 theme.text_muted
             },
-            bold: has_ports,
+            bold: false,
         });
 
         // Line 5 (active workspace only): truncated external status detail preview
         if is_active && let Some(preview) = active_external_detail_preview(ws) {
-            let detail_left = row_rect.x + 10.0 * s;
+            let detail_left = left_x;
             let detail_max_w = (row_rect.right() - detail_left - 8.0 * s).max(1.0);
             let approx_char_w = (CHROME_BADGE_FONT_SIZE_LOGICAL * s * 0.62).max(1.0);
             let max_chars = ((detail_max_w / approx_char_w).floor() as usize).max(8);
@@ -874,8 +785,9 @@ mod tests {
                 .layout_runs()
                 .all(|run| disclosure.left + run.line_w <= edge)
         );
-        let labels = workspace_disclosure_labels(false, Some("Orbit"), None);
-        assert_eq!(labels[2].as_deref(), Some("▸ Orbit"));
+        let labels = workspace_disclosure_labels(false, Some("Orbit"), Some("feature/probe"), None);
+        assert_eq!(labels[1].as_deref(), Some("▸ Orbit · feature/probe"));
+        assert_eq!(labels[3].as_deref(), Some("▸ Orbit"));
     }
 
     #[test]
@@ -1376,14 +1288,16 @@ mod tests {
                 assert_eq!(line.text, badge.label);
                 assert!(rect.contains(line.left, line.top));
                 assert!(rect.bottom() <= card.rect.bottom());
-                assert!(quads.iter().any(|quad| quad.rect
-                    == [rect.x, rect.y, rect.width, rect.height]
-                    && quad.color
-                        == if badge.kind == BadgeKind::Agent {
-                            badge.color.with_alpha(0.15).to_array()
-                        } else {
-                            theme.bg_pane.to_array()
-                        }));
+                assert!(quads.iter().any(|quad| {
+                    quad.rect == [rect.x, rect.y, rect.width, rect.height]
+                        && quad.color
+                            == match badge.kind {
+                                BadgeKind::Agent => badge.color.with_alpha(0.15),
+                                BadgeKind::Branch => theme.bg_window,
+                                _ => theme.bg_pane,
+                            }
+                            .to_array()
+                }));
             }
         }
     }

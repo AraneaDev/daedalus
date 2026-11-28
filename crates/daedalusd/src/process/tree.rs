@@ -3,10 +3,10 @@ use tokio::process::{Child, Command};
 
 /// Own descendant cleanup while a captured command is running. Tokio separately
 /// owns the direct child's exit status and reaping.
-pub(super) struct ProcessTree(Option<platform::Tree>);
+pub(crate) struct ProcessTree(Option<platform::Tree>);
 
 impl ProcessTree {
-    pub(super) async fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+    pub(crate) async fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         platform::prepare(command);
         let mut child = command.spawn()?;
         match platform::Tree::attach(&child) {
@@ -18,7 +18,7 @@ impl ProcessTree {
         }
     }
 
-    pub(super) fn complete(mut self) {
+    pub(crate) fn complete(mut self) {
         self.0.take();
     }
 }

@@ -9,6 +9,20 @@ mod elements;
 mod sharing;
 
 impl SettingsDialog {
+    pub(super) fn appearance_choice_selected(&self, control: Control) -> bool {
+        let Some(draft) = &self.custom.draft else {
+            return false;
+        };
+        let display = &draft.definition.display;
+        match control {
+            StyleChoice(style) => display.style == style,
+            DensityChoice(density) => display.appearance.density == density,
+            SurfaceChoice(surface) => display.appearance.surface == surface,
+            StatusChoice(status) => display.appearance.status == status,
+            _ => false,
+        }
+    }
+
     pub(super) fn custom_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         if self.custom.showing_details {
             return self.detail_rows(pages);
@@ -20,14 +34,21 @@ impl SettingsDialog {
             return self.definition_rows(pages);
         }
         let mut rows = vec![pages, vec![CustomNew, CustomSharing]];
+        if let Some(state) = &self.custom.state {
+            let start = self.custom.selected_index().unwrap_or(0) / 4 * 4;
+            let choices: Vec<_> = (start..(start + 4).min(state.document.widgets.len()))
+                .map(SelectWidget)
+                .collect();
+            rows.extend(choices.chunks(2).map(<[_]>::to_vec));
+            if state.document.widgets.len() > 4 {
+                rows.push(vec![CustomPrev, CustomNext]);
+            }
+        }
         if self.custom.selected().is_some() {
             rows.extend([
-                vec![CustomPrev, CustomEdit, CustomNext],
+                vec![CustomEdit, CustomInspect],
                 vec![CustomDuplicate, CustomMove, CustomPin, CustomRemove],
-                vec![CustomInspect],
             ]);
-        } else if self.custom_enabled(CustomNext) {
-            rows.push(vec![CustomPrev, CustomNext]);
         }
         rows.push(vec![Cancel]);
         rows
@@ -46,6 +67,10 @@ impl SettingsDialog {
         Some(match control {
             CustomWidgetsPage => "Custom widgets".into(),
             CustomNew => "+ New widget".into(),
+            SelectWidget(index) => {
+                let widget = self.custom.state.as_ref()?.document.widgets.get(index)?;
+                widget.name.clone()
+            }
             CustomEdit => self.custom.selected().map_or_else(
                 || "Edit widget".into(),
                 |widget| format!("Edit {}", widget.name),
@@ -83,6 +108,11 @@ impl SettingsDialog {
         }
         match control {
             CustomNew => self.custom.state.is_some(),
+            SelectWidget(index) => self
+                .custom
+                .state
+                .as_ref()
+                .is_some_and(|state| index < state.document.widgets.len()),
             CustomTemplate => !self.custom.library.templates.is_empty(),
             CustomPrev | CustomNext => self.custom.state.as_ref().is_some_and(|state| {
                 let count = state.document.widgets.len();
@@ -256,6 +286,7 @@ impl SettingsDialog {
                 self.focus = CustomName;
                 self.select_all = true;
             }
+            SelectWidget(index) => editor.select(index),
             CustomPrev => editor.move_selection(-1),
             CustomNext => editor.move_selection(1),
             CustomSharing => {
@@ -306,6 +337,10 @@ impl SettingsDialog {
             | CustomOutput
             | CustomPrimaryAction
             | CustomStyle
+            | StyleChoice(_)
+            | DensityChoice(_)
+            | SurfaceChoice(_)
+            | StatusChoice(_)
             | CustomAppearance
             | CustomAppearanceBack
             | CustomDensity

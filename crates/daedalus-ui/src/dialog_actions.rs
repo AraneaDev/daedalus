@@ -80,7 +80,7 @@ impl DaedalusApp {
     pub(super) fn apply_agent_preset(&mut self, preset: AgentPreset, add: bool) {
         self.state.picker.close();
         let Some(workspace_id) = self.state.active_workspace_id else {
-            self.show_toast("No active workspace for Agent preset switch", true);
+            self.show_toast("Open a workspace to launch an agent.", true);
             return;
         };
         let old_pane_id = self.state.pane_id_for_role(PaneRole::Agent);

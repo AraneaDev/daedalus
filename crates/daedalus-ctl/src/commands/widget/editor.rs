@@ -4,7 +4,8 @@ use super::{
     templates::{decode_text, encode},
 };
 use crate::client::{ClientError, DaemonClient};
-use crate::commands::workspace_config::{edit_text, workbench};
+use crate::commands::document_io::edit_text;
+use crate::commands::workspace_config::workbench;
 use daedalus_proto::workbench::WidgetTemplate;
 
 pub(super) async fn edit(

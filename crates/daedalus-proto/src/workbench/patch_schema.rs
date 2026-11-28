@@ -1,9 +1,15 @@
-use crate::client::ClientError;
+//! Key validation for partial JSON widget configuration.
+
 use serde_json::Value;
+
+/// A key that is not accepted in a widget definition patch.
+#[derive(Debug, thiserror::Error)]
+#[error("Unknown widget patch field '{0}'.")]
+pub struct UnknownField(String);
 
 /// Check patch keys before merging so even misspelled null removals fail.
 /// Serde checks values and required fields on the resulting definition.
-pub(super) fn validate_definition(value: &Value) -> Result<(), ClientError> {
+pub fn validate_definition(value: &Value) -> Result<(), UnknownField> {
     check(value, "definition", Shape::Definition)
 }
 
@@ -107,7 +113,7 @@ impl Shape {
     }
 }
 
-fn check(value: &Value, path: &str, shape: Shape) -> Result<(), ClientError> {
+fn check(value: &Value, path: &str, shape: Shape) -> Result<(), UnknownField> {
     let Some(object) = value.as_object() else {
         return Ok(());
     };
@@ -118,7 +124,7 @@ fn check(value: &Value, path: &str, shape: Shape) -> Result<(), ClientError> {
     for (key, value) in object {
         let path = format!("{path}.{key}");
         if !shape.accepts(key, kind) {
-            return Err(format!("Unknown widget patch field '{path}'.").into());
+            return Err(UnknownField(path));
         }
         if let Some((child, array)) = shape.child(key) {
             if array {
@@ -132,3 +138,6 @@ fn check(value: &Value, path: &str, shape: Shape) -> Result<(), ClientError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

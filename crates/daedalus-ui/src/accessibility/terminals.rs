@@ -490,7 +490,7 @@ impl TerminalControls {
 
 fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {
     let mut node = match kind {
-        WidgetFooterCellKind::Text => {
+        WidgetFooterCellKind::Text | WidgetFooterCellKind::Counter => {
             let mut label = Node::new(Role::Label);
             label.set_value(text);
             label

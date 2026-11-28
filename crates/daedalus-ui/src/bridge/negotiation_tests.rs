@@ -28,26 +28,20 @@ impl UiEventSink for ChannelSink {
 }
 
 fn pong(supported: bool) -> ResponsePayload {
-    ResponsePayload::Pong {
+    ResponsePayload::Pong(daedalus_proto::PongInfo {
         version: "test".into(),
         vt_backend: "vt".into(),
         isolation_mode: "none".into(),
-        journal_supported: false,
         inspect_setup_supported: true,
         recent_projects_supported: supported,
         project_setup_supported: supported,
         image_preview_supported: supported,
         paste_supported: supported,
-        workbench_supported: false,
-        workspace_membership_supported: false,
-        runner_assignment_supported: false,
-        guarded_runner_assignment_supported: false,
-        resolved_import_preview_supported: false,
-        agent_launch_metadata_supported: false,
         default_pane_fallback_supported: supported,
         persistence_health: supported.then_some(daedalus_proto::PersistenceHealth::Durable),
         home_dir: supported.then(|| PathBuf::from("/home/test")),
-    }
+        ..Default::default()
+    })
 }
 
 #[tokio::test]
@@ -76,7 +70,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
         (true, None, None),
         (true, Some("codex"), Some("codex")),
     ] {
-        conn.agent_launch_metadata_supported = supported;
+        conn.capabilities.agent_launch_metadata_supported = supported;
         let mut summary = pane.clone();
         summary.launch_preset = reported.map(str::to_owned);
         super::workspace::emit_spawned_pane(
@@ -225,8 +219,8 @@ async fn resolving_import_conflicts_requires_the_negotiated_daemon_capability() 
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
         let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
         let mut conn = RpcConnection::new(client, Arc::clone(&sink));
-        conn.workbench_supported = true;
-        conn.resolved_import_preview_supported = supported;
+        conn.capabilities.workbench_supported = true;
+        conn.capabilities.resolved_import_preview_supported = supported;
         let workspace_id = WorkspaceId::new();
         let operation = super::WorkbenchOperation::ImportPreview(uuid::Uuid::new_v4());
         let request = ClientMessage::ResolveWorkspaceImport {
@@ -274,7 +268,7 @@ async fn resolving_import_conflicts_requires_the_negotiated_daemon_capability() 
 #[tokio::test]
 async fn old_daemon_gets_no_new_requests() {
     let (conn, _ui, emitted, task, mut seen, _events) = handshake(false).await;
-    assert!(!conn.default_pane_fallback_supported);
+    assert!(!conn.capabilities.default_pane_fallback_supported);
 
     assert!(emitted.iter().any(|event| matches!(
         event,
@@ -282,7 +276,8 @@ async fn old_daemon_gets_no_new_requests() {
             persistence_health: None,
             home_dir: None,
             project_setups: false,
-            recent_projects: false
+            recent_projects: false,
+            agent_board: false,
         }
     )));
     assert!(
@@ -351,7 +346,7 @@ async fn old_daemon_gets_no_new_requests() {
 #[tokio::test]
 async fn handshake_publishes_capabilities_before_terminal_readiness() {
     let (conn, _ui, emitted, task, mut seen, _events) = handshake(true).await;
-    assert!(conn.default_pane_fallback_supported);
+    assert!(conn.capabilities.default_pane_fallback_supported);
     let order: Vec<&str> = emitted
         .iter()
         .filter_map(|event| match event {
@@ -360,6 +355,7 @@ async fn handshake_publishes_capabilities_before_terminal_readiness() {
                 home_dir,
                 project_setups,
                 recent_projects,
+                agent_board: _,
             } => {
                 assert_eq!(
                     home_dir.as_deref(),
@@ -521,8 +517,8 @@ async fn image_preview_keeps_terminal_input_moving_and_checks_capability_and_rep
     for supported in [false, true] {
         tokio::time::timeout(WAIT, async {
             let (mut conn, _, _, daemon, mut seen, _events) = handshake(supported).await;
-            conn.recent_projects_supported = false;
-            conn.workbench_supported = false;
+            conn.capabilities.recent_projects_supported = false;
+            conn.capabilities.workbench_supported = false;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = PathBuf::from(format!("tcp://{}", listener.local_addr().unwrap()));
             let (tx, mut ui) = mpsc::unbounded_channel();
@@ -591,8 +587,8 @@ async fn saved_runner_launch_negotiates_identity_without_changing_ad_hoc_launch(
         let (ui_tx, _) = mpsc::unbounded_channel();
         let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
         let mut conn = RpcConnection::new(client, Arc::clone(&sink));
-        conn.runner_assignment_supported = supported;
-        conn.guarded_runner_assignment_supported = guarded;
+        conn.capabilities.runner_assignment_supported = supported;
+        conn.capabilities.guarded_runner_assignment_supported = guarded;
         let workspace_id = WorkspaceId::new();
         let entry = assignment("Runner");
         let result = tokio::time::timeout(

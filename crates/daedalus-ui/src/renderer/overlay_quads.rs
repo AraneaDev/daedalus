@@ -214,20 +214,38 @@ impl OverlayQuads<'_> {
         let s = self.s;
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
-        push_modal_frame(
-            quads,
-            state.settings.modal_rect(screen_w, screen_h, s),
-            screen,
-            theme,
-            border_w,
-            46. * state
-                .settings
-                .content_scale(state.settings.modal_rect(screen_w, screen_h, s)),
-        );
         let modal = state.settings.modal_rect(screen_w, screen_h, s);
-        for (control, rect) in state.settings.controls(modal) {
+        let layout = state.settings.layout(modal, s);
+        let unit = layout.unit;
+        push_modal_frame(quads, modal, screen, theme, border_w, 54. * unit);
+        if let Some(rail) = layout.rail {
+            quads.push(QuadInstance::new(
+                Rect::new(rail.right() - border_w, rail.y, border_w, rail.height),
+                theme.border_unfocused,
+            ));
+        }
+        quads.push(QuadInstance::new(
+            Rect::new(layout.hint.x, layout.hint.y, layout.hint.width, border_w),
+            theme.border_unfocused,
+        ));
+        if let Some((track, thumb)) = layout.scrollbar {
+            quads.push(QuadInstance::new(track, theme.bg_pane));
+            quads.push(QuadInstance::new(thumb, theme.border_unfocused).rounded(unit, 0., 0.));
+        }
+        if let Some(sample) = layout
+            .preview
+            .and_then(|preview| state.settings.appearance_sample(preview, unit))
+        {
+            super::footer_widget::FooterWidget::appearance_sample(
+                &sample.result.label,
+                &sample.display,
+                &sample.result,
+            )
+            .paint(quads, sample.bounds, None, theme, unit);
+        }
+        for (control, rect) in layout.controls {
             if state.settings.is_read_only_text(control) {
-                let inset = 11.0 * s;
+                let inset = 11.0 * unit;
                 quads.push(QuadInstance::from_xywh(
                     rect.x + inset,
                     rect.bottom() - border_w,
@@ -237,25 +255,20 @@ impl OverlayQuads<'_> {
                 ));
                 continue;
             }
-            let field = Rect::new(
-                rect.x + 2. * s,
-                rect.y + 2. * s,
-                (rect.width - 4. * s).max(0.),
-                (rect.height - 4. * s).max(0.),
-            );
+            let field = Rect::new(rect.x, rect.y, rect.width, rect.height);
             let border = if state.settings.focus == control {
                 theme.border_focused
             } else {
-                theme.border_unfocused
+                theme.border_unfocused.with_alpha(0.7)
             };
             let fill = if control.primary() && state.settings.enabled(control) {
                 theme.border_focused
             } else if state.settings.page_selected(control) {
-                theme.border_focused.with_alpha(0.12)
+                theme.border_focused.with_alpha(0.16)
             } else if control.field_label().is_some() {
                 theme.bg_pane
             } else {
-                theme.bg_header
+                theme.bg_header.with_alpha(0.6)
             };
             push_control(quads, field, fill, border, border_w, 6.0 * s);
             if control.primary() && state.settings.focus == control {

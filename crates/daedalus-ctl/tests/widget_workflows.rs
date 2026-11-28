@@ -359,8 +359,11 @@ async fn widget_agent_rejects_unknown_nested_patch_fields_without_saving() {
     )
     .unwrap();
     for command in [&args, &dry_run] {
-        app.reject(command, "definition.display.appearance.witdh")
-            .await;
+        app.reject(
+            command,
+            "Unknown widget patch field 'definition.display.appearance.witdh'.",
+        )
+        .await;
     }
     let show = ["widget", "show", "branch", "--effective"];
     let saved: Value =

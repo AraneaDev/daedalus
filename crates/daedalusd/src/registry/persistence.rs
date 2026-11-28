@@ -2,8 +2,8 @@ mod restore;
 
 use super::{Registry, WorkspaceRecord};
 use crate::persistence::{
-    PersistedProjectSetup, PersistedState, PersistedWorkspace, PersistedWorkspaceSetup,
-    STATE_VERSION, StateStore,
+    PersistedProjectSetup, PersistedRecentProject, PersistedState, PersistedWorkspace,
+    PersistedWorkspaceSetup, STATE_VERSION, StateStore,
 };
 use daedalus_proto::workbench::WorkbenchState;
 use daedalus_proto::{Assignment, ProtoError, ServerEvent, WorkspaceId};
@@ -57,6 +57,27 @@ fn rejected_snapshot(path: &std::path::Path) -> io::Error {
     )
 }
 
+fn apply_workspace_change_to_snapshot(
+    state: &mut PersistedState,
+    change: &WorkspaceChange,
+    id: WorkspaceId,
+    recent: &[PersistedRecentProject],
+) {
+    state.workspaces.retain(|workspace| workspace.id != id);
+    match change {
+        WorkspaceChange::Register(record) => {
+            state.workspaces.push(record.to_persisted());
+            state
+                .workspaces
+                .sort_by_key(|workspace| workspace.slot_index);
+        }
+        WorkspaceChange::Close(_) => state
+            .workspace_setups
+            .retain(|setup| setup.workspace_id != id),
+    }
+    recent.clone_into(&mut state.recent_projects);
+}
+
 impl Registry {
     pub(crate) async fn persistence_health(&self) -> daedalus_proto::PersistenceHealth {
         use daedalus_proto::PersistenceHealth;
@@ -104,24 +125,13 @@ impl Registry {
             }
             _ => None,
         };
-        state.workspaces.retain(|workspace| workspace.id != id);
-        match &change {
-            WorkspaceChange::Register(record) => {
-                state.workspaces.push(record.to_persisted());
-                state
-                    .workspaces
-                    .sort_by_key(|workspace| workspace.slot_index);
-            }
-            WorkspaceChange::Close(_) => state
-                .workspace_setups
-                .retain(|setup| setup.workspace_id != id),
-        }
-        state.recent_projects.clone_from(&recent);
+        apply_workspace_change_to_snapshot(&mut state, &change, id, &recent);
 
         let store = self.state_store.clone();
         let mut workspaces = self.workspaces.clone().write_owned().await;
         let mut deferred = self.deferred_workspaces.clone().write_owned().await;
         let workbench_store = self.workbench_store.clone();
+        let agent_bus = self.agent_bus.clone();
         let project_setups = Arc::clone(&self.project_setups);
         let recent_projects = Arc::clone(&self.recent_projects);
         let event_tx = self.event_tx.clone();
@@ -136,6 +146,8 @@ impl Registry {
                         .map_err(|err| ProtoError::IoError(format!("Failed to save workspace state: {err}")))?;
                 }
             }
+            let closed = matches!(&change, WorkspaceChange::Close(_));
+            let discard_bus_snapshot = matches!(*mode, PersistenceWriteState::Loaded);
             match change {
                 WorkspaceChange::Register(mut record) => {
                     if let Err(error) = record.install_compose_override() {
@@ -156,7 +168,6 @@ impl Registry {
                 WorkspaceChange::Close(_) => {
                     if let Some(record) = workspaces.remove(&id) {
                         record.widget_commands.close();
-                        workbench_store.evict_workspace(id);
                     }
                     project_setups.blocking_write().forget_workspace(id);
                 }
@@ -166,6 +177,14 @@ impl Registry {
             drop(workspaces);
             let _ = event_tx.send(ServerEvent::WorkspaceMembershipChanged);
             drop(mode);
+            if closed {
+                // Readers have been retired. Eviction can wait for store I/O
+                // without holding membership or persistence locks.
+                workbench_store.evict_workspace(id);
+                if let Err(error) = agent_bus.retire(id, discard_bus_snapshot) {
+                    warn!(workspace = %id, %error, "could not retire closed workspace agent bus state");
+                }
+            }
             Ok(())
         })
         .await

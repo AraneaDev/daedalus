@@ -1,12 +1,14 @@
 use super::{bounds, editable_field, named};
-use accesskit::{Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, TreeId};
+use accesskit::{
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
+};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 fn id(dialog: &SettingsDialog, offset: u64) -> NodeId {
     // A distinct namespace keeps callbacks from earlier forms and assignments isolated.
-    NodeId((1 << 62) | ((dialog.revision() & ((1 << 56) - 1)) << 6) | offset)
+    NodeId((1 << 62) | ((dialog.revision() & ((1 << 55) - 1)) << 7) | offset)
 }
 
 fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
@@ -22,16 +24,23 @@ pub(super) fn fields(
     dialog: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
     modal: Rect,
+    scale: f32,
 ) -> NodeId {
     dialog.set_bounds(bounds(modal));
-    let error_id = id(settings, 63);
+    let error_id = id(settings, 127);
     if let Some(error) = &settings.error {
         let mut alert = named(Role::Alert, error);
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
     }
-    for (index, (control, rect)) in settings.controls(modal).enumerate() {
+    let controls = settings.layout(modal, scale).controls;
+    for &(control, rect) in &controls {
+        let index = settings
+            .control_order()
+            .position(|current| current == control)
+            .unwrap_or_default();
+
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
         let mut node = match control {
@@ -49,7 +58,7 @@ pub(super) fn fields(
                     editable_field(
                         &label,
                         settings.value(control).unwrap_or_default(),
-                        id(settings, 32 + index as u64),
+                        id(settings, 64 + index as u64),
                         settings.selection(control),
                         nodes,
                     )
@@ -76,6 +85,24 @@ pub(super) fn fields(
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
+                if matches!(
+                    control,
+                    Control::AssignmentsPage
+                        | Control::WidgetsPage
+                        | Control::CustomWidgetsPage
+                        | Control::SelectAssignment(_)
+                        | Control::SelectWidget(_)
+                        | Control::StyleChoice(_)
+                        | Control::DensityChoice(_)
+                        | Control::SurfaceChoice(_)
+                        | Control::StatusChoice(_)
+                ) {
+                    button.set_toggled(if settings.page_selected(control) {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    });
+                }
                 if enabled {
                     button.add_action(Action::Click);
                 }
@@ -92,7 +119,16 @@ pub(super) fn fields(
         dialog.push_child(node_id);
         nodes.push((node_id, node));
     }
-    control_id(settings, settings.focus)
+    if controls
+        .iter()
+        .any(|(control, _)| *control == settings.focus)
+    {
+        control_id(settings, settings.focus)
+    } else {
+        controls
+            .first()
+            .map_or(NodeId(0), |(control, _)| control_id(settings, *control))
+    }
 }
 
 pub(crate) fn settings_action(
@@ -169,7 +205,8 @@ mod tests {
             assert_eq!(update.focus, control_id(&state.settings, Control::Add));
             for (control, r) in state
                 .settings
-                .controls(state.settings.modal_rect(w, h, scale))
+                .layout(state.settings.modal_rect(w, h, scale), scale)
+                .controls
             {
                 let node_id = control_id(&state.settings, control);
                 let n = &update.nodes.iter().find(|(i, _)| *i == node_id).unwrap().1;

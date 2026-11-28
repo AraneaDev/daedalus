@@ -121,7 +121,7 @@ pub(super) async fn paste(
     pane_id: PaneId,
     data: Vec<u8>,
 ) -> Result<(), RpcError> {
-    let request = if conn.paste_supported {
+    let request = if conn.capabilities.paste_supported {
         ClientMessage::Paste { pane_id, data }
     } else {
         ClientMessage::SendInput {
@@ -145,7 +145,7 @@ mod tests {
         for supported in [false, true] {
             let (client, mut peer) = ipc_pair().await;
             let mut conn = RpcConnection::new(client, Arc::new(NoopSink));
-            conn.paste_supported = supported;
+            conn.capabilities.paste_supported = supported;
 
             let (response, ()) =
                 tokio::join!(paste(&conn, pane_id, b"selected text".to_vec()), async {
@@ -195,7 +195,7 @@ mod tests {
             let (client, mut peer) = ipc_pair().await;
             let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
             let mut conn = RpcConnection::new(client, sink.clone());
-            conn.paste_supported = supported;
+            conn.capabilities.paste_supported = supported;
             let (result, ()) = tokio::join!(forward_failure(&conn, &sink, runner, agent), async {
                 let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
                 assert_eq!(

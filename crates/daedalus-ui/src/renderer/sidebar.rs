@@ -212,21 +212,16 @@ impl Card {
                 rect,
             });
         }
-        if let Some((label, worktree)) = workspace_branch_badge(ws) {
+        if let Some((label, _)) = workspace_branch_badge(ws) {
             let rect = sidebar_branch_badge_rect_with_reserve(self.rect, &label, reserve, s);
             let columns = ((rect.width - 10.0 * s) / (7.0 * s)).max(1.0) as usize;
             let label = super::text::truncate_left_with_ellipsis(&label, columns);
-            let (color, border) = if worktree {
-                (theme.border_focused, theme.border_focused.with_alpha(0.65))
-            } else {
-                (theme.text_muted, theme.border_unfocused)
-            };
             self.badges.push(Badge {
                 kind: BadgeKind::Branch,
                 label,
-                color,
-                bold: worktree,
-                border,
+                color: theme.text_muted,
+                bold: false,
+                border: theme.border_unfocused,
                 rect,
             });
         } else {

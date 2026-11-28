@@ -1,0 +1,136 @@
+use std::collections::HashSet;
+
+use daedalus_proto::{PaneRole, PaneSummary, WorkspaceInfo};
+
+use super::{AppState, PaneViewState, WorkspaceView};
+
+impl AppState {
+    /// Replaces the workspace list while preserving cached `PaneViewState` for still-existing panes.
+    pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) {
+        self.workspace_list_loaded = true;
+        let previous_focus = self.focused_pane_id();
+        let previously_empty = self
+            .active_workspace()
+            .is_some_and(|workspace| workspace.panes.is_empty());
+        let workspaces: Vec<_> = workspaces
+            .into_iter()
+            .map(|ws| self.cache_workspace(ws))
+            .collect();
+        let live_panes: HashSet<_> = workspaces
+            .iter()
+            .flat_map(|ws| ws.panes.iter().copied())
+            .collect();
+        self.panes.retain(|id, _| live_panes.contains(id));
+        self.last_sent_sizes.retain(|id, _| live_panes.contains(id));
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|search| !live_panes.contains(&search.pane_id))
+        {
+            self.search = None;
+        }
+
+        self.workspace_focus
+            .retain(|id, _| workspaces.iter().any(|ws| ws.id == *id));
+        self.selected_panes.retain(|_, id| live_panes.contains(id));
+        self.test_workspaces
+            .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
+        self.workspaces = workspaces;
+        self.spawning_workspaces
+            .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
+        if self.close_modal.open
+            && self
+                .close_modal
+                .workspace_id
+                .is_none_or(|id| !self.workspaces.iter().any(|ws| ws.id == id))
+        {
+            self.close_modal.close();
+        }
+        let active = self
+            .active_workspace_id
+            .filter(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
+        if let Some(workspace_id) = active {
+            if let Some(pane_id) = previous_focus.filter(|id| live_panes.contains(id)) {
+                // Keep the existing focus even if the user never explicitly selected
+                // this role's tab and the daemon appended a sibling.
+                self.select_role_pane(workspace_id, self.focused_role, pane_id);
+            } else if previous_focus.is_some() || previously_empty {
+                self.focus_available_session();
+            }
+        } else {
+            self.settings.open = false;
+            self.failure_recipients = None;
+            self.action_palette.close();
+            self.active_workspace_id = None;
+            self.focused_role = PaneRole::Agent;
+            if let Some(ws) = self.workspaces.first() {
+                self.select_workspace(ws.id);
+            }
+        }
+    }
+
+    /// Inserts or updates a single workspace and synchronizes its pane summaries.
+    pub fn upsert_workspace(&mut self, ws: WorkspaceInfo) {
+        let ws = self.cache_workspace(ws);
+        self.panes
+            .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
+        let ws_id = ws.id;
+        if let Some(existing) = self.workspaces.iter_mut().find(|item| item.id == ws_id) {
+            *existing = ws;
+        } else {
+            self.workspaces.push(ws);
+        }
+        if self.active_workspace_id.is_none() {
+            self.active_workspace_id = Some(ws_id);
+        }
+    }
+
+    fn cache_workspace(&mut self, workspace: WorkspaceInfo) -> WorkspaceView {
+        workspace.map_panes(|summary| self.cache_pane(summary).summary.id)
+    }
+
+    fn cache_pane(&mut self, mut summary: PaneSummary) -> &mut PaneViewState {
+        use std::collections::hash_map::Entry;
+        match self.panes.entry(summary.id) {
+            Entry::Vacant(entry) => entry.insert(PaneViewState::from_summary(summary)),
+            Entry::Occupied(entry) => {
+                let view = entry.into_mut();
+                // A list response has no grid sequence. Keep dimensions paired with the
+                // displayed grid until a sequenced snapshot or delta replaces them.
+                if view.grid_received {
+                    summary.cols = view.summary.cols;
+                    summary.rows = view.summary.rows;
+                }
+                if summary.role == PaneRole::Runner
+                    && let Some(preset) = summary
+                        .launch_preset
+                        .as_deref()
+                        .and_then(crate::assignments::CargoPreset::from_launch_tag)
+                {
+                    view.cargo_preset = Some(preset);
+                }
+                if let Some(preset) = PaneViewState::agent_launch_preset(&summary) {
+                    view.agent_preset = Some(preset);
+                }
+                view.summary = summary;
+                view
+            }
+        }
+    }
+
+    /// Records the new pane in workspace order and preserves an existing terminal grid.
+    pub fn register_pane(&mut self, summary: PaneSummary, select_tab: bool) {
+        if let Some(ws) = self
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == summary.workspace_id)
+            && !ws.panes.contains(&summary.id)
+        {
+            ws.panes.push(summary.id);
+        }
+        if select_tab {
+            self.select_role_pane(summary.workspace_id, summary.role, summary.id);
+        }
+        self.cache_pane(summary);
+    }
+}

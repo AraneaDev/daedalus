@@ -7,6 +7,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+const RUNNER_MODE: &str = "run_in_runner";
+const INLINE_OPTIONS: [&str; 2] = ["env", "timeout_seconds"];
+
 pub fn merge_workspace(
     base: &WorkspaceDocument,
     local: &WorkspaceDocument,
@@ -61,11 +64,11 @@ impl Merge<'_> {
         local: Option<&Value>,
         incoming: Option<&Value>,
     ) -> Option<Value> {
-        if local == incoming || base == incoming {
-            return local.cloned();
-        }
-        if base == local {
-            return incoming.cloned();
+        if let Some(choice) = shared_choice(base, local, incoming) {
+            return match choice {
+                ConflictChoice::Local => local.cloned(),
+                ConflictChoice::Incoming => incoming.cloned(),
+            };
         }
         if let (
             Some(Value::Object(base)),
@@ -119,22 +122,100 @@ impl Merge<'_> {
         {
             return self.tagged_variant(path, base, local, incoming);
         }
+        let group_execution = command_execution_needs_choice(base, local, incoming);
+        let empty_command = Value::Object(Map::new());
         let keys: BTreeSet<_> = base
             .keys()
             .chain(local.keys())
             .chain(incoming.keys())
             .collect();
-        keys.into_iter()
+        let mut merged = keys
+            .into_iter()
             .filter_map(|key| {
+                // When both sides replace another action kind with a command,
+                // merge their new command fields so argv stays independent.
+                let base_value = base
+                    .get(key)
+                    .or_else(|| (group_execution && key == "command").then_some(&empty_command));
                 let value = self.value(
                     &child(path, key),
-                    base.get(key),
+                    base_value,
                     local.get(key),
                     incoming.get(key),
                 )?;
                 Some((key.clone(), value))
             })
-            .collect()
+            .collect();
+        if group_execution {
+            self.command_execution_conflict(path, base, local, incoming, &mut merged);
+        }
+        merged
+    }
+
+    fn command_execution_conflict(
+        &mut self,
+        path: &str,
+        base: &Map<String, Value>,
+        local: &Map<String, Value>,
+        incoming: &Map<String, Value>,
+        merged: &mut Map<String, Value>,
+    ) {
+        fn context(action: &Map<String, Value>) -> Option<Map<String, Value>> {
+            let command = action.get("command")?.as_object()?;
+            let mut context = Map::from_iter(INLINE_OPTIONS.into_iter().filter_map(|key| {
+                command
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            }));
+            context.insert(
+                RUNNER_MODE.into(),
+                action
+                    .get(RUNNER_MODE)
+                    .cloned()
+                    .unwrap_or(Value::Bool(false)),
+            );
+            Some(context)
+        }
+
+        let Some(Value::Object(command)) = merged.get_mut("command") else {
+            return;
+        };
+        let (Some(local_context), Some(incoming_context)) = (context(local), context(incoming))
+        else {
+            return;
+        };
+
+        // Once the execution fields need a joint choice, individual conflicts
+        // on those fields would let the next preview reach the same invalid state.
+        let option_path = child(path, "command");
+        let fields = [
+            child(path, RUNNER_MODE),
+            child(&option_path, "env"),
+            child(&option_path, "timeout_seconds"),
+        ];
+        self.conflicts
+            .retain(|conflict| !fields.contains(&conflict.path));
+        let mut selected = match self.side(
+            child(path, "$execution_context"),
+            context(base).as_ref(),
+            Some(&local_context),
+            Some(&incoming_context),
+        ) {
+            ConflictChoice::Local => local_context,
+            ConflictChoice::Incoming => incoming_context,
+        };
+        for key in INLINE_OPTIONS {
+            if let Some(value) = selected.remove(key) {
+                command.insert(key.into(), value);
+            } else {
+                command.remove(key);
+            }
+        }
+        if selected.remove(RUNNER_MODE) == Some(Value::Bool(true)) {
+            merged.insert(RUNNER_MODE.into(), Value::Bool(true));
+        } else {
+            merged.remove(RUNNER_MODE);
+        }
     }
 
     fn tagged_variant(
@@ -249,6 +330,48 @@ impl Merge<'_> {
     }
 }
 
+fn shared_choice(
+    base: Option<&Value>,
+    local: Option<&Value>,
+    incoming: Option<&Value>,
+) -> Option<ConflictChoice> {
+    if local == incoming || base == incoming {
+        Some(ConflictChoice::Local)
+    } else if base == local {
+        Some(ConflictChoice::Incoming)
+    } else {
+        None
+    }
+}
+
+fn command_execution_needs_choice(
+    base: &Map<String, Value>,
+    local: &Map<String, Value>,
+    incoming: &Map<String, Value>,
+) -> bool {
+    // Use the available choices before applying resolutions so both the list
+    // of conflicts and the meaning of a resolution stay stable across previews.
+    let can_match = |[base, local, incoming]: [Option<&Value>; 3],
+                     condition: fn(&Value) -> bool| match shared_choice(
+        base, local, incoming,
+    ) {
+        Some(ConflictChoice::Local) => local.is_some_and(condition),
+        Some(ConflictChoice::Incoming) => incoming.is_some_and(condition),
+        None => local.is_some_and(condition) || incoming.is_some_and(condition),
+    };
+    let records = [base, local, incoming];
+    if !can_match(records.map(|record| record.get(RUNNER_MODE)), |value| {
+        value.as_bool() == Some(true)
+    }) {
+        return false;
+    }
+    let options =
+        |key| records.map(|record| record.get("command").and_then(|command| command.get(key)));
+    can_match(options("env"), |value| {
+        value.as_array().is_some_and(|env| !env.is_empty())
+    }) || can_match(options("timeout_seconds"), Value::is_number)
+}
+
 fn merge_collection_order<'a>(
     first: &[&'a str],
     second: &[&'a str],
@@ -316,6 +439,76 @@ fn child(path: &str, key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn execution_context_replaces_option_conflicts_and_preserves_argv_conflicts() {
+        let base = json!({"kind": "command", "command": {"argv": ["echo"], "env": ["BASE"]}});
+        let local = json!({"kind": "command", "run_in_runner": true, "command": {
+            "argv": ["echo", "local"], "env": []
+        }});
+        let incoming = json!({"kind": "command", "command": {
+            "argv": ["echo", "incoming"], "env": ["CI"]
+        }});
+        let mut merge = Merge {
+            resolutions: &BTreeMap::new(),
+            conflicts: Vec::new(),
+        };
+
+        let proposed = merge.value("/actions/run", Some(&base), Some(&local), Some(&incoming));
+
+        assert_eq!(proposed, Some(local));
+        let paths: Vec<_> = merge
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/actions/run/command/argv",
+                "/actions/run/$execution_context"
+            ]
+        );
+    }
+
+    #[test]
+    fn new_commands_keep_argv_and_execution_context_choices_independent() {
+        let base = json!({"kind": "diff"});
+        let local = json!({"kind": "command", "command": {"argv": ["local"], "env": ["CI"]}});
+        let incoming = json!({"kind": "command", "run_in_runner": true, "command": {
+            "argv": ["incoming"], "env": []
+        }});
+        let argv = "/actions/run/command/argv";
+        let execution = "/actions/run/$execution_context";
+        let mut merge = Merge {
+            resolutions: &BTreeMap::new(),
+            conflicts: Vec::new(),
+        };
+        merge.value("/actions/run", Some(&base), Some(&local), Some(&incoming));
+        let paths: Vec<_> = merge
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.path.as_str())
+            .collect();
+        assert_eq!(paths, [argv, execution]);
+
+        let resolutions = BTreeMap::from([
+            (argv.into(), ConflictChoice::Incoming),
+            (execution.into(), ConflictChoice::Local),
+        ]);
+        let mut merge = Merge {
+            resolutions: &resolutions,
+            conflicts: Vec::new(),
+        };
+        let proposed = merge.value("/actions/run", Some(&base), Some(&local), Some(&incoming));
+        assert!(merge.conflicts.is_empty());
+        assert_eq!(
+            proposed,
+            Some(json!({"kind": "command", "command": {
+                "argv": ["incoming"], "env": ["CI"]
+            }}))
+        );
+    }
 
     #[test]
     fn action_variant_and_independent_label_changes_merge_without_conflict() {

@@ -1,13 +1,13 @@
-mod schema;
-
 use super::instances::widget_index;
 use super::{WidgetTarget, print_json, templates};
 use crate::client::{ClientError, DaemonClient};
-use crate::commands::workspace_config::{read_input, update_widgets, workbench};
+use crate::commands::document_io::read_input;
+use crate::commands::workspace_config::{update_widgets, workbench};
 use crate::unexpected_response;
 use clap::Args;
 use daedalus_proto::workbench::{
     WidgetDefinition, WidgetInstance, WidgetTemplate, WorkbenchState, WorkspaceDocument,
+    patch_schema,
 };
 use daedalus_proto::{ClientMessage, ResponsePayload};
 use serde_json::{Map, Value, json};
@@ -129,7 +129,7 @@ impl Patch {
         };
         let definition = instance.remove("definition");
         if let Some(definition) = &definition {
-            schema::validate_definition(definition)?;
+            patch_schema::validate_definition(definition).map_err(|error| error.to_string())?;
         }
         let order = instance
             .remove("order")

@@ -27,6 +27,7 @@ pub(super) fn append(
             &mut node,
             nodes,
             state.settings.modal_rect(width, height, scale),
+            scale,
         ),
         NEW_WORKSPACE => workspace_form::workspace_fields(
             &state.workspace_form,

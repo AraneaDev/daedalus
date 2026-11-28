@@ -1,12 +1,16 @@
 use crate::{
-    assignments::Assignment, layout::Rect, widget_editor::WidgetEditor,
-    workspace_widgets::WorkspaceWidgets,
+    assignments::Assignment, widget_editor::WidgetEditor, workspace_widgets::WorkspaceWidgets,
+};
+use daedalus_proto::workbench::{
+    WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
 use daedalus_proto::{ProjectSetupBaseline, WorkspaceId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
 mod custom;
+mod layout;
+pub use layout::SettingsLayout;
 mod pane_widgets;
 
 #[derive(Debug)]
@@ -17,6 +21,7 @@ pub enum SettingsAction {
     Launch(Vec<Assignment>, String),
     SaveWidgets(WorkspaceWidgets),
     InspectWidget(usize),
+    OpenAgents,
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
@@ -28,6 +33,9 @@ pub enum Control {
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
+    AgentDispatch,
+    SelectAssignment(usize),
+    SelectWidget(usize),
     CustomNew,
     CustomEdit,
     CustomPrev,
@@ -50,6 +58,10 @@ pub enum Control {
     CustomUrl,
     CustomPrimaryAction,
     CustomStyle,
+    StyleChoice(WidgetStyle),
+    DensityChoice(WidgetDensity),
+    SurfaceChoice(WidgetSurface),
+    StatusChoice(WidgetStatusPresentation),
     CustomAppearance,
     CustomAppearanceBack,
     CustomAccent,
@@ -211,6 +223,7 @@ pub struct SettingsDialog {
     pub focus: Control,
     pub invalid_field: Option<Control>,
     revision: u64,
+    first_row: usize,
     select_all: bool,
     // Byte offset from the end keeps the caret at the end when switching fields.
     from_end: usize,
@@ -286,25 +299,12 @@ impl SettingsDialog {
         }
     }
 
-    fn logical_height(&self) -> f32 {
-        112.0 + self.rows().len() as f32 * 40.0
-    }
-
-    pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
-        let width = (w - 16.0 * dpi).max(1.0).min(650.0 * dpi);
-        let height = (h - 16.0 * dpi).max(1.0).min(self.logical_height() * dpi);
-        Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height)
-    }
-
-    pub(crate) fn content_scale(&self, modal: Rect) -> f32 {
-        modal.height / self.logical_height()
-    }
-
     fn rows(&self) -> Vec<Vec<Control>> {
         let mut pages = vec![AssignmentsPage, WidgetsPage];
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
+        pages.push(AgentDispatch);
         match self.page {
             Page::Assignments => self.assignment_rows(pages),
             Page::PaneWidgets => self.pane_widget_rows(pages),
@@ -339,58 +339,6 @@ impl SettingsDialog {
         self.rows().into_iter().flatten()
     }
 
-    pub fn controls(&self, modal: Rect) -> impl Iterator<Item = (Control, Rect)> + use<> {
-        let rows = self.rows();
-        let unit = self.content_scale(modal);
-        let last = rows.len() - 1;
-        let custom_page = self.is_custom_page();
-        rows.into_iter().enumerate().flat_map(move |(index, row)| {
-            let pad = modal.width * 0.025;
-            let width = modal.width - 2.0 * pad;
-            let top = if index == last {
-                modal.bottom() - 52.0 * unit
-            } else {
-                modal.y + (52.0 + 40.0 * index as f32) * unit
-            };
-            let count = row.len() as f32;
-            row.into_iter().enumerate().map(move |(i, control)| {
-                // Keep navigation together and separate destructive and commit actions.
-                // The equal-width fallback leaves room for labels on narrow screens.
-                let roomy = width >= 500.0 * unit;
-                let (offset, fraction) = match control {
-                    AssignmentsPage if count == 3.0 => (0., 0.34),
-                    WidgetsPage if count == 3.0 => (0.34, 0.41),
-                    CustomWidgetsPage => (0.75, 0.25),
-                    Prev if roomy => (0., 0.17),
-                    Next if roomy => (0.17, 0.15),
-                    Remove if roomy => (0.84, 0.16),
-                    Cancel if custom_page && roomy && count == 2.0 => (0.83, 0.17),
-                    Cancel if roomy => (0., 0.17),
-                    CustomBack if roomy => (0., 0.17),
-                    CustomSave if roomy => (0.75, 0.25),
-                    Save if roomy && count == 2.0 => (0.75, 0.25),
-                    Save if roomy => (0.58, 0.17),
-                    Launch if roomy => (0.75, 0.25),
-                    AddArgument if roomy && count == 1.0 => (0., 0.24),
-                    Argument(_) => (0., 0.80),
-                    DropArgument(_) => (0.80, 0.20),
-                    ServicePreset | RunnerPreset if roomy => (0., 0.70),
-                    ServiceWidget | RunnerWidget if roomy && count == 2.0 => (0.70, 0.30),
-                    _ => (i as f32 / count, 1. / count),
-                };
-                (
-                    control,
-                    Rect::new(
-                        modal.x + pad + offset * width,
-                        top,
-                        width * fraction,
-                        36.0 * unit,
-                    ),
-                )
-            })
-        })
-    }
-
     pub fn begin(&mut self, entries: Vec<Assignment>) {
         *self = Self {
             open: true,
@@ -414,8 +362,9 @@ impl SettingsDialog {
             return label;
         }
         match c {
-            AssignmentsPage => "Assignments".into(),
-            WidgetsPage => "Widgets".into(),
+            AssignmentsPage => "Launch presets".into(),
+            WidgetsPage => "Pane widgets".into(),
+            AgentDispatch => "Agent dispatch".into(),
             Cancel => "Cancel".into(),
             Save => "Save".into(),
             _ => String::new(),
@@ -648,6 +597,9 @@ impl SettingsDialog {
         let previous_page = self.assignments.argument_page;
         let previous_dialog_page = self.page;
         let action = self.apply_control(control);
+        if previous_dialog_page != self.page {
+            self.first_row = 0;
+        }
         if previous != (self.assignments.selected, self.assignments.len()) {
             self.assignments.argument_page = match self.focus {
                 Argument(i) => i / PAGE_SIZE,
@@ -679,6 +631,7 @@ impl SettingsDialog {
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
+            AgentDispatch => return SettingsAction::OpenAgents,
             Cancel => return SettingsAction::Cancel,
             _ => {
                 return match self.page {
@@ -691,23 +644,27 @@ impl SettingsDialog {
         SettingsAction::None
     }
 
-    pub fn scroll(&mut self, delta_y: f32) {
-        if self.page == Page::Assignments {
-            self.scroll_assignments(delta_y);
+    fn page_control(&self) -> Control {
+        match self.page {
+            Page::Assignments => AssignmentsPage,
+            Page::PaneWidgets => WidgetsPage,
+            Page::CustomWidgets => CustomWidgetsPage,
         }
     }
 
-    pub(crate) fn page_selected(&self, control: Control) -> bool {
-        matches!(
-            (self.page, control),
-            (Page::Assignments, AssignmentsPage)
-                | (Page::PaneWidgets, WidgetsPage)
-                | (Page::CustomWidgets, CustomWidgetsPage)
-        )
+    pub fn page_selected(&self, control: Control) -> bool {
+        self.page_control() == control
+            || matches!(control, SelectAssignment(index) if self.assignments.selected == index)
+            || matches!(control, SelectWidget(index) if self.custom.selected_index() == Some(index))
+            || self.appearance_choice_selected(control)
     }
 
     pub fn click(&mut self, x: f32, y: f32, w: f32, h: f32, dpi: f32) -> SettingsAction {
-        self.controls(self.modal_rect(w, h, dpi))
+        let layout = self.layout(self.modal_rect(w, h, dpi), dpi);
+        self.first_row = layout.first_row;
+        layout
+            .controls
+            .into_iter()
             .find(|(_, r)| r.contains(x, y))
             .map_or(SettingsAction::None, |(c, _)| self.activate(c))
     }
@@ -778,7 +735,15 @@ impl SettingsDialog {
             Key::Character(s) if mods.control_key() || mods.super_key() => {
                 match s.to_ascii_lowercase().as_str() {
                     "a" => self.select_all = true,
-                    "s" => return self.activate(Save),
+                    "s" => {
+                        let save = match self.page {
+                            Page::CustomWidgets if self.custom.advanced => CustomApplyDefinition,
+                            Page::CustomWidgets if self.custom.draft.is_some() => CustomSave,
+                            Page::CustomWidgets => return SettingsAction::None,
+                            _ => Save,
+                        };
+                        return self.activate(save);
+                    }
                     _ => {}
                 }
             }
@@ -793,6 +758,104 @@ impl SettingsDialog {
 mod tests {
     use super::*;
     use daedalus_proto::PaneRole;
+
+    #[test]
+    fn pane_widget_actions_have_room_for_full_labels_on_a_wide_view() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.set_automatic_widgets(true, true);
+        dialog.activate(WidgetsPage);
+        let layout = dialog.layout(dialog.modal_rect(1000., 720., 1.), 1.);
+        for control in [ServiceWidget, RunnerWidget] {
+            let (_, bounds) = layout.controls.iter().find(|(c, _)| *c == control).unwrap();
+            assert!(dialog.label(control).starts_with("Remove "));
+            assert!(bounds.width >= 170. * layout.unit);
+        }
+    }
+
+    #[test]
+    fn settings_scrolls_content_without_shrinking_and_keeps_actions_visible() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let id = WorkspaceId::new();
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.widget_workspace = Some(id);
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        dialog.activate(CustomNew);
+        let (w, h, dpi) = (700., 450., 1.);
+        let layout_for = |dialog: &SettingsDialog| dialog.layout(dialog.modal_rect(w, h, dpi), dpi);
+        let initial = layout_for(&dialog);
+        let rect = |layout: &SettingsLayout, control| {
+            layout
+                .controls
+                .iter()
+                .find(|(c, _)| *c == control)
+                .map(|(_, r)| *r)
+        };
+        assert_eq!(initial.unit, 1.);
+        assert!(initial.scrollbar.is_some());
+        assert!(rect(&initial, CustomName).is_some());
+        let save = rect(&initial, CustomSave).unwrap();
+
+        dialog.scroll_at(-10, w, h, dpi);
+        let end = layout_for(&dialog);
+        assert_eq!(rect(&end, CustomSave), Some(save));
+        assert!(rect(&end, CustomPreview).is_some());
+        assert!(rect(&end, CustomName).is_none());
+        assert_eq!(dialog.focus, CustomWidgetsPage);
+
+        dialog.set_focus(CustomName);
+        assert!(rect(&layout_for(&dialog), CustomName).is_some());
+    }
+
+    #[test]
+    fn direct_appearance_choices_update_local_preview_before_keyboard_save() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        dialog.activate(CustomNew);
+        dialog.set_value(CustomName, "Build");
+        dialog.activate(CustomAppearance);
+        assert!(matches!(
+            dialog.activate(StyleChoice(WidgetStyle::Led)),
+            SettingsAction::None
+        ));
+        assert!(matches!(
+            dialog.activate(SurfaceChoice(WidgetSurface::Outline)),
+            SettingsAction::None
+        ));
+        dialog.set_value(CustomAccent, "#ffa62e");
+
+        let layout = dialog.layout(dialog.modal_rect(1000., 700., 1.), 1.);
+        let sample = dialog
+            .appearance_sample(layout.preview.unwrap(), layout.unit)
+            .unwrap();
+        assert_eq!(sample.display.style, WidgetStyle::Led);
+        assert_eq!(sample.display.appearance.surface, WidgetSurface::Outline);
+        assert_eq!(sample.display.appearance.accent_rgb(), Some([255, 166, 46]));
+        assert_eq!(sample.result.label, "Build");
+
+        assert!(matches!(
+            dialog.key(&Key::Character("s".into()), ModifiersState::CONTROL),
+            SettingsAction::Workbench { .. }
+        ));
+    }
 
     #[test]
     fn assignments_omit_cargo_presets_and_keep_saved_cargo_commands_editable() {
@@ -852,7 +915,9 @@ mod tests {
         let (w, h, dpi) = (850.0, 600.0, 1.5);
         let click = |dialog: &mut SettingsDialog, control| {
             let (_, r) = dialog
-                .controls(dialog.modal_rect(w, h, dpi))
+                .layout(dialog.modal_rect(w, h, dpi), dpi)
+                .controls
+                .into_iter()
                 .find(|(c, _)| *c == control)
                 .unwrap();
             dialog.click(r.x + r.width * 0.5, r.y + r.height * 0.5, w, h, dpi)
@@ -864,7 +929,7 @@ mod tests {
         assert!(dialog.accessibility_description().contains("α β"));
         dialog.key(&Key::Named(NamedKey::Backspace), ModifiersState::empty());
         click(&mut dialog, Agy);
-        dialog.scroll(1.0);
+        dialog.activate(SelectAssignment(0));
         let SettingsAction::Launch(entries, id) = click(&mut dialog, Launch) else {
             panic!()
         };

@@ -11,9 +11,9 @@ pub(super) async fn persistence_warning(
     client: &mut DaemonClient,
 ) -> Result<Option<&'static str>, Box<dyn std::error::Error>> {
     match client.request(ClientMessage::Ping).await? {
-        ResponsePayload::Pong {
+        ResponsePayload::Pong(daedalus_proto::PongInfo {
             persistence_health, ..
-        } => Ok(persistence_health.and_then(daedalus_proto::PersistenceHealth::warning)),
+        }) => Ok(persistence_health.and_then(daedalus_proto::PersistenceHealth::warning)),
         other => Err(unexpected_response(other)),
     }
 }
@@ -102,10 +102,10 @@ pub(crate) async fn execute(
         WorkspaceAction::Recent => {
             let supported = matches!(
                 client.request(ClientMessage::Ping).await?,
-                ResponsePayload::Pong {
+                ResponsePayload::Pong(daedalus_proto::PongInfo {
                     recent_projects_supported: true,
                     ..
-                }
+                })
             );
             if !supported {
                 return Err("This daemon does not keep recent projects. Upgrade daedalusd.".into());

@@ -77,14 +77,18 @@ impl From<Assignment> for Draft {
 
 impl SettingsDialog {
     pub(super) fn assignment_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
-        let mut rows = vec![
-            pages,
-            vec![Prev, Next, Remove],
-            vec![Add, Agy, Claude, Codex],
-            vec![Name],
-            vec![Role],
-            vec![Executable],
-        ];
+        let mut rows = vec![pages, vec![Add, Agy, Claude, Codex]];
+        let start = self.assignments.selected / 4 * 4;
+        let choices: Vec<_> = (start..(start + 4).min(self.assignments.len()))
+            .map(SelectAssignment)
+            .collect();
+        rows.extend(choices.chunks(2).map(<[_]>::to_vec));
+        if self.assignments.len() > 4 {
+            rows.push(vec![Prev, Next, Remove]);
+        } else if !self.assignments.is_empty() {
+            rows.push(vec![Remove]);
+        }
+        rows.extend([vec![Name], vec![Role], vec![Executable]]);
         let count = self
             .assignments
             .drafts
@@ -106,6 +110,15 @@ impl SettingsDialog {
     pub(super) fn assignment_label(&self, c: Control) -> Option<String> {
         let draft = self.assignments.drafts.get(self.assignments.selected);
         Some(match c {
+            SelectAssignment(index) => {
+                let entry = self.assignments.drafts.get(index)?;
+                let name = if entry.name.trim().is_empty() {
+                    "Untitled preset"
+                } else {
+                    &entry.name
+                };
+                format!("{name} · {}", entry.role)
+            }
             Name => format!("Name   {}", draft.map_or("", |d| &d.name)),
             Role => format!(
                 "Pane   {}   ↻",
@@ -135,6 +148,7 @@ impl SettingsDialog {
     pub(super) fn assignment_enabled(&self, c: Control) -> bool {
         match c {
             Prev | Next => self.assignments.drafts.len() > 1,
+            SelectAssignment(index) => index < self.assignments.len(),
             PreviousArguments => self.assignments.argument_page > 0,
             NextArguments => self
                 .assignments
@@ -175,6 +189,7 @@ impl SettingsDialog {
 
     pub(super) fn apply_assignment_control(&mut self, c: Control) -> SettingsAction {
         match c {
+            SelectAssignment(index) => self.assignments.selected = index,
             Prev => {
                 self.assignments.selected =
                     (self.assignments.selected + self.assignments.drafts.len() - 1)
@@ -279,13 +294,5 @@ impl SettingsDialog {
             _ => {}
         }
         SettingsAction::None
-    }
-    pub(super) fn scroll_assignments(&mut self, delta_y: f32) {
-        if delta_y > 0.0 {
-            self.activate(Prev);
-        }
-        if delta_y < 0.0 {
-            self.activate(Next);
-        }
     }
 }

@@ -292,10 +292,13 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     let accent = control(&dialog, "Accent (#RRGGBB)");
     let width = control(&dialog, "Width (px)");
     let icon = control(&dialog, "Icon (optional)");
-    let style = control(&dialog, "Style · Badge ↻");
-    let density = control(&dialog, "Density · Standard ↻");
-    let surface = control(&dialog, "Surface · Automatic ↻");
-    let status = control(&dialog, "Status · Light + text ↻");
+    let style = control(&dialog, "Button");
+    let density = control(&dialog, "Spacious");
+    let surface = control(&dialog, "Flat surface");
+    let status = control(&dialog, "Light only");
+    for label in ["Badge", "Standard", "Automatic surface", "Light + text"] {
+        assert!(dialog.page_selected(control(&dialog, label)));
+    }
     let back = control(&dialog, "Back to form");
     dialog.set_value(accent, "purple");
     dialog.activate(back);
@@ -319,6 +322,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     dialog.activate(density);
     dialog.activate(surface);
     dialog.activate(status);
+    for selected in [style, density, surface, status] {
+        assert!(dialog.page_selected(selected));
+    }
     dialog.activate(back);
     dialog.activate(CustomAdvanced);
     dialog.activate(CustomApplyDefinition);
@@ -357,6 +363,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     assert_eq!(dialog.value(accent), Some("#3e62ff"));
     assert_eq!(dialog.value(width), Some("232"));
     assert_eq!(dialog.value(icon), Some("◆"));
+    for selected in [style, density, surface, status] {
+        assert!(dialog.page_selected(selected));
+    }
     dialog.set_value(accent, "");
     dialog.set_value(width, "");
     dialog.set_value(icon, "");

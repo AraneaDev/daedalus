@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod agent_bus;
 pub mod codec;
 pub mod project;
 pub mod remote;
@@ -11,7 +12,7 @@ pub use activity::{ActivityCursor, ActivityEntry, ActivityKind, ActivityPage};
 pub use codec::{CodecError, MAX_FRAME_SIZE, read_frame, write_frame};
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{
-    ClientMessage, PersistenceHealth, ProtoError, Request, ResponsePayload, ServerEvent,
+    ClientMessage, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload, ServerEvent,
     ServerMessage, SetupInspection,
 };
 pub use types::{

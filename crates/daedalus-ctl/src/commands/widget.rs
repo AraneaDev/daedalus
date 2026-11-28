@@ -3,7 +3,8 @@ mod editor;
 mod instances;
 mod templates;
 
-use super::workspace_config::{Target, workbench};
+use super::workspace_config::workbench;
+use super::workspace_target::Target;
 use crate::client::{ClientError, DaemonClient};
 use crate::unexpected_response;
 use clap::{Args, Subcommand, ValueEnum};

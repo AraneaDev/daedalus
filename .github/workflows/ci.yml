@@ -108,7 +108,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install coverage and mutation tools
         run: |
-          cargo install cargo-llvm-cov --version 0.9.0 --locked
+          cargo install cargo-llvm-cov --version 0.9.2 --locked
           cargo install cargo-mutants --version 27.1.0 --locked
       - name: Install Linux desktop test dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth libxkbcommon-x11-0 mesa-vulkan-drivers python3-xlib at-spi2-core dbus-daemon dbus-bin

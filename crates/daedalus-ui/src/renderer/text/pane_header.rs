@@ -50,7 +50,7 @@ impl TextRenderer {
         if let Some((pill, label, color)) = agent_badge {
             self.draw_activity_badge(pill, label, color);
         }
-        self.draw_header_action(pane_rect, pane_state, theme);
+        self.draw_header_action(pane_rect, theme);
     }
 
     fn draw_session_tabs(
@@ -185,26 +185,15 @@ impl TextRenderer {
         });
     }
 
-    fn draw_header_action(
-        &mut self,
-        pane_rect: &PaneRect,
-        pane_state: Option<&PaneViewState>,
-        theme: &Theme,
-    ) {
+    fn draw_header_action(&mut self, pane_rect: &PaneRect, theme: &Theme) {
         let s = self.scale_factor;
         let Some(pill) = pane_rect.action_pill else {
             return;
         };
         let (pill_label, pill_color) = match pane_rect.role {
-            PaneRole::Agent if pill.width < 105. * s => ("Preset".into(), theme.border_focused),
+            PaneRole::Agent if pill.width < 78. * s => ("Add".into(), theme.border_focused),
             PaneRole::Runner if pill.width < 150. * s => ("Forward".into(), theme.status_err),
-            PaneRole::Agent => {
-                let preset_label = pane_state.and_then(|p| p.agent_preset).map_or_else(
-                    || "Choose preset".into(),
-                    |p| format!("Preset: {}", p.short_name()),
-                );
-                (preset_label, theme.border_focused)
-            }
+            PaneRole::Agent => ("Add agent".into(), theme.border_focused),
             PaneRole::Runner => (
                 if cfg!(target_os = "macos") {
                     "Send Error → Agent ⌘⇧E".to_string()

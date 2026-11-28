@@ -262,7 +262,7 @@ async fn primary_disconnect_drops_the_widget_connection_without_reporting_a_resu
     let (stream, mut primary) = ipc_pair().await;
     let (sink, mut events) = ui();
     let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
-    conn.workbench_supported = true;
+    conn.capabilities.workbench_supported = true;
     let (sender, mut commands) = mpsc::unbounded_channel();
     let id = WorkspaceId::new();
     let request = action(id);

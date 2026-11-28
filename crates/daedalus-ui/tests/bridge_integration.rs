@@ -1091,26 +1091,12 @@ async fn queued_terminal_input_stays_with_its_connection() {
             let request = read_frame::<_, Request>(&mut peer).await.unwrap().unwrap();
             assert_eq!(request.payload, expected);
             let result = match expected {
-                ClientMessage::Ping => ResponsePayload::Pong {
+                ClientMessage::Ping => ResponsePayload::Pong(daedalus_proto::PongInfo {
                     version: "test".into(),
                     vt_backend: "builtin".into(),
                     isolation_mode: "test".into(),
-                    journal_supported: false,
-                    inspect_setup_supported: false,
-                    recent_projects_supported: false,
-                    project_setup_supported: false,
-                    image_preview_supported: false,
-                    paste_supported: false,
-                    workbench_supported: false,
-                    workspace_membership_supported: false,
-                    runner_assignment_supported: false,
-                    guarded_runner_assignment_supported: false,
-                    resolved_import_preview_supported: false,
-                    agent_launch_metadata_supported: false,
-                    default_pane_fallback_supported: false,
-                    persistence_health: None,
-                    home_dir: None,
-                },
+                    ..Default::default()
+                }),
                 _ => ResponsePayload::Ok,
             };
             write_frame(
@@ -2031,26 +2017,13 @@ async fn reconnect_hydrates_surviving_pane_before_ready_and_recents_do_not_delay
         assert_eq!(
             reply(
                 &mut peer,
-                ResponsePayload::Pong {
+                ResponsePayload::Pong(daedalus_proto::PongInfo {
                     version: "test".into(),
                     vt_backend: "builtin".into(),
                     isolation_mode: "test".into(),
-                    journal_supported: false,
-                    inspect_setup_supported: false,
                     recent_projects_supported: true,
-                    project_setup_supported: false,
-                    image_preview_supported: false,
-                    paste_supported: false,
-                    workbench_supported: false,
-                    workspace_membership_supported: false,
-                    runner_assignment_supported: false,
-                    guarded_runner_assignment_supported: false,
-                    resolved_import_preview_supported: false,
-                    agent_launch_metadata_supported: false,
-                    default_pane_fallback_supported: false,
-                    persistence_health: None,
-                    home_dir: None,
-                },
+                    ..Default::default()
+                }),
             )
             .await,
             ClientMessage::Ping
