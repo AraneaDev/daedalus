@@ -5,6 +5,10 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 width=2560
 height=1440
+workbench_width=2304
+workbench_height=1120
+preview_width=1728
+preview_height=920
 screen="-screen 0 ${width}x${height}x24 -nolisten tcp"
 showcase_out=
 if [[ ${1:-} == --showcase ]]; then
@@ -64,24 +68,73 @@ cat > health.py <<'PY'
 def health():
     return {"status": "ok"}
 PY
-cat > test_health.py <<'PY'
-import unittest
-from health import health
+cat > check_health.py <<'PY'
+import json
+import sys
+from pathlib import Path
 
+response = json.loads(Path(sys.argv[1]).read_text())
+checks = [
+    ("Service name", response["service"], "orbit"),
+    ("Request path", response["endpoint"], "/health"),
+    ("Content type", response["content_type"], "application/json"),
+    ("HTTP status", response["status_code"], 200),
+]
 
-class HealthTests(unittest.TestCase):
-    def test_endpoint_reports_ready(self):
-        self.assertEqual(health()["status"], "ok")
+print("\033[1mGET /health  ·  readiness checks\033[0m\n")
+failed = 0
+for name, actual, expected in checks:
+    if actual == expected:
+        print(f"\033[32mPASS\033[0m  {name:<14} {actual}")
+    else:
+        failed += 1
+        print(f"\033[31mFAIL\033[0m  {name:<14} expected {expected}, got {actual}")
+if failed:
+    print(f"\nResponse: {response['detail']}")
+print(f"\n{len(checks) - failed} passed, {failed} failed")
+sys.exit(bool(failed))
 PY
+cat > agent.sh <<'SH'
+while [ ! -f .git/capture ]; do sleep .1; done
+printf '$ git status --short --branch\n'
+git status --short --branch
+printf '\n$ git diff -- health.py\n'
+git --no-pager diff --color=always -- health.py
+touch .git/agent-ready
+while [ ! -f .git/worktree ]; do sleep .1; done
+printf '\033[2J\033[HReady to branch from feature/healthcheck\n'
+while [ ! -f .git/preview ]; do sleep .1; done
+printf '\033[2J\033[H\033[1mGET /health\033[0m\n12 checks passed\n\nSaved readiness report\nhealth-report.png\n'
+exec cat
+SH
+cat > runner.sh <<'SH'
+while [ ! -f .git/capture ]; do sleep .1; done
+printf '$ python3 check_health.py response.json\n\n'
+python3 check_health.py response.json || exit "$?"
+touch .git/runner-ready
+while [ ! -f .git/fail ]; do sleep .1; done
+printf '\033[2J\033[H$ python3 check_health.py response-degraded.json\n\n'
+python3 check_health.py response-degraded.json
+status=$?
+# Let the visible Runner paint the test output before the exit event.
+sleep .5
+exit "$status"
+SH
+cat > response.json <<'JSON'
+{"service":"orbit","endpoint":"/health","content_type":"application/json","status_code":200}
+JSON
+cat > response-degraded.json <<'JSON'
+{"service":"orbit","endpoint":"/health","content_type":"application/json","status_code":503,"detail":"Cache dependency unavailable"}
+JSON
 cat > .daedalus.toml <<'TOML'
 [agent]
-command = ["sh", "-c", "while [ ! -f .git/capture ]; do sleep .1; done; printf '$ git status --short --branch\n'; git status --short --branch; printf '\n$ git diff -- health.py\n'; git --no-pager diff --color=always -- health.py; touch .git/agent-ready; while [ ! -f .git/preview ]; do sleep .1; done; printf '\\033[2J\\033[HProbe report written to:\nhealth-report.png\n'; exec cat"]
+command = ["sh", "agent.sh"]
 [service]
 command = ["sh", "-c", "while [ ! -f .git/capture ]; do sleep .1; done; printf '$ python3 -m json.tool response.json\n'; python3 -m json.tool response.json; touch .git/service-ready; exec cat"]
 [service.widget]
 label = "Health endpoint"
 [runner]
-command = ["sh", "-c", "while [ ! -f .git/capture ]; do sleep .1; done; printf '$ python3 -m unittest -v\n'; python3 -B -m unittest -v && touch .git/runner-ready; while [ ! -f .git/fail ]; do sleep .1; done; printf '\\033[2J\\033[H'; echo FAIL: health_check; echo Expected HTTP 200, received 503; sleep .5; exit 3"]
+command = ["sh", "runner.sh"]
 [runner.widget]
 preset = "command"
 label = "Health checks"
@@ -90,9 +143,8 @@ show_duration = false
 id = "test"
 label = "Run health checks"
 target = "runner"
-command = "python3 -m unittest -v"
+command = "python3 check_health.py response.json"
 TOML
-echo '{"service":"orbit","endpoint":"/health","status":"ok"}' > response.json
 git add .
 git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add health endpoint'
 echo '# Readiness probe for the service.' >> health.py
@@ -131,9 +183,11 @@ park_pointer() {
 }
 capture() {
     local file="$scratch/$1.png"
+    local geometry=$2
     sleep 1
     import -window "$window" -strip "$file"
-    if [[ $(identify -format '%wx%h' "$file") != "${width}x${height}" ]]; then
+    convert "$file" -crop "$geometry" +repage "$file"
+    if [[ $(identify -format '%wx%h' "$file") != "${geometry%%+*}" ]]; then
         echo "Unexpected resolution for $1." >&2
         exit 1
     fi
@@ -157,7 +211,7 @@ sleep .4
 xdotool key ctrl+a
 xdotool type --delay 2 "$PWD"
 xdotool key Return
-capture environment-setup
+capture environment-setup 1880x1330+340+55
 kill "$ui_pid"
 wait "$ui_pid" || true
 ui_pid=
@@ -173,8 +227,10 @@ for ((i=0; i<150; i++)); do
     if [[ $listing == *panes=3* ]]; then break; fi
     sleep .1
 done
-xdotool windowsize --sync "$window" "$width" "$height"
+xdotool windowsize --sync "$window" "$workbench_width" "$workbench_height"
 xdotool windowfocus --sync "$window"
+# Open the workspace list, which the shorter window would otherwise collapse.
+xdotool mousemove --window "$window" 20 145 click 1
 sleep 1
 touch .git/capture
 for ((i=0; i<200; i++)); do
@@ -189,43 +245,86 @@ if [[ -z $window || ! -f .git/agent-ready || ! -f .git/service-ready || ! -f .gi
 fi
 xdotool windowfocus --sync "$window"
 park_pointer
-capture focused-workbench
-# Use a small project artifact to exercise daemon-side PNG preview end to end.
-convert -size 600x320 xc:'#17242c' -fill '#afc9c1' -font DejaVu-Sans -pointsize 32 \
-    -annotate +35+58 'Health probe latency' -stroke '#355059' -strokewidth 2 \
-    -draw 'line 35,123 563,123 line 35,190 563,190 line 35,258 563,258' \
-    -stroke '#f3ab65' -strokewidth 8 -fill none \
-    -draw 'polyline 35,215 95,215 145,168 193,203 235,158 283,193 335,138 383,185 438,153 498,185 563,168' \
-    PNG32:health-report.png
-touch .git/preview
-sleep .4
-# Select the second terminal line in the focused agent at the fixed X11 scale above.
-xdotool mousemove --window "$window" 16 272 mousedown 1 mousemove --window "$window" 384 272 mouseup 1
-xdotool key ctrl+shift+i
-park_pointer
-capture image-preview
-# Check the actual plot stroke so a closed panel or path selection fails the capture.
-if ! convert "$scratch/image-preview.png" -crop "${width}x550+0+0" +repage -format %c histogram:info:- | \
-    awk 'toupper($0) ~ /#F3AB65/ && $1 + 0 >= 100 { found = 1 } END { exit !found }'; then
-    echo 'The image preview did not display the health report chart.' >&2
-    exit 1
-fi
-xdotool key ctrl+shift+i
-capture before-worktree
+capture focused-workbench "${workbench_width}x${workbench_height}+0+0"
+touch .git/worktree
 xdotool key ctrl+shift+w
 xdotool type --delay 30 'feature/add-metrics'
-capture new-worktree
-if cmp -s "$scratch/before-worktree.png" "$scratch/new-worktree.png"; then
-    echo 'The worktree dialog did not appear.' >&2
+capture new-worktree 1090x530+607+295
+xdotool key Escape
+
+# Draw a report with bold type and marks that survive the daemon's 192-pixel thumbnail.
+report=$(cat <<'MVG'
+fill '#f4f6fc' stroke none
+rectangle 0,0 639,515
+fill '#e8edf9'
+roundrectangle 28,103 307,196 13,13
+roundrectangle 331,103 612,196 13,13
+fill '#d8f0e2'
+roundrectangle 455,33 612,74 20,20
+fill '#145c38' font DejaVu-Sans-Bold font-size 25
+text 469,63 'HEALTHY'
+fill '#20263e' font-size 43
+text 28,69 'Readiness report'
+fill '#404a65' font-size 25
+text 46,139 'P95 latency'
+text 349,139 'Checks passed'
+fill '#25244d' font-size 37
+text 46,179 '48 ms'
+text 349,179 '12 / 12'
+fill '#272d48' font-size 31
+text 28,246 'GET /health latency'
+fill '#404a65' font-size 24
+text 22,295 '60 ms'
+text 22,348 '40 ms'
+text 22,401 '20 ms'
+text 106,479 '-10 min'
+text 324,479 '-5 min'
+text 558,479 'Now'
+stroke '#bac4dd' stroke-width 3
+line 111,339 609,339
+line 111,392 609,392
+line 111,435 609,435
+stroke '#727c9b' stroke-width 3 stroke-dasharray 8,7
+line 111,286 493,286
+stroke none stroke-dasharray none
+fill '#404a65' font-size 23
+text 502,294 'Target'
+fill '#e3e4fe'
+polygon 111,435 111,366 156,373 201,344 246,355 291,331 337,318 382,344 427,334 472,352 517,323 562,347 608,334 608,435
+fill none stroke '#4943cf' stroke-width 9 stroke-linejoin round
+polyline 111,366 156,373 201,344 246,355 291,331 337,318 382,344 427,334 472,352 517,323 562,347 608,334
+fill '#4943cf' stroke '#f4f6fc' stroke-width 4
+circle 337,318 349,318
+circle 608,334 620,334
+MVG
+)
+convert -size 640x516 xc:'#f4f6fc' -draw "$report" PNG32:health-report.png
+# Collapse the sidebar so the path and report get the full terminal width.
+xdotool mousemove --window "$window" "$((workbench_width - 560))" 145 click 1
+xdotool windowsize --sync "$window" "$preview_width" "$preview_height"
+touch .git/preview
+sleep .6
+# Select the report filename beneath the collapsed workspace strip.
+xdotool mousemove --window "$window" 16 494 mousedown 1 mousemove --window "$window" 384 494 mouseup 1
+xdotool key ctrl+shift+i
+park_pointer
+capture image-preview "${preview_width}x850+0+0"
+# Check for the light report background in the preview area.
+if ! convert "$scratch/image-preview.png" -crop '700x560+900+200' +repage -format %c histogram:info:- | \
+    awk 'toupper($0) ~ /#F4F6FC/ && $1 + 0 >= 5000 { found = 1 } END { exit !found }'; then
+    echo 'The image preview did not display the health report.' >&2
     exit 1
 fi
-xdotool key Escape
+xdotool key ctrl+shift+i
+xdotool windowsize --sync "$window" "$workbench_width" "$workbench_height"
+xdotool mousemove --window "$window" 20 145 click 1
+park_pointer
 xdotool key alt+3
 sleep .4
 touch .git/fail
 sleep 1
 xdotool key ctrl+shift+r
-capture failed-run
+capture failed-run "${workbench_width}x960+0+0"
 
 for name in focused-workbench image-preview new-worktree environment-setup failed-run; do
     install -m644 "$scratch/$name.png" "$out/$name.png"

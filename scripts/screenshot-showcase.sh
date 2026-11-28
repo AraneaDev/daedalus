@@ -121,6 +121,19 @@ TOML
 cat > "$scratch/workspace.toml" <<'TOML'
 version = 1
 name = "Orbit"
+
+[[assignments]]
+id = "reviewer"
+name = "Reviewer"
+role = "agent"
+argv = ["codex"]
+
+[[assignments]]
+id = "unit-tests"
+name = "Unit tests"
+role = "runner"
+argv = ["python3", "-B", "-m", "unittest", "-v"]
+
 [layout]
 split_view = true
 [layout.splits]
@@ -329,11 +342,13 @@ fi
 sleep 2
 
 capture() {
-    local screenshot="$scratch/$1-2560.png"
+    local screenshot="$scratch/$1.png"
+    local geometry=$2
+    local expected=${geometry%%+*}
     sleep .6
-    import -window "$window" -strip "$screenshot"
-    if [[ $(identify -format '%wx%h' "$screenshot") != "${width}x${height}" ]]; then
-        echo "Unexpected resolution for $1." >&2
+    import -window "$window" -crop "$geometry" +repage -strip "$screenshot"
+    if [[ $(identify -format '%wx%h' "$screenshot") != "$expected" ]]; then
+        echo "Unexpected dimensions for $1, expected $expected." >&2
         exit 1
     fi
 }
@@ -341,26 +356,35 @@ click() {
     xdotool mousemove --window "$window" "$1" "$2" click 1
     xdotool mousemove "$((width - 1))" "$((height - 1))"
 }
+capture_settings() {
+    local settings_width=1224
+    local settings_height=$2
+    local margin=18
+    xdotool windowsize "$window" "$settings_width" "$settings_height"
+    capture "$1" "$((settings_width - 2 * margin))x$((settings_height - 2 * margin))+${margin}+${margin}"
+}
 
-# Coordinates below use the fixed physical window size and X11 scale above.
+# Capture the board and picker around their controls at native resolution.
 xdotool mousemove "$((width - 1))" "$((height - 1))"
-capture agent-coordination
+capture agent-coordination 780x632+1780+0
 click 2465 30
-capture workbench
+capture workbench-2560 "${width}x${height}+0+0"
 xdotool key ctrl+shift+p
-capture add-agent
+xdotool key Up
+capture add-agent 570x328+995+556
 xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s
-capture workspace-settings
-click 730 386
-capture pane-widgets
-click 730 449
-capture custom-widgets
-click 1160 681
-capture widget-editor
-click 1160 933
-capture widget-appearance
+# Keep the Settings sidebar and all controls in frame at a height suited to each page.
+capture_settings workspace-settings 840
+click 173 216
+capture_settings pane-widgets 720
+click 173 279
+capture_settings custom-widgets 780
+click 603 513
+capture_settings widget-editor 1020
+click 603 765
+capture_settings widget-appearance 852
 
-install -m644 "$scratch/"*-2560.png "$out/"
-printf 'Captured eight %s×%s workspace screenshots in %s\n' "$width" "$height" "$out"
+install -m644 "$scratch/"*.png "$out/"
+printf 'Captured the workbench and seven feature screenshots in %s\n' "$out"
