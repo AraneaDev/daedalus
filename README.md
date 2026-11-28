@@ -133,12 +133,13 @@ When an agent asks for input, its workspace is highlighted in amber with a **Nee
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
-Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Test preview**
+Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Run test**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. Open **View widget details** in Custom widgets
 to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
 templates start a runner terminal when clicked.
+**View diff** opens the Git patch in an output dialog with page controls for longer results.
 
 Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
@@ -146,7 +147,7 @@ Choose the click action separately. **Save as template** saves the style, source
 actions together for reuse.
 
 Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
-The appearance editor shows a local sample as you edit. **Test preview** evaluates live data.
+The appearance editor shows a local sample as you edit. **Run test** evaluates live data.
 A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
 styles borders and controls.
 Status presentation applies to standalone LEDs and Status elements. They use the theme's

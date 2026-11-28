@@ -4,10 +4,14 @@ use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 
 const MAX_WIDTH: f32 = 940.;
+const MAX_HEIGHT: f32 = 710.;
 const WIDE_WIDTH: f32 = 720.;
+const COMPACT_NAV_WIDTH: f32 = 560.;
 const MARGIN: f32 = 18.;
-const NAV_WIDTH: f32 = 180.;
+const NAV_WIDTH: f32 = 186.;
 const HEADER: f32 = 54.;
+const SECTION_TITLE: f32 = 34.;
+const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
@@ -16,7 +20,9 @@ pub struct SettingsLayout {
     pub modal: Rect,
     pub unit: f32,
     pub title: Rect,
-    pub section: Option<Rect>,
+    pub section: Rect,
+    pub guidance: Rect,
+    pub navigation: Rect,
     pub hint: Rect,
     pub rail: Option<Rect>,
     pub preview: Option<Rect>,
@@ -36,23 +42,31 @@ pub(crate) struct AppearanceSample {
 impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
         let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
-        let wide = width >= WIDE_WIDTH * dpi;
-        let row_count = self.rows().len().saturating_sub(2);
-        let preview = if self.show_appearance_preview() {
-            PREVIEW
-        } else {
-            0.
-        };
-        let preferred = (body_top(wide) + row_count as f32 * ROW + preview + FOOTER).max(340.);
-        let height = (h - 24. * dpi).max(1.).min(preferred * dpi);
+        let height = (h - 24. * dpi).max(1.).min(MAX_HEIGHT * dpi);
         Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height)
     }
 
     pub fn layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
+        let has_navigation = !self.standalone_output;
+        let wide = has_navigation && modal.width >= WIDE_WIDTH * dpi;
+        let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
+        let section_y = HEADER
+            + if wide || !has_navigation {
+                10.
+            } else if compact_nav {
+                2. * ROW + 12.
+            } else {
+                ROW + 12.
+            };
+        let preview_height = if self.show_appearance_preview() {
+            PREVIEW
+        } else {
+            0.
+        };
         // Scroll at the normal UI scale. Shrink only when the viewport is too
         // small to fit one complete row alongside the navigation and actions.
-        let unit = dpi.min(modal.height / 300.).min(modal.width / 230.);
-        let wide = modal.width >= WIDE_WIDTH * unit;
+        let min_height = section_y + SECTION_TITLE + GUIDANCE + 10. + preview_height + FOOTER + ROW;
+        let unit = dpi.min(modal.height / min_height).min(modal.width / 320.);
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let (actions, content) = content.split_last().expect("settings actions");
@@ -69,7 +83,14 @@ impl SettingsDialog {
                 MARGIN * unit
             };
         let width = modal.right() - MARGIN * unit - content_left;
-        let content_top = modal.y + body_top(wide) * unit;
+        let section = Rect::new(
+            content_left,
+            modal.y + section_y * unit,
+            width,
+            SECTION_TITLE * unit,
+        );
+        let guidance = Rect::new(section.x, section.bottom(), section.width, GUIDANCE * unit);
+        let content_top = guidance.bottom() + 10. * unit;
         let preview = self
             .show_appearance_preview()
             .then(|| Rect::new(content_left, content_top, width, 38. * unit));
@@ -91,33 +112,43 @@ impl SettingsDialog {
         let mut controls = Vec::new();
         let rail = wide.then(|| {
             Rect::new(
-                modal.x,
-                modal.y + HEADER * unit,
-                (NAV_WIDTH + MARGIN) * unit,
-                modal.height - HEADER * unit,
+                modal.x + 9. * unit,
+                modal.y + (HEADER + 9.) * unit,
+                NAV_WIDTH * unit,
+                modal.height - (HEADER + 18.) * unit,
             )
         });
         if wide {
             for (index, &control) in navigation.iter().enumerate() {
+                let separation = if control == Control::AgentDispatch {
+                    12.
+                } else {
+                    0.
+                };
                 controls.push((
                     control,
                     Rect::new(
                         modal.x + MARGIN * unit,
-                        modal.y + (66. + index as f32 * ROW) * unit,
+                        modal.y + (72. + index as f32 * ROW + separation) * unit,
                         (NAV_WIDTH - MARGIN * 0.5) * unit,
                         36. * unit,
                     ),
                 ));
             }
-        } else {
-            push_row(
-                &mut controls,
-                navigation,
-                title.x,
-                modal.y + 60. * unit,
-                title.width,
-                unit,
-            );
+        } else if has_navigation {
+            let columns = if compact_nav { 2 } else { navigation.len() };
+            for (index, row) in navigation.chunks(columns).enumerate() {
+                let gap = 7. * unit;
+                let width = (title.width + gap) * row.len() as f32 / columns as f32 - gap;
+                push_row(
+                    &mut controls,
+                    row,
+                    title.x,
+                    modal.y + (60. + index as f32 * ROW) * unit,
+                    width,
+                    unit,
+                );
+            }
         }
         for (index, row) in content.iter().skip(first_row).take(page_size).enumerate() {
             let row_width = if max_first_row > 0 {
@@ -134,12 +165,17 @@ impl SettingsDialog {
                 unit,
             );
         }
+        let actions_width = if has_navigation {
+            width
+        } else {
+            width.min(160. * unit)
+        };
         push_row(
             &mut controls,
             actions,
-            content_left,
+            content_left + width - actions_width,
             modal.bottom() - 48. * unit,
-            width,
+            actions_width,
             unit,
         );
 
@@ -161,8 +197,16 @@ impl SettingsDialog {
             modal,
             unit,
             title,
-            section: wide
-                .then(|| Rect::new(content_left, modal.y + HEADER * unit, width, 33. * unit)),
+            section,
+            guidance,
+            navigation: rail.unwrap_or_else(|| {
+                Rect::new(
+                    title.x,
+                    title.bottom(),
+                    title.width,
+                    section.y - title.bottom(),
+                )
+            }),
             hint: Rect::new(content_left, footer_top, width, 29. * unit),
             rail,
             preview,
@@ -253,10 +297,6 @@ impl SettingsDialog {
                 .as_ref()
                 .is_some_and(|draft| draft.editing_appearance)
     }
-}
-
-fn body_top(wide: bool) -> f32 {
-    if wide { 95. } else { 106. }
 }
 
 fn push_row(

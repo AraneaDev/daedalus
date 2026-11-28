@@ -244,13 +244,20 @@ fn widget_editor_aligns_full_width_field_values() {
     settings.set_focus(Control::CustomSave);
 
     for size in [(1000., 800.), (420., 600.)] {
-        frame.labels(size.0, size.1);
-        let value_positions = ["Git worktree", "main:branch", "main:changes"].map(|value| {
+        let value_positions = [
+            (Control::CustomName, "Git worktree"),
+            (Control::CustomSummary, "main:branch"),
+            (Control::CustomDetails, "main:changes"),
+        ]
+        .map(|(control, value)| {
+            // Compact settings can scroll longer forms. Focus brings the field into view.
+            frame.state.settings.set_focus(control);
+            frame.labels(size.0, size.1);
             frame
                 .renderer
                 .modal_items
                 .iter()
-                .find(|item| item.buffer.lines[0].text() == value)
+                .find(|item| item.buffer.lines[0].text().strip_suffix('│') == Some(value))
                 .unwrap_or_else(|| panic!("missing {value} at {size:?}"))
                 .left
         });

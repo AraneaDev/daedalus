@@ -857,7 +857,10 @@ mod tests {
     fn parses_service_print_launchd_cli_flags() {
         let default_cmd = Cli::try_parse_from(["daedalus-ctl", "service", "print-launchd"])
             .expect("parse service print-launchd");
-        assert!(default_cmd.socket.is_none());
+        assert_eq!(
+            default_cmd.socket,
+            std::env::var_os("DAEDALUS_SOCKET").map(PathBuf::from)
+        );
         assert!(matches!(
             default_cmd.command,
             Commands::Service {

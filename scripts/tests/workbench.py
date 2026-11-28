@@ -436,6 +436,35 @@ def exercise(binaries, scratch, screen):
             until(
                 "Cargo button ran tests", lambda: (project / "cargo-test-ran").exists()
             )
+            subprocess.run(["git", "init", "-q", project], env=env, check=True)
+            diff_patch = scratch / "git-button.json"
+            diff_patch.write_text(
+                json.dumps(
+                    {
+                        "pinned": True,
+                        "definition": {
+                            "display": {
+                                "elements": [{"kind": "button", "action": "open"}]
+                            }
+                        },
+                    }
+                )
+            )
+            changed = cli(
+                "widget",
+                "configure",
+                git_widget["id"],
+                "--dir",
+                project,
+                "--patch",
+                diff_patch,
+            )
+            assert changed.returncode == 0, changed.stderr
+            ui.click_control("View diff")
+            ui.wait_control("Widget output")
+            assert not ui.find("Settings sections")
+            ui.click_control("Close")
+            ui.wait_absent("Widget output")
             ui.close(client)
 
         # Reconnect to the daemon and run the saved assignment again.

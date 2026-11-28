@@ -198,7 +198,7 @@ impl DaedalusApp {
             }
             WidgetActionResult::Output(result) => {
                 if let WorkbenchOperation::WidgetButton { widget, revision } = &operation {
-                    let index = self
+                    let matching_widget = self
                         .state
                         .workbench
                         .as_ref()
@@ -206,23 +206,25 @@ impl DaedalusApp {
                             *workspace == id && state.revision == *revision
                         })
                         .and_then(|(_, state)| {
-                            state
+                            let index = state
                                 .document
                                 .widgets
                                 .iter()
-                                .position(|item| item.id == *widget)
+                                .position(|item| item.id == *widget)?;
+                            Some((state, index))
                         });
                     if !result.details.is_empty()
                         && !self.state.settings.open
-                        && let Some(index) = index
+                        && let Some((state, index)) = matching_widget
                     {
-                        self.open_widget_details(Some(index));
-                        if self.state.settings.custom.showing_details {
-                            let editor = &mut self.state.settings.custom;
-                            editor.action_output = true;
-                            editor.preview = Some(result);
-                            return;
-                        }
+                        let state = state.clone();
+                        self.state.close_search();
+                        self.state.action_palette.close();
+                        self.state.picker.close();
+                        self.state
+                            .settings
+                            .open_widget_output(id, state, index, result);
+                        return;
                     }
                     self.show_toast(
                         result.label,

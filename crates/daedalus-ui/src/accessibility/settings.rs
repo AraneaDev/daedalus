@@ -27,14 +27,31 @@ pub(super) fn fields(
     scale: f32,
 ) -> NodeId {
     dialog.set_bounds(bounds(modal));
+    let layout = settings.layout(modal, scale);
+    let nav_id = id(settings, 124);
+    let heading_id = id(settings, 125);
+    let guidance_id = id(settings, 126);
     let error_id = id(settings, 127);
+    let mut navigation = named(Role::Navigation, "Settings sections");
+    navigation.set_bounds(bounds(layout.navigation));
+    let mut heading = named(Role::Heading, settings.heading());
+    heading.set_bounds(bounds(layout.section));
+    let mut guidance = named(Role::Label, settings.guidance().join(" "));
+    guidance.set_bounds(bounds(layout.guidance));
+    if !settings.is_standalone_output() {
+        dialog.push_child(nav_id);
+    }
+    dialog.push_child(heading_id);
+    dialog.push_child(guidance_id);
+    nodes.push((heading_id, heading));
+    nodes.push((guidance_id, guidance));
     if let Some(error) = &settings.error {
         let mut alert = named(Role::Alert, error);
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
     }
-    let controls = settings.layout(modal, scale).controls;
+    let controls = layout.controls;
     for &(control, rect) in &controls {
         let index = settings
             .control_order()
@@ -116,8 +133,15 @@ pub(super) fn fields(
         }
         node.set_bounds(bounds(rect));
         let node_id = id(settings, index as u64);
-        dialog.push_child(node_id);
+        if control.is_settings_navigation() {
+            navigation.push_child(node_id);
+        } else {
+            dialog.push_child(node_id);
+        }
         nodes.push((node_id, node));
+    }
+    if !settings.is_standalone_output() {
+        nodes.push((nav_id, navigation));
     }
     if controls
         .iter()
@@ -203,6 +227,22 @@ mod tests {
         for (w, h, scale) in [(320., 480., 1.), (2400., 1600., 2.)] {
             let update = crate::accessibility::tree(&state, w, h, scale);
             assert_eq!(update.focus, control_id(&state.settings, Control::Add));
+            let (_, navigation) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Navigation)
+                .unwrap();
+            assert!(
+                navigation
+                    .children()
+                    .contains(&control_id(&state.settings, Control::AssignmentsPage))
+            );
+            let (_, heading) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Heading)
+                .unwrap();
+            assert_eq!(heading.label(), Some("Launch presets"));
             for (control, r) in state
                 .settings
                 .layout(state.settings.modal_rect(w, h, scale), scale)

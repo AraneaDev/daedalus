@@ -147,6 +147,13 @@ use Control::*;
 const PAGE_SIZE: usize = 3;
 
 impl Control {
+    pub fn is_settings_navigation(self) -> bool {
+        matches!(
+            self,
+            AssignmentsPage | WidgetsPage | CustomWidgetsPage | AgentDispatch
+        )
+    }
+
     pub(crate) fn primary(self) -> bool {
         matches!(
             self,
@@ -205,6 +212,7 @@ struct PendingSave {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsDialog {
     pub open: bool,
+    standalone_output: bool,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
@@ -300,6 +308,14 @@ impl SettingsDialog {
     }
 
     fn rows(&self) -> Vec<Vec<Control>> {
+        if self.standalone_output {
+            let mut rows = vec![Vec::new()];
+            if self.custom.action_output {
+                self.append_detail_rows(&mut rows);
+            }
+            rows.push(vec![Cancel]);
+            return rows;
+        }
         let mut pages = vec![AssignmentsPage, WidgetsPage];
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
@@ -328,7 +344,7 @@ impl SettingsDialog {
         self.is_import_review_text(control)
             || (self.is_custom_page()
                 && self.custom.showing_details
-                && matches!(control, CustomDetail(index) if self.is_composed_detail(index)))
+                && matches!(control, CustomDetail(index) if self.standalone_output || self.is_composed_detail(index)))
     }
 
     pub fn open_custom_page(&mut self) {
@@ -352,6 +368,9 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
+        if self.standalone_output && c == Cancel {
+            return "Close".into();
+        }
         if let Some(label) = self.custom_label(c) {
             return label;
         }
@@ -418,10 +437,8 @@ impl SettingsDialog {
             "All text selected · Type to replace"
         } else if self.is_pane_widgets_page() && self.widgets_saved {
             "Widget settings saved"
-        } else if self.is_pane_widgets_page() {
-            "Defaults use the project configuration · Blank labels inherit"
         } else {
-            "Tab moves focus · Enter activates"
+            ""
         }
     }
 
@@ -431,7 +448,7 @@ impl SettingsDialog {
     }
 
     pub(crate) fn position_label(&self) -> String {
-        if self.is_custom_page() && self.custom.sharing {
+        if self.is_custom_page() && (self.custom.sharing || self.standalone_output) {
             let pages = self.detail_line_count().div_ceil(self.detail_page_size());
             if pages > 1 {
                 format!("Page {} of {pages}", self.custom.detail_page + 1)
@@ -465,6 +482,8 @@ impl SettingsDialog {
                 self.custom
                     .selected()
                     .map_or_else(|| "Widget details".into(), |widget| widget.name.clone())
+            } else if self.custom.advanced {
+                "Widget definition".into()
             } else if let Some(draft) = &self.custom.draft {
                 if draft.editing_element.is_some() {
                     draft.selected_element().map_or_else(
@@ -480,14 +499,100 @@ impl SettingsDialog {
                 "Custom widgets".into()
             }
         } else if self.is_pane_widgets_page() {
-            "Workspace widgets".into()
+            "Pane widgets".into()
         } else {
-            format!("Workspace assignments · {}", self.position_label())
+            "Launch presets".into()
+        }
+    }
+
+    pub fn dialog_title(&self) -> &'static str {
+        if self.standalone_output {
+            "Widget output"
+        } else {
+            "Workspace settings"
+        }
+    }
+
+    pub fn is_standalone_output(&self) -> bool {
+        self.standalone_output
+    }
+
+    pub fn open_widget_output(
+        &mut self,
+        workspace_id: WorkspaceId,
+        state: daedalus_proto::workbench::WorkbenchState,
+        index: usize,
+        result: daedalus_proto::workbench::WidgetResult,
+    ) {
+        self.begin(Vec::new());
+        self.page = Page::CustomWidgets;
+        self.widget_workspace = Some(workspace_id);
+        self.custom.accept_snapshot(state);
+        self.custom.open_details(index);
+        self.custom.action_output = true;
+        self.custom.preview = Some(result);
+        self.standalone_output = true;
+        self.focus = Cancel;
+    }
+
+    pub fn guidance(&self) -> [&'static str; 2] {
+        if self.standalone_output {
+            return if self.custom.action_output {
+                ["", ""]
+            } else {
+                [
+                    "The widget changed. Run the action again for current output.",
+                    "",
+                ]
+            };
+        }
+        match self.page {
+            Page::Assignments => [
+                "Save commands for this workspace.",
+                "Save & launch starts this preset.",
+            ],
+            Page::PaneWidgets => [
+                "Set Service and Runner pane badges.",
+                "Save to apply. Defaults inherit.",
+            ],
+            Page::CustomWidgets if self.custom.sharing => [
+                "Import or export this workspace.",
+                "Review changes before applying.",
+            ],
+            Page::CustomWidgets if self.custom.showing_details => [
+                "See the latest result and actions.",
+                "Refresh checks the widget sources.",
+            ],
+            Page::CustomWidgets if self.custom.advanced => [
+                "Edit the widget definition as JSON.",
+                "Apply to the draft, then save.",
+            ],
+            Page::CustomWidgets => match &self.custom.draft {
+                Some(draft) if draft.editing_element.is_some() => [
+                    "Build the widget in display order.",
+                    "Buttons run their assigned actions.",
+                ],
+                Some(draft) if draft.editing_appearance => [
+                    "Preview changes as you make them.",
+                    "Save widget to apply them here.",
+                ],
+                Some(_) => [
+                    "Set the source, look and actions.",
+                    "Run test checks the widget source.",
+                ],
+                None => [
+                    "Add or edit widgets in this workspace.",
+                    "Pin widgets to show in the bottom bar.",
+                ],
+            },
         }
     }
 
     pub fn enabled(&self, c: Control) -> bool {
         if self.is_saving() {
+            return false;
+        }
+        if self.standalone_output && !matches!(c, Cancel | CustomDetailPrev | CustomDetailNext) {
             return false;
         }
         if self.is_custom_page() {
@@ -760,6 +865,51 @@ mod tests {
     use daedalus_proto::PaneRole;
 
     #[test]
+    fn settings_keeps_navigation_and_header_positions_across_pages() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        let nav = |layout: &SettingsLayout| {
+            layout
+                .controls
+                .iter()
+                .copied()
+                .filter(|(control, _)| control.is_settings_navigation())
+                .collect::<Vec<_>>()
+        };
+        for (w, h, dpi) in [(1050., 780., 1.), (470., 600., 1.)] {
+            dialog.activate(AssignmentsPage);
+            let original = dialog.layout(dialog.modal_rect(w, h, dpi), dpi);
+            for tab in [WidgetsPage, CustomWidgetsPage] {
+                let (_, bounds) = nav(&original)
+                    .into_iter()
+                    .find(|(control, _)| *control == tab)
+                    .unwrap();
+                dialog.click(
+                    bounds.x + bounds.width / 2.,
+                    bounds.y + bounds.height / 2.,
+                    w,
+                    h,
+                    dpi,
+                );
+                let layout = dialog.layout(dialog.modal_rect(w, h, dpi), dpi);
+                assert!(dialog.page_selected(tab));
+                assert_eq!(dialog.heading(), dialog.label(tab));
+                assert_eq!(layout.modal, original.modal);
+                assert_eq!(layout.section, original.section);
+                assert_eq!(nav(&layout), nav(&original));
+                assert!(layout.controls.iter().all(|(control, rect)| {
+                    if control.is_settings_navigation() {
+                        rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
+                    } else {
+                        rect.y >= layout.guidance.bottom()
+                    }
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn pane_widget_actions_have_room_for_full_labels_on_a_wide_view() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(Vec::new());
@@ -928,6 +1078,7 @@ mod tests {
         dialog.key(&Key::Named(NamedKey::Space), ModifiersState::empty());
         assert!(dialog.accessibility_description().contains("α β"));
         dialog.key(&Key::Named(NamedKey::Backspace), ModifiersState::empty());
+        dialog.scroll_at(20, w, h, dpi);
         click(&mut dialog, Agy);
         dialog.activate(SelectAssignment(0));
         let SettingsAction::Launch(entries, id) = click(&mut dialog, Launch) else {

@@ -1526,6 +1526,7 @@ pub(crate) mod tests {
             state
                 .settings
                 .controls(state.settings.modal_rect(w, h, 1.))
+                .filter(|(c, _)| !c.is_settings_navigation())
                 .map(|(c, r)| (c == state.settings.focus, r))
                 .collect(),
             0.,

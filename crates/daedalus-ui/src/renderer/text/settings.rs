@@ -31,42 +31,32 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        let title = if dialog.is_custom_page() {
-            dialog.heading()
-        } else if dialog.is_pane_widgets_page() {
-            "Workspace widgets".into()
-        } else {
-            "Workspace assignments".into()
-        };
-        let section = layout.section.unwrap_or(layout.title);
-        if layout.section.is_some() {
-            line(
-                "Workspace settings",
-                layout.title,
-                super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-                theme.text_primary,
-                true,
-                false,
-            );
-        }
-        let section_size = if layout.section.is_some() {
-            CHROME_FONT_SIZE_LOGICAL
-        } else {
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL
-        };
-        let count_width = (105.0 * scale).min(section.width * 0.30);
         line(
-            &title,
-            Rect {
-                width: section.width - count_width,
-                ..section
-            },
-            section_size,
+            dialog.dialog_title(),
+            layout.title,
+            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
             true,
             false,
         );
+        let section = layout.section;
         let position = dialog.position_label();
+        let count_width = if position.is_empty() {
+            0.
+        } else {
+            (105.0 * scale).min(section.width * 0.30)
+        };
+        line(
+            &dialog.heading(),
+            Rect {
+                width: section.width - count_width,
+                ..section
+            },
+            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
+            theme.text_primary,
+            true,
+            false,
+        );
         if !position.is_empty() {
             line(
                 &position,
@@ -79,6 +69,21 @@ impl TextRenderer {
                 theme.text_muted,
                 false,
                 true,
+            );
+        }
+        let line_height = layout.guidance.height * 0.5;
+        for (index, message) in dialog.guidance().into_iter().enumerate() {
+            line(
+                message,
+                Rect {
+                    y: layout.guidance.y + index as f32 * line_height,
+                    height: line_height,
+                    ..layout.guidance
+                },
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                theme.text_muted,
+                false,
+                false,
             );
         }
         if let Some(sample) = layout
@@ -120,6 +125,47 @@ impl TextRenderer {
         }
         for &(c, r) in &layout.controls {
             let active = dialog.focus == c || dialog.page_selected(c);
+            if c.is_settings_navigation() {
+                let in_rail = layout.rail.is_some();
+                let dispatch = in_rail && c == crate::settings::Control::AgentDispatch;
+                let label_rect = if dispatch {
+                    Rect {
+                        width: r.width - 24. * scale,
+                        ..r
+                    }
+                } else {
+                    r
+                };
+                line(
+                    &dialog.label(c),
+                    label_rect,
+                    CHROME_FONT_SIZE_LOGICAL,
+                    if !dialog.enabled(c) {
+                        theme.text_muted
+                    } else if dialog.page_selected(c) {
+                        theme.border_focused
+                    } else {
+                        theme.text_primary
+                    },
+                    active,
+                    !in_rail,
+                );
+                if dispatch {
+                    line(
+                        "›",
+                        Rect {
+                            x: label_rect.right(),
+                            width: 24. * scale,
+                            ..r
+                        },
+                        CHROME_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        true,
+                    );
+                }
+                continue;
+            }
 
             if let Some(caption) = c
                 .field_label()
@@ -196,17 +242,20 @@ impl TextRenderer {
                 !read_only,
             );
         }
-        line(
-            dialog.hint(),
-            layout.hint,
-            CHROME_SUB_FONT_SIZE_LOGICAL,
-            if dialog.error.is_some() {
-                theme.status_err
-            } else {
-                theme.text_muted
-            },
-            false,
-            false,
-        );
+        let hint = dialog.hint();
+        if !hint.is_empty() {
+            line(
+                hint,
+                layout.hint,
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                if dialog.error.is_some() {
+                    theme.status_err
+                } else {
+                    theme.text_muted
+                },
+                false,
+                false,
+            );
+        }
     }
 }

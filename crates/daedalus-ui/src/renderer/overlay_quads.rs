@@ -219,9 +219,13 @@ impl OverlayQuads<'_> {
         let unit = layout.unit;
         push_modal_frame(quads, modal, screen, theme, border_w, 54. * unit);
         if let Some(rail) = layout.rail {
-            quads.push(QuadInstance::new(
-                Rect::new(rail.right() - border_w, rail.y, border_w, rail.height),
-                theme.border_unfocused,
+            quads.push(
+                QuadInstance::new(rail, theme.bg_pane.with_alpha(0.83)).rounded(8. * unit, 0., 0.),
+            );
+            quads.push(QuadInstance::new(rail, theme.border_unfocused).rounded(
+                8. * unit,
+                border_w,
+                0.,
             ));
         }
         quads.push(QuadInstance::new(
@@ -244,6 +248,55 @@ impl OverlayQuads<'_> {
             .paint(quads, sample.bounds, None, theme, unit);
         }
         for (control, rect) in layout.controls {
+            if control.is_settings_navigation() {
+                let selected = state.settings.page_selected(control);
+                let focused = state.settings.focus == control;
+                if layout.rail.is_some() && control == crate::settings::Control::AgentDispatch {
+                    quads.push(QuadInstance::from_xywh(
+                        rect.x,
+                        rect.y - 9. * unit,
+                        rect.width,
+                        border_w,
+                        theme.border_unfocused,
+                    ));
+                }
+                let fill = if selected {
+                    theme.border_focused.with_alpha(0.19)
+                } else if layout.rail.is_none() || focused {
+                    theme.bg_header
+                } else {
+                    Rgba::new(0., 0., 0., 0.)
+                };
+                let border = if focused {
+                    theme.border_focused
+                } else if layout.rail.is_none() {
+                    theme.border_unfocused
+                } else {
+                    Rgba::new(0., 0., 0., 0.)
+                };
+                push_control(quads, rect, fill, border, border_w, 6. * unit);
+                if selected {
+                    let marker = if layout.rail.is_some() {
+                        Rect::new(
+                            rect.x + 3. * unit,
+                            rect.y + 8. * unit,
+                            3. * unit,
+                            rect.height - 16. * unit,
+                        )
+                    } else {
+                        Rect::new(
+                            rect.x + 8. * unit,
+                            rect.bottom() - 4. * unit,
+                            rect.width - 16. * unit,
+                            2. * unit,
+                        )
+                    };
+                    quads.push(
+                        QuadInstance::new(marker, theme.border_focused).rounded(unit, 0., 0.),
+                    );
+                }
+                continue;
+            }
             if state.settings.is_read_only_text(control) {
                 let inset = 11.0 * unit;
                 quads.push(QuadInstance::from_xywh(

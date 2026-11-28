@@ -252,6 +252,12 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     let settings = &mut w.app.state.settings;
     assert!(settings.custom.showing_details);
     assert!(settings.custom.action_output);
+    assert_eq!(settings.dialog_title(), "Widget output");
+    assert_eq!(settings.label(Control::Cancel), "Close");
+    assert_eq!(
+        settings.control_order().collect::<Vec<_>>(),
+        vec![Control::CustomDetail(0), Control::Cancel]
+    );
     assert_eq!(
         settings.label(Control::CustomDetail(0)),
         "Untracked files · notes.txt"
@@ -261,6 +267,7 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
 
     w.app.activate_session(HitTarget::CustomWidget(Some(0)));
     assert!(w.app.state.settings.custom.showing_details);
+    assert_eq!(w.app.state.settings.dialog_title(), "Workspace settings");
     assert!(w.commands.try_iter().all(|command| !matches!(command,
         UiCommand::Workbench { request, .. } if matches!(*request, ClientMessage::ActivateWidget { .. }))));
 }

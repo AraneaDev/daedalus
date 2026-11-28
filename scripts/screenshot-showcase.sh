@@ -348,13 +348,13 @@ xdotool key Escape
 sleep .2
 xdotool key ctrl+shift+s
 capture workspace-settings
-click 730 618
+click 730 386
 capture pane-widgets
-click 730 680
+click 730 449
 capture custom-widgets
-click 1160 820
+click 1160 681
 capture widget-editor
-click 1160 945
+click 1160 933
 capture widget-appearance
 
 install -m644 "$scratch/"*-2560.png "$out/"

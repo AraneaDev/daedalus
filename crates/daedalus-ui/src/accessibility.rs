@@ -160,7 +160,11 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             ),
         )
     } else if overlay == Some(ActiveOverlay::Settings) {
-        (SETTINGS, "Workspace settings", state.settings.heading())
+        (
+            SETTINGS,
+            state.settings.dialog_title(),
+            state.settings.heading(),
+        )
     } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
         (
             NEW_WORKSPACE,
