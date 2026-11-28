@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.24](https://github.com/AraneaDev/daedalus/compare/v0.0.23...v0.0.24) (2026-11-28)
+
+
+### Features
+
+* add agent coordination and refresh the workbench ([#69](https://github.com/AraneaDev/daedalus/issues/69)) ([ed5ab24](https://github.com/AraneaDev/daedalus/commit/ed5ab247658f30376413032691d50268175f2f8a))
+
 ## [0.0.23](https://github.com/AraneaDev/daedalus/compare/v0.0.22...v0.0.23) (2026-11-28)
 
 

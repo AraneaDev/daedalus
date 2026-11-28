@@ -620,7 +620,7 @@ library and exercises both backends with terminal transcripts.
 ## Development
 
 Regenerate the 2560×1440 workbench, Settings, and agent screenshots on Linux with
-`scripts/screenshots.sh --showcase`. Capture the other scenes with `scripts/screenshots.sh`.
+`scripts/screenshots.sh --showcase`. Run `scripts/screenshots.sh` for the five Linux walkthroughs.
 The scripts use Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, and a working Mesa software
 renderer on a private display. The showcase also uses xwininfo, curl, and jq.
 
@@ -688,8 +688,6 @@ permissions. Set the `RELEASE_APP_ID` repository variable and the
 `RELEASE_APP_PRIVATE_KEY` repository secret. With the built-in workflow token, GitHub may ask
 a maintainer to approve workflow runs from the release PR page.
 
-The [initial specification follow-up](docs/spec-follow-up.md) records the 0.0.6 baseline.
-It marks the milestones that have shipped and the acceptance scenarios that remain open.
 See [runtime decisions](docs/runtime-decisions.md) for transport, persistence, and cache behavior.
 
 ## License
