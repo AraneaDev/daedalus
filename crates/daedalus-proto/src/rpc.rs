@@ -392,6 +392,7 @@ pub enum ResponsePayload {
     Action(crate::actions::ActionResult),
     ActionEvents(crate::actions::ActionEventPage),
     AgentBus(crate::agent_bus::Reply),
+    AgentPlan(crate::agent_plan::Reply),
     Pong(PongInfo),
     ImagePreview(ImagePreview),
     RecentProjects(Vec<RecentProject>),

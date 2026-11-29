@@ -54,6 +54,7 @@ macro_rules! record {
     };
 }
 
+mod agent_plan;
 mod coordination;
 mod workbench;
 mod workspace;
@@ -453,6 +454,9 @@ fn output(id: &str) -> Value {
         "sharing.apply_creation" => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
         "sharing.repo_status" => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
         "workspace.activity" => rpc("Activity", ActivityPage::shape()),
+        "agent.plan.get" | "agent.plan.apply" => {
+            rpc("AgentPlan", crate::agent_plan::Reply::shape())
+        }
         agent if agent.starts_with("agent.") => rpc("AgentBus", coordination::reply(agent)),
         _ => result("rpc", json!({"const": "Ok"})),
     }

@@ -10,6 +10,8 @@ pub use crate::process::inventory::{
 use crate::shell_integration::ShellLaunchSpec;
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 #[cfg(unix)]
+use nix::errno::Errno;
+#[cfg(unix)]
 use nix::sys::signal::{Signal, killpg};
 #[cfg(unix)]
 use nix::unistd::Pid;
@@ -56,6 +58,8 @@ pub struct ProcessHandle {
     #[cfg_attr(not(unix), allow(dead_code))]
     systemd_unit: Option<String>,
     torn_down: bool,
+    #[cfg(windows)]
+    tree_stopped: bool,
 }
 
 pub struct SpawnedPty {
@@ -214,6 +218,8 @@ impl Supervisor {
                 pid,
                 systemd_unit,
                 torn_down: false,
+                #[cfg(windows)]
+                tree_stopped: false,
             },
         })
     }
@@ -263,6 +269,39 @@ impl ProcessHandle {
 
     pub fn wait_exit(&mut self) -> Option<i32> {
         self.child.wait().ok().map(|s| s.exit_code() as i32)
+    }
+
+    pub(crate) fn is_stopped(&mut self) -> bool {
+        if self.try_wait_exit().is_none() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            verify_stopped_process_group(self.pid, self.systemd_unit.as_deref())
+        }
+        #[cfg(windows)]
+        {
+            self.tree_stopped
+        }
+    }
+
+    pub(crate) async fn verify_natural_stop(&mut self) -> bool {
+        if self.try_wait_exit().is_none() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let pid = self.pid;
+            let unit = self.systemd_unit.clone();
+            tokio::task::spawn_blocking(move || verify_stopped_process_group(pid, unit.as_deref()))
+                .await
+                .unwrap_or(false)
+        }
+        #[cfg(windows)]
+        {
+            // A naturally exited root gives taskkill no tree to verify.
+            false
+        }
     }
 
     #[cfg(unix)]
@@ -323,7 +362,7 @@ impl ProcessHandle {
         if let Some(pid) = self.pid {
             let mut cmd = crate::background_command("taskkill");
             cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
-            let _ = run_command_with_timeout(&mut cmd, Duration::from_secs(3));
+            self.tree_stopped = run_command_with_timeout(&mut cmd, Duration::from_secs(3));
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -331,34 +370,13 @@ impl ProcessHandle {
 
     #[cfg(unix)]
     fn has_live_processes(&self, systemctl: &Path, deadline: Instant) -> bool {
-        self.has_live_pgid_processes()
+        has_live_pgid_processes(self.pid)
             || self.systemd_unit.as_deref().is_some_and(|unit| {
                 // An unavailable status leaves the scope's liveness unknown.
                 // Try the final signal before treating it as closed.
                 run_systemctl_quiet(systemctl, &["is-active", "--quiet", unit], deadline)
                     .is_none_or(|status| status.success())
             })
-    }
-
-    #[cfg(unix)]
-    fn has_live_pgid_processes(&self) -> bool {
-        let Some(pid) = self.pid else {
-            return false;
-        };
-        let pgid = pid as i32;
-        if killpg(Pid::from_raw(pgid), None).is_err() {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            // In container environments where PID 1 does not reap reparented zombies,
-            // killpg(..., None) still succeeds if only zombies remain in the group.
-            pgid_has_non_zombie_proc(pgid)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            true
-        }
     }
 
     #[cfg(unix)]
@@ -381,6 +399,47 @@ impl ProcessHandle {
         if let Some(unit) = &self.systemd_unit {
             let _ = run_systemctl_quiet(systemctl, &["reset-failed", unit], deadline);
         }
+    }
+}
+
+#[cfg(unix)]
+fn verify_stopped_process_group(pid: Option<u32>, unit: Option<&str>) -> bool {
+    if has_live_pgid_processes(pid) {
+        return false;
+    }
+    match unit {
+        None => pid.is_some(),
+        Some(unit) => {
+            let deadline = Instant::now() + SYSTEMD_CALL_TIMEOUT;
+            run_systemctl_quiet(
+                Path::new("systemctl"),
+                &["is-active", "--quiet", unit],
+                deadline,
+            )
+            .is_some_and(|status| matches!(status.code(), Some(3 | 4)))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn has_live_pgid_processes(pid: Option<u32>) -> bool {
+    let Some(pid) = pid else {
+        return false;
+    };
+    let pgid = pid as i32;
+    match killpg(Pid::from_raw(pgid), None) {
+        Err(Errno::ESRCH) => return false,
+        Err(_) => return true,
+        Ok(()) => {}
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // PID 1 in a container may leave reparented zombies in the group.
+        pgid_has_non_zombie_proc(pgid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
     }
 }
 

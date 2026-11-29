@@ -121,31 +121,36 @@ impl Routes {
         }
         let path = request.uri().path();
         if request.method() == Method::GET {
-            let asset = match path {
-                "/" => Some(("text/html; charset=utf-8", include_str!("web/index.html"))),
-                "/workbench.css" => {
-                    Some(("text/css; charset=utf-8", include_str!("web/workbench.css")))
-                }
+            let asset: Option<(&str, &'static [u8])> = match path {
+                "/" => Some(("text/html; charset=utf-8", include_bytes!("web/index.html"))),
+                "/workbench.css" => Some((
+                    "text/css; charset=utf-8",
+                    include_bytes!("web/workbench.css"),
+                )),
                 "/workbench.js" => Some((
                     "text/javascript; charset=utf-8",
-                    include_str!("web/workbench.js"),
+                    include_bytes!("web/workbench.js"),
                 )),
                 "/workbench-settings.js" => Some((
                     "text/javascript; charset=utf-8",
-                    include_str!("web/workbench-settings.js"),
+                    include_bytes!("web/workbench-settings.js"),
                 )),
                 "/workbench-client-local.js" => Some((
                     "text/javascript; charset=utf-8",
-                    include_str!("web/workbench-client-local.js"),
+                    include_bytes!("web/workbench-client-local.js"),
                 )),
                 "/workbench-coordination.js" => Some((
                     "text/javascript; charset=utf-8",
-                    include_str!("web/workbench-coordination.js"),
+                    include_bytes!("web/workbench-coordination.js"),
+                )),
+                "/daedalus.png" => Some((
+                    "image/png",
+                    include_bytes!("../../../../packaging/daedalus.png"),
                 )),
                 _ => None,
             };
             if let Some((kind, content)) = asset {
-                return response(StatusCode::OK, kind, Bytes::from_static(content.as_bytes()));
+                return response(StatusCode::OK, kind, Bytes::from_static(content));
             }
         }
         if path.starts_with("/api/v2/client/") {

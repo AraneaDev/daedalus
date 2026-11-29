@@ -101,7 +101,9 @@ impl DaedalusApp {
                 0.
             };
         let dock = if header > 0. && agent_board::is_visible(&self.state) {
-            if width >= 820. * scale_factor {
+            if width >= 820. * scale_factor && agent_board::plans_expanded(&self.state) {
+                (width * 0.55).clamp(420. * scale_factor, 760. * scale_factor)
+            } else if width >= 820. * scale_factor {
                 (width * 0.35).clamp(324. * scale_factor, 520. * scale_factor)
             } else {
                 width

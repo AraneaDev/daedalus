@@ -18,6 +18,8 @@ All successful replies include an event cursor.
 | `agent.join` | Write | `name`, `pane`, `workspace_id` | `AgentBus` |
 | `agent.leave` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.list` | Read | `workspace_id` | `AgentBus` |
+| `agent.plan.apply` | Write | `command`, `workspace_id` | `AgentPlan` |
+| `agent.plan.get` | Read | `workspace_id` | `AgentPlan` |
 | `agent.reject` | Write | `task`, `workspace_id` | `AgentBus` |
 | `agent.select_orchestrator` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.send` | Write | `from`, `text`, `to`, `workspace_id` | `AgentBus` |

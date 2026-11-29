@@ -52,7 +52,7 @@ const knownReads = new Set([
   "terminal.failure_trace", "terminal.preview_image",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
-  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "workspace.activity",
+  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity",
 ]);
 
 function announce(message, error = false) {
@@ -161,11 +161,16 @@ function renderNavigation(id, entries, active, select) {
   const signature = JSON.stringify(entries);
   if (parent.dataset.signature !== signature) {
     const focused = parent.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-    parent.replaceChildren(...entries.map(([id, label, detail]) => {
+    parent.replaceChildren(...entries.map(([id, label, detail, role]) => {
       const node = button(label, () => select(id));
       node.dataset.id = id;
       node.dataset.testid = (parent.id === "workspaces" ? "workspace-" : "terminal-") + id;
-      if (detail) node.title = detail;
+      if (detail && parent.id === "workspaces") {
+        const branch = element("span", detail);
+        branch.className = "workspace-card-branch";
+        node.append(branch);
+      } else if (detail) node.title = detail;
+      if (role) node.dataset.role = role;
       return node;
     }));
     parent.dataset.signature = signature;
@@ -193,12 +198,44 @@ function cycleNavigation(event, id, active, select) {
 on("workspaces", "keydown", (event) => cycleNavigation(event, "workspaces", workspaceId, chooseWorkspace));
 on("terminals", "keydown", (event) => cycleNavigation(event, "terminals", paneId, setPane));
 
+const railToggle = byId("toggle-workspaces");
+const workspaceRail = byId("workspace-rail");
+function setWorkspaceRail(visible) {
+  const returnFocus = !visible && workspaceRail.contains(document.activeElement);
+  workspaceRail.hidden = !visible;
+  workspaceRail.parentElement.dataset.rail = String(visible);
+  railToggle.setAttribute("aria-expanded", String(visible));
+  if (returnFocus) railToggle.focus();
+}
+setWorkspaceRail(storageGet(localStorage, "daedalus.browser.show-workspaces") !== "false");
+on("toggle-workspaces", "click", () => {
+  const visible = workspaceRail.hidden;
+  setWorkspaceRail(visible);
+  storageSet(localStorage, "daedalus.browser.show-workspaces", String(visible));
+});
+
+function labeledPanes(panes) {
+  const roleCounts = new Map();
+  return panes.map((pane) => {
+    const count = (roleCounts.get(pane.role) ?? 0) + 1;
+    roleCounts.set(pane.role, count);
+    return [pane, roleLabels[pane.role] + (count > 1 ? " " + count : "")];
+  });
+}
+
 function renderWorkspace(workspace) {
   const empty = byId("empty-state");
-  byId("workspace-name").textContent = workspace?.name ?? "Workbench";
-  byId("workspace-path").textContent = workspace?.root_dir ?? "";
+  byId("workspace-name").textContent = workspace?.name ?? "Daedalus";
+  for (const [id, label] of [["workspace-branch", workspace?.git_branch], ["workspace-path", workspace?.root_dir]]) {
+    const node = byId(id);
+    node.textContent = label ?? "";
+    node.title = label ?? "";
+    node.hidden = !label;
+  }
   for (const id of ["workspace-actions", "add-terminal", "workspace-details", "open-board", "open-activity"]) byId(id).hidden = !workspace;
-  byId("open-worktrees").disabled = !workspace?.project?.repository;
+  const hasRepo = Boolean(workspace?.project?.repository);
+  byId("open-worktrees").disabled = !hasRepo;
+  byId("quick-worktrees").hidden = !hasRepo;
   byId("provision").hidden = !workspace?.default_panes_pending;
   if (workspace) {
     const git = workspace.git_status;
@@ -221,13 +258,9 @@ function renderWorkspace(workspace) {
     const preferred = workspace && storageGet(localStorage, "daedalus.browser.pane." + workspace.id);
     setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null);
   }
-  const roles = new Map();
-  renderNavigation("terminals", (workspace?.panes ?? []).map((pane) => {
-    const count = (roles.get(pane.role) ?? 0) + 1;
-    roles.set(pane.role, count);
+  renderNavigation("terminals", labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
     const status = typeof pane.status === "string" ? pane.status : "exited";
-    const name = roleLabels[pane.role] + (count > 1 ? " " + count : "");
-    return [pane.id, name + (status === "exited" ? " · exited" : ""), [pane.launch_preset, status].filter(Boolean).join(" · ")];
+    return [pane.id, name + (status === "exited" ? " · exited" : ""), [pane.launch_preset, status].filter(Boolean).join(" · "), pane.role];
   }), paneId, setPane);
   const currentPane = paneSummary();
   if (currentPane) byId("terminal-capture").readOnly = typeof currentPane.status !== "string";
@@ -295,6 +328,7 @@ const actionLabels = {
   "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
   "agent.dispatch": "Requested task", "agent.approve": "Approved task", "agent.reject": "Rejected task",
   "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
+  "agent.plan.apply": "Updated goal plan",
   "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
 };
 const originLabels = {
@@ -356,7 +390,7 @@ function setPane(id) {
   lastResize = null;
   renderDeferred = false;
   byId("pane-id").textContent = id ?? "";
-  byId("terminal-area").hidden = !id;
+  byId("terminal-layout").hidden = !id;
   byId("terminal-input").value = "";
   byId("search-result").textContent = "";
   byId("search").value = "";
@@ -366,7 +400,10 @@ function setPane(id) {
   markCurrent(byId("terminals"), id);
   updateSearchButtons();
   updateTerminalMeta();
-  if (!id && hadFocus) (activeWorkspace ? byId("add-terminal") : byId("new-workspace")).focus();
+  if (!id && hadFocus) {
+    const create = workspaceRail.hidden ? railToggle : byId("new-workspace");
+    (activeWorkspace ? byId("add-terminal") : create).focus();
+  }
   if (id) void pollTerminal();
   document.dispatchEvent(new CustomEvent("workbench:pane"));
 }
@@ -1485,16 +1522,19 @@ async function showDiagnostics() {
 on("workspace-diagnostics", "click", () => void showDiagnostics());
 
 let worktreeRoot;
-on("open-worktrees", "click", () => {
+function showWorktrees(event) {
   worktreeRoot = activeWorkspace?.project?.repository;
   if (!worktreeRoot) return;
   byId("worktree-form").reset();
   byId("worktree-root").textContent = worktreeRoot;
   byId("worktree-status").textContent = "";
   byId("worktree-list").textContent = "Discovering worktrees…";
-  swapDialog("workspace-menu", "worktrees");
+  if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
+  else showDialog("worktrees", event.currentTarget);
   void listWorktrees(worktreeRoot);
-});
+}
+on("open-worktrees", "click", showWorktrees);
+on("quick-worktrees", "click", showWorktrees);
 async function listWorktrees(repoDir) {
   const target = byId("worktree-list");
   try {

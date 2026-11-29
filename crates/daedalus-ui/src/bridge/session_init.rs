@@ -29,6 +29,9 @@ pub(super) async fn initialize_session(
         conn.supports("worktree.list"),
     ));
     hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
+    sink.emit(UiEvent::AgentPlanCapability(
+        conn.supports("agent.plan.get") && conn.supports("agent.plan.apply"),
+    ));
     sink.emit(UiEvent::Connected);
     sink.emit(UiEvent::ActionFeedCapability(
         !conn.capabilities.action_v2_ids.is_empty(),

@@ -12,6 +12,7 @@ mod schema;
 use crate::{
     ActivityCursor, AgentState, StatusLevel,
     agent_bus::{ApprovalMode, Outcome},
+    agent_plan,
     workbench::{
         ConflictChoice, WidgetDefinition, WidgetInstance, WidgetTemplate, WorkspaceCreationPreview,
         WorkspaceDocument, WorkspaceImportSource,
@@ -66,7 +67,7 @@ macro_rules! define_actions {
 
         impl std::fmt::Debug for ActionRequest {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                if client_local::is_operation(self.id()) || self.id() == "client.request.status" {
+                if client_local::is_operation(self.id()) || matches!(self.id(), "client.request.status" | "agent.plan.apply") {
                     return formatter.debug_struct("ActionRequest").field("action", &self.id()).finish_non_exhaustive();
                 }
                 match self {
@@ -187,6 +188,8 @@ define_actions! {
     AgentSelectOrchestrator { workspace_id: WorkspaceId, name: String } => "agent.select_orchestrator", true;
     AgentList { workspace_id: WorkspaceId } => "agent.list", false;
     AgentBoard { workspace_id: WorkspaceId } => "agent.board", false;
+    AgentPlanGet { workspace_id: WorkspaceId } => "agent.plan.get", false;
+    AgentPlanApply { workspace_id: WorkspaceId, command: agent_plan::Command } => "agent.plan.apply", true;
     AgentSetApprovalMode { workspace_id: WorkspaceId, mode: ApprovalMode } => "agent.set_approval_mode", true;
     AgentDispatch { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String> } => "agent.dispatch", true;
     AgentApprove { workspace_id: WorkspaceId, task: Uuid } => "agent.approve", true;

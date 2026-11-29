@@ -461,7 +461,7 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
 
     let web = LiveWorkbench::start().await;
     for (path, kind, marker) in [
-        ("/", "text/html", "workbench.js"),
+        ("/", "text/html", "rel=\"icon\" href=\"/daedalus.png\""),
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
         (

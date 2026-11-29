@@ -57,6 +57,7 @@ async function start(t, workspace = userWorkspace) {
   const state = {
     settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
     library: { revision: 2, templates: [] }, board: { mode: "require_approval", orchestrator: null, participants: [], proposals: [], tasks: [], recent: [] },
+    plans: { lead: null, active: null, history: [], write_holds: [] },
     workspace, appliedCreation: null, statusChanges: 0, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
   const paneOutput = new Map([
     [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
@@ -70,6 +71,7 @@ async function start(t, workspace = userWorkspace) {
     const path = new URL(request.url, "http://localhost").pathname;
     const asset = {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
+      "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/workbench.js": ["workbench.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
@@ -96,7 +98,8 @@ async function start(t, workspace = userWorkspace) {
       return;
     }
     if (path === "/api/v2/events") {
-      send({ cursor: fixture.cursor, gap: false, events: [] });
+      send({ cursor: fixture.cursor, gap: Boolean(state.eventGap), events: [] });
+      state.eventGap = false;
       return;
     }
     if (path === "/api/v1/workspaces") {
@@ -253,6 +256,60 @@ async function start(t, workspace = userWorkspace) {
           entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: { pane_id: fixture.pane, abs_row: 12, pane_seq: 1, history_generation: 0 } } }],
         });
         break;
+      case "agent.plan.get":
+        if (state.planUnsupported) {
+          send({ error: { code: "invalid_request", message: "Unknown action agent.plan.get" } }, 400);
+          return;
+        }
+        result = rpc("AgentPlan", { board: { participants: state.board.participants, ...state.plans }, claim: null, revision: null });
+        break;
+      case "agent.plan.apply": {
+        const command = data.command;
+        const plan = state.plans.active;
+        if (command.kind === "approve" && state.nextApprovalRevision) {
+          Object.assign(plan, state.nextApprovalRevision);
+          state.nextApprovalRevision = null;
+        }
+        if (command.kind === "create") {
+          const { plan_id: id, goal, lead, team } = command;
+          state.plans.active = {
+            id, goal, lead, team, status: "waiting_for_plan", revision: 0,
+            approval: null, feedback: null, cancellation_reason: null, tasks: [],
+          };
+        } else if (["approve", "send_back", "cancel"].includes(command.kind) && command.revision !== plan.revision) {
+          send({ error: { code: "invalid_request", message: "Current revision is " + plan.revision } }, 400);
+          return;
+        } else if (command.kind === "approve") {
+          plan.status = "running";
+          plan.approval = { revision: plan.revision, origin: "http" };
+          plan.tasks[0].status = "ready";
+        } else if (command.kind === "send_back") {
+          plan.status = "waiting_for_plan";
+          plan.feedback = command.note;
+        } else if (command.kind === "recover") {
+          const task = plan.tasks.find(({ spec }) => spec.id === command.task_id);
+          task.status = "ready";
+          task.spec.assignee = command.assignee ?? task.spec.assignee;
+          task.recoveries.push({ attempt_id: command.attempt_id, assignee: task.spec.assignee, origin: "http" });
+          state.plans.write_holds = [];
+        } else if (command.kind === "cancel") {
+          plan.status = "cancelled";
+          plan.cancellation_reason = command.reason;
+          for (const task of plan.tasks) {
+            if (task.status !== "done") task.status = "cancelled";
+          }
+          state.plans.active = null;
+          state.plans.history.unshift(plan);
+        } else {
+          send({ error: { code: "invalid_request", message: "Unexpected fixture command." } }, 400);
+          return;
+        }
+        result = rpc("AgentPlan", {
+          board: { participants: state.board.participants, ...state.plans },
+          claim: null, revision: state.plans.active?.revision ?? null,
+        });
+        break;
+      }
       case "agent.board": result = agent("board", state.board); break;
       case "agent.list":
         if (state.agentList) {
@@ -726,6 +783,165 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   assert.equal(calls.find(({ request }) => request.action === "agent.finish").request.name, "worker");
 });
 
+test("Agent Board keeps standalone coordination available when the daemon lacks goal plans", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.planUnsupported = true;
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.orchestrator = "lead";
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByText(/Goal plans unavailable/).waitFor();
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  assert.equal(await board.getByRole("button", { name: "New goal" }).isDisabled(), true);
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "Dispatch work" }).click();
+  const dispatch = page.getByRole("dialog", { name: "Dispatch work" });
+  await dispatch.getByLabel("Goal").fill("Standalone task");
+  await dispatch.getByLabel("Done when").fill("Result available");
+  await dispatch.getByRole("button", { name: "Dispatch task" }).click();
+  await board.getByRole("heading", { name: "Standalone task" }).waitFor();
+  assert.equal(calls.find(({ request }) => request.action === "agent.plan.get").request_id, null);
+});
+
+test("Agent Board creates goals and refreshes a stale proposal before approval", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  state.board.participants = [
+    { name: "planner", pane: fixture.pane, online: true },
+    { name: "builder", pane: secondPane, online: true },
+    { name: "offline", pane: spawnedPane, online: false },
+  ];
+  state.plans.lead = "planner";
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await board.getByRole("button", { name: "New goal" }).click({ timeout: 3000 });
+  const create = page.getByRole("dialog", { name: "New goal" });
+  await create.getByLabel("Goal", { exact: true }).fill("Prepare a verified patch");
+  assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
+  await create.getByRole("checkbox", { name: "builder" }).check();
+  assert.equal(await create.getByRole("checkbox", { name: "offline" }).count(), 0);
+  await create.getByRole("button", { name: "Create goal" }).click();
+  await board.getByText("Waiting for plan", { exact: true }).waitFor();
+  const created = calls.find(({ request }) => request.command?.kind === "create").request;
+  assert.equal(created.workspace_id, fixture.workspace);
+  assert.match(created.command.plan_id, uuid);
+  assert.deepEqual(created.command.team, ["builder"]);
+  await board.getByText(/daedalus-ctl agent plan status/).waitFor();
+
+  const build = {
+    spec: { id: "build", assignee: "builder", goal: "Build patch", done_when: "Checks pass",
+      dependencies: [], access: "write", expected_outputs: ["Patch commit"] },
+    status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+  };
+  const review = {
+    spec: { id: "review", assignee: "planner", goal: "Review patch", done_when: "Record verdict",
+      dependencies: ["build"], access: "read", expected_outputs: ["Verdict"] },
+    status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+  };
+  Object.assign(state.plans.active, { revision: 1, status: "awaiting_approval", tasks: [build, review] });
+  state.eventGap = true;
+  await board.getByRole("button", { name: "Review revision 1" }).click();
+  await board.getByText("Patch commit", { exact: true }).waitFor();
+  await board.getByText("Record verdict", { exact: true }).waitFor();
+  assert.equal(await board.getByText("Read-only", { exact: false }).count(), 1);
+  assert.equal(await board.getByText("Write", { exact: true }).count(), 1);
+  await board.getByRole("button", { name: "Send back" }).click();
+  const feedback = page.getByRole("dialog", { name: "Send back revision 1" });
+  await feedback.getByLabel("Feedback").fill("Include a second check");
+  await feedback.getByRole("button", { name: "Send back" }).click();
+  await board.getByText("Include a second check", { exact: false }).waitFor();
+  Object.assign(state.plans.active, { revision: 2, status: "awaiting_approval", feedback: null });
+  state.eventGap = true;
+  await board.getByRole("button", { name: "Approve revision 2" }).waitFor();
+  state.nextApprovalRevision = { revision: 3, tasks: [
+    { ...build, spec: { ...build.spec, done_when: "Both checks pass" } }, review,
+  ] };
+  await board.getByRole("button", { name: "Approve revision 2" }).click();
+  await board.getByText("Both checks pass", { exact: true }).waitFor();
+  assert.equal(state.plans.active.approval, null);
+  await board.getByRole("button", { name: "Approve revision 3" }).click();
+  await board.getByRole("heading", { name: "Ready", exact: false }).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.command?.kind === "approve")
+    .map(({ request }) => request.command.revision), [2, 3]);
+});
+
+test("Agent Board retains task details and requires confirmation to recover an uncertain write", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  await page.setViewportSize({ width: 390, height: 780 });
+  state.board.participants = [
+    { name: "planner", pane: fixture.pane, online: true },
+    { name: "builder", pane: secondPane, online: true },
+  ];
+  const planId = "88888888-8888-4888-8888-888888888888";
+  const attemptId = "99999999-9999-4999-8999-999999999999";
+  state.plans.active = {
+    id: planId, lead: "planner", team: ["builder"], goal: "Ship verified patch", status: "running", revision: 2,
+    approval: { revision: 2, origin: "http" }, feedback: null, cancellation_reason: null,
+    tasks: [{
+      spec: { id: "prepare", goal: "Prepare patch", assignee: "planner", access: "read",
+        done_when: "Collect evidence", dependencies: [], expected_outputs: [] },
+      status: "done", recoveries: [], attempts: [{
+        id: "77777777-7777-4777-8777-777777777777", assignee: "planner", pane: fixture.pane, outcome: "completed",
+        result: { summary: "Evidence attached", artifacts: [{ kind: "git_commit", value: "abcdef1" }] },
+      }],
+    }, {
+      spec: { id: "build", goal: "Build patch", assignee: "builder", access: "write",
+        done_when: "Checks pass", dependencies: ["prepare"], expected_outputs: ["Patch commit"] },
+      status: "interrupted", recoveries: [], attempts: [{
+        id: attemptId, assignee: "builder", pane: secondPane, outcome: null, result: null,
+      }],
+    }, {
+      spec: { id: "review", goal: "Review patch", assignee: "planner", access: "read",
+        done_when: "Record verdict", dependencies: ["build"], expected_outputs: [] },
+      status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+    }],
+  };
+  state.plans.write_holds = [{ pane: secondPane, can_confirm: false }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "View plan details" }).click();
+  assert.equal(await board.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth), true);
+  const details = board.getByRole("button", { name: "Task details · Build patch" });
+  await details.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await details.evaluate((control) => document.activeElement === control), true);
+  await board.getByRole("heading", { name: "Prerequisite results" }).waitFor();
+  await board.getByText("abcdef1", { exact: true }).waitFor();
+  await board.getByText("Stop the previous write terminal", { exact: false }).waitFor();
+  assert.equal(await board.getByRole("button", { name: "Reassign" }).isDisabled(), true);
+
+  state.plans.write_holds[0].can_confirm = true;
+  state.eventGap = true;
+  await board.getByText("The previous write terminal’s status is uncertain", { exact: false }).waitFor();
+  assert.equal(await details.evaluate((control) => document.activeElement === control), true);
+  await board.getByRole("button", { name: "Reassign" }).click();
+  const recover = page.getByRole("dialog", { name: "Reassign task" });
+  await recover.getByRole("button", { name: "Reassign" }).click();
+  assert(!calls.some(({ request }) => request.command?.kind === "recover"));
+  await recover.getByRole("checkbox", { name: /confirm the previous write terminal/ }).check();
+  await recover.getByRole("button", { name: "Reassign" }).click();
+  await board.getByText("Task reassigned.").waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.command?.kind === "recover").request.command, {
+    kind: "recover", plan_id: planId, task_id: "build", attempt_id: attemptId, assignee: "planner", confirm_stopped: true,
+  });
+
+  await board.getByRole("button", { name: "Focus builder terminal" }).click();
+  await board.waitFor({ state: "hidden" });
+  await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  await board.getByRole("button", { name: "Cancel plan" }).click();
+  const cancel = page.getByRole("dialog", { name: "Cancel plan" });
+  await cancel.getByLabel("Reason").fill("Review follows in a successor goal");
+  await cancel.getByRole("button", { name: "Cancel plan" }).click();
+  await board.getByRole("button", { name: "Plan history" }).click();
+  await board.getByText("Review follows in a successor goal", { exact: false }).waitFor();
+  await board.getByRole("button", { name: "Task details · Prepare patch" }).click();
+  await board.getByText("abcdef1", { exact: true }).waitFor();
+  assert.equal(await board.getByRole("button", { name: "Cancel plan" }).count(), 0);
+});
+
 test("repository creation uses its reviewed payload and status actions keep journal cursors", async (t) => {
   const { page, calls, state } = await start(t, null);
   await page.getByText(/No open workspaces/).waitFor();
@@ -768,6 +984,51 @@ test("repository creation uses its reviewed payload and status actions keep jour
   assert.equal(writes[0].detail, "Checks passed");
   assert.equal(writes[1].pane_id, fixture.pane);
   assert.equal(writes[2].source, "ci");
+});
+
+test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const rail = page.getByRole("navigation", { name: "Workspaces" });
+  const toggle = page.getByRole("button", { name: "Workspaces", exact: true });
+  await rail.getByText("main", { exact: true }).waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  await toggle.click();
+  await rail.waitFor({ state: "hidden" });
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.click();
+  await rail.waitFor();
+
+  const divider = page.getByRole("separator", { name: "Terminal column width" });
+  const tabs = page.getByRole("navigation", { name: "Terminals" });
+  await tabs.getByRole("button", { name: "Runner", exact: true }).click();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await divider.waitFor();
+  await page.getByRole("complementary", { name: "Other terminals" }).waitFor();
+  await page.getByRole("button", { name: "Focus", exact: true }).click();
+  await divider.waitFor({ state: "hidden" });
+  assert.equal(await tabs.getByRole("button", { name: "Runner", exact: true }).getAttribute("aria-current"), "true");
+  assert(!calls.some(({ request }) => request.action === "settings.update"));
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Split terminal view").check();
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await divider.waitFor();
+
+  await rail.getByRole("button", { name: "Worktree", exact: false }).click();
+  await page.getByRole("dialog", { name: "Worktrees" }).waitFor();
+  await page.keyboard.press("Escape");
+  await rail.getByRole("button", { name: "Worktree", exact: false }).waitFor();
+  await page.setViewportSize({ width: 781, height: 440 });
+  await divider.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollHeight === innerHeight));
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
 test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {

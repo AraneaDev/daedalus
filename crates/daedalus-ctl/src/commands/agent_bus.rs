@@ -9,6 +9,8 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
+mod plan;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -20,6 +22,8 @@ pub(crate) struct Agent {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    /// Coordinate an approved plan and exchange task handoff results.
+    Plan(plan::Plan),
     /// Join an already-open agent pane under a workspace name.
     Join {
         name: String,
@@ -164,6 +168,7 @@ impl From<TaskOutcome> for Outcome {
 impl Agent {
     pub async fn run(self, client: &mut DaemonClient) -> Result<(), ClientError> {
         let (target, request) = match self.action {
+            Action::Plan(plan) => return plan.run(client).await,
             Action::Join { name, pane, target } => (
                 target,
                 Request::Join {

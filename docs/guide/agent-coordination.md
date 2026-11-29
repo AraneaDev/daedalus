@@ -55,3 +55,71 @@ are resolved.
 Participant names identify work within the daemon's shared trust model. Clients connected to the
 daemon can change the approval mode and decide proposals. Each coding agent calls `agent next`
 when it can take work.
+
+## Run an approved plan
+
+Open the Agent Board and choose **New goal**. Select a lead and registered
+teammates who already have open agent panes. The lead reads the goal with `agent plan status`
+and submits a proposal from a JSON array. For example, save the following as `tasks.json`.
+
+```json
+[
+  {
+    "id": "build",
+    "assignee": "builder",
+    "goal": "Add a readiness check",
+    "done_when": "The change is committed and its tests pass",
+    "dependencies": [],
+    "access": "write",
+    "expected_outputs": ["Git commit", "Test summary"]
+  },
+  {
+    "id": "review",
+    "assignee": "reviewer",
+    "goal": "Review the readiness check",
+    "done_when": "Record the verdict for the builder's commit",
+    "dependencies": ["build"],
+    "access": "read",
+    "expected_outputs": ["Review verdict"]
+  }
+]
+```
+
+Use the plan ID and the current base revision from `agent plan status`. The first revision
+starts from base revision `0`.
+
+```sh
+daedalus-ctl agent plan status
+daedalus-ctl agent plan propose PLAN_ID BASE_REVISION lead --file tasks.json
+```
+
+Approve the exact revision in the board or run `daedalus-ctl agent plan approve PLAN_ID REVISION`.
+Workers can wait for an approved task, then report against the attempt ID in the claim reply.
+
+```sh
+daedalus-ctl agent plan claim PLAN_ID builder --wait 30
+daedalus-ctl agent plan report PLAN_ID build ATTEMPT_ID builder completed --file result.json
+daedalus-ctl agent plan claim PLAN_ID reviewer --wait 30
+```
+
+A result file includes a summary and any handoff references.
+
+```json
+{
+  "summary": "Readiness check committed and tests passed",
+  "artifacts": [
+    { "kind": "git_commit", "value": "9ac39bd99881b38be12772b82bd3b46ac487ed72" },
+    { "kind": "test_summary", "value": "6 tests passed" }
+  ]
+}
+```
+
+The reviewer receives the builder's result in `claim.prerequisites`. For a blocker, use
+`blocked` as the report outcome. Dependent tasks stay waiting while you review the result,
+retry, reassign, or cancel in the board. A retry returns a fresh attempt ID when claimed.
+After a review requests changes, approve a successor with a reference to the previous
+commit and verdict.
+
+Commands run inside a Daedalus pane use its workspace automatically. Add
+`--workspace WORKSPACE_ID` when calling from another shell. Every plan needs approval, even
+when standalone tasks use Auto-start.
