@@ -160,6 +160,7 @@ pub(super) async fn create_and_populate_workspace(
     let options = provision_options(requested_agent, cols, rows);
     if conn.supports("workspace.create_and_provision") {
         let action = ActionV2::CreateWorkspace {
+            env: None,
             name,
             root_dir,
             options,

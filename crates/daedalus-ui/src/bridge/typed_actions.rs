@@ -6,8 +6,8 @@ use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
 /// Upgrade legacy requests whose replies retain the same domain payload.
 pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
     let action = match message {
-        ClientMessage::ListWorkspaces => ActionRequest::WorkspaceList,
-        ClientMessage::ListRecentProjects => ActionRequest::RecentProjects,
+        ClientMessage::ListWorkspaces => ActionRequest::WorkspaceList {},
+        ClientMessage::ListRecentProjects => ActionRequest::RecentProjects {},
         ClientMessage::CreateManualWorkspace { name, root_dir } => {
             ActionRequest::CreateManualWorkspace {
                 name: name.clone(),

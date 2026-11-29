@@ -5,7 +5,6 @@ use daedalus_proto::actions_v2::{ActionRequest as ActionV2, ActionValue};
 use daedalus_proto::{
     ClientMessage, FailureTrace, PaneId, ProtoError, ResponsePayload, wrap_bracketed_paste,
 };
-use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -497,51 +496,7 @@ pub fn format_failure_trace_prompt(trace: &FailureTrace) -> Vec<u8> {
 }
 
 fn failure_trace_text(trace: &FailureTrace) -> String {
-    let command = trace
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown");
-
-    let cwd: Cow<'_, str> = trace
-        .cwd
-        .as_ref()
-        .map(|p| p.to_string_lossy())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(Cow::Borrowed("unknown"));
-
-    let output = trace.output.trim();
-
-    let mut prompt = format!(
-        "The test/build runner failed. Please diagnose and fix:\n\
-         Command: {command}\n\
-         Exit code: {exit_code}\n\
-         CWD: {cwd}",
-        exit_code = trace.exit_code,
-    );
-
-    if let Some(branch) = trace
-        .git_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        prompt.push_str(&format!("\nBranch: {branch}"));
-    }
-
-    if let Some(diff_stat) = trace
-        .git_diff_stat
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        prompt.push_str(&format!("\n\nGit diff summary:\n{diff_stat}"));
-    }
-
-    prompt.push_str(&format!("\n\nOutput:\n{output}"));
-
-    prompt
+    trace.prompt_text()
 }
 
 #[cfg(test)]

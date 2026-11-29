@@ -27,15 +27,12 @@ impl LegacyMutation {
             LaunchRunnerAssignment { workspace_id, .. } => {
                 ("setup.launch_runner", Some(*workspace_id))
             }
-            ClosePane { pane_id }
-            | SendInput { pane_id, .. }
-            | Paste { pane_id, .. }
-            | ResizePane { pane_id, .. } => {
+            SendInput { data, .. } | Paste { data, .. } if data.is_empty() => return None,
+            ClosePane { pane_id } | SendInput { pane_id, .. } | Paste { pane_id, .. } => {
                 let action = match msg {
                     ClosePane { .. } => "terminal.close",
                     SendInput { .. } => "terminal.send_bytes",
                     Paste { .. } => "terminal.paste",
-                    ResizePane { .. } => "terminal.resize",
                     _ => unreachable!("matched terminal mutations"),
                 };
                 (

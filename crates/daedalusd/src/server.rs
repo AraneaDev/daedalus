@@ -646,7 +646,12 @@ async fn dispatch(
             cols,
             rows,
         } => {
-            registry.get_pane(pane_id).await?.resize(cols, rows).await?;
+            let pane = registry.get_pane(pane_id).await?;
+            if pane.resize_for(None, cols, rows).await? {
+                registry
+                    .record_action(Some(pane.workspace_id()), "terminal.resize", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::GetSnapshot { pane_id } => Ok(ResponsePayload::Snapshot(
