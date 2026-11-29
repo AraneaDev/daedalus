@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.25](https://github.com/AraneaDev/daedalus/compare/v0.0.24...v0.0.25) (2026-11-29)
+
+
+### Features
+
+* **workbench:** add native and browser action parity ([#72](https://github.com/AraneaDev/daedalus/issues/72)) ([9e0a69c](https://github.com/AraneaDev/daedalus/commit/9e0a69cd42e11d861baf3e1075a3cd3b57423963))
+
 ## [0.0.24](https://github.com/AraneaDev/daedalus/compare/v0.0.23...v0.0.24) (2026-11-28)
 
 
