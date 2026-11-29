@@ -1,4 +1,5 @@
 use super::{DefaultPanes, Registry};
+use crate::pane_actor::PaneHandle;
 use daedalus_proto::actions::{
     ActionEventPage, ActionOrigin, ActionRequest, ActionResult, PaneProvisionOptions,
     PaneProvisionOutcome, ProvisionState,
@@ -76,7 +77,7 @@ impl Registry {
                 root_dir,
                 options,
             } => {
-                validate_dimensions(&options)?;
+                validate_dimensions(options.cols, options.rows)?;
                 let workspace_id = self
                     .create_workspace(name, root_dir, Default::default())
                     .await?
@@ -91,7 +92,7 @@ impl Registry {
                 workspace_id,
                 options,
             } => {
-                validate_dimensions(&options)?;
+                validate_dimensions(options.cols, options.rows)?;
                 let outcomes = self.provision_panes(workspace_id, options).await?;
                 Ok(ActionResult::WorkspaceProvisioned {
                     workspace_id,
@@ -130,16 +131,7 @@ impl Registry {
                 text,
                 submit,
             } => {
-                if text.chars().count() > 4096 {
-                    return Err(ProtoError::InvalidRequest(
-                        "Terminal input exceeds 4096 characters.".into(),
-                    ));
-                }
-                let mut data = text.into_bytes();
-                if submit {
-                    data.push(b'\r');
-                }
-                self.get_pane(pane_id).await?.send_input(data).await?;
+                send_terminal_input(&self.get_pane(pane_id).await?, text, submit).await?;
                 Ok(ActionResult::TerminalInputAccepted { pane_id })
             }
             ActionRequest::TerminalSnapshot { pane_id } => {
@@ -173,7 +165,7 @@ impl Registry {
         }
     }
 
-    async fn provision_panes(
+    pub(super) async fn provision_panes(
         &self,
         workspace_id: WorkspaceId,
         options: PaneProvisionOptions,
@@ -229,8 +221,8 @@ impl Registry {
     }
 }
 
-fn validate_dimensions(options: &PaneProvisionOptions) -> Result<(), ProtoError> {
-    if (1..=320).contains(&options.cols) && (1..=120).contains(&options.rows) {
+pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), ProtoError> {
+    if (1..=320).contains(&cols) && (1..=120).contains(&rows) {
         Ok(())
     } else {
         Err(ProtoError::InvalidRequest(
@@ -239,12 +231,177 @@ fn validate_dimensions(options: &PaneProvisionOptions) -> Result<(), ProtoError>
     }
 }
 
+pub(super) async fn send_terminal_input(
+    pane: &PaneHandle,
+    text: String,
+    submit: bool,
+) -> Result<(), ProtoError> {
+    if text.chars().count() > 4096 {
+        return Err(ProtoError::InvalidRequest(
+            "Terminal input exceeds 4096 characters.".into(),
+        ));
+    }
+    let mut data = text.into_bytes();
+    if submit {
+        data.push(b'\r');
+    }
+    pane.send_input(data).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn reviewed_launch_keeps_successful_panes_and_retries_pending_assignments() {
+        use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
+        use daedalus_proto::{Assignment, PaneRole, ProjectSetupBaseline};
+
+        let directory = TempDir::new().unwrap();
+        let state_file = directory.path().join("state.json");
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new_with_state_store(
+            Supervisor::with_mode(if cfg!(windows) {
+                IsolationMode::WindowsProcessTree
+            } else {
+                IsolationMode::PgidFallback
+            }),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+            Some(crate::persistence::StateStore::new(state_file.clone())),
+        );
+        let workspace = registry
+            .create_workspace_with_mode(
+                "Review".into(),
+                directory.path().into(),
+                Default::default(),
+                true,
+            )
+            .await
+            .unwrap();
+        let missing = directory.path().join("daedalus-missing-review-command.exe");
+        let repairable = Assignment {
+            id: "runner".into(),
+            name: "Test".into(),
+            role: PaneRole::Runner,
+            argv: vec![missing.to_string_lossy().into_owned()],
+        };
+        let assignments = vec![
+            Assignment {
+                id: "manifest-agent".into(),
+                name: "Shell".into(),
+                role: PaneRole::Agent,
+                argv: vec!["shell".into()],
+            },
+            repairable,
+        ];
+        let (ActionValue::Setup(first), _, true) = registry
+            .execute_workspace_action(
+                ActionRequest::SaveAndLaunch {
+                    workspace_id: workspace.id,
+                    expected: ProjectSetupBaseline::default(),
+                    assignments: assignments.clone(),
+                    launch: vec!["manifest-agent".into(), "runner".into()],
+                    cols: 80,
+                    rows: 24,
+                },
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected committed review");
+        };
+        let agent = first.outcomes[0].pane.as_ref().unwrap().id;
+        assert!(first.outcomes[1].pane.is_none());
+        assert_eq!(
+            first.outcomes[1].error_code.as_deref(),
+            Some("spawn_failed")
+        );
+        assert_eq!(first.baseline.assignments, Some(assignments.clone()));
+        assert_eq!(
+            registry.list_workspaces().await[0].setup,
+            Some(assignments.clone())
+        );
+        let saved = crate::persistence::StateStore::new(state_file)
+            .load()
+            .unwrap();
+        assert_eq!(saved.project_setups[0].assignments, assignments);
+
+        let (ActionValue::Setup(retry), _, false) = registry
+            .execute_workspace_action(
+                ActionRequest::LaunchReviewed {
+                    workspace_id: workspace.id,
+                    expected: first.baseline,
+                    launch: vec!["manifest-agent".into(), "runner".into()],
+                    cols: 80,
+                    rows: 24,
+                },
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("retry should leave already-started panes intact");
+        };
+        assert!(retry.committed);
+        assert_eq!(retry.outcomes[0].pane.as_ref().unwrap().id, agent);
+        assert!(retry.outcomes[1].pane.is_none());
+        assert_eq!(registry.list_workspaces().await[0].panes.len(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&missing, "#!/bin/sh\nprintf 'runner repaired\\n'\n").unwrap();
+            std::fs::set_permissions(&missing, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let (ActionValue::Setup(repaired), _, true) = registry
+                .execute_workspace_action(
+                    ActionRequest::LaunchReviewed {
+                        workspace_id: workspace.id,
+                        expected: retry.baseline.clone(),
+                        launch: vec!["manifest-agent".into(), "runner".into()],
+                        cols: 80,
+                        rows: 24,
+                    },
+                    None,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("the pending command should launch once it is executable");
+            };
+            assert_eq!(repaired.outcomes[0].pane.as_ref().unwrap().id, agent);
+            assert_eq!(
+                repaired.outcomes[1].pane.as_ref().unwrap().role,
+                PaneRole::Runner
+            );
+            assert_eq!(registry.list_workspaces().await[0].panes.len(), 2);
+        }
+
+        let (ActionValue::Setup(stale), _, false) = registry
+            .execute_workspace_action(
+                ActionRequest::LaunchReviewed {
+                    workspace_id: workspace.id,
+                    expected: ProjectSetupBaseline::default(),
+                    launch: vec!["manifest-agent".into()],
+                    cols: 80,
+                    rows: 24,
+                },
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a stale review");
+        };
+        assert!(!stale.committed);
+        assert!(stale.outcomes.is_empty());
+        assert_eq!(stale.baseline, retry.baseline);
+        registry.close_all().await;
+    }
 
     #[tokio::test]
     async fn workspace_provisioning_retries_without_duplicating_panes() {

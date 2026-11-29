@@ -239,7 +239,13 @@ impl Registry {
         versioned: Option<(WorkspaceId, WorkbenchState)>,
         lifecycle: tokio::sync::OwnedMutexGuard<()>,
         mut mode: tokio::sync::OwnedMutexGuard<PersistenceWriteState>,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<
+        (
+            tokio::sync::OwnedMutexGuard<()>,
+            tokio::sync::OwnedMutexGuard<PersistenceWriteState>,
+        ),
+        ProtoError,
+    > {
         let workspace_setup = versioned
             .as_ref()
             .map(|(id, state)| PersistedWorkspaceSetup {
@@ -288,7 +294,6 @@ impl Registry {
                     ProtoError::IoError(format!("Failed to save project setup: {err}"))
                 })?;
             }
-            let _lifecycle = lifecycle;
             project_setups.blocking_write().confirm(
                 canonical_root,
                 assignments.clone(),
@@ -301,8 +306,7 @@ impl Registry {
                 root_dir,
                 assignments,
             });
-            drop(mode);
-            Ok(())
+            Ok((lifecycle, mode))
         })
         .await
         .map_err(|err| ProtoError::Internal(format!("Project setup save task failed: {err}")))?

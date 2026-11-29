@@ -1,15 +1,24 @@
 use crate::agent_detector::AgentStateDetector;
 use crate::process::monitor_root::MonitorRoot;
 use crate::supervisor::SpawnedPty;
+use daedalus_proto::actions_v2::TerminalUpdate;
 use daedalus_proto::{
-    AgentState, FailureTrace, GridRow, GridSnapshot, PaneId, PaneRole, PaneSummary, ProtoError,
-    SearchMatch, ServerEvent, WorkspaceId, single_line_paste, wrap_bracketed_paste,
+    AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneId, PaneRole,
+    PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
+    wrap_bracketed_paste,
 };
 use daedalus_vt::{CommandTracker, VtConfig, create_vt_engine};
 use portable_pty::PtySize;
+use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, oneshot};
+use uuid::Uuid;
+
+const MAX_UPDATE_FRAMES: usize = 32;
+const MAX_UPDATE_CELLS: usize = 64 * 1024;
+const MAX_DIRECT_TRACE_ROWS: u64 = 200;
 
 #[derive(Debug)]
 enum PaneCmd {
@@ -23,12 +32,21 @@ enum PaneCmd {
         reply: oneshot::Sender<Result<(), ProtoError>>,
     },
     Resize {
+        session: Option<Uuid>,
         cols: u16,
         rows: u16,
-        reply: oneshot::Sender<Result<(), ProtoError>>,
+        reply: oneshot::Sender<Result<bool, ProtoError>>,
+    },
+    TakeResizeOwnership {
+        session: Uuid,
+        reply: oneshot::Sender<bool>,
     },
     GetSnapshot {
         reply: oneshot::Sender<GridSnapshot>,
+    },
+    GetUpdates {
+        after: Option<u64>,
+        reply: oneshot::Sender<TerminalUpdate>,
     },
     GetScrollback {
         offset_from_bottom: usize,
@@ -90,7 +108,7 @@ pub struct PaneHandle {
     workspace_id: WorkspaceId,
     role: PaneRole,
     monitor_root: Option<MonitorRoot>,
-    assignment_id: Option<std::sync::Arc<str>>,
+    assignment: Option<std::sync::Arc<Assignment>>,
     cmd_tx: mpsc::Sender<PaneCmd>,
 }
 
@@ -113,6 +131,7 @@ impl PaneHandle {
             spawned,
             event_tx,
             Default::default(),
+            None,
         )
     }
 
@@ -126,6 +145,7 @@ impl PaneHandle {
         spawned: SpawnedPty,
         event_tx: broadcast::Sender<ServerEvent>,
         journal: crate::journal::Journal,
+        runner_launch: Option<(Vec<String>, PathBuf)>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let (pty_tx, pty_rx) = mpsc::channel(256);
@@ -166,7 +186,7 @@ impl PaneHandle {
             pixel_width: 0,
             pixel_height: 0,
         };
-        let output = PaneOutput::new(
+        let mut output = PaneOutput::new(
             workspace_id,
             pane_id,
             role,
@@ -175,6 +195,12 @@ impl PaneHandle {
             event_tx,
             journal,
         );
+        if direct && role == PaneRole::Runner {
+            let (command, cwd) = runner_launch
+                .map(|(argv, cwd)| (Some(argv.join(" ")), Some(cwd)))
+                .unwrap_or_default();
+            output.direct_runner = Some(DirectRunner { command, cwd });
+        }
         tokio::spawn(run_pane_actor(
             direct,
             output,
@@ -183,6 +209,7 @@ impl PaneHandle {
                 write_tx,
                 launch_preset,
                 size,
+                resize_owner: None,
                 monitor_root: monitor_root.clone(),
             },
             writer_handle,
@@ -196,7 +223,7 @@ impl PaneHandle {
             workspace_id,
             role,
             monitor_root,
-            assignment_id: None,
+            assignment: None,
             cmd_tx,
         }
     }
@@ -213,13 +240,17 @@ impl PaneHandle {
         self.role
     }
 
-    pub(crate) fn with_assignment_id(mut self, assignment_id: Option<String>) -> Self {
-        self.assignment_id = assignment_id.map(Into::into);
+    pub(crate) fn with_assignment(mut self, assignment: Option<Assignment>) -> Self {
+        self.assignment = assignment.map(Into::into);
         self
     }
 
     pub(crate) fn assignment_id(&self) -> Option<&str> {
-        self.assignment_id.as_deref()
+        self.assignment().map(|assignment| assignment.id.as_str())
+    }
+
+    pub(crate) fn assignment(&self) -> Option<&Assignment> {
+        self.assignment.as_deref()
     }
 
     pub fn root_pid(&self) -> Option<u32> {
@@ -273,9 +304,19 @@ impl PaneHandle {
     }
 
     pub async fn resize(&self, cols: u16, rows: u16) -> Result<(), ProtoError> {
+        self.resize_for(None, cols, rows).await.map(|_| ())
+    }
+
+    pub(crate) async fn resize_for(
+        &self,
+        session: Option<Uuid>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::Resize {
+                session,
                 cols,
                 rows,
                 reply: tx,
@@ -285,10 +326,28 @@ impl PaneHandle {
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
     }
 
+    pub(crate) async fn take_resize_ownership(&self, session: Uuid) -> Result<bool, ProtoError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::TakeResizeOwnership { session, reply: tx })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+    }
+
     pub async fn snapshot(&self) -> Result<GridSnapshot, ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::GetSnapshot { reply: tx })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+    }
+
+    pub(crate) async fn updates(&self, after: Option<u64>) -> Result<TerminalUpdate, ProtoError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::GetUpdates { after, reply: tx })
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
@@ -360,8 +419,17 @@ impl PaneHandle {
     }
 }
 
+struct DirectRunner {
+    command: Option<String>,
+    cwd: Option<PathBuf>,
+}
+
 struct PaneOutput {
-    last_frame: Option<daedalus_proto::GridDelta>,
+    last_frame: Option<GridDelta>,
+    frames: VecDeque<(GridDelta, usize)>,
+    retained_cells: usize,
+    direct_runner: Option<DirectRunner>,
+    direct_failure: Option<FailureTrace>,
     received_output: bool,
     journal: crate::journal::Journal,
     role: PaneRole,
@@ -395,6 +463,10 @@ impl PaneOutput {
             journal,
             role,
             last_frame: None,
+            frames: VecDeque::new(),
+            retained_cells: 0,
+            direct_runner: None,
+            direct_failure: None,
             received_output: false,
             tracker: {
                 let mut tracker = CommandTracker::new(pane_id, engine);
@@ -511,13 +583,86 @@ impl PaneOutput {
                             history_generation: delta.history_generation,
                         });
                 }
+                let cells = delta.dirty_rows.iter().map(|row| row.cells.len()).sum();
+                self.frames.push_back((delta.clone(), cells));
+                self.retained_cells += cells;
+                while self.frames.len() > MAX_UPDATE_FRAMES
+                    || self.retained_cells > MAX_UPDATE_CELLS
+                {
+                    if let Some((_, cells)) = self.frames.pop_front() {
+                        self.retained_cells -= cells;
+                    }
+                }
                 let _ = self.events.send(ServerEvent::GridDelta(delta));
             }
         }
     }
 
+    fn snapshot(&mut self) -> GridSnapshot {
+        // A snapshot and journal anchor with the same sequence describe the same frame.
+        self.flush_delta();
+        let mut snapshot = self.tracker.engine().snapshot(self.pane_id, self.seq);
+        snapshot.activity = self.tracker.activity().cloned();
+        snapshot.insight = self.tracker.runner_insight();
+        snapshot
+    }
+
+    fn updates(&mut self, after: Option<u64>, resize_owner: Option<Uuid>) -> TerminalUpdate {
+        self.flush_delta();
+        let Some(after) = after.filter(|after| {
+            *after == self.seq
+                || (*after < self.seq
+                    && self
+                        .frames
+                        .front()
+                        .is_some_and(|(frame, _)| frame.seq <= *after + 1))
+        }) else {
+            return TerminalUpdate {
+                snapshot: Some(self.snapshot()),
+                deltas: Vec::new(),
+                resize_owner,
+            };
+        };
+        TerminalUpdate {
+            snapshot: None,
+            deltas: self
+                .frames
+                .iter()
+                .filter(|(frame, _)| frame.seq > after)
+                .map(|(frame, _)| frame.clone())
+                .collect(),
+            resize_owner,
+        }
+    }
+
     fn finish(&mut self, exit_code: Option<i32>) {
         self.tracker.mark_exited(exit_code);
+        if let (Some(runner), Some(code)) = (self.direct_runner.take(), exit_code)
+            && code != 0
+            && self.tracker.last_failure_trace().is_none()
+        {
+            let engine = self.tracker.engine();
+            let end = engine.current_abs_row();
+            let start = end.saturating_sub(MAX_DIRECT_TRACE_ROWS - 1);
+            self.direct_failure = Some(FailureTrace {
+                pane_id: self.pane_id,
+                command: runner.command,
+                exit_code: code,
+                cwd: self.tracker.cwd().cloned().or(runner.cwd),
+                output: engine.slice_plain_text(start, end),
+                captured_at_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_millis() as u64),
+                git_branch: None,
+                git_diff_stat: None,
+            });
+            let _ = self.events.send(ServerEvent::CommandFinished {
+                pane_id: self.pane_id,
+                command: None,
+                exit_code: code,
+                has_failure_trace: true,
+            });
+        }
         self.dirty |= self.role == PaneRole::Runner;
         self.flush_delta();
         if let Some(detector) = self.detector.as_mut() {
@@ -533,6 +678,12 @@ impl PaneOutput {
             pane_id: self.pane_id,
             exit_code,
         });
+    }
+
+    fn failure_trace(&self) -> Option<&FailureTrace> {
+        self.tracker
+            .last_failure_trace()
+            .or(self.direct_failure.as_ref())
     }
 }
 
@@ -560,6 +711,7 @@ struct PaneCommands {
     write_tx: mpsc::Sender<WriteRequest>,
     launch_preset: Option<String>,
     size: PtySize,
+    resize_owner: Option<Uuid>,
     monitor_root: Option<MonitorRoot>,
 }
 
@@ -580,6 +732,35 @@ impl PaneCommands {
         }
     }
 
+    fn resize(
+        &mut self,
+        output: &mut PaneOutput,
+        session: Option<Uuid>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, ProtoError> {
+        if self.resize_owner != session {
+            return Err(ProtoError::InvalidRequest(
+                "Take terminal resize ownership before changing its dimensions.".into(),
+            ));
+        }
+        let size = PtySize {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            ..self.size
+        };
+        if size.cols == self.size.cols && size.rows == self.size.rows {
+            return Ok(false);
+        }
+        self.master
+            .resize(size)
+            .map_err(|err| ProtoError::IoError(err.to_string()))?;
+        self.size = size;
+        output.tracker.engine_mut().resize(size.cols, size.rows);
+        output.dirty = true;
+        Ok(true)
+    }
+
     fn handle(&mut self, output: &mut PaneOutput, command: PaneCmd) -> Option<oneshot::Sender<()>> {
         match command {
             PaneCmd::SendInput { data, reply } => self.queue_input(data, reply),
@@ -598,27 +779,23 @@ impl PaneCommands {
                 }
                 self.queue_input(data, reply);
             }
-            PaneCmd::Resize { cols, rows, reply } => {
-                self.size.cols = cols.max(1);
-                self.size.rows = rows.max(1);
-                let result = self
-                    .master
-                    .resize(self.size)
-                    .map_err(|err| ProtoError::IoError(err.to_string()));
-                output
-                    .tracker
-                    .engine_mut()
-                    .resize(self.size.cols, self.size.rows);
-                output.dirty = true;
-                let _ = reply.send(result);
+            PaneCmd::Resize {
+                session,
+                cols,
+                rows,
+                reply,
+            } => {
+                let _ = reply.send(self.resize(output, session, cols, rows));
+            }
+            PaneCmd::TakeResizeOwnership { session, reply } => {
+                let changed = self.resize_owner.replace(session) != Some(session);
+                let _ = reply.send(changed);
             }
             PaneCmd::GetSnapshot { reply } => {
-                // A snapshot and journal anchor with the same sequence must describe the same frame.
-                output.flush_delta();
-                let mut snapshot = output.tracker.engine().snapshot(output.pane_id, output.seq);
-                snapshot.activity = output.tracker.activity().cloned();
-                snapshot.insight = output.tracker.runner_insight();
-                let _ = reply.send(snapshot);
+                let _ = reply.send(output.snapshot());
+            }
+            PaneCmd::GetUpdates { after, reply } => {
+                let _ = reply.send(output.updates(after, self.resize_owner));
             }
             PaneCmd::GetScrollback {
                 offset_from_bottom,
@@ -643,7 +820,7 @@ impl PaneCommands {
                 ));
             }
             PaneCmd::GetFailureTrace { reply } => {
-                let _ = reply.send(output.tracker.last_failure_trace().cloned());
+                let _ = reply.send(output.failure_trace().cloned());
             }
             PaneCmd::GetSummary { reply } => {
                 let _ = reply.send(PaneSummary {
@@ -654,8 +831,12 @@ impl PaneCommands {
                     cols: self.size.cols,
                     rows: self.size.rows,
                     cwd: output.tracker.cwd().cloned(),
-                    last_exit_code: output.tracker.last_exit_code(),
-                    has_failure_trace: output.tracker.last_failure_trace().is_some(),
+                    last_exit_code: output
+                        .direct_failure
+                        .as_ref()
+                        .map(|trace| trace.exit_code)
+                        .or_else(|| output.tracker.last_exit_code()),
+                    has_failure_trace: output.failure_trace().is_some(),
                     launch_preset: self.launch_preset.clone(),
                     default_shell_fallback: None,
                     agent_state: output.detector.as_ref().map(AgentStateDetector::state),
@@ -896,6 +1077,44 @@ mod output_tests {
             daedalus_proto::MouseTracking::Button
         );
         assert!(delta.terminal_modes.sgr_mouse);
+    }
+
+    #[test]
+    fn terminal_updates_replay_retained_frames_and_resync_after_history_gap() {
+        let (events, _) = broadcast::channel(2);
+        let (writer, _reader) = mpsc::channel(1);
+        let mut output = PaneOutput::new(
+            WorkspaceId::new(),
+            PaneId::new(),
+            PaneRole::Service,
+            8,
+            2,
+            events,
+            Default::default(),
+        );
+        let initial = output.updates(None, None).snapshot.unwrap();
+        output.feed(b"one", &writer);
+        let next = output.updates(Some(initial.seq), None);
+        assert!(next.snapshot.is_none());
+        assert_eq!(next.deltas.len(), 1);
+        let seq = next.deltas[0].seq;
+        assert_eq!(seq, initial.seq + 1);
+        assert!(output.updates(Some(seq), None).deltas.is_empty());
+
+        for _ in 0..256 {
+            output.feed(b"two\r\n", &writer);
+            output.flush_delta();
+        }
+        let gap = output.updates(Some(seq), None);
+        let recovered = gap.snapshot.unwrap();
+        assert!(recovered.seq > seq);
+        assert!(gap.deltas.is_empty());
+        assert!(
+            output
+                .updates(Some(recovered.seq + 1), None)
+                .snapshot
+                .is_some()
+        );
     }
 
     #[tokio::test]
