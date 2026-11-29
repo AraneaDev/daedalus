@@ -5,6 +5,7 @@ mod agent_bridge;
 mod panes;
 mod persistence;
 mod projects;
+mod settings_actions;
 mod status;
 mod widget_actions;
 mod widget_runtime;
@@ -26,8 +27,8 @@ use crate::workbench::scheduler::WidgetCommands;
 use crate::workbench::store::WorkbenchStore;
 use crate::worktree::{self, WorktreeError};
 use daedalus_proto::{
-    AgentState, ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo,
-    PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, ProtoError, ServerEvent, WorkspaceId,
+    ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, PaneId,
+    PaneRole, PaneStatus, PaneSummary, PortMapping, ProtoError, ServerEvent, WorkspaceId,
     WorkspaceInfo, WorkspaceManifest,
 };
 use std::collections::{HashMap, HashSet};
@@ -867,52 +868,6 @@ impl Registry {
                 "either workspace_id or root_dir must be provided".to_string(),
             ))
         }
-    }
-
-    pub async fn set_agent_state(
-        &self,
-        pane_id: Option<PaneId>,
-        workspace_id: Option<WorkspaceId>,
-        root_dir: Option<PathBuf>,
-        state: AgentState,
-    ) -> Result<(), ProtoError> {
-        let handle = if let Some(pid) = pane_id {
-            self.get_pane(pid).await?
-        } else {
-            if workspace_id.is_none() && root_dir.is_none() {
-                return Err(ProtoError::InvalidRequest(
-                    "one of pane_id, workspace_id, or root_dir must be provided".to_string(),
-                ));
-            }
-            let canonical_target =
-                Self::canonicalize_target(workspace_id, root_dir.as_deref()).await;
-
-            let ws_id;
-            let agent_handle = {
-                let ws_map = self.workspaces.read().await;
-                let pane_map = self.panes.read().await;
-                ws_id = Self::resolve_workspace_in_map(
-                    &ws_map,
-                    workspace_id,
-                    root_dir.as_deref(),
-                    canonical_target.as_deref(),
-                )?;
-                let ws = ws_map
-                    .get(&ws_id)
-                    .ok_or(ProtoError::WorkspaceNotFound(ws_id))?;
-                ws.pane_ids
-                    .iter()
-                    .filter_map(|pid| pane_map.get(pid))
-                    .find(|h| h.role() == PaneRole::Agent)
-                    .cloned()
-            };
-
-            agent_handle.ok_or_else(|| {
-                ProtoError::InvalidRequest(format!("workspace {ws_id} has no agent pane"))
-            })?
-        };
-
-        handle.set_agent_state(state).await
     }
 
     pub async fn preview_image(

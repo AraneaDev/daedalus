@@ -66,7 +66,7 @@ enum PaneCmd {
     },
     SetAgentState {
         state: AgentState,
-        reply: oneshot::Sender<Result<(), ProtoError>>,
+        reply: oneshot::Sender<Result<bool, ProtoError>>,
     },
     Close {
         reply: oneshot::Sender<()>,
@@ -397,6 +397,13 @@ impl PaneHandle {
     }
 
     pub async fn set_agent_state(&self, state: AgentState) -> Result<(), ProtoError> {
+        self.set_agent_state_tracked(state).await.map(|_| ())
+    }
+
+    pub(crate) async fn set_agent_state_tracked(
+        &self,
+        state: AgentState,
+    ) -> Result<bool, ProtoError> {
         if self.role != PaneRole::Agent {
             return Err(ProtoError::InvalidRequest(format!(
                 "pane {} is not an agent pane",
@@ -847,7 +854,7 @@ impl PaneCommands {
                     let update =
                         detector.set_override(state, Instant::now(), Duration::from_secs(30));
                     output.emit_agent_state(update);
-                    Ok(())
+                    Ok(update.is_some())
                 } else {
                     Err(ProtoError::InvalidRequest(format!(
                         "pane {} is not an agent pane",

@@ -81,8 +81,6 @@ impl WorkbenchStore {
         repo_link: RepoLink,
         setup: Option<PersistedWorkspaceSetup>,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
-        validate_workspace(&document)
-            .map_err(|error| ProtoError::InvalidRequest(error.to_string()))?;
         self.access(move |store, memory| {
             let current = store.read_workspace(memory, id, setup)?;
             let actual = current.as_ref().map_or(0, |state| state.revision);
@@ -99,14 +97,25 @@ impl WorkbenchStore {
                 };
                 return Ok(Change::Conflict(current));
             }
+            let repo_baseline = match repo_link {
+                RepoLink::Keep => current
+                    .as_ref()
+                    .and_then(|state| state.repo_baseline.clone()),
+                RepoLink::Clear => None,
+                RepoLink::Link(baseline) => Some(*baseline),
+            };
+            if let Some(state) = current
+                && state.document == document
+                && state.repo_baseline == repo_baseline
+            {
+                return Ok(Change::Applied(state));
+            }
+            validate_workspace(&document)
+                .map_err(|error| ProtoError::InvalidRequest(error.to_string()))?;
             let state = WorkbenchState {
                 revision: next_revision(actual)?,
                 document,
-                repo_baseline: match repo_link {
-                    RepoLink::Keep => current.and_then(|state| state.repo_baseline),
-                    RepoLink::Clear => None,
-                    RepoLink::Link(baseline) => Some(*baseline),
-                },
+                repo_baseline,
             };
             if let Some(path) = store.workspace_path(id) {
                 write_json_atomic(&path, &state).map_err(io_error)?;
@@ -144,21 +153,24 @@ impl WorkbenchStore {
         revision: u64,
         templates: Vec<WidgetTemplate>,
     ) -> Result<Change<WidgetLibrary>, ProtoError> {
-        let mut ids = HashSet::new();
-        for template in &templates {
-            validate_template(template)
-                .map_err(|error| ProtoError::InvalidRequest(error.to_string()))?;
-            if !ids.insert(&template.id) {
-                return Err(ProtoError::InvalidRequest(format!(
-                    "duplicate template ID '{}'",
-                    template.id
-                )));
-            }
-        }
         self.access(move |store, memory| {
             let current = store.read_library(memory)?;
             if current.revision != revision {
                 return Ok(Change::Conflict(current));
+            }
+            if current.templates == templates {
+                return Ok(Change::Applied(current));
+            }
+            let mut ids = HashSet::new();
+            for template in &templates {
+                validate_template(template)
+                    .map_err(|error| ProtoError::InvalidRequest(error.to_string()))?;
+                if !ids.insert(&template.id) {
+                    return Err(ProtoError::InvalidRequest(format!(
+                        "duplicate template ID '{}'",
+                        template.id
+                    )));
+                }
             }
             let library = WidgetLibrary {
                 revision: next_revision(revision)?,
@@ -428,9 +440,11 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(path).unwrap();
+        let mut edited = raw.document.clone();
+        edited.name = "Failed to save this change".into();
         assert!(matches!(
             store
-                .update_workspace(id, Some(2), raw.document.clone(), RepoLink::Keep, None)
+                .update_workspace(id, Some(2), edited, RepoLink::Keep, None)
                 .await,
             Err(ProtoError::IoError(_))
         ));

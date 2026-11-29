@@ -1,6 +1,7 @@
 use super::Registry;
 use crate::workbench::scheduler::WidgetCommands;
 use crate::workbench::store::{Change, RepoLink};
+use daedalus_proto::actions_v2::SettingsScope;
 use daedalus_proto::workbench::{PaneWidgets, WorkbenchState, WorkspaceDocument};
 use daedalus_proto::{PaneRole, ProtoError, ServerEvent, WorkspaceId};
 use std::sync::Arc;
@@ -38,7 +39,7 @@ impl Registry {
         revision: Option<u64>,
         document: WorkspaceDocument,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
-        self.commit_workbench(id, revision, document, RepoLink::Keep)
+        self.edit_workbench(id, revision, |current| *current = document)
             .await
     }
 
@@ -53,9 +54,36 @@ impl Registry {
         if state.revision != revision.unwrap_or(0) {
             return Ok(Change::Conflict(state));
         }
+        // A guarded no-op should leave a workspace at revision zero. The legacy
+        // seed operation (no expected revision) still materializes its document.
+        let initial = (state.revision == 0 && revision.is_some()).then(|| state.document.clone());
         edit(&mut state.document);
+        if initial.as_ref() == Some(&state.document) {
+            return Ok(Change::Applied(state));
+        }
         self.commit_workbench_locked(id, revision, state.document, RepoLink::Keep)
             .await
+    }
+
+    pub(crate) async fn update_workbench_settings(
+        &self,
+        id: WorkspaceId,
+        revision: u64,
+        document: WorkspaceDocument,
+        scope: Option<SettingsScope>,
+    ) -> Result<Change<WorkbenchState>, ProtoError> {
+        let Some(scope) = scope else {
+            return self.update_workbench(id, Some(revision), document).await;
+        };
+        self.edit_workbench(id, Some(revision), |current| match scope {
+            SettingsScope::Layout => current.layout = document.layout,
+            SettingsScope::PaneWidgets => current.pane_widgets = document.pane_widgets,
+            SettingsScope::Widgets => {
+                current.widgets = document.widgets;
+                current.templates = document.templates;
+            }
+        })
+        .await
     }
 
     pub(super) async fn commit_workbench(
@@ -83,7 +111,9 @@ impl Registry {
             .workbench_store
             .update_workspace(id, revision, document, repo_link, setup)
             .await?;
-        if let Change::Applied(state) = &result {
+        if let Change::Applied(state) = &result
+            && state.revision != revision.unwrap_or(0)
+        {
             self.project_setups.write().await.forget_workspace(id);
             Self::publish_workbench_change(&self.event_tx, id, &widget_commands, state);
         }

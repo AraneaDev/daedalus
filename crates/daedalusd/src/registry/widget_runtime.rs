@@ -26,7 +26,8 @@ impl Registry {
         let workspace = self.widget_workspace(id).await?;
         Ok(self
             .widget_result(&workspace, &definition, &name, None)
-            .await)
+            .await
+            .0)
     }
 
     pub(crate) async fn widget_results(
@@ -34,6 +35,16 @@ impl Registry {
         id: WorkspaceId,
         refresh: Option<String>,
     ) -> Result<Vec<WidgetSnapshot>, ProtoError> {
+        self.widget_results_tracked(id, refresh)
+            .await
+            .map(|(results, _)| results)
+    }
+
+    pub(crate) async fn widget_results_tracked(
+        &self,
+        id: WorkspaceId,
+        refresh: Option<String>,
+    ) -> Result<(Vec<WidgetSnapshot>, bool), ProtoError> {
         let state = self.workbench(id).await?;
         let workspace = self.widget_workspace(id).await?;
         workspace.commands.reconcile(&state);
@@ -45,11 +56,12 @@ impl Registry {
             )));
         }
         let mut results = Vec::new();
+        let mut changed = false;
         for widget in &state.document.widgets {
             let Some(definition) = state.document.widget_definition(widget) else {
                 continue;
             };
-            let result = self
+            let (result, refreshed) = self
                 .widget_result(
                     &workspace,
                     definition,
@@ -65,6 +77,7 @@ impl Registry {
                     )),
                 )
                 .await;
+            changed |= refreshed;
             results.push(WidgetSnapshot {
                 id: widget.id.clone(),
                 result,
@@ -81,7 +94,7 @@ impl Registry {
                 ));
             }
         }
-        Ok(results)
+        Ok((results, changed))
     }
 
     pub(crate) async fn refresh_scheduled_widgets(
@@ -166,8 +179,9 @@ impl Registry {
         definition: &WidgetDefinition,
         name: &str,
         saved: Option<(u64, &str, Trigger)>,
-    ) -> WidgetResult {
+    ) -> (WidgetResult, bool) {
         let mut inputs = WidgetInputs::new();
+        let mut changed = false;
         for named in &definition.sources {
             let fields = match &named.source {
                 WidgetSource::Git => {
@@ -193,10 +207,12 @@ impl Registry {
                     ..
                 } => match saved {
                     Some((revision, widget, trigger)) => {
-                        workspace
+                        let (fields, refreshed) = workspace
                             .commands
-                            .fields(revision, &workspace.info, widget, named, trigger)
-                            .await
+                            .fields_tracked(revision, &workspace.info, widget, named, trigger)
+                            .await;
+                        changed |= refreshed;
+                        fields
                     }
                     None => command::run(&workspace.info, spec, output).await,
                 },
@@ -209,7 +225,7 @@ impl Registry {
             };
             inputs.insert(named.id.clone(), fields);
         }
-        evaluate_widget(definition, &inputs, name)
+        (evaluate_widget(definition, &inputs, name), changed)
     }
 }
 
@@ -870,6 +886,21 @@ mod tests {
                 .unwrap(),
             WidgetActionResult::OpenUrl("https://example.invalid/report".into())
         );
+        assert!(
+            registry
+                .invoke_widget_action_reviewed(workspace, "report", 0, "url")
+                .await
+                .is_err()
+        );
+        let (action, changed) = registry
+            .invoke_widget_action_reviewed(workspace, "report", 1, "url")
+            .await
+            .unwrap();
+        assert_eq!(
+            action,
+            WidgetActionResult::OpenUrl("https://example.invalid/report".into())
+        );
+        assert!(!changed, "opening a URL is a client-side operation");
 
         let service = registry
             .spawn_pane(
