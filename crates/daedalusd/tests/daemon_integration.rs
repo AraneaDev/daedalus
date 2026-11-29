@@ -578,7 +578,8 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
             .await;
     });
 
-    // Client 1: create workspace, spawn bash runner pane, subscribe
+    // Keep command replies separate from pane events. A short command can finish before
+    // the input acknowledgement, while send_rpc discards subscription events.
     let mut c1 = IpcStream::connect(&sock).await.unwrap();
     let ws = match send_rpc(
         &mut c1,
@@ -614,8 +615,9 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
         other => panic!("unexpected: {other:?}"),
     };
 
+    let mut events = IpcStream::connect(&sock).await.unwrap();
     send_rpc(
-        &mut c1,
+        &mut events,
         3,
         ClientMessage::Subscribe {
             pane_ids: Some(vec![pane.id]),
@@ -624,8 +626,21 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
     )
     .await;
 
-    // Wait briefly for initial bash prompt
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The shell sends its working directory from the first prompt hook.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = send_rpc(&mut c1, 3, ClientMessage::ListWorkspaces).await;
+            if matches!(response, ResponsePayload::Workspaces(workspaces)
+                if workspaces.iter().flat_map(|workspace| &workspace.panes)
+                    .any(|candidate| candidate.id == pane.id && candidate.cwd.is_some()))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Bash shell integration did not reach its first prompt");
 
     // Run passing command
     send_rpc(
@@ -637,7 +652,7 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
         },
     )
     .await;
-    let (_, code, has_trace) = wait_for_command_finished(&mut c1, 0).await;
+    let (_, code, has_trace) = wait_for_command_finished(&mut events, 0).await;
     assert_eq!(code, 0);
     assert!(!has_trace);
 
@@ -651,11 +666,12 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
         },
     )
     .await;
-    let (_, code, has_trace) = wait_for_command_finished(&mut c1, 42).await;
+    let (_, code, has_trace) = wait_for_command_finished(&mut events, 42).await;
     assert_eq!(code, 42);
     assert!(has_trace);
 
     // Disconnect client 1 and reconnect with client 2
+    drop(events);
     drop(c1);
     let mut c2 = IpcStream::connect(&sock).await.unwrap();
 

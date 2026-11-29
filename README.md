@@ -80,7 +80,8 @@ if the daemon restarted or older events expired.
 
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
 open that terminal directly, even from another worktree. Press **Ctrl+Shift+R** to visit
-failing workspaces in sidebar order.
+failing workspaces in sidebar order. In the **Launch** palette, select **View failure** to
+read the captured output and exit code for the Runner.
 
 ![Failed run button on the orbit worktree and the selected runner showing its failed health check](docs/images/failed-run.png)
 
