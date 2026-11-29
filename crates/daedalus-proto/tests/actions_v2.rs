@@ -1,0 +1,43 @@
+use daedalus_proto::actions_v2::{ActionCall, ActionRequest, EventCursor, action_ids};
+use daedalus_proto::{ClientMessage, Request};
+use serde_json::json;
+use uuid::Uuid;
+
+#[test]
+fn v2_calls_round_trip_over_named_messagepack() {
+    let request_id = Uuid::new_v4();
+    let pane_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let input = json!({
+        "request_id": request_id, "session_id": session_id,
+        "request": {"action": "terminal.resize", "pane_id": pane_id, "cols": 80, "rows": 24}
+    });
+    let call: ActionCall = serde_json::from_value(input.clone()).unwrap();
+    let request = Request {
+        id: 7,
+        payload: ClientMessage::ExecuteActionV2(Box::new(call)),
+    };
+    let encoded = rmp_serde::to_vec_named(&request).unwrap();
+    assert_eq!(rmp_serde::from_slice::<Request>(&encoded).unwrap(), request);
+    let ClientMessage::ExecuteActionV2(call) = request.payload else {
+        unreachable!()
+    };
+    assert_eq!(serde_json::to_value(call).unwrap(), input);
+}
+
+#[test]
+fn v2_does_not_remove_v1_actions_and_rejects_unknown_fields() {
+    let ids = action_ids();
+    for entry in daedalus_proto::actions::catalog() {
+        assert!(ids.contains(&entry.id.as_str()));
+    }
+    assert!(serde_json::from_value::<ActionRequest>(json!({
+        "action": "terminal.resize", "pane_id": Uuid::new_v4(), "cols": 80, "rows": 24, "force": true
+    })).is_err());
+    assert!(
+        serde_json::from_value::<EventCursor>(json!({
+            "epoch": Uuid::new_v4(), "sequence": 0, "ignored": true
+        }))
+        .is_err()
+    );
+}

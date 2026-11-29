@@ -50,6 +50,10 @@ pub struct SetupInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    ExecuteActionV2(Box<crate::actions_v2::ActionCall>),
+    ReadActionEventsV2 {
+        after: Option<crate::actions_v2::EventCursor>,
+    },
     ExecuteAction(crate::actions::ActionRequest),
     ExecuteActionFrom {
         request: crate::actions::ActionRequest,
@@ -369,11 +373,15 @@ pub struct PongInfo {
     pub agent_board_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_api_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_v2_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
+    ActionV2(Box<crate::actions_v2::ActionReply>),
+    ActionEventsV2(crate::actions_v2::EventPage),
     Action(crate::actions::ActionResult),
     ActionEvents(crate::actions::ActionEventPage),
     AgentBus(crate::agent_bus::Reply),

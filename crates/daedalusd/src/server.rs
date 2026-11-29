@@ -377,6 +377,9 @@ async fn dispatch_request(
     msg: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::ExecuteActionV2(_) | ClientMessage::ReadActionEventsV2 { .. } => Err(
+            ProtoError::InvalidRequest("The v2 action service is unavailable.".into()),
+        ),
         ClientMessage::ExecuteAction(request) => Ok(ResponsePayload::Action(
             registry
                 .execute_action_from(request, daedalus_proto::actions::ActionOrigin::DaemonRpc)
@@ -417,6 +420,7 @@ async fn dispatch_request(
                 default_pane_fallback_supported: true,
                 agent_board_supported: true,
                 action_api_version: Some(daedalus_proto::actions::VERSION),
+                action_v2_ids: Vec::new(),
                 persistence_health: Some(registry.persistence_health().await),
                 home_dir: std::env::home_dir(),
             }))
