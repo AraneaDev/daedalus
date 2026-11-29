@@ -54,6 +54,15 @@ class MatrixTest(unittest.TestCase):
         )
         self.assertFalse(check(self.catalog, [self.row], passing_tests(output)))
 
+    def test_ignores_tap_skip_and_todo_directives(self):
+        output = (
+            "ok 1 - skipped without a display # SKIP chromium unavailable\n"
+            "ok 2 - skipped without a reason # SKIP\n"
+            "ok 3 - unfinished scenario # TODO\n"
+            "ok 4 - displays ticket #72\n"
+        )
+        self.assertEqual(passing_tests(output), {"displays ticket #72"})
+
 
 if __name__ == "__main__":
     unittest.main()

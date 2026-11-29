@@ -97,12 +97,14 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser" playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
       - name: Run native, daemon and command-line scenarios
+        shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/parity"
           cargo test --workspace --locked -- --format pretty | tee "$RUNNER_TEMP/parity/rust.log"
           cargo test --locked -p daedalus-ui --test linux_desktop -- --ignored --format pretty | tee "$RUNNER_TEMP/parity/desktop.log"
           cargo build --locked -p daedalusd -p daedalus-ctl
       - name: Run browser scenarios
+        shell: bash
         run: |
           export DAEDALUS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
           node --test --test-reporter=tap scripts/tests/workbench_browser*.cjs | tee "$RUNNER_TEMP/parity/browser.log"

@@ -10,14 +10,17 @@ from collections import Counter
 from pathlib import Path
 
 RUST_PASS = re.compile(r"^test (.+) \.\.\. ok$", re.MULTILINE)
-TAP_PASS = re.compile(r"^ok \d+ - (.+?)(?: # .*)?$", re.MULTILINE)
+TAP_PASS = re.compile(r"^ok \d+ - (.+)$", re.MULTILINE)
+TAP_DIRECTIVE = re.compile(r"\s+#\s+(?:skip|todo)(?:\s|$)", re.IGNORECASE)
 SURFACES = ("native", "browser", "typed")
 
 
 def passing_tests(output: str) -> set[str]:
     rust_names = set(RUST_PASS.findall(output))
     rust_names.update(name.rsplit("::", 1)[-1] for name in list(rust_names))
-    return rust_names | set(TAP_PASS.findall(output))
+    return rust_names | {
+        name for name in TAP_PASS.findall(output) if not TAP_DIRECTIVE.search(name)
+    }
 
 
 def check(catalog: dict, rows: list[dict[str, str]], executed: set[str]) -> list[str]:
