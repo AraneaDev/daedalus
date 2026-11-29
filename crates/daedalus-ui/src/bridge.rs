@@ -130,6 +130,10 @@ pub enum UiCommand {
         ticket: uuid::Uuid,
         request: daedalus_proto::agent_bus::Request,
     },
+    AgentPlan {
+        ticket: uuid::Uuid,
+        request: daedalus_proto::actions_v2::ActionRequest,
+    },
     Workbench {
         workspace_id: WorkspaceId,
         operation: WorkbenchOperation,
@@ -312,6 +316,12 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
+    },
+    AgentPlanCapability(bool),
+    AgentPlan {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Box<Result<daedalus_proto::agent_plan::Board, String>>,
     },
     WorkbenchCapability(bool),
     Workbench {
@@ -796,6 +806,34 @@ async fn session_loop(
                     });
                     continue;
                 }
+                if let UiCommand::AgentPlan { ticket, request } = cmd {
+                    use daedalus_proto::actions_v2::ActionRequest;
+                    let workspace_id = match &request {
+                        ActionRequest::AgentPlanGet { workspace_id }
+                        | ActionRequest::AgentPlanApply { workspace_id, .. } => *workspace_id,
+                        _ => continue,
+                    };
+                    let supported = conn.supports(request.id());
+                    let request = conn.action_message_with_id(request, Some(ticket));
+                    let endpoint = endpoint.to_owned();
+                    let token = auth_token.map(str::to_owned);
+                    agent_board.spawn(async move {
+                        let operation = async {
+                            if !supported {
+                                return Err("Update the daemon to manage agent plans.".into());
+                            }
+                            match background_rpc::request(&endpoint, token.as_deref(), "agent plans", request).await? {
+                                ResponsePayload::AgentPlan(reply) => Ok(reply.board),
+                                _ => Err("Unexpected agent plan reply.".into()),
+                            }
+                        };
+                        let result = tokio::time::timeout(Duration::from_secs(5), operation)
+                            .await
+                            .unwrap_or_else(|_| Err("Agent plan request timed out. Refreshing workspace plans.".into()));
+                        vec![UiEvent::AgentPlan { workspace_id, ticket, result: Box::new(result) }]
+                    });
+                    continue;
+                }
                 if let UiCommand::AgentBoard { workspace_id, ticket, request } = cmd {
                     use daedalus_proto::agent_bus::{Request, Reply};
                     let action = (request != Request::Board).then(|| {
@@ -1047,7 +1085,7 @@ async fn handle_command(
                 });
             }
         }
-        UiCommand::AgentBoard { .. } => {}
+        UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {
             session,

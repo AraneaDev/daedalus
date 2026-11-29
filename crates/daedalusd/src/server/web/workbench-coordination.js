@@ -216,19 +216,28 @@ const boardTabs = ["tasks", "agents", "inbox", "timeline"];
 const boardView = {
   workspace: null, state: null, section: "tasks", load: 0, lastRead: 0, operation: null, modeChanged: false,
   inbox: new Map(), inboxLoad: 0, timeline: { cursor: 0, events: [] }, timelineLoad: 0,
+  plans: null, planError: "", expandedPlan: null, expandedTask: null, showPlanHistory: false, openPlanCli: null,
 };
 const agentRpc = (action, fields, target = boardView.workspace) =>
   actionRpc(action, { workspace_id: target, ...fields }, "AgentBus");
 const boardStatus = (text) => { byId("board-status").textContent = text; };
 function showAgentBoard() {
   if (!workspaceId) return;
+  if (boardView.workspace !== workspaceId) {
+    Object.assign(boardView, { expandedPlan: null, expandedTask: null, showPlanHistory: false, openPlanCli: null });
+  }
   Object.assign(boardView, {
-    workspace: workspaceId, state: null, operation: null, modeChanged: false, inbox: new Map(), timeline: { cursor: 0, events: [] },
+    workspace: workspaceId, state: null, plans: null, planError: "", operation: null, modeChanged: false, inbox: new Map(), timeline: { cursor: 0, events: [] },
   });
   boardView.load++;
   boardView.timelineLoad++;
   boardView.inboxLoad++;
-  for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-tasks", "inbox-list", "board-timeline-list"]) byId(id).replaceChildren();
+  for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
+    const list = byId(id);
+    list.replaceChildren();
+    delete list.dataset.signature;
+  }
+  renderPlanBoard();
   fillSelect(byId("inbox-participant"), []);
   byId("dispatch-task").disabled = true;
   byId("save-approval-mode").disabled = true;
@@ -262,18 +271,30 @@ async function refreshBoard(initial = false) {
   const load = ++boardView.load;
   if (!target || target !== workspaceId) return;
   boardView.lastRead = Date.now();
-  try {
-    const state = await agentRpc("agent.board", {}, target);
-    if (boardView.workspace !== target || boardView.load !== load || target !== workspaceId) return;
-    const changed = JSON.stringify(state) !== JSON.stringify(boardView.state);
-    boardView.state = state;
-    if (initial) boardStatus("");
-    renderBoard();
-    if (initial && boardView.section === "agents") void readAgentList();
-    if (changed && boardView.section === "inbox" && byId("agent-board").open) void readInbox();
-  } catch (error) {
-    if (boardView.load === load && byId("agent-board").open) boardStatus(error.message);
-  }
+  const current = () => boardView.workspace === target && boardView.load === load && target === workspaceId;
+  await Promise.all([
+    agentRpc("agent.board", {}, target).then((state) => {
+      if (!current()) return;
+      const changed = JSON.stringify(state) !== JSON.stringify(boardView.state);
+      boardView.state = state;
+      if (initial) boardStatus("");
+      renderBoard();
+      if (initial && boardView.section === "agents") void readAgentList();
+      if (changed && boardView.section === "inbox" && byId("agent-board").open) void readInbox();
+    }).catch((error) => {
+      if (current() && byId("agent-board").open) boardStatus(error.message);
+    }),
+    planRpc("agent.plan.get", {}, target).then(({ board }) => {
+      if (!current()) return;
+      boardView.plans = board;
+      boardView.planError = "";
+      renderPlanBoard();
+    }).catch((error) => {
+      if (!current()) return;
+      boardView.planError = error.message;
+      renderPlanBoard();
+    }),
+  ]);
 }
 on("reload-board", "click", () => void refreshBoard(true));
 async function readAgentList() {
@@ -377,13 +398,7 @@ function renderMembers(state, online, signature) {
     const choose = button("Make " + agent.name + " orchestrator", (event) =>
       boardMutation("agent.select_orchestrator", { name: agent.name }, event.currentTarget, "Orchestrator selected."), "agent.select_orchestrator");
     choose.disabled = !agent.online || state.orchestrator === agent.name;
-    const jump = button("Focus " + agent.name + " terminal", () => {
-      if (!paneSummary(agent.pane)) return;
-      byId("agent-board").close();
-      setPane(agent.pane);
-      focusTerminalCapture();
-    }, "terminal.snapshot");
-    jump.disabled = !agent.online;
+    const jump = agentTerminalButton(agent);
     const leave = button("Remove participant " + agent.name, (event) =>
       boardMutation("agent.leave", { name: agent.name }, event.currentTarget, "Participant removed."), "agent.leave");
     leave.disabled = [...state.tasks, ...state.proposals].some(({ to }) => to === agent.name);
@@ -437,7 +452,7 @@ function openBoardOperation(title, label, action, build, submit) {
   const fields = byId("board-operation-fields");
   fields.replaceChildren();
   build(fields);
-  boardView.operation = { action, submit };
+  boardView.operation = { submit, returnTarget: document.activeElement };
   byId("board-operation-heading").textContent = title;
   byId("board-operation-submit").textContent = label;
   byId("board-operation-submit").dataset.agentAction = action;
@@ -508,8 +523,21 @@ on("send-agent-message", "click", () => {
     return "Message sent.";
   });
 });
+function returnToAgentBoard(operation) {
+  swapDialog("board-operation", "agent-board");
+  const control = operation?.returnTarget;
+  if (control?.isConnected && control.getClientRects().length && !control.disabled) {
+    control.focus({ preventScroll: true });
+  } else if (operation?.focus) {
+    operation.focus();
+  }
+}
 on("board-operation-back", "click", () => {
-  if (!byId("board-operation").dataset.busy) swapDialog("board-operation", "agent-board");
+  if (!byId("board-operation").dataset.busy) returnToAgentBoard(boardView.operation);
+});
+on("board-operation", "cancel", (event) => {
+  event.preventDefault();
+  if (!byId("board-operation").dataset.busy) returnToAgentBoard(boardView.operation);
 });
 on("board-operation-form", "submit", (event) => {
   event.preventDefault();
@@ -519,7 +547,7 @@ on("board-operation-form", "submit", (event) => {
     if (!operation) return;
     const message = await operation.submit(target);
     await refreshBoard();
-    swapDialog("board-operation", "agent-board");
+    returnToAgentBoard(operation);
     boardStatus(message);
     if (boardView.section === "inbox") void readInbox();
   });
@@ -592,7 +620,7 @@ async function readTimeline() {
 on("refresh-timeline", "click", () => void readTimeline());
 
 document.addEventListener("workbench:events", ({ detail }) => {
-  if (!byId("agent-board").open || boardView.workspace !== workspaceId) return;
+  if (!boardDialogOpen() || boardView.workspace !== workspaceId) return;
   const changed = detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === workspaceId && action.startsWith("agent."));
   if (changed) {
     void refreshBoard();
@@ -600,10 +628,418 @@ document.addEventListener("workbench:events", ({ detail }) => {
   }
 });
 document.addEventListener("workbench:workspace", () => {
-  if (byId("agent-board").open && boardView.workspace === workspaceId && Date.now() - boardView.lastRead > 4500) {
+  if (boardDialogOpen() && boardView.workspace === workspaceId && Date.now() - boardView.lastRead > 4500) {
     void refreshBoard();
   }
 });
+
+function boardDialogOpen() {
+  return byId("agent-board").open || byId("board-operation").open;
+}
+
+function agentTerminalButton(agent) {
+  const jump = button("Focus " + agent.name + " terminal", () => {
+    if (!paneSummary(agent.pane)) return;
+    byId("agent-board").close();
+    setPane(agent.pane);
+    focusTerminalCapture();
+  }, "terminal.snapshot");
+  jump.disabled = !agent.online || !paneSummary(agent.pane);
+  return jump;
+}
+
+const planStatus = {
+  waiting_for_plan: "Waiting for plan", awaiting_approval: "Awaiting approval", running: "In progress",
+  completed: "Completed", cancelled: "Cancelled",
+};
+const planTaskStatus = {
+  interrupted: "Interrupted", blocked: "Blocked", running: "In progress", ready: "Ready",
+  waiting_on_prerequisites: "Waiting on prerequisites", waiting_for_assignee: "Waiting for assignee",
+  waiting_for_writer: "Waiting for writer", done: "Done", cancelled: "Cancelled",
+};
+const planRpc = (action, fields, target = boardView.workspace) =>
+  actionRpc(action, { workspace_id: target, ...fields }, "AgentPlan");
+
+function planApply(command, target) {
+  return planRpc("agent.plan.apply", { command }, target);
+}
+
+async function submitPlan(command, target) {
+  try {
+    await planApply(command, target);
+  } catch (error) {
+    await refreshBoard();
+    throw error;
+  }
+}
+
+function planText(label, value) {
+  const row = element("div");
+  row.append(element("dt", label), element("dd", value));
+  return row;
+}
+
+function planTerminalRows(plan) {
+  const people = element("ul");
+  people.className = "plan-team";
+  for (const name of new Set([plan.lead, ...plan.team])) {
+    const agent = boardView.plans.participants.find((agent) => agent.name === name);
+    const row = element("li");
+    row.dataset.focusGroup = "plan-person-" + name;
+    const role = name === plan.lead ? " · Lead" : "";
+    row.append(element("span", name + role + " · " + (agent?.online ? "Online" : "Offline")));
+    if (agent) row.append(agentTerminalButton(agent));
+    people.append(row);
+  }
+  return people;
+}
+
+function planCli(plan) {
+  const details = element("details");
+  details.className = "plan-cli";
+  details.open = boardView.openPlanCli === plan.id;
+  details.addEventListener("toggle", () => {
+    if (details.isConnected && details.open) boardView.openPlanCli = plan.id;
+    else if (details.isConnected && boardView.openPlanCli === plan.id) boardView.openPlanCli = null;
+  });
+  const summary = element("summary", "Agent CLI");
+  summary.dataset.focusKey = "agent-cli";
+  details.append(summary);
+  const claim = "claim " + plan.id + " ASSIGNEE";
+  const report = "report " + plan.id + " TASK_ID ATTEMPT_ID ASSIGNEE ";
+  const commands = [
+    ["Lead checks the goal", "status"],
+    ["Lead proposes tasks", "propose " + plan.id + " " + plan.revision + " " + plan.lead + " --file tasks.json"],
+    ["Assignee claims ready work", claim],
+    ["Assignee reports a result", report + "completed --file result.json"],
+    ["Assignee reports a blocker", report + "blocked --file result.json"],
+  ];
+  const list = element("dl");
+  for (const [label, command] of commands) {
+    const entry = planText(label, "");
+    entry.querySelector("dd").append(element("code", "daedalus-ctl agent plan " + command + " --workspace " + boardView.workspace));
+    list.append(entry);
+  }
+  details.append(list);
+  return details;
+}
+
+function appendPlanResult(parent, result) {
+  parent.append(element("p", result.summary));
+  if (!result.artifacts.length) return;
+  const artifacts = element("ul");
+  artifacts.setAttribute("aria-label", "Handoff artifacts");
+  const labels = { git_commit: "Commit", workspace_path: "Path", test_summary: "Tests" };
+  for (const { kind, value } of result.artifacts) {
+    const item = element("li", (labels[kind] ?? kind) + " ");
+    item.append(element("code", value));
+    artifacts.append(item);
+  }
+  parent.append(artifacts);
+}
+
+function planTaskDetails(plan, task, active) {
+  const { spec, attempts, recoveries, status } = task;
+  const details = element("div");
+  details.className = "plan-task-details";
+  const facts = element("dl");
+  const taskGoal = (id) => plan.tasks.find(({ spec }) => spec.id === id)?.spec.goal ?? id;
+  facts.append(planText("Task ID", spec.id), planText("Done when", spec.done_when),
+    planText("Prerequisites", spec.dependencies.map((id) => taskGoal(id) + " (" + id + ")").join(", ") || "None"));
+  if (spec.expected_outputs.length) {
+    const row = planText("Expected outputs", "");
+    const list = element("ul");
+    list.append(...spec.expected_outputs.map((output) => element("li", output)));
+    row.querySelector("dd").append(list);
+    facts.append(row);
+  }
+  details.append(facts);
+  const handoffs = plan.tasks.filter(({ spec: prerequisite, status }) =>
+    status === "done" && spec.dependencies.includes(prerequisite.id));
+  if (handoffs.length) {
+    details.append(element("h5", "Prerequisite results"));
+    const results = element("ul");
+    for (const prerequisite of handoffs) {
+      const item = element("li");
+      item.append(element("strong", prerequisite.spec.goal));
+      const result = prerequisite.attempts.at(-1)?.result;
+      if (result) appendPlanResult(item, result);
+      results.append(item);
+    }
+    details.append(results);
+  }
+  if (attempts.length) {
+    const log = element("ol");
+    log.setAttribute("aria-label", "Attempt history");
+    for (const [index, attempt] of attempts.entries()) {
+      const row = element("li");
+      const recovered = recoveries.filter(({ attempt_id }) => attempt_id === attempt.id);
+      const outcome = attempt.outcome === "completed" ? "Done" : attempt.outcome === "blocked" ? "Blocked" :
+        index < attempts.length - 1 || recovered.length ? "Interrupted" : planTaskStatus[status];
+      row.append(element("strong", "Attempt " + (index + 1) + " · " + attempt.assignee + " · " + outcome));
+      if (attempt.result) appendPlanResult(row, attempt.result);
+      for (const recovery of recovered) {
+        row.append(element("p", "Recovered for " + recovery.assignee + " · " + (originLabels[recovery.origin] ?? recovery.origin)));
+      }
+      log.append(row);
+    }
+    details.append(element("h5", "Attempt history"), log);
+  }
+  if (active && plan.status === "running" && ["blocked", "interrupted"].includes(status) && attempts.length) {
+    const attempt = attempts.at(-1);
+    const hold = spec.access === "write" && boardView.plans.write_holds.find(({ pane }) => pane === attempt.pane);
+    if (hold) details.append(element("p", hold.can_confirm
+      ? "The previous write terminal’s status is uncertain. Confirm that it stopped before recovering this task."
+      : "Stop the previous write terminal or let it report a blocker before recovering this task."));
+    const options = boardView.plans.participants.filter(({ name }) => plan.team.includes(name) || name === plan.lead);
+    const controls = element("div");
+    controls.className = "controls";
+    const retry = button("Retry", () => openTaskRecovery(plan, task, attempt, [], hold), "agent.plan.apply");
+    retry.disabled = (hold && !hold.can_confirm) || !options.some(({ name }) => name === spec.assignee);
+    const others = options.filter(({ name }) => name !== spec.assignee);
+    const reassign = button("Reassign", () => openTaskRecovery(plan, task, attempt, others, hold), "agent.plan.apply");
+    reassign.disabled = (hold && !hold.can_confirm) || !others.length;
+    controls.append(retry, reassign);
+    details.append(controls);
+  }
+  return details;
+}
+
+function planTaskCard(plan, task, active, review = false) {
+  const card = element("article");
+  const key = plan.id + "/" + task.spec.id;
+  card.dataset.focusGroup = key;
+  card.append(element("h4", task.spec.goal));
+  const meta = element("p");
+  meta.className = "plan-meta";
+  meta.append(document.createTextNode(task.spec.assignee + " · "),
+    element("strong", task.spec.access === "write" ? "Write" : "Read-only"));
+  card.append(meta);
+  const open = boardView.expandedTask === key;
+  if (!review) {
+    const toggle = button(open ? "Hide details" : "Task details", () => {
+      boardView.expandedTask = open ? null : key;
+      renderPlanBoard();
+    });
+    toggle.setAttribute("aria-label", "Task details · " + task.spec.goal);
+    toggle.setAttribute("aria-expanded", String(open));
+    card.append(toggle);
+  }
+  if (open || review) card.append(planTaskDetails(plan, task, active));
+  return card;
+}
+
+function planTaskGroups(plan, active, expanded) {
+  const groups = element("div");
+  groups.className = "plan-task-groups";
+  const summary = element("ul");
+  summary.className = "plan-counts";
+  summary.setAttribute("aria-label", "Task progress");
+  for (const [state, label] of Object.entries(planTaskStatus)) {
+    const tasks = plan.tasks.filter(({ status }) => status === state);
+    if (!tasks.length) continue;
+    const title = label + " (" + tasks.length + ")";
+    if (expanded) {
+      const group = element("section");
+      const cards = element("div");
+      cards.className = "product-list";
+      cards.append(...tasks.map((task) => planTaskCard(plan, task, active)));
+      group.append(element("h3", title), cards);
+      groups.append(group);
+    } else summary.append(element("li", title));
+  }
+  return expanded ? groups : summary;
+}
+
+function renderPlan(plan, active) {
+  const card = element("article");
+  card.className = "plan-overview";
+  card.dataset.focusGroup = plan.id;
+  const open = boardView.expandedPlan === plan.id;
+  const reviewing = active && plan.status === "awaiting_approval";
+  const status = element("p", planStatus[plan.status]);
+  status.className = "plan-status";
+  card.append(element("h3", plan.goal), status);
+  const team = plan.team.filter((name) => name !== plan.lead);
+  if (!open) card.append(element("p", "Lead " + plan.lead + (team.length ? " · Team " + team.join(", ") : "")));
+  if (plan.revision) card.append(element("p", "Revision " + plan.revision +
+    (plan.approval ? " · Approved by " + (originLabels[plan.approval.origin] ?? plan.approval.origin) : "")));
+  if (plan.feedback) card.append(element("p", "Feedback · " + plan.feedback));
+  if (plan.cancellation_reason) card.append(element("p", "Reason · " + plan.cancellation_reason));
+  if (active && plan.status === "waiting_for_plan") {
+    const instruction = element("p");
+    instruction.append(document.createTextNode("Lead checks the goal with "),
+      element("code", "daedalus-ctl agent plan status --workspace " + boardView.workspace));
+    card.append(instruction);
+  }
+  const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
+    boardView.expandedPlan = open ? null : plan.id;
+    renderPlanBoard();
+  });
+  expand.setAttribute("aria-expanded", String(open));
+  expand.dataset.focusKey = "plan-details";
+  if (!active) expand.setAttribute("aria-label", "Plan details · " + plan.goal);
+  card.append(expand);
+  if (open) {
+    card.append(planTerminalRows(plan));
+    if (reviewing) {
+      const tasks = element("div");
+      tasks.className = "product-list";
+      tasks.append(...plan.tasks.map((task) => planTaskCard(plan, task, active, true)));
+      card.append(tasks);
+      const actions = element("div");
+      actions.className = "controls";
+      const update = { plan_id: plan.id, revision: plan.revision };
+      const approve = button("Approve revision " + plan.revision, (event) => {
+        void inDialog("agent-board", "board-status", event.currentTarget, async () => {
+          await submitPlan({ kind: "approve", ...update }, boardWorkspace());
+          await refreshBoard();
+          boardStatus("Revision " + plan.revision + " approved.");
+        });
+      }, "agent.plan.apply");
+      approve.className = "primary";
+      actions.append(approve, button("Send back", () => {
+        openPlanOperation("Send back revision " + plan.revision, "Send back", (fields) =>
+          requiredText(fields, "plan-feedback", "Feedback", 2048, true),
+        () => ({ kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), "Revision sent back to the lead.");
+      }, "agent.plan.apply"));
+      card.append(actions);
+    } else if (plan.tasks.length) card.append(planTaskGroups(plan, active, true));
+    if (active) {
+      card.append(planCli(plan));
+      card.append(button("Cancel plan", () => openPlanOperation("Cancel plan", "Cancel plan", (fields) => {
+        fields.append(element("p", "Cancellation stops new claims. Use the terminal controls to stop any running processes."));
+        requiredText(fields, "plan-cancel-reason", "Reason", 2048, true);
+      }, () => ({ kind: "cancel", plan_id: plan.id, revision: plan.revision, reason: valueOf("plan-cancel-reason").trim() }),
+      "Plan cancelled."), "agent.plan.apply"));
+    }
+  } else if (plan.tasks.length && !reviewing) card.append(planTaskGroups(plan, active, false));
+  return card;
+}
+
+function renderPlanBoard() {
+  const { plans, planError, expandedPlan, expandedTask, showPlanHistory } = boardView;
+  const online = planOnlineMembers();
+  const newGoal = byId("board-new-goal");
+  newGoal.disabled = !plans || Boolean(planError) || Boolean(plans.active) || !online.length;
+  byId("board-new-goal-status").textContent = planError ? "Goal plans are unavailable." : !plans ? "" : plans.active
+    ? "This workspace already has an active goal." : !online.length ? "Register an online participant to start a goal." : "";
+  stableList(byId("board-plan"), JSON.stringify([plans, planError, expandedPlan, expandedTask, showPlanHistory,
+    activeWorkspace?.panes.map(({ id }) => id)]), () => {
+    if (!plans) return [element("p", planError ? "Goal plans unavailable · " + planError : "Loading goal plan…")];
+    const nodes = plans.active ? [renderPlan(plans.active, true)] : [];
+    if (planError) nodes.unshift(element("p", "Could not refresh goal plans · " + planError));
+    for (const hold of plans.write_holds) {
+      const current = plans.active?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
+        ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === hold.pane);
+      if (current) continue;
+      const notice = element("div");
+      notice.className = "plan-overview";
+      notice.dataset.focusGroup = hold.pane;
+      notice.append(element("p", hold.can_confirm
+        ? "The previous write terminal’s status is uncertain. Confirm that it stopped to release new write tasks."
+        : "A previous write terminal is still running. Stop it in the terminal controls to release new write tasks."));
+      if (hold.can_confirm) notice.append(button("Confirm terminal stopped", () => {
+        openPlanOperation("Confirm terminal stopped", "Confirm stopped", (fields) => {
+          fields.append(element("p", "Confirm that the write process in terminal " + hold.pane + " has stopped."));
+        }, () => ({ kind: "confirm_stopped", pane: hold.pane }), "Write hold released.");
+      }, "agent.plan.apply"));
+      nodes.push(notice);
+    }
+    if (plans.history.length) {
+      const history = button(showPlanHistory ? "Hide plan history" : "Plan history", () => {
+        boardView.showPlanHistory = !showPlanHistory;
+        renderPlanBoard();
+      });
+      history.dataset.focusKey = "plan-history";
+      history.setAttribute("aria-expanded", String(showPlanHistory));
+      nodes.push(history);
+      if (showPlanHistory) nodes.push(...plans.history.map((plan) => renderPlan(plan, false)));
+    }
+    return nodes;
+  });
+}
+
+function planOnlineMembers() {
+  return boardView.plans?.participants.filter(({ online }) => online) ?? [];
+}
+
+function openPlanOperation(title, label, build, command, message) {
+  openBoardOperation(title, label, "agent.plan.apply", build, async (target) => {
+    await submitPlan(command(), target);
+    return message;
+  });
+  boardView.operation.focus = () => {
+    const plan = byId("board-plan");
+    (plan.querySelector("[data-focus-key='plan-details']") ?? byId("reload-board")).focus({ preventScroll: true });
+  };
+}
+
+on("board-new-goal", "click", () => {
+  const online = planOnlineMembers();
+  if (!online.length || boardView.plans.active) return;
+  const plan_id = crypto.randomUUID();
+  const names = online.map(({ name }) => [name, name]);
+  const preferred = boardView.plans.lead ?? boardView.state?.orchestrator;
+  const teammates = [];
+  let lead;
+  openBoardOperation("New goal", "Create goal", "agent.plan.apply", (fields) => {
+    requiredText(fields, "plan-goal", "Goal", 4096, true);
+    lead = requiredSelect(fields, "plan-lead", "Lead", names, preferred);
+    const team = element("fieldset");
+    team.append(element("legend", "Teammates"));
+    for (const [name] of names) {
+      const label = element("label");
+      label.className = "checkbox";
+      const choice = element("input");
+      choice.type = "checkbox";
+      choice.value = name;
+      teammates.push(choice);
+      label.append(choice, document.createTextNode(" " + name));
+      team.append(label);
+    }
+    const updateChoices = () => {
+      for (const choice of teammates) {
+        choice.disabled = choice.value === lead.value;
+        choice.closest("label").hidden = choice.disabled;
+      }
+      team.hidden = teammates.length < 2;
+    };
+    lead.addEventListener("change", updateChoices);
+    updateChoices();
+    fields.append(team);
+  }, async (target) => {
+    const team = teammates.filter(({ checked, disabled }) => checked && !disabled).map(({ value }) => value);
+    await submitPlan({ kind: "create", plan_id, goal: valueOf("plan-goal").trim(), lead: lead.value, team }, target);
+    selectBoardSection("tasks");
+    return "Goal submitted.";
+  });
+  boardView.operation.focus = () => byId("reload-board").focus({ preventScroll: true });
+});
+
+function openTaskRecovery(plan, task, attempt, alternatives, hold) {
+  const reassign = alternatives.length > 0;
+  const verb = reassign ? "Reassign" : "Retry";
+  openPlanOperation(verb + " task", verb, (fields) => {
+    fields.append(element("p", task.spec.goal));
+    if (reassign) requiredSelect(fields, "plan-reassign", "New assignee",
+      alternatives.map(({ name, online }) => [name, name + (online ? "" : " · Offline")]));
+    if (hold?.can_confirm) {
+      const label = element("label");
+      label.className = "checkbox";
+      const confirm = element("input");
+      confirm.id = "plan-confirm-stopped";
+      confirm.type = "checkbox";
+      confirm.required = true;
+      label.append(confirm, document.createTextNode(" I confirm the previous write terminal has stopped."));
+      fields.append(label);
+    }
+  }, () => ({
+    kind: "recover", plan_id: plan.id, task_id: task.spec.id, attempt_id: attempt.id,
+    assignee: reassign ? valueOf("plan-reassign") : null,
+    confirm_stopped: Boolean(byId("plan-confirm-stopped")?.checked),
+  }), reassign ? "Task reassigned." : "Task returned to the claim queue.");
+}
 
 let statusTarget;
 on("open-status-editor", "click", () => {

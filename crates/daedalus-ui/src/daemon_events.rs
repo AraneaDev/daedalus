@@ -27,6 +27,7 @@ impl DaedalusApp {
         self.state.agent_board.snapshot = None;
         self.state.agent_board.error = Some("Reconnect to review agent tasks.".into());
         self.state.agent_board.refresh_at = None;
+        self.state.agent_board.plans.disconnected();
         self.state.pending_image_preview = None;
         self.pause_layout_saves();
         self.seeding_workbench.clear();
@@ -94,6 +95,29 @@ impl DaedalusApp {
                 result,
             } => {
                 self.receive_agent_board(workspace_id, ticket, *result);
+            }
+            UiEvent::AgentPlanCapability(supported) => {
+                self.state.agent_board.plans_supported = supported;
+                if !supported {
+                    self.state.agent_board.plans = Default::default();
+                    if self
+                        .state
+                        .agent_board
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.kind.is_plan())
+                    {
+                        self.state.agent_board.editor = None;
+                        self.state.agent_board.focused = None;
+                    }
+                }
+            }
+            UiEvent::AgentPlan {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                self.receive_agent_plan(workspace_id, ticket, *result);
             }
             UiEvent::WorkbenchCapability(supported) => self.state.workbench_capable = supported,
             UiEvent::Workbench {

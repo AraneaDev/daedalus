@@ -4,7 +4,9 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use std::time::Instant;
 use uuid::Uuid;
 mod editor;
+pub mod plans;
 pub use editor::{Editor, EditorKind, Field};
+pub use plans::{PlanAction, PlanView};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,11 +37,14 @@ pub enum Action {
     Submit,
     CancelEdit,
     Inbox(String),
+    Plan(PlanAction),
 }
 
 #[derive(Debug, Default)]
 pub struct AgentBoard {
     pub supported: bool,
+    pub plans_supported: bool,
+    pub plans: plans::Plans,
     pub workspace: Option<WorkspaceId>,
     pub visible: Option<bool>,
     pub tab: Tab,
@@ -106,10 +111,10 @@ pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
 
 pub fn is_visible(state: &AppState) -> bool {
     state.active_workspace_id.is_some()
-        && state
-            .agent_board
-            .visible
-            .unwrap_or_else(|| state.agent_board.supported && agent_panes(state).nth(1).is_some())
+        && state.agent_board.visible.unwrap_or_else(|| {
+            (state.agent_board.supported || state.agent_board.plans_supported)
+                && agent_panes(state).nth(1).is_some()
+        })
 }
 
 fn button(rect: Rect, label: impl Into<String>, action: Action, appearance: Appearance) -> Item {
@@ -433,9 +438,27 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
         appearance,
         action: None,
     };
-    if let Some(editor) = &board.editor {
+    if board.workspace == state.active_workspace_id
+        && let Some(editor) = &board.editor
+    {
+        if editor.kind.is_plan() {
+            return plans::editor_layout(board, editor, bounds, s);
+        }
         return editor_layout(editor, state, bounds, s);
     }
+    if board.plans_supported && board.workspace == state.active_workspace_id {
+        if let Some(view) = &board.plans.view {
+            return plans::layout(board, view, bounds, s);
+        }
+        if snapshot.is_none() {
+            let mut layout = plans::layout(board, &PlanView::Overview, bounds, s);
+            layout
+                .items
+                .retain(|item| item.action != Some(Action::Plan(PlanAction::Close)));
+            return layout;
+        }
+    }
+    let plan_height = if board.plans_supported { 64. } else { 0. };
     items.push(text(
         row(12., 29.),
         "Agent coordination".into(),
@@ -495,6 +518,9 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
             },
         ));
     }
+    if board.plans_supported {
+        plans::compact(board, row(138., 54.), s, &mut items);
+    }
     let tab_w = ((w - 18. * s) / 4.).max(0.);
     for (index, (tab, label)) in [
         (Tab::Tasks, "Tasks"),
@@ -513,7 +539,7 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
         items.push(button(
             Rect::new(
                 x + index as f32 * (tab_w + 6. * s),
-                bounds.y + 144. * s,
+                bounds.y + (144. + plan_height) * s,
                 tab_w,
                 30. * s,
             ),
@@ -577,7 +603,7 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
         items.push(button(
             Rect::new(
                 x + index as f32 * (mode_w + 6. * s),
-                bounds.y + 182. * s,
+                bounds.y + (182. + plan_height) * s,
                 mode_w,
                 28. * s,
             ),
@@ -626,13 +652,19 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
             Tab::Inbox if board.inbox_gap => "Older inbox entries are unavailable.",
             Tab::Inbox => "No messages or tasks in this inbox.",
         };
-        items.push(text(row(224., 30.), empty.into(), Appearance::Muted));
+        items.push(text(
+            row(224. + plan_height, 30.),
+            empty.into(),
+            Appearance::Muted,
+        ));
     }
-    let visible = ((bounds.height / s - 265.) / 92.).floor().max(1.) as usize;
+    let visible = ((bounds.height / s - 265. - plan_height) / 92.)
+        .floor()
+        .max(1.) as usize;
     let max_first = cards.len().saturating_sub(visible);
     let first = board.first.min(max_first);
     for (i, card) in cards.iter().skip(first).take(visible).enumerate() {
-        let y = 221. + 92. * i as f32;
+        let y = 221. + plan_height + 92. * i as f32;
         if row(y, 83.).bottom() > bounds.bottom() {
             break;
         }
@@ -663,7 +695,7 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
             ));
         }
     }
-    if cards.len() > visible && bounds.height >= 315. * s {
+    if cards.len() > visible && bounds.height >= (315. + plan_height) * s {
         let y = bounds.bottom() - 42. * s;
         if first > 0 {
             items.push(button(
@@ -701,6 +733,18 @@ pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
         items,
         max_first,
     }
+}
+
+pub fn plans_expanded(state: &AppState) -> bool {
+    let board = &state.agent_board;
+    board.workspace == state.active_workspace_id
+        && (matches!(
+            board.plans.view,
+            Some(PlanView::Plan(_) | PlanView::Task(_, _))
+        ) || board
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind.is_plan()))
 }
 
 fn online(board: &Board, name: &str) -> bool {

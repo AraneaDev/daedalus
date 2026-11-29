@@ -2,7 +2,7 @@ use super::{bounds, editable_field, named};
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::WorkspaceId;
 use daedalus_ui::{
-    agent_board::{self, Action, Item},
+    agent_board::{self, Action, Appearance, Item, PlanAction},
     layout::WorkspaceLayout,
     state::AppState,
 };
@@ -83,8 +83,19 @@ pub(super) fn append(
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.rect));
-            if item.action.is_some() {
+            if let Some(action) = &item.action {
                 child.add_action(AccessAction::Click);
+                if matches!(
+                    action,
+                    Action::Plan(
+                        PlanAction::SelectLead(..)
+                            | PlanAction::ToggleTeammate(..)
+                            | PlanAction::SelectAssignee(..)
+                            | PlanAction::ConfirmStopped(..)
+                    )
+                ) {
+                    child.set_toggled((item.appearance == Appearance::Selected).into());
+                }
                 if focus.is_none() && item.action == state.agent_board.focused {
                     focus = Some(id);
                 }

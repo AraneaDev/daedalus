@@ -52,7 +52,7 @@ const knownReads = new Set([
   "terminal.failure_trace", "terminal.preview_image",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
-  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "workspace.activity",
+  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity",
 ]);
 
 function announce(message, error = false) {
@@ -328,6 +328,7 @@ const actionLabels = {
   "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
   "agent.dispatch": "Requested task", "agent.approve": "Approved task", "agent.reject": "Rejected task",
   "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
+  "agent.plan.apply": "Updated goal plan",
   "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
 };
 const originLabels = {

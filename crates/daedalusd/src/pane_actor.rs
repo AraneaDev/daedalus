@@ -68,8 +68,11 @@ enum PaneCmd {
         state: AgentState,
         reply: oneshot::Sender<Result<bool, ProtoError>>,
     },
+    VerifyStopped {
+        reply: oneshot::Sender<bool>,
+    },
     Close {
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<bool>,
     },
 }
 
@@ -211,6 +214,7 @@ impl PaneHandle {
                 size,
                 resize_owner: None,
                 monitor_root: monitor_root.clone(),
+                verified_stopped: false,
             },
             writer_handle,
             proc_handle,
@@ -419,10 +423,21 @@ impl PaneHandle {
     }
 
     pub async fn close(&self) {
+        self.close_confirmed().await;
+    }
+
+    pub(crate) async fn verify_stopped(&self) -> bool {
         let (tx, rx) = oneshot::channel();
-        if self.cmd_tx.send(PaneCmd::Close { reply: tx }).await.is_ok() {
-            let _ = rx.await;
-        }
+        self.cmd_tx
+            .send(PaneCmd::VerifyStopped { reply: tx })
+            .await
+            .is_ok()
+            && rx.await.unwrap_or(false)
+    }
+
+    pub(crate) async fn close_confirmed(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx.send(PaneCmd::Close { reply: tx }).await.is_ok() && rx.await.unwrap_or(false)
     }
 }
 
@@ -720,6 +735,7 @@ struct PaneCommands {
     size: PtySize,
     resize_owner: Option<Uuid>,
     monitor_root: Option<MonitorRoot>,
+    verified_stopped: bool,
 }
 
 impl PaneCommands {
@@ -768,7 +784,12 @@ impl PaneCommands {
         Ok(true)
     }
 
-    fn handle(&mut self, output: &mut PaneOutput, command: PaneCmd) -> Option<oneshot::Sender<()>> {
+    async fn handle(
+        &mut self,
+        output: &mut PaneOutput,
+        command: PaneCmd,
+        process: &mut crate::supervisor::ProcessHandle,
+    ) -> Option<oneshot::Sender<bool>> {
         match command {
             PaneCmd::SendInput { data, reply } => self.queue_input(data, reply),
             PaneCmd::Paste {
@@ -863,6 +884,12 @@ impl PaneCommands {
                 };
                 let _ = reply.send(result);
             }
+            PaneCmd::VerifyStopped { reply } => {
+                if !self.verified_stopped {
+                    self.verified_stopped = process.verify_natural_stop().await;
+                }
+                let _ = reply.send(self.verified_stopped);
+            }
             PaneCmd::Close { reply } => return Some(reply),
         }
         None
@@ -954,7 +981,7 @@ async fn run_pane_actor(
                 let Some(command) = maybe_cmd else {
                     break None;
                 };
-                if let Some(reply) = commands.handle(&mut output, command) {
+                if let Some(reply) = commands.handle(&mut output, command, &mut proc_handle).await {
                     break Some(reply);
                 }
             }
@@ -963,7 +990,7 @@ async fn run_pane_actor(
 
     commands.retire_monitor_root();
     pty_rx.close();
-    teardown_pane(
+    let stopped = teardown_pane(
         commands.write_tx,
         commands.master,
         writer_handle,
@@ -971,7 +998,7 @@ async fn run_pane_actor(
     )
     .await;
     if let Some(reply) = close_reply {
-        let _ = reply.send(());
+        let _ = reply.send(stopped);
     }
 }
 
@@ -980,9 +1007,9 @@ async fn teardown_pane(
     master: Box<dyn portable_pty::MasterPty + Send>,
     writer_handle: std::thread::JoinHandle<()>,
     mut proc_handle: crate::supervisor::ProcessHandle,
-) {
+) -> bool {
     drop(write_tx);
-    let _ = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         // Give the writer thread a brief window to observe channel closure and drop the writer fd
         // before process teardown; if it is blocked on a full PTY, teardown kills the child to unblock it.
         let deadline = Instant::now() + Duration::from_millis(50);
@@ -991,9 +1018,11 @@ async fn teardown_pane(
         }
         proc_handle.teardown();
         drop(master);
-        let _ = writer_handle.join();
+        let writer_stopped = writer_handle.join().is_ok();
+        writer_stopped && proc_handle.is_stopped()
     })
-    .await;
+    .await
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

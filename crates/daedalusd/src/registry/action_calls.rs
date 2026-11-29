@@ -2,9 +2,9 @@
 
 use daedalus_proto::ProtoError;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::actions_v2::{ActionCall, ActionReply};
+use daedalus_proto::actions_v2::{ActionCall, ActionReply, ActionRequest};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::{Mutex, OnceCell};
@@ -18,9 +18,23 @@ struct AcceptedCall {
     reply: OnceCell<Reply>,
 }
 
+// A plan reply can contain an entire workspace's plan and recent history.
+const RETAINED_PLAN_REPLIES: usize = 16;
+
+enum StoredCall {
+    Accepted(Arc<AcceptedCall>),
+    ExpiredPlan,
+}
+
+#[derive(Default)]
+struct CallCache {
+    by_id: HashMap<Uuid, StoredCall>,
+    plan_replies: VecDeque<Uuid>,
+}
+
 #[derive(Default)]
 pub(super) struct ActionCalls {
-    accepted: Mutex<HashMap<Uuid, Arc<AcceptedCall>>>,
+    cache: Mutex<CallCache>,
 }
 
 impl ActionCalls {
@@ -44,11 +58,16 @@ impl ActionCalls {
             .map_err(|_| ProtoError::Internal("Could not encode action call.".into()))?;
         canonical.sort_all_objects();
         let fingerprint = Sha256::digest(canonical.to_string()).into();
+        let is_plan = matches!(call.request, ActionRequest::AgentPlanApply { .. });
         let accepted = {
-            let mut calls = self.accepted.lock().await;
-            match calls.entry(id) {
+            let mut cache = self.cache.lock().await;
+            match cache.by_id.entry(id) {
                 Entry::Occupied(entry) => {
-                    let cached = entry.get();
+                    let StoredCall::Accepted(cached) = entry.get() else {
+                        return Err(ProtoError::InvalidRequest(
+                            "This plan action reply expired. Read current plan status before retrying.".into(),
+                        ));
+                    };
                     if cached.fingerprint != fingerprint || cached.origin != origin {
                         return Err(ProtoError::InvalidRequest(
                             "This request_id is already in use by a different call.".into(),
@@ -62,7 +81,16 @@ impl ActionCalls {
                         origin,
                         reply: OnceCell::new(),
                     });
-                    entry.insert(Arc::clone(&call));
+                    entry.insert(StoredCall::Accepted(Arc::clone(&call)));
+                    if is_plan {
+                        cache.plan_replies.push_back(id);
+                        if cache.plan_replies.len() > RETAINED_PLAN_REPLIES
+                            && let Some(expired) = cache.plan_replies.pop_front()
+                        {
+                            // Keep the ID reserved so an old claim cannot execute against new work.
+                            cache.by_id.insert(expired, StoredCall::ExpiredPlan);
+                        }
+                    }
                     call
                 }
             }
@@ -74,9 +102,63 @@ impl ActionCalls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daedalus_proto::actions_v2::{ActionRequest, ActionValue, EventCursor};
+    use daedalus_proto::actions_v2::{ActionValue, EventCursor};
     use daedalus_proto::{ResponsePayload, WorkspaceId};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn oldest_plan_reply_is_released_without_reusing_its_request_id() {
+        use daedalus_proto::agent_plan::Command;
+
+        let cache = ActionCalls::default();
+        let request = ActionRequest::AgentPlanApply {
+            workspace_id: WorkspaceId::new(),
+            command: Command::Claim {
+                plan_id: Uuid::new_v4(),
+                assignee: "builder".into(),
+            },
+        };
+        let earliest = ActionCall {
+            request_id: Some(Uuid::new_v4()),
+            session_id: None,
+            request,
+        };
+        let execute = || async {
+            Ok(ActionReply {
+                result: ResponsePayload::Ok.into(),
+                cursor: EventCursor {
+                    epoch: Uuid::nil(),
+                    sequence: 1,
+                },
+            })
+        };
+        cache
+            .execute(&earliest, ActionOrigin::Http, execute)
+            .await
+            .unwrap();
+        for _ in 0..RETAINED_PLAN_REPLIES {
+            let mut next = earliest.clone();
+            next.request_id = Some(Uuid::new_v4());
+            cache
+                .execute(&next, ActionOrigin::Http, execute)
+                .await
+                .unwrap();
+        }
+        {
+            let inner = cache.cache.lock().await;
+            assert_eq!(inner.plan_replies.len(), RETAINED_PLAN_REPLIES);
+            assert!(matches!(
+                inner.by_id[&earliest.request_id.unwrap()],
+                StoredCall::ExpiredPlan
+            ));
+        }
+        let replay = cache
+            .execute(&earliest, ActionOrigin::Http, || async {
+                panic!("an expired plan action must never execute again")
+            })
+            .await;
+        assert!(replay.unwrap_err().to_string().contains("reply expired"));
+    }
 
     #[tokio::test]
     async fn concurrent_retries_execute_once_and_keep_the_original_reply() {

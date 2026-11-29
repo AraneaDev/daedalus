@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use winit::keyboard::{Key, NamedKey};
 
+mod plans;
+
 impl DaedalusApp {
     pub(super) fn open_agent_board(&mut self) {
         let panel = &mut self.state.agent_board;
@@ -36,6 +38,7 @@ impl DaedalusApp {
             *panel = agent_board::AgentBoard {
                 workspace: id,
                 supported: panel.supported,
+                plans_supported: panel.plans_supported,
                 visible: saved.board.or(if initial { panel.visible } else { None }),
                 focused: if initial { panel.focused.take() } else { None },
                 tab: saved.board_tab,
@@ -66,19 +69,28 @@ impl DaedalusApp {
             };
             self.request_agent_board(request);
         }
+        self.poll_agent_plan(now);
     }
 
     pub(super) fn agent_board_deadline(&self) -> Option<Instant> {
-        let panel = &self.state.agent_board;
-        if panel.supported
-            && panel.pending.is_none()
-            && self.state.connection == ConnectionState::Connected
-            && agent_board::is_visible(&self.state)
+        if self.state.connection != ConnectionState::Connected
+            || !agent_board::is_visible(&self.state)
         {
-            panel.refresh_at
-        } else {
-            None
+            return None;
         }
+        let panel = &self.state.agent_board;
+        let standalone = panel
+            .refresh_at
+            .filter(|_| panel.supported && panel.pending.is_none());
+        standalone
+            .into_iter()
+            .chain(
+                panel
+                    .plans
+                    .refresh_at
+                    .filter(|_| panel.plans_supported && panel.plans.pending.is_none()),
+            )
+            .min()
     }
 
     fn request_agent_board(&mut self, request: Request) {
@@ -235,6 +247,8 @@ impl DaedalusApp {
                 self.request_agent_board(Request::Inbox { name, after });
                 self.save_workspace_view(|view| view.board_tab = Tab::Inbox);
             }
+            Action::Plan(action) => self.activate_plan(action),
+            Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
             Action::Edit(kind) => {
                 if let Some(snapshot) = panel.snapshot.as_ref() {
                     let editor = Editor::new(kind, snapshot);
@@ -274,8 +288,27 @@ impl DaedalusApp {
                 }
             }
             Action::CancelEdit => {
-                panel.editor = None;
-                panel.focused = Some(Action::Tab(panel.tab));
+                let plan = panel
+                    .editor
+                    .take()
+                    .is_some_and(|editor| editor.kind.is_plan());
+                panel.focused = if plan {
+                    panel.first = 0;
+                    Some(plans::back_action(panel.plans.view.as_ref()))
+                } else {
+                    Some(Action::Tab(panel.tab))
+                };
+                if plan {
+                    self.schedule_resize_flush();
+                }
+            }
+            Action::Submit
+                if panel
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind.is_plan()) =>
+            {
+                self.submit_plan_editor();
             }
             Action::Submit => {
                 if let Some(editor) = panel.editor.as_mut() {
@@ -291,7 +324,17 @@ impl DaedalusApp {
                     .min(max_first)
                     .saturating_add_signed(steps)
                     .min(max_first);
-                panel.focused = Some(Action::Tab(panel.tab));
+                panel.focused = if panel
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind.is_plan())
+                {
+                    Some(Action::CancelEdit)
+                } else if panel.plans.view.is_some() {
+                    Some(plans::back_action(panel.plans.view.as_ref()))
+                } else {
+                    Some(Action::Tab(panel.tab))
+                };
             }
             Action::Focus(pane) => {
                 panel.focused = None;
@@ -346,9 +389,15 @@ impl DaedalusApp {
             self.state.agent_board.focused = None;
             return false;
         }
-        if self.state.agent_board.editor.is_some() && *key == Key::Named(NamedKey::Escape) {
-            self.activate_agent_board(Action::CancelEdit);
-            return true;
+        if *key == Key::Named(NamedKey::Escape) {
+            if self.state.agent_board.editor.is_some() {
+                self.activate_agent_board(Action::CancelEdit);
+                return true;
+            }
+            if let Some(view) = &self.state.agent_board.plans.view {
+                self.activate_agent_board(plans::back_action(Some(view)));
+                return true;
+            }
         }
         if let Action::Field(field, session) = current
             && let Some(editor) = self

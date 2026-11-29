@@ -382,13 +382,13 @@ function currentDefinition(document, widget) {
 
 function stableList(parent, signature, render) {
   if (parent.dataset.signature === signature) return;
-  const selector = "button, input, select, a[href]";
+  const selector = "button, input, select, a[href], summary";
   const active = document.activeElement;
   const focused = parent.contains(active) && active.matches(selector);
   const key = (control) => JSON.stringify([
     control.closest("[data-focus-group]")?.dataset.focusGroup,
     control.dataset.agentAction,
-    control.getAttribute("aria-label") ?? control.textContent,
+    control.dataset.focusKey ?? control.getAttribute("aria-label") ?? control.textContent,
   ]);
   const focusedKey = focused ? key(active) : null;
   parent.dataset.signature = signature;

@@ -107,3 +107,52 @@ fn client_local_actions_require_an_explicit_target_and_request_id() {
     call["request_id"] = json!(uuid::Uuid::nil());
     assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn plan_actions_use_strict_command_shapes_and_an_additive_reply() {
+    use daedalus_proto::actions_v2::{ActionCall, catalog};
+    use serde_json::json;
+
+    let request = json!({
+        "request_id": "c0062956-805f-4d4f-85cf-6d65370ef15c",
+        "request": {
+            "action": "agent.plan.apply",
+            "workspace_id": "128a2856-301d-4985-89af-fc50260b8ab4",
+            "command": {
+                "kind": "propose",
+                "plan_id": "b2dfaf98-e5be-4fc3-960d-ca259f53d8ab",
+                "base_revision": 0,
+                "lead": "lead",
+                "tasks": [{
+                    "id": "build",
+                    "assignee": "builder",
+                    "goal": "Implement the patch",
+                    "done_when": "Tests pass",
+                    "dependencies": [],
+                    "access": "write",
+                    "expected_outputs": ["commit"]
+                }]
+            }
+        }
+    });
+    let parsed = ActionCall::from_json(&serde_json::to_vec(&request).unwrap()).unwrap();
+    assert!(parsed.request.mutates());
+    let mut invalid = request;
+    invalid["request"]["command"]["tasks"][0]["extra"] = json!("unexpected");
+    assert!(ActionCall::from_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    let catalog = catalog();
+    let find = |id| catalog.iter().find(|entry| entry.id == id).unwrap();
+    assert!(!find("agent.plan.get").mutates);
+    assert!(
+        find("agent.plan.apply")
+            .output_schema
+            .to_string()
+            .contains("AgentPlan")
+    );
+    assert!(
+        find("agent.board")
+            .output_schema
+            .to_string()
+            .contains("AgentBus")
+    );
+}

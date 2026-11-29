@@ -1048,3 +1048,404 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     assert!(w.app.state.agent_board.error.is_none());
     assert!(w.idle());
 }
+
+#[test]
+fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
+    use daedalus_proto::actions_v2::ActionRequest;
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_proto::agent_plan::{self, Command};
+    use daedalus_ui::agent_board::{Field, PlanAction};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Managed goal");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.plans_supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let UiCommand::AgentPlan {
+        ticket,
+        request: ActionRequest::AgentPlanGet { workspace_id },
+    } = w.command()
+    else {
+        panic!("opening the board should read the typed plan snapshot");
+    };
+    assert_eq!(workspace_id, id);
+
+    let participant = |name: &str, online| Participant {
+        name: name.into(),
+        pane: PaneId::new(),
+        online,
+    };
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Ok(agent_plan::Board {
+            lead: Some("lead".into()),
+            participants: vec![
+                participant("lead", true),
+                participant("builder", true),
+                participant("offline", false),
+            ],
+            ..Default::default()
+        })),
+    });
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| { item.action == Some(Action::Plan(PlanAction::NewGoal)) })
+    );
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::NewGoal));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Field(Field::Goal, session))
+    );
+    w.app.commit_text("Deliver patch".into());
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::ToggleTeammate(
+            session,
+            "offline".into(),
+        )));
+    w.app.activate_agent_board(Action::Submit);
+
+    let UiCommand::AgentPlan {
+        ticket,
+        request:
+            ActionRequest::AgentPlanApply {
+                workspace_id,
+                command,
+            },
+    } = w.command()
+    else {
+        panic!("submitting a goal should use the typed plan action");
+    };
+    assert_eq!(workspace_id, id);
+    let Command::Create {
+        goal, lead, team, ..
+    } = &command
+    else {
+        panic!("expected the create command");
+    };
+    assert_eq!(goal, "Deliver patch");
+    assert_eq!(lead, "lead");
+    assert_eq!(team, &["builder"]);
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Err("Request interrupted.".into())),
+    });
+    w.app.activate_agent_board(Action::Submit);
+    let UiCommand::AgentPlan {
+        request: ActionRequest::AgentPlanApply { command: retry, .. },
+        ..
+    } = w.command()
+    else {
+        panic!("retry should resubmit the same goal directly");
+    };
+    assert_eq!(command, retry);
+}
+
+fn start_managed_board(
+    w: &mut Workbench,
+    workspace: WorkspaceInfo,
+    board: daedalus_proto::agent_plan::Board,
+) -> WorkspaceId {
+    use daedalus_proto::actions_v2::ActionRequest;
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.agent_board.plans_supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let UiCommand::AgentPlan {
+        ticket,
+        request: ActionRequest::AgentPlanGet { workspace_id },
+    } = w.command()
+    else {
+        panic!("opening the board must fetch plan state");
+    };
+    assert_eq!(workspace_id, id);
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Ok(board)),
+    });
+    id
+}
+
+fn managed_plan(
+    status: daedalus_proto::agent_plan::PlanStatus,
+    task_status: daedalus_proto::agent_plan::TaskStatus,
+) -> daedalus_proto::agent_plan::Plan {
+    use daedalus_proto::agent_plan::{Plan, Task, TaskAccess, TaskSpec};
+    Plan {
+        id: uuid::Uuid::new_v4(),
+        goal: "Deliver and review a patch".into(),
+        lead: "lead".into(),
+        team: vec!["builder".into(), "reviewer".into()],
+        revision: 2,
+        status,
+        approval: None,
+        feedback: None,
+        cancellation_reason: None,
+        tasks: vec![Task {
+            spec: TaskSpec {
+                id: "patch".into(),
+                assignee: "builder".into(),
+                goal: "Write the patch".into(),
+                done_when: "The targeted tests pass".into(),
+                dependencies: Vec::new(),
+                access: TaskAccess::Write,
+                expected_outputs: vec!["Git commit and test summary".into()],
+            },
+            status: task_status,
+            attempts: Vec::new(),
+            recoveries: Vec::new(),
+        }],
+    }
+}
+
+#[test]
+fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revision() {
+    use daedalus_proto::actions_v2::ActionRequest;
+    use daedalus_proto::agent_plan::{self, Command, PlanStatus, TaskStatus};
+    use daedalus_ui::agent_board::{PlanAction, PlanView};
+
+    let mut w = Workbench::new();
+    let mut plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    let plan_id = plan.id;
+    let id = start_managed_board(
+        &mut w,
+        workspace("Plan approval"),
+        agent_plan::Board {
+            active: Some(plan.clone()),
+            ..Default::default()
+        },
+    );
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::Open(PlanView::Plan(plan_id))));
+
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(500, 780),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let rendered = w.app.layout_for(metrics).agent_board.unwrap();
+    let approval = Action::Plan(PlanAction::Approve {
+        plan_id,
+        revision: 2,
+    });
+    let control = rendered
+        .items
+        .iter()
+        .find(|item| item.action.as_ref() == Some(&approval))
+        .unwrap()
+        .rect;
+    assert!(rendered.bounds.contains(control.x, control.y));
+    w.app.pointer.painted_agent_board = Some((id, rendered));
+    w.app.pointer.position = (control.x + 2., control.y + 2.);
+    w.app.click_at(metrics);
+    let UiCommand::AgentPlan {
+        ticket,
+        request:
+            ActionRequest::AgentPlanApply {
+                workspace_id,
+                command:
+                    Command::Approve {
+                        plan_id: approved,
+                        revision: 2,
+                    },
+            },
+    } = w.command()
+    else {
+        panic!("approval must name the rendered proposal revision");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(approved, plan_id);
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Err("Revision changed to 3.".into())),
+    });
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let UiCommand::AgentPlan {
+        ticket: refresh,
+        request: ActionRequest::AgentPlanGet { workspace_id },
+    } = w.command()
+    else {
+        panic!("a stale approval must refresh the proposal");
+    };
+    assert_eq!(workspace_id, id);
+    plan.revision = 3;
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket: refresh,
+        result: Box::new(Ok(agent_plan::Board {
+            active: Some(plan),
+            ..Default::default()
+        })),
+    });
+
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.action
+            == Some(Action::Plan(PlanAction::Approve {
+                plan_id,
+                revision: 3,
+            }))
+    }));
+    assert_eq!(w.app.agent_board_action_at(metrics), None);
+    w.app.activate_agent_board(approval);
+    assert!(
+        w.idle(),
+        "an old keyboard or accessibility action cannot approve revision 3"
+    );
+}
+
+#[test]
+fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() {
+    use daedalus_proto::actions_v2::ActionRequest;
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_proto::agent_plan::{
+        self, Artifact, ArtifactKind, Attempt, Command, PlanStatus, TaskResult, TaskStatus,
+        WriteHold,
+    };
+    use daedalus_ui::agent_board::{EditorKind, PlanAction, PlanView};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Interrupted writer");
+    let pane = ws.panes[0].id;
+    let mut plan = managed_plan(PlanStatus::Running, TaskStatus::Interrupted);
+    let plan_id = plan.id;
+    let attempt_id = uuid::Uuid::new_v4();
+    plan.tasks[0].attempts.push(Attempt {
+        id: attempt_id,
+        assignee: "builder".into(),
+        pane,
+        outcome: None,
+        result: Some(TaskResult {
+            summary: "Patch available for a retry".into(),
+            artifacts: vec![Artifact {
+                kind: ArtifactKind::WorkspacePath,
+                value: "src/lib.rs".into(),
+            }],
+        }),
+    });
+    let id = start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            active: Some(plan),
+            participants: vec![
+                Participant {
+                    name: "builder".into(),
+                    pane,
+                    online: false,
+                },
+                Participant {
+                    name: "reviewer".into(),
+                    pane: PaneId::new(),
+                    online: false,
+                },
+                Participant {
+                    name: "unselected".into(),
+                    pane: PaneId::new(),
+                    online: true,
+                },
+            ],
+            write_holds: vec![WriteHold {
+                pane,
+                can_confirm: true,
+            }],
+            ..Default::default()
+        },
+    );
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::Open(PlanView::Overview)));
+    assert!(
+        rendered_board(&w).items.iter().all(|item| {
+            item.action != Some(Action::Edit(EditorKind::ConfirmPlanStopped(pane)))
+        })
+    );
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::Open(PlanView::Task(
+            plan_id,
+            "patch".into(),
+        ))));
+    let layout = rendered_board(&w);
+    assert!(
+        layout
+            .items
+            .iter()
+            .any(|item| item.label.contains("src/lib.rs"))
+    );
+    let recovery = layout
+        .items
+        .iter()
+        .find_map(|item| match &item.action {
+            Some(action @ Action::Edit(EditorKind::RecoverPlan { .. })) => Some(action.clone()),
+            _ => None,
+        })
+        .unwrap();
+    w.app.activate_agent_board(recovery);
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let choices = rendered_board(&w);
+    assert!(
+        choices
+            .items
+            .iter()
+            .all(|item| !item.label.contains("unselected"))
+    );
+    assert!(choices.items.iter().any(|item| {
+        item.label.contains("reviewer")
+            && item.label.contains("Offline")
+            && item.action
+                == Some(Action::Plan(PlanAction::SelectAssignee(
+                    session,
+                    Some("reviewer".into()),
+                )))
+    }));
+    assert!(
+        choices
+            .items
+            .iter()
+            .all(|item| item.action != Some(Action::Submit))
+    );
+    w.app.activate_agent_board(Action::Submit);
+    assert!(w.idle(), "writer recovery must wait for confirmation");
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::SelectAssignee(
+            session,
+            Some("reviewer".into()),
+        )));
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::ConfirmStopped(session)));
+    w.app.activate_agent_board(Action::Submit);
+    let UiCommand::AgentPlan {
+        request:
+            ActionRequest::AgentPlanApply {
+                workspace_id,
+                command,
+            },
+        ..
+    } = w.command()
+    else {
+        panic!("recovery should send a typed plan command");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(
+        command,
+        Command::Recover {
+            plan_id,
+            task_id: "patch".into(),
+            attempt_id,
+            assignee: Some("reviewer".into()),
+            confirm_stopped: true,
+        }
+    );
+}

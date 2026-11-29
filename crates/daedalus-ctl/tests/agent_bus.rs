@@ -402,3 +402,227 @@ async fn orchestrator_dispatches_to_already_open_panes_and_workers_report_back()
     shutdown.send(()).unwrap();
     daemon.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn agent_plan_cli_hands_a_builder_commit_to_the_reviewer() {
+    use daedalus_proto::agent_plan::{PlanStatus, Reply as PlanReply, TaskStatus};
+    use serde_json::json;
+
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("plans.sock");
+    #[cfg(windows)]
+    let isolation = IsolationMode::WindowsProcessTree;
+    #[cfg(not(windows))]
+    let isolation = IsolationMode::PgidFallback;
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        Supervisor::with_mode(isolation),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let workspace = stdout(
+        ctl(&socket)
+            .args(["workspace", "create", "Plan handoff", "--dir"])
+            .arg(directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    let lead = spawn_agent(&socket, &workspace).await;
+    let builder = spawn_agent(&socket, &workspace).await;
+    let reviewer = spawn_agent(&socket, &workspace).await;
+    for (name, pane) in [
+        ("lead", &lead),
+        ("builder", &builder),
+        ("reviewer", &reviewer),
+    ] {
+        request(&socket, &workspace, &["join", name, pane]).await;
+    }
+    request(&socket, &workspace, &["orchestrator", "lead"]).await;
+
+    fn json_file(folder: &Path, name: &str, contents: serde_json::Value) -> String {
+        let path = folder.join(name);
+        std::fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+    async fn plan(socket: &Path, workspace: &str, args: &[&str]) -> PlanReply {
+        let args: Vec<_> = std::iter::once("plan")
+            .chain(args.iter().copied())
+            .collect();
+        let output = agent(socket, workspace, &args).output().await.unwrap();
+        serde_json::from_str(&stdout(output)).unwrap()
+    }
+
+    let created = plan(
+        &socket,
+        &workspace,
+        &[
+            "goal",
+            "Improve readiness",
+            "--lead",
+            "lead",
+            "--team",
+            "builder",
+            "--team",
+            "reviewer",
+        ],
+    )
+    .await;
+    let goal = created.board.active.unwrap();
+    assert_eq!(goal.status, PlanStatus::WaitingForPlan);
+    let id = goal.id.to_string();
+    let proposal = json_file(
+        directory.path(),
+        "tasks.json",
+        json!([
+            {"id":"build", "assignee":"builder", "goal":"Implement readiness",
+             "done_when":"Commit and tests", "dependencies":[], "access":"write",
+             "expected_outputs":["commit", "tests"]},
+            {"id":"review", "assignee":"reviewer", "goal":"Review the implementation",
+             "done_when":"Verdict recorded", "dependencies":["build"], "access":"read",
+             "expected_outputs":["verdict"]}
+        ]),
+    );
+    let proposed = plan(
+        &socket,
+        &workspace,
+        &["propose", &id, "0", "lead", "--file", &proposal],
+    )
+    .await;
+    let revision = proposed.revision.unwrap().to_string();
+    assert_eq!(
+        proposed.board.active.unwrap().status,
+        PlanStatus::AwaitingApproval
+    );
+    assert!(
+        plan(
+            &socket,
+            &workspace,
+            &["claim", &id, "builder", "--wait", "1"]
+        )
+        .await
+        .claim
+        .is_none()
+    );
+
+    let approved = plan(&socket, &workspace, &["approve", &id, &revision]).await;
+    let approved = approved.board.active.unwrap();
+    assert_eq!(approved.tasks[0].status, TaskStatus::Ready);
+    assert_eq!(approved.tasks[1].status, TaskStatus::WaitingOnPrerequisites);
+    let claim = plan(&socket, &workspace, &["claim", &id, "builder"])
+        .await
+        .claim
+        .unwrap();
+    assert!(
+        plan(&socket, &workspace, &["claim", &id, "reviewer"])
+            .await
+            .claim
+            .is_none()
+    );
+    stdout(
+        ctl(&socket)
+            .args(["pane", "close", &builder])
+            .output()
+            .await
+            .unwrap(),
+    );
+    let interrupted = plan(&socket, &workspace, &["status"])
+        .await
+        .board
+        .active
+        .unwrap();
+    assert_eq!(interrupted.tasks[0].status, TaskStatus::Interrupted);
+    assert_eq!(
+        interrupted.tasks[1].status,
+        TaskStatus::WaitingOnPrerequisites
+    );
+    let replacement = spawn_agent(&socket, &workspace).await;
+    request(&socket, &workspace, &["join", "builder", &replacement]).await;
+    let old_attempt = claim.attempt_id;
+    plan(
+        &socket,
+        &workspace,
+        &["recover", &id, "build", &old_attempt.to_string()],
+    )
+    .await;
+    let claim = plan(&socket, &workspace, &["claim", &id, "builder"])
+        .await
+        .claim
+        .unwrap();
+    assert_ne!(claim.attempt_id, old_attempt);
+
+    let commit = "9ac39bd99881b38be12772b82bd3b46ac487ed72";
+    let result = json_file(
+        directory.path(),
+        "result.json",
+        json!({
+            "summary":"Tests pass",
+            "artifacts":[{"kind":"git_commit", "value":commit}]
+        }),
+    );
+    plan(
+        &socket,
+        &workspace,
+        &[
+            "report",
+            &id,
+            "build",
+            &claim.attempt_id.to_string(),
+            "builder",
+            "completed",
+            "--file",
+            &result,
+        ],
+    )
+    .await;
+    let review = plan(&socket, &workspace, &["claim", &id, "reviewer"])
+        .await
+        .claim
+        .unwrap();
+    assert_eq!(review.prerequisites.len(), 1);
+    assert_eq!(review.prerequisites[0].task_id, "build");
+    assert_eq!(review.prerequisites[0].result.artifacts[0].value, commit);
+    let verdict = json_file(
+        directory.path(),
+        "verdict.json",
+        json!({
+            "summary":"Approved",
+            "artifacts":[]
+        }),
+    );
+    let finished = plan(
+        &socket,
+        &workspace,
+        &[
+            "report",
+            &id,
+            "review",
+            &review.attempt_id.to_string(),
+            "reviewer",
+            "completed",
+            "--file",
+            &verdict,
+        ],
+    )
+    .await;
+    assert!(finished.board.active.is_none());
+    assert_eq!(finished.board.history[0].status, PlanStatus::Completed);
+    assert_eq!(
+        finished.board.history[0].tasks[1].attempts[0]
+            .result
+            .as_ref()
+            .unwrap()
+            .summary,
+        "Approved"
+    );
+
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}

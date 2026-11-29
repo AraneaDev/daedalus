@@ -335,3 +335,32 @@ dialog input[type="number"], #preference-font { width: auto; }
 :root[data-theme="light"] .widget-result[data-level="warn"] .widget-indicator { color: #855511; }
 
 #client-local-target { overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
+
+.plan-board:not(:empty) { display: grid; gap: var(--space-2); margin-block-end: var(--space-4); }
+.plan-board > button { justify-self: start; }
+.plan-overview {
+  min-width: 0; padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  overflow-wrap: anywhere; background: var(--base);
+}
+.plan-overview :is(h3, h4, p), .plan-task-details dl, .plan-cli dl { margin: 0 0 var(--space-2); }
+.plan-overview h4 { font-size: 1rem; }
+.plan-task-details h5 { font-size: .9rem; margin: var(--space-2) 0; }
+.plan-status { color: var(--accent); font-weight: 650; }
+.plan-meta, .plan-task-details dt, .plan-cli dt { color: var(--muted); }
+.plan-team, .plan-counts { list-style: none; margin: var(--space-2) 0; padding: 0; }
+.plan-team li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.plan-team li + li { margin-block-start: var(--space-1); }
+.plan-counts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.plan-counts li { border-inline-start: 2px solid var(--line); padding-inline-start: var(--space-2); }
+.plan-task-groups { display: grid; gap: var(--space-3); margin-block: var(--space-3); }
+.plan-task-groups h3 { font-size: .9rem; }
+.plan-task-details { margin-block-start: var(--space-2); }
+.plan-task-details dd, .plan-cli dd { margin: 0 0 var(--space-2); white-space: pre-wrap; }
+.plan-task-details :is(ol, ul) { padding-inline-start: var(--space-6); }
+.plan-task-details li + li { margin-block-start: var(--space-1); }
+.plan-cli code, .plan-task-details code { font-family: var(--mono); font-size: .85em; }
+#board-operation-fields label.checkbox { display: flex; }
+@media (min-width: 781px) {
+  #agent-board:has(#board-tasks:not([hidden]) .plan-overview > button[aria-expanded="true"]) { width: min(44rem, calc(100vw - 24px)); max-width: none; }
+}

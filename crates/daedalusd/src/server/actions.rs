@@ -4,6 +4,7 @@ use daedalus_proto::actions_v2::{
     ActionCall, ActionReply, ActionRequest, ActionValue, BoardSummary, SessionInspection,
     WorkspaceInspection,
 };
+use daedalus_proto::agent_plan::{Command, TaskStatus};
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
 
 pub(super) async fn execute(
@@ -25,7 +26,14 @@ pub(super) async fn execute(
         return Ok(ActionReply { result, cursor });
     }
     let mutates = call.request.mutates();
-    registry
+    let claim_workspace = match &call.request {
+        ActionRequest::AgentPlanApply {
+            workspace_id,
+            command: Command::Claim { .. },
+        } => Some(*workspace_id),
+        _ => None,
+    };
+    let reply = registry
         .deduplicate_action(&call, origin, || async {
             if let ActionRequest::CloseWorkspace {
                 workspace_id,
@@ -63,7 +71,33 @@ pub(super) async fn execute(
             };
             Ok(ActionReply { result, cursor })
         })
-        .await
+        .await?;
+    if let Some(workspace) = claim_workspace
+        && let ActionValue::Rpc(value) = &reply.result
+        && let ResponsePayload::AgentPlan(plan_reply) = value.as_ref()
+        && let Some(claim) = &plan_reply.claim
+    {
+        // A cached acknowledgement cannot authorize work after the attempt is revoked.
+        let (current, _) = registry.agent_plan(workspace, None).await?;
+        let still_active = current.board.active.is_some_and(|plan| {
+            plan.id == claim.plan_id
+                && plan.tasks.iter().any(|task| {
+                    task.spec.id == claim.task.id
+                        && task.status == TaskStatus::Running
+                        && task
+                            .attempts
+                            .last()
+                            .is_some_and(|attempt| attempt.id == claim.attempt_id)
+                })
+        });
+        if !still_active {
+            return Err(ProtoError::InvalidRequest(
+                "This task claim is no longer active. Read the current plan before continuing."
+                    .into(),
+            ));
+        }
+    }
+    Ok(reply)
 }
 
 pub(super) async fn close_workspace(
@@ -164,6 +198,27 @@ async fn execute_domain(
                 true,
             ))
         }
+        ActionRequest::AgentPlanGet { workspace_id } => {
+            let (reply, _) = registry.agent_plan(workspace_id, None).await?;
+            Ok((
+                ResponsePayload::AgentPlan(reply).into(),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::AgentPlanApply {
+            workspace_id,
+            command,
+        } => {
+            let (reply, committed) = registry
+                .agent_plan(workspace_id, Some((command, origin)))
+                .await?;
+            Ok((
+                ResponsePayload::AgentPlan(reply).into(),
+                Some(workspace_id),
+                committed,
+            ))
+        }
         ActionRequest::WidgetInvoke {
             workspace_id,
             widget,
@@ -188,5 +243,169 @@ async fn execute_domain(
             registry.execute_settings_action(request).await
         }
         request => registry.execute_workspace_action(request, session).await,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::shell_integration::ShellIntegration;
+    use crate::supervisor::{IsolationMode, Supervisor};
+    use daedalus_proto::PaneRole;
+    use daedalus_proto::agent_bus::Request;
+    use daedalus_proto::agent_plan::Command;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn typed_plan_actions_attribute_only_committed_updates_and_omit_goal_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let workspace_id = registry
+            .create_workspace(
+                "Plan test".into(),
+                directory.path().into(),
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        let lead = registry
+            .spawn_pane(
+                workspace_id,
+                PaneRole::Agent,
+                None,
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        registry
+            .agent_bus(
+                workspace_id,
+                Request::Join {
+                    name: "lead".into(),
+                    pane: lead,
+                },
+            )
+            .await
+            .unwrap();
+
+        let before = registry.action_cursor().await;
+        let command = Command::Create {
+            plan_id: Uuid::new_v4(),
+            goal: "A private goal".into(),
+            lead: "lead".into(),
+            team: vec![],
+        };
+        let call = || ActionCall {
+            session_id: None,
+            request_id: Some(Uuid::new_v4()),
+            request: ActionRequest::AgentPlanApply {
+                workspace_id,
+                command: command.clone(),
+            },
+        };
+        assert!(matches!(
+            execute(&registry, call(), ActionOrigin::AutomationAuthenticated).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        let accepted = execute(&registry, call(), ActionOrigin::Http)
+            .await
+            .unwrap();
+        let replay = execute(&registry, call(), ActionOrigin::HumanAuthenticated)
+            .await
+            .unwrap();
+        assert_eq!(accepted, replay);
+        let read = ActionCall {
+            session_id: None,
+            request_id: None,
+            request: ActionRequest::AgentPlanGet { workspace_id },
+        };
+        let read = execute(&registry, read, ActionOrigin::AutomationAuthenticated)
+            .await
+            .unwrap();
+        assert_eq!(read.cursor, accepted.cursor);
+        assert_eq!(read.result, accepted.result);
+        let page = registry.action_events_v2(Some(before)).await;
+        assert_eq!(page.events.len(), 1);
+        let event = &page.events[0];
+        assert_eq!(event.action, "agent.plan.apply");
+        assert_eq!(event.origin, ActionOrigin::Http);
+        assert!(!serde_json::to_string(event).unwrap().contains("private"));
+
+        use daedalus_proto::agent_plan::{TaskAccess, TaskSpec};
+        let Command::Create { plan_id, .. } = command else {
+            unreachable!()
+        };
+        let call = |command| ActionCall {
+            request_id: Some(Uuid::new_v4()),
+            session_id: None,
+            request: ActionRequest::AgentPlanApply {
+                workspace_id,
+                command,
+            },
+        };
+        let propose = Command::Propose {
+            plan_id,
+            base_revision: 0,
+            lead: "lead".into(),
+            tasks: vec![TaskSpec {
+                id: "review".into(),
+                assignee: "lead".into(),
+                goal: "Review".into(),
+                done_when: "Verdict recorded".into(),
+                dependencies: vec![],
+                access: TaskAccess::Read,
+                expected_outputs: vec![],
+            }],
+        };
+        execute(&registry, call(propose), ActionOrigin::Http)
+            .await
+            .unwrap();
+        execute(
+            &registry,
+            call(Command::Approve {
+                plan_id,
+                revision: 1,
+            }),
+            ActionOrigin::Http,
+        )
+        .await
+        .unwrap();
+        let claim = call(Command::Claim {
+            plan_id,
+            assignee: "lead".into(),
+        });
+        let original = execute(&registry, claim.clone(), ActionOrigin::Http)
+            .await
+            .unwrap();
+        let intact_retry = execute(&registry, claim.clone(), ActionOrigin::Http)
+            .await
+            .unwrap();
+        assert_eq!(intact_retry, original);
+        execute(
+            &registry,
+            call(Command::Cancel {
+                plan_id,
+                revision: 1,
+                reason: "Cancelled by owner".into(),
+            }),
+            ActionOrigin::Http,
+        )
+        .await
+        .unwrap();
+        let revoked = execute(&registry, claim, ActionOrigin::Http)
+            .await
+            .unwrap_err();
+        assert!(revoked.to_string().contains("no longer active"));
+        registry.close_pane(lead).await.unwrap();
     }
 }

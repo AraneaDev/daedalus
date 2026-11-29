@@ -478,6 +478,7 @@
     </nav>
     <p id="board-status" role="status"></p>
     <section id="board-tasks" aria-label="Tasks">
+      <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
       <div class="controls">
         <button id="dispatch-task" type="button" data-agent-action="agent.dispatch">Dispatch work</button>
         <button id="reload-board" type="button" data-agent-action="agent.board">Refresh board</button>
@@ -487,6 +488,10 @@
       <div id="board-claim-controls" class="controls"></div>
     </section>
     <section id="board-agents" aria-label="Agents" hidden>
+      <div class="controls">
+        <button id="board-new-goal" type="button" class="primary" data-agent-action="agent.plan.apply" disabled>New goal</button>
+        <span id="board-new-goal-status" class="plan-meta"></span>
+      </div>
       <label for="board-approval-mode">Approval mode</label>
       <div class="controls">
         <select id="board-approval-mode"><option value="require_approval">Require approval</option><option value="auto_start">Auto-start</option></select>
