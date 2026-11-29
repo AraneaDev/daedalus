@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.26](https://github.com/AraneaDev/daedalus/compare/v0.0.25...v0.0.26) (2026-11-29)
+
+
+### Features
+
+* **workbench:** add lead-proposed agent plans ([#76](https://github.com/AraneaDev/daedalus/issues/76)) ([9c5a86b](https://github.com/AraneaDev/daedalus/commit/9c5a86b6377cfddbb5e98509cd5fd541f3a606ea))
+
 ## [0.0.25](https://github.com/AraneaDev/daedalus/compare/v0.0.24...v0.0.25) (2026-11-29)
 
 
