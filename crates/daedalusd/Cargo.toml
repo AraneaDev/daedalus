@@ -21,6 +21,7 @@ noyalib.workspace = true
 portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true

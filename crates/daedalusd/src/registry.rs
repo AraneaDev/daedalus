@@ -1,3 +1,4 @@
+mod action_calls;
 mod action_log;
 mod actions;
 mod agent_bridge;
@@ -217,6 +218,7 @@ fn build_workspace_record(
 pub struct Registry {
     journal_epoch: WorkspaceId,
     action_log: Mutex<action_log::ActionLog>,
+    action_calls: action_calls::ActionCalls,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: broadcast::Sender<ServerEvent>,
@@ -255,6 +257,7 @@ impl Registry {
         Self {
             journal_epoch: WorkspaceId::new(),
             action_log: Mutex::default(),
+            action_calls: action_calls::ActionCalls::default(),
             supervisor,
             shell_integration,
             event_tx,
@@ -301,6 +304,44 @@ impl Registry {
             .get(&id)
             .ok_or(ProtoError::WorkspaceNotFound(id))?;
         Ok(ws.journal.read(id, self.journal_epoch, cursor))
+    }
+
+    pub(crate) async fn deduplicate_action<F, Fut>(
+        &self,
+        call: &daedalus_proto::actions_v2::ActionCall,
+        origin: daedalus_proto::actions::ActionOrigin,
+        execute: F,
+    ) -> Result<daedalus_proto::actions_v2::ActionReply, ProtoError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<
+                Output = Result<daedalus_proto::actions_v2::ActionReply, ProtoError>,
+            >,
+    {
+        self.action_calls.execute(call, origin, execute).await
+    }
+
+    pub(crate) async fn record_action(
+        &self,
+        workspace: Option<WorkspaceId>,
+        action: &'static str,
+        origin: daedalus_proto::actions::ActionOrigin,
+    ) -> daedalus_proto::actions_v2::EventCursor {
+        self.action_log
+            .lock()
+            .await
+            .record_v2(workspace, action, origin)
+    }
+
+    pub(crate) async fn action_cursor(&self) -> daedalus_proto::actions_v2::EventCursor {
+        self.action_log.lock().await.cursor()
+    }
+
+    pub(crate) async fn action_events_v2(
+        &self,
+        after: Option<daedalus_proto::actions_v2::EventCursor>,
+    ) -> daedalus_proto::actions_v2::EventPage {
+        self.action_log.lock().await.page_v2(after)
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<ServerEvent> {
@@ -1065,6 +1106,12 @@ impl Registry {
         };
 
         if changed {
+            self.record_action(
+                Some(workspace_id),
+                "workspace.runtime_updated",
+                daedalus_proto::actions::ActionOrigin::DaemonBackground,
+            )
+            .await;
             let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
                 workspace_id,
                 bound_ports,

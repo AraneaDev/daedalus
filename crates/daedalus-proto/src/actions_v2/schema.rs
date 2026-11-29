@@ -1,0 +1,268 @@
+use super::{BranchIntent, EventCursor};
+use crate::actions::{ActionDefinition, DefaultAgent, PaneProvisionOptions};
+use crate::{Assignment, PaneId, PaneRole, ProjectSetupBaseline, WorkspaceId};
+use serde_json::{Value, json};
+use std::{collections::HashMap, path::PathBuf};
+use uuid::Uuid;
+
+pub(super) trait Shape {
+    fn shape() -> Value;
+    const OPTIONAL: bool = false;
+}
+
+pub(super) fn object(properties: Value, required: Vec<String>) -> Value {
+    json!({"type": "object", "additionalProperties": false,
+        "properties": properties, "required": required})
+}
+
+fn fields(properties: Value) -> Value {
+    let required = properties.as_object().unwrap().keys().cloned().collect();
+    object(properties, required)
+}
+
+macro_rules! shape {
+    ($ty:ty, $value:expr) => {
+        impl Shape for $ty {
+            fn shape() -> Value {
+                $value
+            }
+        }
+    };
+}
+
+shape!(bool, json!({"type": "boolean"}));
+shape!(String, json!({"type": "string"}));
+shape!(PathBuf, String::shape());
+shape!(Uuid, json!({"type": "string", "format": "uuid"}));
+shape!(WorkspaceId, Uuid::shape());
+shape!(PaneId, Uuid::shape());
+shape!(u8, json!({"type": "integer", "minimum": 0, "maximum": 255}));
+shape!(
+    u16,
+    json!({"type": "integer", "minimum": 0, "maximum": 65535})
+);
+shape!(
+    u64,
+    json!({"type": "integer", "minimum": 0, "maximum": u64::MAX})
+);
+shape!(usize, u64::shape());
+shape!(
+    i32,
+    json!({"type": "integer", "minimum": i32::MIN, "maximum": i32::MAX})
+);
+shape!(PaneRole, json!({"enum": ["agent", "service", "runner"]}));
+shape!(
+    DefaultAgent,
+    json!({"enum": ["agy", "claude", "codex", "shell"]})
+);
+shape!(BranchIntent, json!({"enum": ["create", "existing"]}));
+shape!(
+    Assignment,
+    fields(json!({
+        "id": String::shape(), "name": String::shape(), "role": PaneRole::shape(), "argv": Vec::<String>::shape()
+    }))
+);
+shape!(
+    ProjectSetupBaseline,
+    object(
+        json!({"assignments": Option::<Vec<Assignment>>::shape()}),
+        vec![]
+    )
+);
+shape!(
+    PaneProvisionOptions,
+    fields(json!({
+        "agent": DefaultAgent::shape(),
+        "cols": {"type": "integer", "minimum": 1, "maximum": 320},
+        "rows": {"type": "integer", "minimum": 1, "maximum": 120},
+        "launch_project_commands": bool::shape()
+    }))
+);
+
+impl<T: Shape> Shape for Vec<T> {
+    fn shape() -> Value {
+        json!({"type": "array", "items": T::shape()})
+    }
+}
+
+impl<T: Shape> Shape for Option<T> {
+    const OPTIONAL: bool = true;
+
+    fn shape() -> Value {
+        json!({"anyOf": [T::shape(), {"type":"null"}]})
+    }
+}
+
+impl<T: Shape> Shape for HashMap<String, T> {
+    fn shape() -> Value {
+        json!({"type": "object", "additionalProperties": T::shape()})
+    }
+}
+
+shape!(
+    EventCursor,
+    fields(json!({"epoch": Uuid::shape(), "sequence": u64::shape()}))
+);
+
+pub(super) fn definition(id: &str, mutates: bool, request: Value) -> ActionDefinition {
+    let mut required = vec!["request".into()];
+    if mutates {
+        required.push("request_id".into());
+    }
+    let input_schema = object(
+        json!({
+            "request": request,
+            "request_id": if mutates { Uuid::shape() } else { Option::<Uuid>::shape() },
+            "session_id": Option::<Uuid>::shape()
+        }),
+        required,
+    );
+    ActionDefinition {
+        id: id.into(),
+        description: description(id).into(),
+        mutates,
+        input_schema,
+        output_schema: fields(json!({"result": output(id), "cursor": EventCursor::shape()})),
+    }
+}
+
+fn description(id: &str) -> &str {
+    match id {
+        "workspace.list" => "List workspaces and their terminals",
+        "workspace.state" => "Inspect a workspace and its terminals",
+        "workspace.inspect" => "Inspect workspace membership, settings revision and board summary",
+        "workspace.create" => "Create a workspace for later terminal provisioning",
+        "session.inspect" => "Identify the calling UI session and its attribution",
+        "setup.launch_runner" => "Start a reviewed saved Runner assignment",
+        "workspace.create_and_provision" => "Create a workspace and start default terminals",
+        "workspace.create_manual" => "Create a workspace for reviewed setup",
+        "workspace.provision" => "Provision missing default terminals",
+        "workspace.recent" => "List recent daemon-host projects",
+        "workspace.close" => "Close a workspace with explicit teardown options",
+        "worktree.list" => "Discover worktrees on the daemon host",
+        "worktree.create" => "Open a workspace in a new or existing branch",
+        "setup.inspect" => "Inspect suggested commands and available executables",
+        "setup.save_and_launch" => "Commit a reviewed setup and launch selected assignments",
+        "setup.launch_reviewed" => "Start pending assignments from a reviewed setup",
+        "setup.install" => "Run an installer selected during setup",
+        "terminal.spawn" => "Start a terminal with explicit launch options",
+        "terminal.replace_agent" => "Replace the reviewed Agent terminal",
+        "terminal.close" => "Close a terminal and stop its process",
+        "terminal.input" => "Send text and optionally Enter to the terminal",
+        "terminal.send_bytes" => "Send encoded key or mouse input to the terminal",
+        "terminal.paste" => "Paste text using the PTY's terminal mode",
+        "terminal.resize" => "Resize a terminal controlled by this client session",
+        "terminal.take_resize_ownership" => "Make this session responsible for terminal size",
+        "terminal.snapshot" => "Read the current terminal grid",
+        "terminal.updates" => "Resume grid deltas or recover a fresh snapshot",
+        "terminal.scrollback" => "Read a page of terminal history",
+        "terminal.search" => "Find text in viewport and scrollback",
+        "terminal.failure_trace" => "Read a saved runner failure trace",
+        "terminal.forward_failure" => "Paste a runner failure into the selected Agent terminal",
+        "terminal.preview_image" => "Read a preview of a daemon workspace image",
+        "workspace.run_manifest_action" => "Run an action declared in the workspace manifest",
+        _ => id,
+    }
+}
+
+fn result(kind: &str, value: Value) -> Value {
+    fields(json!({"type": {"const": kind}, "value": value}))
+}
+
+fn rpc(kind: &str, value: Value) -> Value {
+    result("rpc", fields(json!({kind: value})))
+}
+
+fn output(id: &str) -> Value {
+    let record = || json!({"type":"object"});
+    let records = || json!({"type":"array", "items": record()});
+    let provision = || {
+        fields(json!({
+            "workspace_id": WorkspaceId::shape(),
+            "outcomes": {"type": "array", "items": fields(json!({
+                "role": PaneRole::shape(),
+                "pane_id": Option::<PaneId>::shape(),
+                "state": {"enum": ["started", "started_fallback_shell", "existing", "skipped", "failed"]}
+            }))}
+        }))
+    };
+    match id {
+        "workspace.list" => rpc("Workspaces", records()),
+        "workspace.recent" => rpc("RecentProjects", records()),
+        "workspace.state" => rpc("WorkspaceResolved", record()),
+        "workspace.create" | "workspace.create_manual" => rpc("WorkspaceCreated", record()),
+        "workspace.inspect" => result(
+            "workspace",
+            fields(json!({
+                "workspace": record(), "workbench_revision": u64::shape(),
+                "board": fields(json!({
+                    "orchestrator": Option::<String>::shape(),
+                    "approval_mode": {"enum": ["require_approval", "auto_start"]},
+                    "participants": usize::shape(), "proposals": usize::shape(), "tasks": usize::shape()
+                }))
+            })),
+        ),
+        "session.inspect" => result(
+            "session",
+            fields(json!({
+                "session_id": Uuid::shape(),
+                "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background"]}
+            })),
+        ),
+        "workspace.create_and_provision" | "workspace.provision" | "worktree.create" => {
+            result("provisioned", provision())
+        }
+        "worktree.list" => rpc("Worktrees", records()),
+        "setup.inspect" => rpc("SetupInspection", record()),
+        "setup.save_and_launch" | "setup.launch_reviewed" => result(
+            "setup",
+            fields(json!({
+                "committed": bool::shape(), "baseline": ProjectSetupBaseline::shape(),
+                "outcomes": {"type":"array", "items": fields(json!({
+                    "assignment_id": String::shape(), "role": PaneRole::shape(),
+                    "pane": {"type": ["object", "null"]}, "error_code": Option::<String>::shape()
+                }))}
+            })),
+        ),
+        "terminal.snapshot" => rpc("Snapshot", record()),
+        "terminal.updates" => result(
+            "terminal",
+            fields(json!({
+                "snapshot": {"type": ["object", "null"]}, "deltas": records(), "resize_owner": Option::<Uuid>::shape()
+            })),
+        ),
+        "terminal.take_resize_ownership" => result(
+            "resize_owner",
+            fields(json!({"owner": Option::<Uuid>::shape()})),
+        ),
+        "terminal.scrollback" => rpc(
+            "ScrollbackRows",
+            fields(json!({
+                "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": records()
+            })),
+        ),
+        "terminal.search" => rpc(
+            "SearchMatches",
+            fields(json!({
+                "pane_id": PaneId::shape(), "total_scrollback": usize::shape(),
+                "matches": {"type":"array", "items": fields(json!({
+                    "abs_row": u64::shape(), "start_col": u16::shape(), "end_col": u16::shape()
+                }))}
+            })),
+        ),
+        "terminal.failure_trace" => rpc("FailureTrace", json!({"type": ["object", "null"]})),
+        "terminal.forward_failure" => {
+            result("forwarded", fields(json!({"exit_code": i32::shape()})))
+        }
+        "terminal.preview_image" => rpc(
+            "ImagePreview",
+            fields(json!({
+                "width": u64::shape(), "height": u64::shape(), "rgba": Vec::<u8>::shape()
+            })),
+        ),
+        "setup.install" | "setup.launch_runner" | "terminal.spawn" | "terminal.replace_agent" => {
+            rpc("PaneSpawned", record())
+        }
+        _ => result("rpc", json!({"const": "Ok"})),
+    }
+}

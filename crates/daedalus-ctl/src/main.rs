@@ -432,10 +432,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Commands::Rpc {
-        action: commands::rpc_actions::Command::List,
+        action: commands::rpc_actions::Command::List { version },
     } = cli.command
     {
-        return commands::rpc_actions::print_catalog();
+        return commands::rpc_actions::print_catalog(version);
     }
 
     let mut client = DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?;
@@ -449,12 +449,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Commands::Rpc {
-            action: commands::rpc_actions::Command::Events { after },
+            action: commands::rpc_actions::Command::Events { after, v2, epoch },
         } => {
-            commands::rpc_actions::events(&mut client, after).await?;
+            commands::rpc_actions::events(&mut client, after, v2, epoch).await?;
         }
         Commands::Rpc {
-            action: commands::rpc_actions::Command::List,
+            action: commands::rpc_actions::Command::List { .. },
         } => {
             unreachable!("catalog listing exits before daemon connect")
         }

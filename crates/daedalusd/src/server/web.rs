@@ -1,7 +1,8 @@
-use super::constant_time_eq;
+use super::{action_auth::Credentials, actions, constant_time_eq};
 use crate::registry::Registry;
-use daedalus_proto::ProtoError;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
+use daedalus_proto::actions_v2::{ActionCall, ActionRequest as V2Request, EventCursor};
+use daedalus_proto::{ProtoError, WorkspaceId};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes};
 use hyper::{Method, Request, Response, StatusCode, header};
@@ -27,7 +28,11 @@ pub(super) struct WebListener {
 }
 
 impl WebListener {
-    pub(super) async fn bind(port: u16, registry: Arc<Registry>) -> std::io::Result<Self> {
+    pub(super) async fn bind(
+        port: u16,
+        registry: Arc<Registry>,
+        credentials: Arc<Credentials>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let host = listener.local_addr()?.to_string();
         let routes = Arc::new(Routes {
@@ -35,6 +40,7 @@ impl WebListener {
             host,
             token: Uuid::new_v4().simple().to_string(),
             registry,
+            credentials,
             actions: Arc::new(Semaphore::new(MAX_ACTIONS as usize)),
         });
         Ok(Self { listener, routes })
@@ -83,6 +89,7 @@ struct Routes {
     host: String,
     origin: String,
     token: String,
+    credentials: Arc<Credentials>,
     actions: Arc<Semaphore>,
 }
 
@@ -130,16 +137,57 @@ impl Routes {
         let authorized = headers
             .get(header::AUTHORIZATION)
             .and_then(|header| header.as_bytes().strip_prefix(b"Bearer "))
-            .is_some_and(|actual| constant_time_eq(actual, self.token.as_bytes()));
-        if !authorized {
+            .and_then(|token| {
+                if constant_time_eq(token, self.token.as_bytes()) {
+                    Some(ActionOrigin::Http)
+                } else {
+                    self.credentials.authenticate(token)
+                }
+            });
+        let Some(origin) = authorized else {
             return error(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
                 "Open the workbench URL printed by the daemon.",
             );
-        }
+        };
 
         match (request.method(), path) {
+            (&Method::GET, "/api/v2/actions") => match CatalogScope::parse(request.uri().query()) {
+                Ok(scope) => self.catalog(scope).await,
+                Err(()) => invalid_action(),
+            },
+            (&Method::GET, "/api/v2/events") => match parse_event_cursor(request.uri().query()) {
+                Ok(after) => json_response(
+                    StatusCode::OK,
+                    json!(self.registry.action_events_v2(after).await),
+                ),
+                Err(()) => error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_cursor",
+                    "Use a daemon epoch and a nonnegative event sequence.",
+                ),
+            },
+            (&Method::GET, "/api/v2/workspaces") => {
+                self.execute_v2(read_call(V2Request::WorkspaceList {}), origin)
+                    .await
+            }
+            (&Method::GET, path) if path.starts_with("/api/v2/workspaces/") => {
+                match workspace_state_path(path, "/api/v2/workspaces/") {
+                    Some(workspace_id) => {
+                        self.execute_v2(
+                            read_call(V2Request::WorkspaceState { workspace_id }),
+                            origin,
+                        )
+                        .await
+                    }
+                    None => error(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "This route does not exist.",
+                    ),
+                }
+            }
             (&Method::GET, "/api/v1/actions") => json_response(
                 StatusCode::OK,
                 json!({"version": VERSION, "actions": catalog()}),
@@ -167,8 +215,16 @@ impl Routes {
                 StatusCode::OK,
                 json!({"workspaces": self.registry.workspace_action_index().await}),
             ),
-            (&Method::POST, path) if path.starts_with("/api/v1/actions/") => {
-                let action_id = path.trim_start_matches("/api/v1/actions/").to_owned();
+            (&Method::POST, path)
+                if path.starts_with("/api/v1/actions/") || path.starts_with("/api/v2/actions/") =>
+            {
+                let v2 = path.starts_with("/api/v2/");
+                let prefix = if v2 {
+                    "/api/v2/actions/"
+                } else {
+                    "/api/v1/actions/"
+                };
+                let action_id = path.trim_start_matches(prefix).to_owned();
                 if headers
                     .get(header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
@@ -189,8 +245,17 @@ impl Routes {
                         "Send a complete JSON body of at most 32 KiB.",
                     );
                 };
-                match serde_json::from_slice::<ActionRequest>(&body.to_bytes()) {
-                    Ok(action) if action.id() == action_id => self.execute(action).await,
+                let body = body.to_bytes();
+                if v2 {
+                    return match serde_json::from_slice::<ActionCall>(&body) {
+                        Ok(call) if call.request.id() == action_id => {
+                            self.execute_v2(call, origin).await
+                        }
+                        _ => invalid_action(),
+                    };
+                }
+                match serde_json::from_slice::<ActionRequest>(&body) {
+                    Ok(action) if action.id() == action_id => self.execute(action, origin).await,
                     _ => error(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",
@@ -199,16 +264,11 @@ impl Routes {
                 }
             }
             (&Method::GET, path) => {
-                let workspace = path
-                    .strip_prefix("/api/v1/workspaces/")
-                    .and_then(|target| target.strip_suffix("/state"))
-                    .and_then(|id| Uuid::parse_str(id).ok());
+                let workspace = workspace_state_path(path, "/api/v1/workspaces/");
                 match workspace {
                     Some(id) => {
-                        self.execute(ActionRequest::WorkspaceState {
-                            workspace_id: daedalus_proto::WorkspaceId(id),
-                        })
-                        .await
+                        self.execute(ActionRequest::WorkspaceState { workspace_id: id }, origin)
+                            .await
                     }
                     None => error(
                         StatusCode::NOT_FOUND,
@@ -225,8 +285,95 @@ impl Routes {
         }
     }
 
-    async fn execute(&self, action: ActionRequest) -> Response<Full<Bytes>> {
-        let result = if action.mutates() {
+    async fn catalog(&self, scope: CatalogScope) -> Response<Full<Bytes>> {
+        let pane = match scope.pane {
+            Some(id) => self.registry.get_pane(id).await.ok(),
+            None => None,
+        };
+        let workspace = match scope.workspace {
+            Some(id) => self
+                .registry
+                .workspace_action_index()
+                .await
+                .into_iter()
+                .any(|(workspace, _)| workspace == id),
+            None => false,
+        };
+        let actions = daedalus_proto::actions_v2::catalog()
+            .into_iter()
+            .map(|definition| {
+                let properties = &definition.input_schema["properties"]["request"]["properties"];
+                let required = &definition.input_schema["properties"]["request"]["required"];
+                let requires_workspace = required
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|item| item == "workspace_id"));
+                let requires_pane = properties.get("pane_id").is_some()
+                    || properties.get("runner_pane_id").is_some();
+                let reason = if definition.id == "terminal.preview_image" && !cfg!(unix) {
+                    Some("Image previews are unavailable on this daemon host.")
+                } else if scope.query && requires_workspace && !workspace {
+                    Some("Select an available workspace.")
+                } else if scope.query
+                    && requires_pane
+                    && pane.as_ref().is_none_or(|pane| {
+                        scope.workspace.is_some_and(|id| pane.workspace_id() != id)
+                    })
+                {
+                    Some("Select an available terminal in this workspace.")
+                } else if scope.query
+                    && matches!(
+                        definition.id.as_str(),
+                        "session.inspect" | "terminal.take_resize_ownership"
+                    )
+                    && scope.session.is_none()
+                {
+                    Some("Identify the UI session.")
+                } else {
+                    None
+                };
+                let mut entry = json!(definition);
+                if scope.query || reason.is_some() {
+                    entry["available"] = json!(reason.is_none());
+                    entry["disabled_reason"] = json!(reason);
+                }
+                entry
+            })
+            .collect::<Vec<_>>();
+        json_response(
+            StatusCode::OK,
+            json!({"version":daedalus_proto::actions_v2::VERSION, "actions": actions}),
+        )
+    }
+
+    async fn execute_v2(&self, call: ActionCall, origin: ActionOrigin) -> Response<Full<Bytes>> {
+        let mutates = call.request.mutates();
+        let registry = Arc::clone(&self.registry);
+        self.action_response(
+            mutates,
+            async move { actions::execute(&registry, call, origin).await },
+            |reply| json!(reply),
+        )
+        .await
+    }
+
+    async fn execute(&self, action: ActionRequest, origin: ActionOrigin) -> Response<Full<Bytes>> {
+        let mutates = action.mutates();
+        let registry = Arc::clone(&self.registry);
+        self.action_response(
+            mutates,
+            async move { registry.execute_action_from(action, origin).await },
+            |reply| json!({"result": reply}),
+        )
+        .await
+    }
+
+    async fn action_response<T: Send + 'static>(
+        &self,
+        mutates: bool,
+        execute: impl Future<Output = Result<T, ProtoError>> + Send + 'static,
+        encode: impl FnOnce(T) -> Value,
+    ) -> Response<Full<Bytes>> {
+        let result = if mutates {
             let Ok(permit) = Arc::clone(&self.actions).try_acquire_owned() else {
                 return error(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -234,12 +381,9 @@ impl Routes {
                     "The daemon is running other actions. Try again shortly.",
                 );
             };
-            let registry = Arc::clone(&self.registry);
             match tokio::spawn(async move {
                 let _permit = permit;
-                registry
-                    .execute_action_from(action, ActionOrigin::Http)
-                    .await
+                execute.await
             })
             .await
             {
@@ -247,12 +391,10 @@ impl Routes {
                 Err(_) => Err(ProtoError::Internal("HTTP action task failed".into())),
             }
         } else {
-            self.registry
-                .execute_action_from(action, ActionOrigin::Http)
-                .await
+            execute.await
         };
         match result {
-            Ok(result) => json_response(StatusCode::OK, json!({"result": result})),
+            Ok(result) => json_response(StatusCode::OK, encode(result)),
             Err(failure) => {
                 let status = match failure {
                     ProtoError::PaneNotFound(_) | ProtoError::WorkspaceNotFound(_) => {
@@ -270,6 +412,83 @@ impl Routes {
             }
         }
     }
+}
+
+#[derive(Default)]
+struct CatalogScope {
+    query: bool,
+    workspace: Option<WorkspaceId>,
+    pane: Option<daedalus_proto::PaneId>,
+    session: Option<Uuid>,
+}
+
+impl CatalogScope {
+    fn parse(query: Option<&str>) -> Result<Self, ()> {
+        let mut scope = Self::default();
+        if let Some(query) = query {
+            scope.query = true;
+            for field in query.split('&') {
+                match field.split_once('=') {
+                    Some(("workspace_id", value)) if scope.workspace.is_none() => {
+                        scope.workspace = Some(WorkspaceId(Uuid::parse_str(value).map_err(|_| ())?))
+                    }
+                    Some(("pane_id", value)) if scope.pane.is_none() => {
+                        scope.pane = Some(daedalus_proto::PaneId(
+                            Uuid::parse_str(value).map_err(|_| ())?,
+                        ))
+                    }
+                    Some(("session_id", value)) if scope.session.is_none() => {
+                        scope.session = Some(Uuid::parse_str(value).map_err(|_| ())?)
+                    }
+                    _ => return Err(()),
+                }
+            }
+        }
+        Ok(scope)
+    }
+}
+
+fn read_call(request: V2Request) -> ActionCall {
+    ActionCall {
+        request_id: None,
+        session_id: None,
+        request,
+    }
+}
+
+fn workspace_state_path(path: &str, prefix: &str) -> Option<WorkspaceId> {
+    let target = path.strip_prefix(prefix)?.strip_suffix("/state")?;
+    Uuid::parse_str(target).ok().map(WorkspaceId)
+}
+
+fn parse_event_cursor(query: Option<&str>) -> Result<Option<EventCursor>, ()> {
+    let Some(query) = query else {
+        return Ok(None);
+    };
+    let (mut epoch, mut sequence) = (None, None);
+    for field in query.split('&') {
+        match field.split_once('=') {
+            Some(("epoch", value)) if epoch.is_none() => {
+                epoch = Some(Uuid::parse_str(value).map_err(|_| ())?)
+            }
+            Some(("after", value)) if sequence.is_none() => {
+                sequence = Some(value.parse::<u64>().map_err(|_| ())?)
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok(Some(EventCursor {
+        epoch: epoch.ok_or(())?,
+        sequence: sequence.ok_or(())?,
+    }))
+}
+
+fn invalid_action() -> Response<Full<Bytes>> {
+    error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "Input does not match the action schema.",
+    )
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response<Full<Bytes>> {

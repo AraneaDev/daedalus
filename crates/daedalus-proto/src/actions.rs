@@ -162,7 +162,7 @@ pub struct ActionDefinition {
     pub output_schema: Value,
 }
 
-/// Source labels describe the transport or a client's declared role.
+/// Origins distinguish authenticated credentials from transport and client declarations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionOrigin {
@@ -170,6 +170,18 @@ pub enum ActionOrigin {
     DesktopDeclared,
     CliDeclared,
     Http,
+    HumanAuthenticated,
+    AutomationAuthenticated,
+    DaemonBackground,
+}
+
+impl ActionOrigin {
+    pub fn is_authenticated_role(self) -> bool {
+        matches!(
+            self,
+            Self::HumanAuthenticated | Self::AutomationAuthenticated
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

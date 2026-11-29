@@ -6,6 +6,9 @@ use crate::{
     actions::{ActionOrigin, PaneProvisionOptions},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+mod schema;
+use schema::Shape;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -33,6 +36,19 @@ macro_rules! define_actions {
             &[$($id),*]
         }
 
+        pub fn catalog() -> Vec<crate::actions::ActionDefinition> {
+            vec![$({
+                let mut properties = serde_json::Map::new();
+                properties.insert("action".into(), json!({"const": $id}));
+                let required = [
+                    Some("action".into()),
+                    $($((!<$field_type>::OPTIONAL).then(|| stringify!($field).into()),)*)?
+                ].into_iter().flatten().collect();
+                $($(properties.insert(stringify!($field).into(), <$field_type>::shape());)*)?
+                schema::definition($id, $mutates, schema::object(properties.into(), required))
+            }),*]
+        }
+
         impl ActionRequest {
             pub const fn id(&self) -> &'static str {
                 match self {
@@ -50,18 +66,22 @@ macro_rules! define_actions {
 }
 
 define_actions! {
-    WorkspaceList => "workspace.list", false;
+    WorkspaceList {} => "workspace.list", false;
     WorkspaceState { workspace_id: WorkspaceId } => "workspace.state", false;
+    InspectWorkspace { workspace_id: WorkspaceId } => "workspace.inspect", false;
+    CreateWorkspaceOnly { name: String, root_dir: PathBuf, env: HashMap<String, String> } => "workspace.create", true;
+    InspectSession {} => "session.inspect", false;
     CreateWorkspace { name: String, root_dir: PathBuf, options: PaneProvisionOptions } => "workspace.create_and_provision", true;
     CreateManualWorkspace { name: String, root_dir: PathBuf } => "workspace.create_manual", true;
     ProvisionWorkspace { workspace_id: WorkspaceId, options: PaneProvisionOptions } => "workspace.provision", true;
-    RecentProjects => "workspace.recent", false;
+    RecentProjects {} => "workspace.recent", false;
     CloseWorkspace { workspace_id: WorkspaceId, compose_down: bool, remove_worktree: bool, force_remove_worktree: bool } => "workspace.close", true;
     DiscoverWorktrees { repo_dir: PathBuf } => "worktree.list", false;
     CreateWorktree { repo_dir: PathBuf, branch: String, intent: BranchIntent, options: PaneProvisionOptions } => "worktree.create", true;
     InspectSetup { root_dir: PathBuf, executables: Vec<String> } => "setup.inspect", false;
     SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16, rows: u16 } => "setup.save_and_launch", true;
     LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16, rows: u16 } => "setup.launch_reviewed", true;
+    LaunchRunner { workspace_id: WorkspaceId, expected: Assignment, cols: u16, rows: u16 } => "setup.launch_runner", true;
     Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16, rows: u16 } => "setup.install", true;
     SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16, rows: u16, env: HashMap<String,String> } => "terminal.spawn", true;
     ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16, rows: u16 } => "terminal.replace_agent", true;
@@ -120,6 +140,8 @@ pub struct ActionReply {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ActionValue {
     Rpc(Box<ResponsePayload>),
+    Workspace(Box<WorkspaceInspection>),
+    Session(SessionInspection),
     Provisioned(ProvisionedWorkspace),
     Setup(SetupLaunch),
     Terminal(TerminalUpdate),
@@ -159,4 +181,26 @@ pub struct TerminalUpdate {
     pub snapshot: Option<GridSnapshot>,
     pub deltas: Vec<GridDelta>,
     pub resize_owner: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceInspection {
+    pub workspace: crate::WorkspaceInfo,
+    pub workbench_revision: u64,
+    pub board: BoardSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSummary {
+    pub orchestrator: Option<String>,
+    pub approval_mode: crate::agent_bus::ApprovalMode,
+    pub participants: usize,
+    pub proposals: usize,
+    pub tasks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInspection {
+    pub session_id: Uuid,
+    pub origin: ActionOrigin,
 }

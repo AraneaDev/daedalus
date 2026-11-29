@@ -1,8 +1,12 @@
+mod action_auth;
+mod actions;
+mod legacy_actions;
 mod subscription;
 mod task_exit;
 mod web;
 mod workbench;
 
+use action_auth::Credentials;
 use subscription::{SubscriberExit, Subscription, forward_subscriber_events};
 use task_exit::{join_worker, report_task_exit};
 
@@ -12,6 +16,7 @@ use crate::registry::Registry;
 use crate::runtime_monitor;
 use crate::shell_integration::ShellIntegration;
 use crate::supervisor::Supervisor;
+use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
 use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, default_events_socket_path,
@@ -32,7 +37,7 @@ pub struct DaemonServer {
     registry: Arc<Registry>,
     external_hook: Option<ExternalHookServer>,
     web_listener: Option<web::WebListener>,
-    auth_token: Option<String>,
+    credentials: Arc<Credentials>,
 }
 
 impl DaemonServer {
@@ -148,13 +153,33 @@ impl DaemonServer {
             registry,
             external_hook,
             web_listener: None,
-            auth_token,
+            credentials: Arc::new(Credentials::shared(auth_token)),
         })
+    }
+
+    /// Configures distinct credentials for attributed human and automation requests.
+    pub fn configure_action_credentials(
+        &mut self,
+        human: Option<String>,
+        automation: Option<String>,
+    ) -> std::io::Result<()> {
+        Arc::get_mut(&mut self.credentials)
+            .ok_or_else(|| {
+                std::io::Error::other(
+                    "Configure action credentials before enabling the web workbench.",
+                )
+            })?
+            .configure_roles(human, automation)
     }
 
     /// Enables the loopback workbench and returns its per-process launch URL.
     pub async fn enable_web_workbench(&mut self, port: u16) -> std::io::Result<String> {
-        let listener = web::WebListener::bind(port, Arc::clone(&self.registry)).await?;
+        let listener = web::WebListener::bind(
+            port,
+            Arc::clone(&self.registry),
+            Arc::clone(&self.credentials),
+        )
+        .await?;
         let url = listener.launch_url();
         self.web_listener = Some(listener);
         Ok(url)
@@ -213,8 +238,8 @@ impl DaemonServer {
                     match accept_res {
                         Ok(stream) => {
                             let reg = Arc::clone(&self.registry);
-                            let auth_token = self.auth_token.clone();
-                            client_tasks.spawn(handle_client(stream, reg, auth_token));
+                            let credentials = Arc::clone(&self.credentials);
+                            client_tasks.spawn(handle_client(stream, reg, credentials));
                         }
                         Err(e) => {
                             error!(error = %e, "accept failed");
@@ -283,7 +308,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: Option<String>) {
+async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: Arc<Credentials>) {
     let (mut reader, mut writer) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(CLIENT_OUTBOUND_CAPACITY);
     let filter = Arc::new(Subscription::default());
@@ -323,7 +348,7 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: O
     };
 
     let reader_fut = async move {
-        let mut authenticated = auth_token.is_none();
+        let mut origin = credentials.default_ipc_origin();
         loop {
             // Finish an in-flight mutation before closing. Only cancel idle reads.
             let frame = tokio::select! {
@@ -334,22 +359,26 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: O
             match frame {
                 Ok(Some(req)) => {
                     let result = match req.payload {
-                        ClientMessage::Authenticate { token } => match &auth_token {
-                            None => Ok(ResponsePayload::Ok),
-                            Some(expected)
-                                if constant_time_eq(token.as_bytes(), expected.as_bytes()) =>
+                        ClientMessage::Authenticate { token } => {
+                            match credentials
+                                .authenticate(token.as_bytes())
+                                .or_else(|| credentials.default_ipc_origin())
                             {
-                                authenticated = true;
-                                Ok(ResponsePayload::Ok)
+                                Some(authenticated) => {
+                                    origin = Some(authenticated);
+                                    Ok(ResponsePayload::Ok)
+                                }
+                                None => Err(ProtoError::Unauthorized(
+                                    "invalid authentication token".into(),
+                                )),
                             }
-                            Some(_) => Err(ProtoError::Unauthorized(
-                                "invalid authentication token".to_string(),
-                            )),
+                        }
+                        other => match origin {
+                            Some(origin) => {
+                                dispatch_request(&registry, &filter, other, origin).await
+                            }
+                            None => Err(ProtoError::Unauthorized("authentication required".into())),
                         },
-                        _ if !authenticated => Err(ProtoError::Unauthorized(
-                            "authentication required".to_string(),
-                        )),
-                        other => dispatch_request(&registry, &filter, other).await,
                     };
                     let resp = ServerMessage::Response { id: req.id, result };
                     if out_tx.send(resp).await.is_err() {
@@ -375,18 +404,43 @@ async fn dispatch_request(
     registry: &Registry,
     filter: &Subscription,
     msg: ClientMessage,
+    origin: ActionOrigin,
+) -> Result<ResponsePayload, ProtoError> {
+    let mutation = legacy_actions::LegacyMutation::identify(registry, &msg).await;
+    let response = dispatch(registry, filter, msg, origin).await?;
+    if let Some(mutation) = mutation {
+        mutation.record(registry, &response, origin).await;
+    }
+    Ok(response)
+}
+
+async fn dispatch(
+    registry: &Registry,
+    filter: &Subscription,
+    msg: ClientMessage,
+    origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
-        ClientMessage::ExecuteActionV2(_) | ClientMessage::ReadActionEventsV2 { .. } => Err(
-            ProtoError::InvalidRequest("The v2 action service is unavailable.".into()),
-        ),
+        ClientMessage::ExecuteActionV2(call) => Ok(ResponsePayload::ActionV2(Box::new(
+            actions::execute(registry, *call, origin).await?,
+        ))),
+        ClientMessage::ReadActionEventsV2 { after } => Ok(ResponsePayload::ActionEventsV2(
+            registry.action_events_v2(after).await,
+        )),
         ClientMessage::ExecuteAction(request) => Ok(ResponsePayload::Action(
-            registry
-                .execute_action_from(request, daedalus_proto::actions::ActionOrigin::DaemonRpc)
-                .await?,
+            registry.execute_action_from(request, origin).await?,
         )),
         ClientMessage::ExecuteActionFrom { request, source } => Ok(ResponsePayload::Action(
-            registry.execute_action_from(request, source.into()).await?,
+            registry
+                .execute_action_from(
+                    request,
+                    if origin.is_authenticated_role() {
+                        origin
+                    } else {
+                        source.into()
+                    },
+                )
+                .await?,
         )),
         ClientMessage::ReadActionEvents { after } => Ok(ResponsePayload::ActionEvents(
             registry.action_events(after).await,
@@ -723,7 +777,11 @@ mod tests {
             events.clone(),
             None,
         ));
-        let mut connection = std::pin::pin!(handle_client(stream.unwrap(), registry, None));
+        let mut connection = std::pin::pin!(handle_client(
+            stream.unwrap(),
+            registry,
+            Arc::new(Credentials::default())
+        ));
 
         let subscribe = async {
             write_frame(

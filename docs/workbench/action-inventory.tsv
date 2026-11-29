@@ -1,0 +1,33 @@
+workspace.list	Workspace sidebar	Workspaces sidebar	Daemon-host fixtures
+workspace.state	Workspace details	Workspace details	Workspace present
+workspace.create_and_provision	New workspace quick launch	New workspace quick launch	Daemon-host directory and shell
+workspace.create_manual	Guided setup start	Guided setup start	Daemon-host directory
+workspace.provision	Retry default terminals	Retry default terminals	Workspace has pending pane roles
+workspace.recent	Recent projects	Recent projects	Fixture with previously used projects
+workspace.close	Close workspace confirmation	Close workspace confirmation	Git and Compose fixtures for optional teardown
+worktree.list	Worktree chooser	Worktree chooser	Daemon-host Git repository
+worktree.create	Worktree branch review	Worktree branch review	Git repository with branches and worktrees
+setup.inspect	Setup review	Setup review	Daemon-host executable discovery
+setup.save_and_launch	Confirm setup	Confirm setup	Review baseline and selected launch targets
+setup.launch_reviewed	Retry pending assignments	Retry pending assignments	Reviewed setup and partial launch failure
+setup.install	Install selected dependencies	Install selected dependencies	Host fixture with a disposable installer command
+terminal.spawn	New terminal	Add terminal	Daemon-host PTY and command
+terminal.replace_agent	Change Agent preset	Change Agent preset	Workspace and expected Agent pane
+terminal.close	Close terminal	Close terminal	Live pane in workspace
+terminal.input	Keyboard input	Terminal keyboard input	Focused live PTY
+terminal.send_bytes	Keys and terminal mouse	Keys and terminal mouse	PTY including DEC mouse mode
+terminal.paste	Paste into terminal	Paste into terminal	Client clipboard permission and PTY mode
+terminal.resize	Resize terminal	Resize terminal	Session owns the live PTY size
+terminal.take_resize_ownership	Focus and resize terminal	Take size control	Two UI sessions and a live pane
+terminal.snapshot	Terminal view	Terminal view	Daemon PTY grid
+terminal.updates	Terminal updates	Terminal updates	Daemon PTY grid and an expired delta sequence
+terminal.scrollback	Terminal scrollback	Terminal scrollback	Output beyond visible rows
+terminal.search	Find in terminal	Find in terminal	Visible and historical matching rows
+terminal.failure_trace	Runner failure detail	Runner failure detail	Captured nonzero Runner exit
+terminal.forward_failure	Send failure to Agent	Send failure to Agent	Runner and eligible Agent in same workspace
+terminal.preview_image	Preview terminal link	Preview workspace PNG	PNG inside daemon-host workspace
+workspace.run_manifest_action	Workspace actions palette	Workspace actions palette	Workspace manifest with configured actions
+workspace.inspect	Workspace details and badges	Workspace details and badges	Workspace with settings and board state
+workspace.create	New workspace setup	Manual workspace setup	Daemon-host directory and optional environment
+setup.launch_runner	Run saved test	Run saved test	Reviewed Runner assignment
+session.inspect	Session diagnostics	Session diagnostics	Identified UI client session
