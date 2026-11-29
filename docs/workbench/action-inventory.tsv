@@ -10,14 +10,14 @@ agent.join	Register participant	Register participant	agent.join	Live Agent pane 
 agent.leave	Remove participant	Remove participant	agent.leave	Registered eligible participant	pending	pending	pending
 agent.list	Agents tab	Agents tab	agent.list	Workspace board	pending	pending	pending
 agent.reject	Reject proposal	Reject proposal	agent.reject	Pending task proposal	pending	pending	pending
-agent.select_orchestrator	Select orchestrator	Select orchestrator	agent.select_orchestrator	Registered participant	pending	pending	pending
-agent.send	Send message	Send message	agent.send	Registered sender and recipient	pending	pending	pending
-agent.set_approval_mode	Approval policy	Approval policy	agent.set_approval_mode	Workspace board	pending	pending	pending
+agent.select_orchestrator	Select orchestrator	Select orchestrator	agent.select_orchestrator	Registered participant	pending	Agent Board permits custom registration and reads persisted inbox and timeline events	pending
+agent.send	Send message	Send message	agent.send	Registered sender and recipient	pending	Agent Board permits custom registration and reads persisted inbox and timeline events	pending
+agent.set_approval_mode	Approval policy	Approval policy	agent.set_approval_mode	Workspace board	pending	Agent Board permits custom registration and reads persisted inbox and timeline events	pending
 agent.timeline	Board activity	Board activity	agent.timeline	Workspace board and cursor	pending	Agent Board permits custom registration and reads persisted inbox and timeline events	pending
 session.inspect	Session diagnostics	Session diagnostics	session.inspect	Identified UI client session	pending	runner traces are forwarded to the chosen agent and diagnostics show authenticated origin	v2_workspace_and_terminal_actions_observe_the_same_pty
 settings.get	Settings	Settings	settings.get	Workspace with a readable workbench	pending	settings preserve a stale draft and widget preview and create use the reviewed revision	pending
 settings.update	Settings save	Settings save	settings.update	Expected workspace revision	scoped_settings_and_conflict_apply_pass_guarded_typed_payloads	settings preserve a stale draft and widget preview and create use the reviewed revision	v2_http_and_legacy_ipc_apply_the_same_settings_transition
-setup.inspect	Setup review	Setup review	setup.inspect	Daemon-host executable discovery	pending	pending	v2_workspace_and_terminal_actions_observe_the_same_pty
+setup.inspect	Setup review	Setup review	setup.inspect	Daemon-host executable discovery	pending	a stale setup can adopt the current baseline and retry only failed assignments	v2_workspace_and_terminal_actions_observe_the_same_pty
 setup.install	Install selected dependencies	Install selected dependencies	setup.install	Host fixture with a disposable installer command	pending	pending	pending
 setup.launch_reviewed	Retry pending assignments	Retry pending assignments	setup.launch_reviewed	Reviewed setup and partial launch failure	pending	a stale setup can adopt the current baseline and retry only failed assignments	reviewed_launch_keeps_successful_panes_and_retries_pending_assignments
 setup.launch_runner	Run saved test	Run saved test	setup.launch_runner	Reviewed Runner assignment	pending	pending	pending
@@ -52,7 +52,7 @@ widget.create	New widget	New widget	widget.create	Workspace revision and optiona
 widget.duplicate	Duplicate widget	Duplicate widget	widget.duplicate	Existing widget and unused ID	pending	pending	pending
 widget.invoke	Widget detail action	Declared widget action	widget.invoke	Widget definition, action ID and reviewed revision	widget_details_show_composed_values_and_referenced_actions	template instantiation keeps the reference and separates displayed and other widget actions	pending
 widget.move	Move widget	Move widget	widget.move	Existing widget and final position	pending	pending	pending
-widget.pin	Pin widget	Pin widget	widget.pin	Widget present at reviewed revision	pending	pending	widget_template_creation_is_guarded_and_noop_edits_keep_the_revision
+widget.pin	Pin widget	Pin widget	widget.pin	Widget present at reviewed revision	pending	template instantiation keeps the reference and separates displayed and other widget actions	widget_template_creation_is_guarded_and_noop_edits_keep_the_revision
 widget.preview	Preview widget	Preview widget	widget.preview	Definition and matching daemon runtime	pending	settings preserve a stale draft and widget preview and create use the reviewed revision	pending
 widget.refresh	Refresh widget	Refresh widget	widget.refresh	Widget with a refreshable source	pending	pending	pending
 widget.remove	Remove widget	Remove widget	widget.remove	Widget present at reviewed revision	pending	pending	pending
@@ -67,11 +67,11 @@ workspace.close	Close workspace confirmation	Close workspace confirmation	worksp
 workspace.create	New workspace setup	Manual workspace setup	workspace.create	Daemon-host directory and optional environment	pending	pending	v2_reconnect_reconciles_the_workspace_before_retrying_an_accepted_request
 workspace.create_and_provision	New workspace quick launch	New workspace quick launch	workspace.create_and_provision	Daemon-host directory and shell	pending	pending	v2_workspace_and_terminal_actions_observe_the_same_pty
 workspace.create_manual	Guided setup start	Guided setup start	workspace.create_manual	Daemon-host directory	pending	a stale setup can adopt the current baseline and retry only failed assignments	v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_once
-workspace.inspect	Workspace details and badges	Workspace details and badges	workspace.inspect	Workspace with settings and board state	pending	pending	v2_workspace_and_terminal_actions_observe_the_same_pty
-workspace.list	Workspace sidebar	Workspaces sidebar	workspace.list	Daemon-host fixtures	pending	pending	v2_workspace_and_terminal_actions_observe_the_same_pty
+workspace.inspect	Workspace details and badges	Workspace details and badges	workspace.inspect	Workspace with settings and board state	pending	runner traces are forwarded to the chosen agent and diagnostics show authenticated origin	v2_workspace_and_terminal_actions_observe_the_same_pty
+workspace.list	Workspace sidebar	Workspaces sidebar	workspace.list	Daemon-host fixtures	pending	a passive browser applies daemon terminal updates and sends ordered PTY input	v2_workspace_and_terminal_actions_observe_the_same_pty
 workspace.provision	Retry default terminals	Retry default terminals	workspace.provision	Workspace has pending pane roles	pending	pending	workspace_provisioning_retries_without_duplicating_panes
-workspace.recent	Recent projects	Recent projects	workspace.recent	Fixture with previously used projects	pending	pending	v2_workspace_and_terminal_actions_observe_the_same_pty
+workspace.recent	Recent projects	Recent projects	workspace.recent	Fixture with previously used projects	pending	a stale setup can adopt the current baseline and retry only failed assignments	v2_workspace_and_terminal_actions_observe_the_same_pty
 workspace.run_manifest_action	Workspace actions palette	Workspace actions palette	workspace.run_manifest_action	Workspace manifest with configured actions	pending	pending	pending
 workspace.state	Workspace details	Workspace details	workspace.state	Workspace present	pending	an ambiguous write reconciles workspace state and reuses its mutation ID	shared_terminal_close_matches_existing_rpc_and_updates_workspace_state
 worktree.create	Worktree branch review	Worktree branch review	worktree.create	Git repository with branches and worktrees	pending	worktree retry uses explicit branch intent and dirty removal requires confirmation	create_worktree_workspace_isolates_ports_and_injects_env
-worktree.list	Worktree chooser	Worktree chooser	worktree.list	Daemon-host Git repository	pending	pending	discovers_and_creates_worktrees_for_new_and_existing_branches
+worktree.list	Worktree chooser	Worktree chooser	worktree.list	Daemon-host Git repository	pending	worktree retry uses explicit branch intent and dirty removal requires confirmation	discovers_and_creates_worktrees_for_new_and_existing_branches

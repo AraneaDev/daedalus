@@ -39,6 +39,11 @@ impl Registry {
         origin: ActionOrigin,
     ) -> Result<ActionResult, ProtoError> {
         let workspace = match &request {
+            ActionRequest::TerminalInput {
+                text,
+                submit: false,
+                ..
+            } if text.is_empty() => None,
             ActionRequest::ClosePane { pane_id } | ActionRequest::TerminalInput { pane_id, .. } => {
                 Some(self.get_pane(*pane_id).await?.workspace_id())
             }

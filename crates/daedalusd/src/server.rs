@@ -738,10 +738,17 @@ async fn dispatch(
             workspace_id,
             assignments,
             expected,
-        } => Ok(registry
-            .try_set_project_setup(workspace_id, assignments, expected)
-            .await?
-            .map_or(ResponsePayload::Ok, ResponsePayload::ProjectSetupConflict)),
+        } => {
+            let (conflict, committed) = registry
+                .try_set_project_setup_tracked(workspace_id, assignments, expected)
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(workspace_id), "setup.save_and_launch", origin)
+                    .await;
+            }
+            Ok(conflict.map_or(ResponsePayload::Ok, ResponsePayload::ProjectSetupConflict))
+        }
         ClientMessage::Unsubscribe => {
             filter.unsubscribe().await;
             Ok(ResponsePayload::Ok)

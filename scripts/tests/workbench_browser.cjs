@@ -115,12 +115,18 @@ async function main() {
     await page.getByRole("button", { name: "Terminal actions" }).click();
     await page.getByRole("button", { name: "Close terminal" }).click();
     const dialog = page.getByRole("dialog", { name: "Close terminal?" });
+    const closeReply = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/v2/actions/terminal.close" &&
+      response.request().method() === "POST");
     await dialog.getByRole("button", { name: "Close terminal" }).click();
+    const closedInBrowser = await closeReply;
+    assert(closedInBrowser.ok(), await closedInBrowser.text());
     await page.getByText("This workspace has no open terminals.").waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, []);
     const events = JSON.parse(cli(["rpc", "events", "--after", "0"]));
-    assert(events.events.some((event) => event.action === "terminal.close" && event.origin === "cli_declared"));
-    assert(events.events.some((event) => event.action === "terminal.close" && event.origin === "http"));
+    assert.deepEqual(events.events
+      .filter((event) => event.action === "terminal.close" && event.workspace_id === workspace)
+      .map((event) => event.origin), ["cli_declared", "http"]);
 
     await page.getByRole("button", { name: "New workspace" }).click();
     const create = page.getByRole("dialog", { name: "New workspace" });
@@ -202,10 +208,12 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   assert.equal(imported.document.name, "Browser import");
   await sharing.getByRole("button", { name: "Close", exact: true }).click();
 
+  const lead = cli(["pane", "spawn", workspace, "--shell", shell]);
   const worker = cli(["pane", "spawn", workspace, "--shell", shell]);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("dialog", { name: "Agent Board" });
   await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await board.getByLabel("Agent terminal").selectOption(lead);
   await board.getByLabel("Participant name").fill("browser-lead");
   await board.getByRole("button", { name: "Register participant" }).click({ timeout: 10000 });
   await board.getByRole("heading", { name: "browser-lead" }).waitFor({ timeout: 10000 });
@@ -229,6 +237,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   assert.equal(proposed.tasks.length, 0);
   await board.getByRole("button", { name: "Approve task · Check browser parity" }).click();
   await board.getByRole("button", { name: "Claim next task · browser-worker" }).click();
+  await board.getByText("Claimed Check browser parity.").waitFor();
   const claimed = (await read("agent.board", { workspace_id: workspace })).AgentBus;
   assert.equal(claimed.tasks[0].claimed, true);
 }

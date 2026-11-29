@@ -404,7 +404,7 @@ fn pending_settings_output_requires_the_same_widget_after_a_snapshot() {
         else {
             panic!("expected a Settings action");
         };
-        assert!(matches!(*request, ClientMessage::ActivateWidget { .. }));
+        assert!(matches!(*request, ClientMessage::InvokeWidgetAction { .. }));
 
         state.revision = 2;
         if edit_widget {
@@ -447,7 +447,7 @@ fn pending_settings_output_requires_the_same_widget_after_a_snapshot() {
             let action = w.app.state.settings.activate(Control::CustomViewAction(0));
             w.app.handle_settings_action(action);
             assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
-                if matches!(*request, ClientMessage::ActivateWidget { .. })));
+                if matches!(*request, ClientMessage::InvokeWidgetAction { .. })));
         }
     }
 }
@@ -738,7 +738,7 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     };
     assert_eq!(workspace_id, id);
     assert!(
-        matches!(request.as_ref(), ClientMessage::ActivateWidget { widget, action: Some(action), .. }
+        matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { widget, action, .. }
             if widget == "widget-1" && action == "terminal")
     );
     w.app.open_widget_details(Some(2));

@@ -86,6 +86,34 @@ impl Registry {
         .await
     }
 
+    pub(super) async fn update_reviewed_workbench(
+        &self,
+        id: WorkspaceId,
+        revision: u64,
+        document: WorkspaceDocument,
+        scope: Option<SettingsScope>,
+    ) -> Result<Change<WorkbenchState>, ProtoError> {
+        if revision != 0 || scope.is_some() {
+            return self
+                .update_workbench_settings(id, revision, document, scope)
+                .await;
+        }
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        // At revision zero, setup defaults can change through another workspace
+        // for this folder. Serialize with setup persistence so the check and
+        // the first document commit see the same defaults.
+        let _setup = self.persist_lock.lock().await;
+        let current = self.workbench(id).await?;
+        if current.revision != 0 || current.document.assignments != document.assignments {
+            return Ok(Change::Conflict(current));
+        }
+        if current.document == document {
+            return Ok(Change::Applied(current));
+        }
+        self.commit_workbench_locked(id, Some(revision), document, RepoLink::Keep)
+            .await
+    }
+
     pub(super) async fn commit_workbench(
         &self,
         id: WorkspaceId,

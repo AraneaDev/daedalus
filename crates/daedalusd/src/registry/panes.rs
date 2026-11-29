@@ -1,6 +1,8 @@
 use super::Registry;
 use crate::pane_actor::PaneHandle;
-use daedalus_proto::{Assignment, PaneId, PaneRole, PaneSummary, ProtoError, WorkspaceId};
+use daedalus_proto::{
+    Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
+};
 use std::collections::{HashMap, HashSet};
 
 const DEFAULT_ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
@@ -129,7 +131,7 @@ impl Registry {
         workspace_id: WorkspaceId,
         assignment: &Assignment,
     ) -> Result<Option<PaneSummary>, ProtoError> {
-        let handle = {
+        let handles = {
             let workspaces = self.workspaces.read().await;
             let workspace = workspaces
                 .get(&workspace_id)
@@ -139,13 +141,17 @@ impl Registry {
                 .pane_ids
                 .iter()
                 .filter_map(|id| panes.get(id))
-                .find(|pane| pane.assignment() == Some(assignment))
+                .filter(|pane| pane.assignment() == Some(assignment))
                 .cloned()
+                .collect::<Vec<_>>()
         };
-        match handle {
-            Some(handle) => handle.summary().await.map(Some),
-            None => Ok(None),
+        for handle in handles {
+            let pane = handle.summary().await?;
+            if !matches!(pane.status, PaneStatus::Exited { .. }) {
+                return Ok(Some(pane));
+            }
         }
+        Ok(None)
     }
 
     pub async fn ensure_default_pane(

@@ -1071,7 +1071,7 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
         panic!("expected a widget action")
     };
     assert!(
-        matches!(request.as_ref(), ClientMessage::ActivateWidget { widget, action: Some(action), .. }
+        matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { widget, action, .. }
         if widget == "runner" && action == "terminal")
     );
     let action_output = WidgetResult {

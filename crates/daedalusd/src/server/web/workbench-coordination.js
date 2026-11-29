@@ -307,6 +307,7 @@ function boardMutation(action, fields, trigger, message) {
 
 function taskCard(task, proposal, online) {
   const card = element("article");
+  card.dataset.focusGroup = task.id;
   card.append(element("h3", task.goal));
   card.append(element("p", task.from + " → " + task.to + " · " + (proposal ? "Approval required" : task.claimed ? "Claimed" : "Ready to claim")));
   if (task.done_when) card.append(element("p", "Done when " + task.done_when));

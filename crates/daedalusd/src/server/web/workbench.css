@@ -34,7 +34,7 @@
   --accent-ink: #fff;
   --tint: #e4eef8;
   --danger: #9e2927;
-  --match: #ffe098;
+  --match: #835600;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--base); color: var(--text); }

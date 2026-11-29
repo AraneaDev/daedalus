@@ -128,7 +128,7 @@ record!(SidebarWidget {
     statuses: Vec<String>,
 });
 
-record!(WidgetConfig {
+record!(WidgetConfig {} optional {
     preset: Option<String>,
     label: Option<String>,
     show_duration: Option<bool>,

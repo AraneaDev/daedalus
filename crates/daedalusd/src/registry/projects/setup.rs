@@ -26,6 +26,15 @@ impl SetupReview {
             },
         }
     }
+
+    fn needs_save(&self, assignments: &[Assignment]) -> bool {
+        let effective = if self.workbench.revision > 0 {
+            Some(self.workbench.document.assignments.as_slice())
+        } else {
+            self.folder.as_deref()
+        };
+        effective != Some(assignments) || self.folder.as_deref() != Some(assignments)
+    }
 }
 
 #[derive(Default)]
@@ -157,17 +166,17 @@ impl Registry {
         workspace_id: WorkspaceId,
         assignments: Vec<Assignment>,
     ) -> Result<(), ProtoError> {
-        self.try_set_project_setup(workspace_id, assignments, None)
+        self.try_set_project_setup_tracked(workspace_id, assignments, None)
             .await
             .map(|_| ())
     }
 
-    pub(crate) async fn try_set_project_setup(
+    pub(crate) async fn try_set_project_setup_tracked(
         &self,
         workspace_id: WorkspaceId,
         assignments: Vec<Assignment>,
         expected: Option<ProjectSetupBaseline>,
-    ) -> Result<Option<ProjectSetupBaseline>, ProtoError> {
+    ) -> Result<(Option<ProjectSetupBaseline>, bool), ProtoError> {
         daedalus_proto::validate_assignments(&assignments).map_err(ProtoError::InvalidRequest)?;
         let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         // Two workspace IDs can refer to the same folder. Serialize the
@@ -184,13 +193,16 @@ impl Registry {
                     && review.workbench.document.assignments
                         == self.initial_workbench(workspace_id).await?.assignments;
                 if !unchanged_defaults {
-                    return Ok(Some(current));
+                    return Ok((Some(current), false));
                 }
             }
         }
+        if !review.needs_save(&assignments) {
+            return Ok((None, false));
+        }
         self.save_setup_review(workspace_id, review, assignments, lifecycle, mode)
             .await?;
-        Ok(None)
+        Ok((None, true))
     }
 
     async fn setup_review(&self, workspace_id: WorkspaceId) -> Result<SetupReview, ProtoError> {
@@ -294,9 +306,7 @@ impl Registry {
             .filter(|entry| ids.contains(entry.id.as_str()))
             .cloned()
             .collect::<Vec<_>>();
-        let mut changed = draft.as_ref().is_some_and(|draft| {
-            baseline.assignments.as_ref() != Some(draft) || review.folder.as_ref() != Some(draft)
-        });
+        let mut changed = draft.as_ref().is_some_and(|draft| review.needs_save(draft));
         let (_lifecycle, _mode) = if let Some(assignments) = draft.filter(|_| changed) {
             baseline.assignments = Some(assignments.clone());
             self.save_setup_review(workspace_id, review, assignments, lifecycle, mode)

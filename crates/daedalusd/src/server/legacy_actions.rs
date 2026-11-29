@@ -18,7 +18,6 @@ impl LegacyMutation {
             CreateWorkspace { .. } => ("workspace.create", None),
             CreateWorktreeWorkspace { .. } => ("worktree.create", None),
             CloseWorkspace { id, .. } => ("workspace.close", Some(*id)),
-            SetProjectSetup { workspace_id, .. } => ("setup.save_and_launch", Some(*workspace_id)),
             SpawnPane { workspace_id, .. } => ("terminal.spawn", Some(*workspace_id)),
             EnsureDefaultPane { workspace_id, .. } => ("workspace.provision", Some(*workspace_id)),
             ReplaceAgentPane { workspace_id, .. } => {

@@ -158,11 +158,15 @@ pub(super) fn definition(id: &str, mutates: bool, mut request: Value) -> ActionD
     if mutates {
         required.push("request_id".into());
     }
+    let session_required = matches!(id, "session.inspect" | "terminal.take_resize_ownership");
+    if session_required {
+        required.push("session_id".into());
+    }
     let input_schema = object(
         json!({
             "request": request,
             "request_id": if mutates { Uuid::shape() } else { Option::<Uuid>::shape() },
-            "session_id": Option::<Uuid>::shape()
+            "session_id": if session_required { Uuid::shape() } else { Option::<Uuid>::shape() }
         }),
         required,
     );

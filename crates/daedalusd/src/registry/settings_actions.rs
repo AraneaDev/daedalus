@@ -29,7 +29,7 @@ impl Registry {
                 document,
                 scope,
             } => settings_changed(
-                self.update_workbench_settings(workspace_id, revision, document, scope)
+                self.update_reviewed_workbench(workspace_id, revision, document, scope)
                     .await?,
                 workspace_id,
                 revision,
@@ -496,6 +496,47 @@ mod tests {
             panic!("expected workbench state")
         };
         state
+    }
+
+    #[tokio::test]
+    async fn stale_first_settings_write_preserves_newer_launch_assignments() {
+        use daedalus_proto::{Assignment, PaneRole};
+        let directory = tempfile::TempDir::new().unwrap();
+        let (registry, workspace_id) = workspace(directory.path()).await;
+        let mut draft = registry.workbench(workspace_id).await.unwrap().document;
+        let assignment = Assignment {
+            id: "runner".into(),
+            name: "Check".into(),
+            role: PaneRole::Runner,
+            argv: vec!["cargo".into(), "check".into()],
+        };
+        registry
+            .set_project_setup(workspace_id, vec![assignment.clone()])
+            .await
+            .unwrap();
+        draft.name = "Stale settings".into();
+        let (result, _, committed) = registry
+            .execute_settings_action(ActionRequest::UpdateSettings {
+                workspace_id,
+                revision: 0,
+                document: draft,
+                scope: None,
+            })
+            .await
+            .unwrap();
+        assert!(!committed);
+        assert!(matches!(result, ActionValue::Rpc(reply)
+            if matches!(reply.as_ref(), ResponsePayload::WorkbenchConflict(state)
+                if state.revision == 0 && state.document.assignments == [assignment.clone()])));
+        assert_eq!(
+            registry
+                .workbench(workspace_id)
+                .await
+                .unwrap()
+                .document
+                .assignments,
+            [assignment]
+        );
     }
 
     #[tokio::test]

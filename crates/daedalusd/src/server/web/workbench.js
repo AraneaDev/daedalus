@@ -420,7 +420,7 @@ function rowNode(row, cursor, match) {
     if (previous?.key === key && cell.width === 1) {
       previous.text += cell.text || " ";
     } else {
-      runs.push({ key, fg, bg, flags, url, isCursor, highlighted, width: cell.width, text: cell.text || " " });
+      runs.push({ key, col, fg, bg, flags, url, isCursor, highlighted, width: cell.width, text: cell.text || " " });
     }
   }
   for (const run of runs) {
@@ -429,6 +429,7 @@ function rowNode(row, cursor, match) {
     part.className = "terminal-cells";
     if (href) {
       part.href = href;
+      part.dataset.column = run.col;
       part.target = "_blank";
       part.rel = "noopener noreferrer";
       part.title = href;
@@ -475,10 +476,21 @@ function drawTerminal() {
     if (old?.row === row && old.cursor === cursor && old.highlight === highlight) return;
     const node = rowNode(row, cursor, highlight);
     Object.assign(node, { row, cursor, highlight });
+    const focused = document.activeElement;
+    const restoreLink = focused instanceof HTMLAnchorElement && old?.contains(focused);
+    const replacement = restoreLink && old.row?.abs_row === row.abs_row
+      ? [...node.querySelectorAll("a")].find((link) => link.href === focused.href && link.dataset.column === focused.dataset.column)
+      : null;
     if (old) old.replaceWith(node);
     else screen.append(node);
+    if (restoreLink) (replacement ?? byId("terminal-capture")).focus({ preventScroll: true });
   });
-  while (screen.children.length > rows.length) screen.lastElementChild.remove();
+  while (screen.children.length > rows.length) {
+    const discarded = screen.lastElementChild;
+    const restoresFocus = discarded.contains(document.activeElement);
+    discarded.remove();
+    if (restoresFocus) byId("terminal-capture").focus({ preventScroll: true });
+  }
 }
 
 document.addEventListener("selectionchange", () => {
@@ -1561,9 +1573,14 @@ on("workspace-close-form", "submit", (event) => {
 });
 
 let paneRequest;
-function openPaneForm(replace = false) {
+function openPaneForm(replace = false, reviewedPane = null) {
   if (!activeWorkspace) return;
-  const oldPane = replace ? paneSummary() : null;
+  const oldPane = replace ? paneSummary(reviewedPane) : null;
+  if (replace && (reviewedPane !== paneId || oldPane?.role !== "agent")) {
+    byId("terminal-menu").close();
+    announce("The terminal selection changed. Reopen terminal actions.", true);
+    return;
+  }
   paneRequest = { workspace: activeWorkspace.id, oldPane: oldPane?.id, replace };
   byId("pane-dialog-heading").textContent = replace ? "Replace agent" : "Add terminal";
   byId("pane-form").reset();
@@ -1593,7 +1610,7 @@ function updatePaneForm() {
   byId("pane-role").disabled = paneRequest?.replace || Boolean(saved);
 }
 on("add-terminal", "click", () => openPaneForm());
-on("replace-agent", "click", () => openPaneForm(true));
+on("replace-agent", "click", () => openPaneForm(true, menuPane));
 on("pane-preset", "change", updatePaneForm);
 function launchCommand(preset) {
   if (preset === "shell") return null;

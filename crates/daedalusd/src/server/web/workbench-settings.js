@@ -126,6 +126,8 @@ function replaceSettingsDraft(state) {
   byId("settings-shared").hidden = browserSettings.section !== "shared";
   byId("new-widget").disabled = false;
   const doc = state.document;
+  browserSettings.reviewedSetup = structuredClone(state.revision > 0
+    ? doc.assignments : activeWorkspace?.setup ?? null);
   setValue("settings-workspace-name", doc.name);
   byId("settings-split-view").checked = doc.layout.split_view;
   setValue("settings-split-width", currentSplitPercent(doc.layout));
@@ -267,14 +269,36 @@ on("shared-settings-form", "submit", (event) => {
   void inDialog("settings", "settings-status", event.submitter, async () => {
     const target = currentSettingsWorkspace();
     const { document, launch } = buildSettingsDraft();
-    const result = await execute("settings.update", { workspace_id: target, revision: browserSettings.baseline.revision, document, scope: null });
-    const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
-    if (!state) return;
-    await refreshWorkspace(true);
+    const baseline = browserSettings.baseline;
+    const assignments = document.assignments;
+    const starting = event.submitter === byId("settings-save-launch") ? launch : [];
+    let expected = { assignments: browserSettings.reviewedSetup };
+    document.assignments = baseline.document.assignments;
+    const setupChanged = JSON.stringify(assignments) !== JSON.stringify(document.assignments);
+    if (JSON.stringify(document) !== JSON.stringify(baseline.document) || (!setupChanged && !starting.length)) {
+      const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document, scope: null });
+      const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
+      if (!state) return;
+      expected = { assignments: state.revision > 0 ? state.document.assignments : expected.assignments };
+    }
     clearSettingsLaunch();
-    if (event.submitter === byId("settings-save-launch") && launch.length) {
-      await runSettingsLaunch(target, { assignments: state.document.assignments }, launch);
-    } else settingsStatus("Shared settings saved.");
+    if (setupChanged || starting.length) {
+      const result = await execute("setup.save_and_launch", {
+        workspace_id: target, expected, assignments, launch: starting, ...terminalSize(),
+      });
+      await refreshWorkspace(true);
+      if (result.committed) {
+        replaceSettingsDraft(await loadSettingsState(target));
+        if (!starting.length) {
+          settingsStatus("Shared settings saved.");
+          return;
+        }
+      }
+      await showSettingsLaunchResult(target, result);
+    } else {
+      await refreshWorkspace(true);
+      settingsStatus("Shared settings saved.");
+    }
   });
 });
 
@@ -287,6 +311,10 @@ function clearSettingsLaunch() {
 async function runSettingsLaunch(target, expected, launch) {
   const result = await execute("setup.launch_reviewed", { workspace_id: target, expected, launch, ...terminalSize() });
   await refreshWorkspace(true);
+  await showSettingsLaunchResult(target, result);
+}
+
+async function showSettingsLaunchResult(target, result) {
   if (!result.committed) {
     clearSettingsLaunch();
     browserSettings.conflict = await loadSettingsState(target);
@@ -302,7 +330,9 @@ async function runSettingsLaunch(target, expected, launch) {
   }
   browserSettings.launch = { expected: result.baseline, pending: failed.map(({ assignment_id: id }) => id) };
   byId("settings-launch-outcomes").replaceChildren(...result.outcomes.map(({ role, pane, error_code: code }) =>
-    element("li", roleLabels[role] + " · " + (pane ? "Running" : errorLabels[code] ?? "Launch failed"))));
+    element("li", roleLabels[role] + " · " + (pane
+      ? (typeof pane.status === "string" ? "Running" : "Exited")
+      : errorLabels[code] ?? "Launch failed"))));
   byId("settings-launch-outcomes").hidden = false;
   byId("settings-retry-launch").hidden = false;
   settingsStatus("Shared settings saved. Some terminals failed to start.");
@@ -352,13 +382,25 @@ function currentDefinition(document, widget) {
 
 function stableList(parent, signature, render) {
   if (parent.dataset.signature === signature) return;
-  const order = [...parent.querySelectorAll("button, input, select, a[href]")];
-  const focus = order.indexOf(document.activeElement);
+  const selector = "button, input, select, a[href]";
+  const active = document.activeElement;
+  const focused = parent.contains(active) && active.matches(selector);
+  const key = (control) => JSON.stringify([
+    control.closest("[data-focus-group]")?.dataset.focusGroup,
+    control.dataset.agentAction,
+    control.getAttribute("aria-label") ?? control.textContent,
+  ]);
+  const focusedKey = focused ? key(active) : null;
   parent.dataset.signature = signature;
   parent.replaceChildren(...render());
-  if (focus >= 0) {
-    const updated = [...parent.querySelectorAll("button, input, select, a[href]")].filter((control) => !control.disabled);
-    updated[Math.min(focus, updated.length - 1)]?.focus();
+  if (focusedKey) {
+    const replacement = [...parent.querySelectorAll(selector)]
+      .find((control) => !control.disabled && key(control) === focusedKey);
+    if (replacement) replacement.focus({ preventScroll: true });
+    else {
+      parent.tabIndex = -1;
+      parent.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -374,6 +416,7 @@ function renderWidgetSettings() {
   const signature = JSON.stringify([state.revision, widgets, [...widgetResults]]);
   stableList(parent, signature, () => widgets.length ? widgets.map((widget, index) => {
     const card = element("article");
+    card.dataset.focusGroup = widget.id;
     card.append(element("h3", widget.name));
     card.append(element("p", widget.id + (widget.pinned ? " · Pinned" : "")));
     card.append(renderWidgetResult(widgetResults.get(widget.id)));
