@@ -1,0 +1,52 @@
+# Install and get started
+
+## Install
+
+Download the installer for your machine from
+[GitHub Releases](https://github.com/AraneaDev/daedalus/releases/latest).
+
+| Platform | Asset | Installation |
+| --- | --- | --- |
+| Ubuntu 24.04 or compatible Debian-based Linux, x86-64 | `.deb` | Run `sudo apt install ./daedalus-<version>-amd64.deb`. Launch **Daedalus** from the applications menu. |
+| Arch Linux, x86-64 | `.pkg.tar.zst` | Run `sudo pacman -U ./daedalus-<version>-1-x86_64.pkg.tar.zst`. Launch **Daedalus** from the applications menu. |
+| macOS, Apple Silicon or Intel | `*-arm64.pkg` or `*-x86_64.pkg` | Open the package, follow Installer, then open **Daedalus** from Applications. CLI tools are linked in `/usr/local/bin`. |
+| Windows, x64 | `.msi` | Open the setup wizard, choose **Install**, then launch **Daedalus** from Start. Open a new terminal to use the CLI. |
+
+Portable archives are also available for Linux x86-64, Apple Silicon and Windows x64.
+On Ubuntu 24.04, use the Debian package. The v0.0.25 Linux portable build requires a newer glibc.
+
+Packages include the UI, daemon and control CLI. The macOS and Windows installers are unsigned. Each
+asset has a sibling SHA-256 checksum. Compare the downloaded file with its checksum using
+`sha256sum` on Linux, `shasum -a 256` on macOS, or `Get-FileHash` in PowerShell.
+
+## Open your first workspace
+
+Launch **Daedalus** to set up your first workspace. Choose a project folder on the daemon host and
+select **Review environment**. Daedalus reads the repository configuration and suggests commands
+for the coding agent, development server, and tests. Review the commands and choose **Open
+workspace**. Only the agent starts by default. Use **Run tests** when you are ready.
+
+The review shows which executables the daemon can find. **Install here** shows the installer
+command and runs it in a setup terminal on that host. When it exits, the review checks again
+without discarding your command edits. For supported tools you can also open the official
+installation guide and select **Check again**. A locked npm project without installed dependencies
+offers a separate `npm ci` action.
+
+You can skip setup and reopen it from **+ Workspace**. The start screen lists your recent projects
+above the form for a new one. Choosing a project that already has a saved setup opens its workspace
+and starts only its agent. A project without one goes through the environment review. To use the
+existing direct-start flow from a terminal in a repository, run:
+
+```sh
+daedalus-ui --dir . --agent shell
+```
+
+The UI starts the local daemon and opens the agent terminal. Select a named tab to switch terminals.
+Choose **Split** or press `Ctrl+Shift+Z`, then drag the dividers to resize the panes.
+Use the shell preset to try the workbench immediately. To use Claude, Codex or agy, install the
+corresponding CLI and choose its preset with the agent picker.
+Select a preset or press `Enter` in the picker to add an agent in this workspace.
+Press `Shift+Enter` to replace the selected Agent pane. Docker and Compose are needed only
+for container workflows.
+
+See [workspaces and terminals](workspaces.md) for saved launch presets and Git worktrees.

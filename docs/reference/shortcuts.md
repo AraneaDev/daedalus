@@ -1,0 +1,36 @@
+# Keyboard shortcuts
+
+On macOS, use Cmd for the workbench shortcuts shown with Ctrl+Shift. On Linux and Windows,
+open the command palette and choose **Send Ctrl+K to terminal** when the focused shell or
+terminal program needs that key.
+
+| Shortcut | Action |
+|----------|--------|
+| `Alt+1` / `Alt+2` / `Alt+3` | Focus the agent, service or runner terminal. Repeat to cycle through terminals of the same role. |
+| `Ctrl+Shift+H/J/K/L` | Directional focus across panes |
+| `Ctrl+Shift+Z` | Toggle pane zoom |
+| `Ctrl+Shift+B` | Toggle workspace sidebar |
+| `Ctrl+Shift+G` | Toggle the agent board. Escape returns keyboard focus to the terminal. |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next / previous workspace |
+| `Ctrl+Shift+S` | Edit workspace assignments |
+| `Ctrl+Shift+U` | Open the Launch menu to start saved sessions or stop live terminals |
+| `Ctrl+Shift+P` | Open/close Agent preset picker (`agy`, `claude`, `codex`, `shell`) |
+| `Ctrl+Shift+X` | Close the focused terminal and stop its process. You can also click × on the selected terminal tab. |
+| `Ctrl+Shift+W` | Open/close New Git Worktree modal |
+| `Ctrl+K` (`Cmd+K` on macOS) | Search workbench commands. Type to filter, use ↑/↓ to choose, and press Enter to run. |
+| `Ctrl+Shift+A` | Open workspace action palette |
+| `Ctrl+Shift+N` | Open the new workspace form |
+| `Ctrl+Shift+T` | Launch the saved setup test command in the current workspace. |
+| `Ctrl+Shift+R` | Open a failed runner. Repeat to visit the next failing workspace. |
+| `Ctrl+Shift+E` | Forward latest `Runner` failure trace to `Agent` (bracketed paste) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy selected terminal text or paste from the clipboard. |
+| `Ctrl+C` / `Ctrl+V` (Windows) | Copy selected terminal text or paste from the clipboard. |
+| `Ctrl+.` (Windows) | Send an interrupt to the focused terminal. |
+| `Shift+Arrow` | Send a modified arrow key to the focused terminal. |
+| `Shift` + drag | Select terminal text while the terminal program tracks mouse input. |
+| `Ctrl+Shift+I` | Preview the selected workspace PNG path, or close its preview. |
+| `Ctrl+Shift+F` | Search the focused pane. Enter advances, Shift+Enter goes back, and Esc closes search. The search bar also has previous and next controls and a match-case toggle (F4). |
+| `Shift+PageUp` / `PageDown` / `End` | Scrollback navigation |
+
+Click **Workspaces** to show or hide the sidebar. In narrow windows, the panes stack
+vertically. Scroll over a long sidebar list or use its page arrows.

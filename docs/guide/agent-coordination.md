@@ -1,0 +1,57 @@
+# Agent coordination
+
+The agent bridge gives already-open agent panes a shared task board, inbox, and timeline.
+The **Agents** button opens the native board, and a workspace with multiple open agent panes
+shows it automatically. In its **Agents** tab, register panes and pick an orchestrator. Use
+**Tasks** to approve or reject proposals. In **Dispatch settings**, choose approval or Auto-start.
+The **Activity** tab shows recent messages and results. Auto-start queues tasks for participating
+agents to claim when ready. You can reach these controls from **Settings → Agent dispatch**.
+
+![Agent board showing a selected orchestrator, a proposal awaiting approval, and active work](../screenshots/agent-coordination.png)
+
+Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
+chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
+Inside a Daedalus pane, `agent join NAME` uses the pane and workspace IDs from its environment.
+Each command uses the daemon's existing authentication and prints JSON.
+
+```sh
+daedalus-ctl agent join lead LEAD_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent join builder BUILDER_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent join reviewer REVIEWER_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent orchestrator lead --workspace WORKSPACE_UUID
+daedalus-ctl agent dispatch lead builder 'Fix the report' \
+  --done-when 'The report regression test passes' --artifact src/report.rs \
+  --workspace WORKSPACE_UUID
+daedalus-ctl agent board --workspace WORKSPACE_UUID
+daedalus-ctl agent approve TASK_UUID --workspace WORKSPACE_UUID
+```
+
+New dispatches require approval by default. Use the board to review a proposal, then approve it
+to put the task in the participant's queue or reject it with `agent reject TASK_UUID`. To queue
+new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
+require-approval` to switch back. Existing proposals remain pending until explicitly decided.
+
+Give the coding agent its participant name and workspace ID so it can claim work from its
+pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
+goal, completion condition, and artifact references. A pending task stays queued while its recipient
+has a claimed task. Any joined participant can message another participant directly.
+
+```sh
+daedalus-ctl agent next builder --wait 30 --workspace WORKSPACE_UUID
+daedalus-ctl agent finish builder TASK_UUID completed 'Tests pass at commit abc123' \
+  --workspace WORKSPACE_UUID
+daedalus-ctl agent send builder reviewer 'Patch ready at abc123' --workspace WORKSPACE_UUID
+daedalus-ctl agent inbox reviewer --workspace WORKSPACE_UUID
+daedalus-ctl agent timeline --follow --workspace WORKSPACE_UUID
+```
+
+Use `blocked` in place of `completed` to report a blocker. On a persistent daemon, the approval
+mode, proposals, active tasks, and last 512 events survive restarts. When an agent pane exits, join
+its replacement under the same name to resume its task. Read successive pages with `--after`
+and the returned cursor.
+Use `agent cancel lead TASK_UUID --workspace WORKSPACE_UUID` to cancel abandoned tasks.
+Use `agent leave NAME --workspace WORKSPACE_UUID` to remove a participant after their tasks
+are resolved.
+Participant names identify work within the daemon's shared trust model. Clients connected to the
+daemon can change the approval mode and decide proposals. Each coding agent calls `agent next`
+when it can take work.

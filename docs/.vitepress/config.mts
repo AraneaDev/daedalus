@@ -1,0 +1,44 @@
+import { defineConfig } from 'vitepress'
+
+const repository = 'https://github.com/AraneaDev/daedalus'
+const releases = `${repository}/releases/latest`
+
+export default defineConfig({
+  title: 'Daedalus',
+  description: 'A workbench for coding agents, development services, and tests.',
+  base: process.env.PAGES_BASE_PATH || '/daedalus/',
+  themeConfig: {
+    nav: [
+      { text: 'Guide', link: '/guide/getting-started' },
+      { text: 'Reference', link: '/reference/actions' },
+      { text: 'Download', link: releases },
+    ],
+    sidebar: [
+      {
+        text: 'Guide',
+        items: [
+          { text: 'Install and get started', link: '/guide/getting-started' },
+          { text: 'Workspaces and terminals', link: '/guide/workspaces' },
+          { text: 'Widgets and sharing', link: '/guide/widgets' },
+          { text: 'Agent coordination', link: '/guide/agent-coordination' },
+          { text: 'Browser workbench', link: '/guide/browser' },
+          { text: 'Remote daemon', link: '/guide/remote' },
+        ],
+      },
+      {
+        text: 'Reference',
+        items: [
+          { text: 'CLI and HTTP', link: '/reference/cli' },
+          { text: 'Typed actions', link: '/reference/actions' },
+          { text: 'Client-local approvals', link: '/reference/client-local' },
+          { text: 'Keyboard shortcuts', link: '/reference/shortcuts' },
+          { text: 'Runtime behavior', link: '/reference/runtime' },
+          { text: 'Development', link: '/reference/development' },
+        ],
+      },
+    ],
+    search: { provider: 'local' },
+    socialLinks: [{ icon: 'github', link: repository }],
+    editLink: { pattern: `${repository}/edit/master/docs/:path` },
+  },
+})
