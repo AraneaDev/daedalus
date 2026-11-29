@@ -44,16 +44,20 @@ when running the two browser tests below. Copy `daedalus-workbench-wide.png` as
 
 ## Checks
 
-On Linux, build the debug binaries, then run the browser tests with Playwright and Chromium.
+On Linux, build the debug binaries and install the Playwright version used in CI. These
+commands install Chromium in Playwright's cache and keep the test dependency outside the checkout.
 
 ```sh
+cargo build --workspace --locked
+browser_tools=$(mktemp -d)
+npm install --prefix "$browser_tools" playwright@1.62.1
+"$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+export DAEDALUS_PLAYWRIGHT_MODULE="$browser_tools/node_modules/playwright"
 node --test scripts/tests/workbench_browser.cjs scripts/tests/workbench_browser_client_local.cjs
 ```
 
-Each test starts a temporary daemon. Set
-`DAEDALUS_TEST_BIN_DIR` for a custom Cargo target directory,
-`DAEDALUS_PLAYWRIGHT_MODULE` for a Playwright installation outside Node's search path, and
-`DAEDALUS_CHROMIUM` for an alternate Chromium executable.
+Each test starts a temporary daemon. Set `DAEDALUS_TEST_BIN_DIR` for a custom Cargo target
+directory or `DAEDALUS_CHROMIUM` for an alternate Chromium executable.
 
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 

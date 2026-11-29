@@ -1,5 +1,6 @@
 ---
 layout: home
+title: Daedalus
 
 hero:
   name: Daedalus
@@ -13,8 +14,6 @@ hero:
       text: Download
       link: https://github.com/AraneaDev/daedalus/releases/latest
 ---
-
-# Daedalus workbench
 
 ![Desktop workbench with agent, service, and test terminals beside the workspace sidebar](./screenshots/desktop-workbench.png)
 
