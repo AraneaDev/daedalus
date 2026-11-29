@@ -175,6 +175,21 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn send_focused_terminal_input(
+        &mut self,
+        command: impl FnOnce(PaneId) -> UiCommand,
+    ) {
+        let Some(pane_id) = self.state.focused_pane_id() else {
+            return;
+        };
+        if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+            pane.reset_scroll();
+            pane.selection = None;
+        }
+        self.send_command(command(pane_id));
+        self.request_redraw();
+    }
+
     pub(super) fn handle_terminal_action(&mut self, action: UiAction) {
         match action {
             UiAction::CloseTerminal => {
@@ -203,14 +218,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::SendBytes(data) => {
-                if let Some(pane_id) = self.state.focused_pane_id() {
-                    if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-                        pane.reset_scroll();
-                        pane.selection = None;
-                    }
-                    self.send_command(UiCommand::SendInput { pane_id, data });
-                    self.request_redraw();
-                }
+                self.send_focused_terminal_input(|pane_id| UiCommand::SendInput { pane_id, data });
             }
             _ => unreachable!("action routed to the wrong handler"),
         }

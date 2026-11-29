@@ -275,6 +275,29 @@ pub(super) async fn forward_failure(
     Ok(())
 }
 
+pub(super) async fn send_text(
+    conn: &RpcConnection,
+    pane_id: PaneId,
+    text: String,
+) -> Result<(), RpcError> {
+    // The typed text action limits a request to 4096 characters.
+    if conn.supports("terminal.input") && text.chars().nth(4096).is_none() {
+        conn.action(ActionV2::TerminalInput {
+            pane_id,
+            text,
+            submit: false,
+        })
+        .await?;
+    } else {
+        conn.call(ClientMessage::SendInput {
+            pane_id,
+            data: text.into_bytes(),
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn paste(
     conn: &RpcConnection,
     pane_id: PaneId,

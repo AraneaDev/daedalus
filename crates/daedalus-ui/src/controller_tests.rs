@@ -1174,8 +1174,13 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
     w.app.commit_text("日本語".into());
     assert!(
-        matches!(w.command(), UiCommand::SendInput { pane_id, data} if pane_id == pane && data == "日本語".as_bytes())
+        matches!(w.command(), UiCommand::SendTerminalText { pane_id, text } if pane_id == pane && text == "日本語")
     );
+    w.app.commit_text("mixed\tinput".into());
+    assert!(matches!(
+        w.command(),
+        UiCommand::SendInput { pane_id, data } if pane_id == pane && data == b"mixed\tinput"
+    ));
     w.app.key_pressed(
         KeyCode::KeyA.into(),
         &Key::Character("a".into()),

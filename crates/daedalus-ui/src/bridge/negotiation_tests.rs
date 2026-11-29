@@ -755,3 +755,103 @@ async fn native_failure_details_read_the_selected_runner_with_a_typed_request() 
     ));
     conn.close().await;
 }
+
+#[tokio::test]
+async fn ime_commits_use_typed_terminal_input_and_preserve_byte_fallbacks() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let pane_id = PaneId::new();
+    let text = "日本語".to_owned();
+    let oversized = "é".repeat(4097);
+    let encoding = vec![0x1b, b'[', b'A'];
+    let modern = vec!["terminal.input".into(), "terminal.send_bytes".into()];
+    for (capabilities, command, typed, legacy) in [
+        (
+            modern.clone(),
+            UiCommand::SendTerminalText {
+                pane_id,
+                text: text.clone(),
+            },
+            Some(ActionRequest::TerminalInput {
+                pane_id,
+                text: text.clone(),
+                submit: false,
+            }),
+            None,
+        ),
+        (
+            vec![],
+            UiCommand::SendTerminalText {
+                pane_id,
+                text: text.clone(),
+            },
+            None,
+            Some(ClientMessage::SendInput {
+                pane_id,
+                data: text.into_bytes(),
+            }),
+        ),
+        (
+            modern.clone(),
+            UiCommand::SendTerminalText {
+                pane_id,
+                text: oversized.clone(),
+            },
+            Some(ActionRequest::TerminalBytes {
+                pane_id,
+                data: oversized.into_bytes(),
+            }),
+            None,
+        ),
+        (
+            modern,
+            UiCommand::SendInput {
+                pane_id,
+                data: encoding.clone(),
+            },
+            Some(ActionRequest::TerminalBytes {
+                pane_id,
+                data: encoding,
+            }),
+            None,
+        ),
+    ] {
+        let (client, mut peer) = ipc_pair().await;
+        let sink: Arc<dyn UiEventSink> = Arc::new(super::test_support::NoopSink);
+        let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+        conn.capabilities.action_v2_ids = capabilities;
+        tokio::time::timeout(WAIT, async {
+            let (result, ()) = tokio::join!(handle_command(&conn, &sink, command), async {
+                let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                if let Some(expected) = typed {
+                    let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                        panic!("expected a typed terminal request, got {:?}", frame.payload);
+                    };
+                    assert!(call.request_id.is_some());
+                    assert_eq!(call.request, expected);
+                    super::test_support::action_reply(
+                        &mut peer,
+                        frame.id,
+                        ResponsePayload::Ok.into(),
+                    )
+                    .await;
+                } else {
+                    assert_eq!(Some(frame.payload), legacy);
+                    write_frame(
+                        &mut peer,
+                        &ServerMessage::Response {
+                            id: frame.id,
+                            result: Ok(ResponsePayload::Ok),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            },);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        conn.close().await;
+    }
+}

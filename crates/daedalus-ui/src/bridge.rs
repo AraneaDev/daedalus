@@ -234,6 +234,10 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         action_id: String,
     },
+    SendTerminalText {
+        pane_id: PaneId,
+        text: String,
+    },
     SendInput {
         pane_id: PaneId,
         data: Vec<u8>,
@@ -1145,6 +1149,9 @@ async fn handle_command(
                 action_id,
             })
             .await?;
+        }
+        UiCommand::SendTerminalText { pane_id, text } => {
+            terminal::send_text(conn, pane_id, text).await?;
         }
         UiCommand::SendInput { pane_id, data } => {
             let _ = conn

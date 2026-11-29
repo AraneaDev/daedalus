@@ -731,7 +731,14 @@ impl DaedalusApp {
                 && !text.is_empty()
                 && !text.chars().all(char::is_control) =>
             {
-                self.handle_ui_action(UiAction::SendBytes(text.into_bytes()));
+                if text.chars().any(char::is_control) {
+                    self.handle_terminal_action(UiAction::SendBytes(text.into_bytes()));
+                } else {
+                    self.send_focused_terminal_input(|pane_id| UiCommand::SendTerminalText {
+                        pane_id,
+                        text,
+                    });
+                }
             }
             None => {}
         }
