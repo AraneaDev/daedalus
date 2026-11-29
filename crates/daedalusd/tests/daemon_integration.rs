@@ -4870,3 +4870,6 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     shutdown.send(()).unwrap();
     server_task.await.unwrap().unwrap();
 }
+
+#[path = "daemon_integration/typed_workbench.rs"]
+mod typed_workbench;
