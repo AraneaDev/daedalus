@@ -173,6 +173,17 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     assert_eq!(document.widgets[0].name, "Second variant");
     assert!(!document.widgets[0].pinned);
 
+    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::CustomEdit);
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Reviewed widget");
+    activate(&mut w, Control::CustomSave);
+    let updated = accept_edit(&mut w, id, "widget.update");
+    assert_eq!(updated.widgets[0].id, document.widgets[0].id);
+    assert_eq!(updated.widgets[0].name, "Reviewed widget");
+
     activate(&mut w, Control::CustomDuplicate);
     let duplicated = accept_edit(&mut w, id, "widget.duplicate");
     assert_eq!(duplicated.widgets.len(), 2);

@@ -2093,3 +2093,66 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
     let buttons = layout.cargo_buttons(1.).collect::<Vec<_>>();
     assert!(matches!(buttons.as_slice(), [(CargoPreset::Test, _)]));
 }
+
+#[test]
+fn selected_workspace_reads_repository_status_and_cached_widget_results() {
+    let ws = workspace("Shared indicators");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let mut snapshot = workbench_snapshot(3);
+    snapshot.document.widgets.push(timed_widget("Health check"));
+    w.app.handle_ui_action(UiAction::WorkspaceSettings);
+    assert!(w.commands.try_iter().any(|command| matches!(
+        command,
+        UiCommand::Workbench {
+            workspace_id,
+            request,
+            ..
+        } if workspace_id == id && *request == ClientMessage::GetWorkbench { workspace_id: id }
+    )));
+    w.app.poll_workbench();
+    w.commands.try_iter().for_each(drop);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(snapshot)),
+    );
+    w.commands.try_iter().for_each(drop);
+    w.app.widget_refresh_at = None;
+    w.app.poll_workbench();
+
+    let requests: Vec<_> = w
+        .commands
+        .try_iter()
+        .filter_map(|command| match command {
+            UiCommand::Workbench {
+                workspace_id,
+                request,
+                ..
+            } if workspace_id == id => Some(*request),
+            _ => None,
+        })
+        .collect();
+    assert!(requests.contains(&ClientMessage::CheckWorkspaceRepo { workspace_id: id }));
+    assert!(requests.contains(&ClientMessage::GetWidgetResults {
+        workspace_id: id,
+        refresh: None,
+    }));
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::WorkspaceRepoStatus(Some(true))),
+    );
+    assert!(w.app.state.workbench_repo_update);
+    assert!(
+        w.app
+            .state
+            .toast
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("Shared workspace setup available")
+    );
+}

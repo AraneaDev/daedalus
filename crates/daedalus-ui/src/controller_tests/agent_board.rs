@@ -255,3 +255,96 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         ApprovalMode::RequireApproval
     );
 }
+
+#[test]
+fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
+    use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board with participants");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    let metrics = ViewportMetrics {
+        size: (1450, 840).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let click = |app: &mut DaedalusApp, label: &str| {
+        let board = app.layout_for(metrics).agent_board.unwrap();
+        let target = board
+            .items
+            .iter()
+            .find(|item| item.label == label && item.action.is_some())
+            .unwrap()
+            .rect;
+        app.pointer.painted_agent_board = Some((id, board));
+        app.pointer.position = (target.x + 2., target.y + 2.);
+        app.click_at(metrics);
+        app.handle_left_mouse_up();
+    };
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let UiCommand::AgentBoard {
+        ticket,
+        request: Request::Board,
+        ..
+    } = w.command()
+    else {
+        panic!("opening board did not read its snapshot");
+    };
+    let board = Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+        }],
+        ..Default::default()
+    };
+    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+
+    click(&mut w.app, "Agents");
+    click(&mut w.app, "Refresh participants");
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request: Request::List,
+    } = w.command()
+    else {
+        panic!("refreshing participants did not list the board");
+    };
+    assert_eq!(workspace_id, id);
+    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+
+    click(&mut w.app, "Inbox");
+    click(&mut w.app, "Open inbox");
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request: Request::Inbox { name, after },
+    } = w.command()
+    else {
+        panic!("opening the participant inbox did not request its messages");
+    };
+    assert_eq!((workspace_id, name.as_str(), after), (id, "builder", 0));
+    w.app.receive_agent_detail(
+        id,
+        ticket,
+        Reply::Inbox {
+            tasks: vec![],
+            messages: EventPage {
+                events: vec![],
+                cursor: 12,
+                gap: true,
+            },
+        },
+    );
+    w.app.receive_agent_board(id, ticket, Ok(board));
+    click(&mut w.app, "Refresh inbox");
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentBoard { workspace_id, request: Request::Inbox { name, after: 12 }, .. }
+            if workspace_id == id && name == "builder"
+    ));
+}

@@ -762,7 +762,13 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, old_pane_id, .. }
             if workspace_id == id && preset == chosen && old_pane_id == Some(agent))
     );
+    w.app.state.worktree_discovery_supported = true;
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    assert!(
+        matches!(w.command(), UiCommand::DiscoverWorktrees { session, repo_dir }
+            if session == w.app.state.worktree_modal.session()
+                && repo_dir == std::path::Path::new("/project"))
+    );
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(w.app.state.worktree_modal.missing_branch());
     w.app
