@@ -1,33 +1,76 @@
-workspace.list	Workspace sidebar	Workspaces sidebar	Daemon-host fixtures
-workspace.state	Workspace details	Workspace details	Workspace present
-workspace.create_and_provision	New workspace quick launch	New workspace quick launch	Daemon-host directory and shell
-workspace.create_manual	Guided setup start	Guided setup start	Daemon-host directory
-workspace.provision	Retry default terminals	Retry default terminals	Workspace has pending pane roles
-workspace.recent	Recent projects	Recent projects	Fixture with previously used projects
-workspace.close	Close workspace confirmation	Close workspace confirmation	Git and Compose fixtures for optional teardown
-worktree.list	Worktree chooser	Worktree chooser	Daemon-host Git repository
-worktree.create	Worktree branch review	Worktree branch review	Git repository with branches and worktrees
-setup.inspect	Setup review	Setup review	Daemon-host executable discovery
-setup.save_and_launch	Confirm setup	Confirm setup	Review baseline and selected launch targets
-setup.launch_reviewed	Retry pending assignments	Retry pending assignments	Reviewed setup and partial launch failure
-setup.install	Install selected dependencies	Install selected dependencies	Host fixture with a disposable installer command
-terminal.spawn	New terminal	Add terminal	Daemon-host PTY and command
-terminal.replace_agent	Change Agent preset	Change Agent preset	Workspace and expected Agent pane
-terminal.close	Close terminal	Close terminal	Live pane in workspace
-terminal.input	Keyboard input	Terminal keyboard input	Focused live PTY
-terminal.send_bytes	Keys and terminal mouse	Keys and terminal mouse	PTY including DEC mouse mode
-terminal.paste	Paste into terminal	Paste into terminal	Client clipboard permission and PTY mode
-terminal.resize	Resize terminal	Resize terminal	Session owns the live PTY size
-terminal.take_resize_ownership	Focus and resize terminal	Take size control	Two UI sessions and a live pane
-terminal.snapshot	Terminal view	Terminal view	Daemon PTY grid
-terminal.updates	Terminal updates	Terminal updates	Daemon PTY grid and an expired delta sequence
-terminal.scrollback	Terminal scrollback	Terminal scrollback	Output beyond visible rows
-terminal.search	Find in terminal	Find in terminal	Visible and historical matching rows
-terminal.failure_trace	Runner failure detail	Runner failure detail	Captured nonzero Runner exit
-terminal.forward_failure	Send failure to Agent	Send failure to Agent	Runner and eligible Agent in same workspace
-terminal.preview_image	Preview terminal link	Preview workspace PNG	PNG inside daemon-host workspace
-workspace.run_manifest_action	Workspace actions palette	Workspace actions palette	Workspace manifest with configured actions
-workspace.inspect	Workspace details and badges	Workspace details and badges	Workspace with settings and board state
-workspace.create	New workspace setup	Manual workspace setup	Daemon-host directory and optional environment
-setup.launch_runner	Run saved test	Run saved test	Reviewed Runner assignment
-session.inspect	Session diagnostics	Session diagnostics	Identified UI client session
+action	native	browser	typed	precondition	native_test	browser_test	typed_test
+agent.approve	Approve proposal	Approve proposal	agent.approve	Pending task proposal	pending	pending	pending
+agent.board	Agent Board	Agent Board	agent.board	Workspace board	pending	pending	pending
+agent.cancel	Cancel task	Cancel task	agent.cancel	Task and eligible sender	pending	pending	pending
+agent.claim	Claim task	Claim task	agent.claim	Assigned unclaimed task and eligible participant	pending	pending	pending
+agent.dispatch	Dispatch task	Dispatch task	agent.dispatch	Orchestrator and eligible recipient	pending	pending	pending
+agent.finish	Finish task	Finish task	agent.finish	Claimed task owned by participant	pending	pending	pending
+agent.inbox	Agent inbox	Agent inbox	agent.inbox	Registered participant and cursor	pending	pending	pending
+agent.join	Register participant	Register participant	agent.join	Live Agent pane in the workspace	pending	pending	pending
+agent.leave	Remove participant	Remove participant	agent.leave	Registered eligible participant	pending	pending	pending
+agent.list	Agents tab	Agents tab	agent.list	Workspace board	pending	pending	pending
+agent.reject	Reject proposal	Reject proposal	agent.reject	Pending task proposal	pending	pending	pending
+agent.select_orchestrator	Select orchestrator	Select orchestrator	agent.select_orchestrator	Registered participant	pending	pending	pending
+agent.send	Send message	Send message	agent.send	Registered sender and recipient	pending	pending	pending
+agent.set_approval_mode	Approval policy	Approval policy	agent.set_approval_mode	Workspace board	pending	pending	pending
+agent.timeline	Board activity	Board activity	agent.timeline	Workspace board and cursor	pending	pending	pending
+session.inspect	Session diagnostics	Session diagnostics	session.inspect	Identified UI client session	pending	runner traces are forwarded to the chosen agent and diagnostics show authenticated origin	pending
+settings.get	Settings	Settings	settings.get	Workspace with a readable workbench	pending	pending	pending
+settings.update	Settings save	Settings save	settings.update	Expected workspace revision	pending	pending	v2_http_and_legacy_ipc_apply_the_same_settings_transition
+setup.inspect	Setup review	Setup review	setup.inspect	Daemon-host executable discovery	pending	pending	pending
+setup.install	Install selected dependencies	Install selected dependencies	setup.install	Host fixture with a disposable installer command	pending	pending	pending
+setup.launch_reviewed	Retry pending assignments	Retry pending assignments	setup.launch_reviewed	Reviewed setup and partial launch failure	pending	a stale setup can adopt the current baseline and retry only failed assignments	reviewed_launch_keeps_successful_panes_and_retries_pending_assignments
+setup.launch_runner	Run saved test	Run saved test	setup.launch_runner	Reviewed Runner assignment	pending	pending	pending
+setup.save_and_launch	Confirm setup	Confirm setup	setup.save_and_launch	Review baseline and selected launch targets	stale_setup_reply_keeps_review_open_and_reconciles_without_launching	a stale setup can adopt the current baseline and retry only failed assignments	reviewed_launch_keeps_successful_panes_and_retries_pending_assignments
+sharing.apply_creation	Confirm workspace creation	Confirm workspace creation	sharing.apply_creation	Reviewed creation preview	pending	pending	pending
+sharing.apply_import	Apply import choices	Apply import choices	sharing.apply_import	Reviewed revision with complete conflict choices	pending	pending	pending
+sharing.export	Export workspace	Export workspace	sharing.export	Client download or save permission	pending	pending	pending
+sharing.preview_creation	Create workspace from file	Create workspace from file	sharing.preview_creation	Daemon-host target directory and portable config	pending	pending	pending
+sharing.preview_import	Import workspace	Import workspace	sharing.preview_import	Local file or repository config on daemon host	pending	pending	pending
+sharing.repo_status	Repository configuration	Repository configuration	sharing.repo_status	Git checkout on daemon host	pending	pending	pending
+sharing.resolve_import	Review import conflicts	Review import conflicts	sharing.resolve_import	Divergent workspace and incoming revisions	pending	pending	pending
+status.clear	pending	pending	status.clear	Workspace and external status source	pending	pending	pending
+status.publish	pending	pending	status.publish	Workspace and external status source	pending	pending	pending
+status.set_agent	pending	pending	status.set_agent	Live Agent pane	pending	pending	pending
+terminal.close	Close terminal	Close terminal	terminal.close	Live pane in workspace	pending	scripts/tests/workbench_browser.cjs	shared_terminal_close_matches_existing_rpc_and_updates_workspace_state
+terminal.failure_trace	Runner failure detail	Runner failure detail	terminal.failure_trace	Captured nonzero Runner exit	pending	runner traces are forwarded to the chosen agent and diagnostics show authenticated origin	get_failure_trace_includes_git_branch_and_diff_stat_for_dirty_repo
+terminal.forward_failure	Send failure to Agent	Send failure to Agent	terminal.forward_failure	Runner and eligible Agent in same workspace	forwards_failure_in_a_single_typed_daemon_action	runner traces are forwarded to the chosen agent and diagnostics show authenticated origin	direct_runner_failure_is_available_for_forwarding_to_its_workspace_agent
+terminal.input	Keyboard input	Terminal keyboard input	terminal.input	Focused live PTY	queued_terminal_input_stays_with_its_connection	a passive browser applies daemon terminal updates and sends ordered PTY input	pending
+terminal.paste	Paste into terminal	Paste into terminal	terminal.paste	Client clipboard permission and PTY mode	paste_uses_typed_input_with_a_capable_peer_and_legacy_framing_otherwise	a passive browser applies daemon terminal updates and sends ordered PTY input	terminal_paste_uses_the_current_pty_mode
+terminal.preview_image	Preview terminal link	Preview workspace PNG	terminal.preview_image	PNG inside daemon-host workspace	pending	pending	pending
+terminal.replace_agent	Change Agent preset	Change Agent preset	terminal.replace_agent	Workspace and expected Agent pane	failed_replacement_sends_preset_and_preserves_old_pane	pending	pending
+terminal.resize	Resize terminal	Resize terminal	terminal.resize	Session owns the live PTY size	pending	a passive browser applies daemon terminal updates and sends ordered PTY input	resize_ownership_follows_the_current_session_and_ends_on_pane_close
+terminal.scrollback	Terminal scrollback	Terminal scrollback	terminal.scrollback	Output beyond visible rows	pending	terminal search moves between history and live rows without sending input	pending
+terminal.search	Find in terminal	Find in terminal	terminal.search	Visible and historical matching rows	pending	terminal search moves between history and live rows without sending input	pending
+terminal.send_bytes	Keys and terminal mouse	Keys and terminal mouse	terminal.send_bytes	PTY including DEC mouse mode	queued_terminal_input_stays_with_its_connection	a passive browser applies daemon terminal updates and sends ordered PTY input	pending
+terminal.snapshot	Terminal view	Terminal view	terminal.snapshot	Daemon PTY grid	pending	pending	pending
+terminal.spawn	New terminal	Add terminal	terminal.spawn	Daemon-host PTY and command	pending	pending	pending
+terminal.take_resize_ownership	Focus and resize terminal	Take size control	terminal.take_resize_ownership	Two UI sessions and a live pane	pending	a passive browser applies daemon terminal updates and sends ordered PTY input	resize_ownership_follows_the_current_session_and_ends_on_pane_close
+terminal.updates	Terminal updates	Terminal updates	terminal.updates	Daemon PTY grid and an expired delta sequence	pending	a passive browser applies daemon terminal updates and sends ordered PTY input	pending
+widget.activate	Widget action	Widget action	widget.activate	Reviewed workspace revision and client launch permission	pending	pending	pending
+widget.create	New widget	New widget	widget.create	Workspace revision and optional template	pending	pending	pending
+widget.duplicate	Duplicate widget	Duplicate widget	widget.duplicate	Existing widget and unused ID	pending	pending	pending
+widget.move	Move widget	Move widget	widget.move	Existing widget and final position	pending	pending	pending
+widget.pin	Pin widget	Pin widget	widget.pin	Widget present at reviewed revision	pending	pending	pending
+widget.preview	Preview widget	Preview widget	widget.preview	Definition and matching daemon runtime	pending	pending	pending
+widget.refresh	Refresh widget	Refresh widget	widget.refresh	Widget with a refreshable source	pending	pending	pending
+widget.remove	Remove widget	Remove widget	widget.remove	Widget present at reviewed revision	pending	pending	pending
+widget.results	Widget details	Widget details	widget.results	Workspace widgets and cached results	pending	pending	pending
+widget.template.decode	Import widget template	Import widget template	widget.template.decode	Readable local TOML file	pending	pending	pending
+widget.template.encode	Export widget template	Export widget template	widget.template.encode	Client download or save permission	pending	pending	pending
+widget.template.list	Widget templates	Widget templates	widget.template.list	Template library	pending	pending	pending
+widget.template.update	Save widget template	Save widget template	widget.template.update	Expected template library revision	pending	pending	pending
+widget.update	Edit widget	Edit widget	widget.update	Current widget revision	pending	pending	pending
+workspace.activity	Workspace activity	Workspace activity	workspace.activity	Workspace and runtime history cursor	pending	pending	pending
+workspace.close	Close workspace confirmation	Close workspace confirmation	workspace.close	Git and Compose fixtures for optional teardown	daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_removal	worktree retry uses explicit branch intent and dirty removal requires confirmation	close_workspace_removes_linked_worktree_and_refuses_primary_checkout
+workspace.create	New workspace setup	Manual workspace setup	workspace.create	Daemon-host directory and optional environment	pending	pending	v2_reconnect_reconciles_the_workspace_before_retrying_an_accepted_request
+workspace.create_and_provision	New workspace quick launch	New workspace quick launch	workspace.create_and_provision	Daemon-host directory and shell	pending	pending	pending
+workspace.create_manual	Guided setup start	Guided setup start	workspace.create_manual	Daemon-host directory	pending	a stale setup can adopt the current baseline and retry only failed assignments	v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_once
+workspace.inspect	Workspace details and badges	Workspace details and badges	workspace.inspect	Workspace with settings and board state	pending	pending	pending
+workspace.list	Workspace sidebar	Workspaces sidebar	workspace.list	Daemon-host fixtures	pending	pending	pending
+workspace.provision	Retry default terminals	Retry default terminals	workspace.provision	Workspace has pending pane roles	pending	pending	workspace_provisioning_retries_without_duplicating_panes
+workspace.recent	Recent projects	Recent projects	workspace.recent	Fixture with previously used projects	pending	pending	pending
+workspace.run_manifest_action	Workspace actions palette	Workspace actions palette	workspace.run_manifest_action	Workspace manifest with configured actions	pending	pending	pending
+workspace.state	Workspace details	Workspace details	workspace.state	Workspace present	pending	an ambiguous write reconciles workspace state and reuses its mutation ID	shared_terminal_close_matches_existing_rpc_and_updates_workspace_state
+worktree.create	Worktree branch review	Worktree branch review	worktree.create	Git repository with branches and worktrees	pending	worktree retry uses explicit branch intent and dirty removal requires confirmation	create_worktree_workspace_isolates_ports_and_injects_env
+worktree.list	Worktree chooser	Worktree chooser	worktree.list	Daemon-host Git repository	pending	pending	discovers_and_creates_worktrees_for_new_and_existing_branches

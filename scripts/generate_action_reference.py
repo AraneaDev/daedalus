@@ -10,11 +10,14 @@ from pathlib import Path
 def format_fields(request_schema: dict) -> str:
     fields = request_schema["properties"]
     required = set(request_schema["required"])
-    return ", ".join(
-        f"`{name}`" + ("" if name in required else " (optional)")
-        for name in fields
-        if name != "action"
-    ) or "None"
+    return (
+        ", ".join(
+            f"`{name}`" + ("" if name in required else " (optional)")
+            for name in fields
+            if name != "action"
+        )
+        or "None"
+    )
 
 
 def format_result(schema: dict) -> str:
@@ -28,18 +31,22 @@ def format_result(schema: dict) -> str:
     if "const" in value:
         return f"`{value['const']}`"
     if "anyOf" in value:
-        return " or ".join(f"`{key}`" for choice in value["anyOf"] for key in choice["properties"])
+        return " or ".join(
+            f"`{key}`" for choice in value["anyOf"] for key in choice["properties"]
+        )
     return ", ".join(f"`{key}`" for key in value["properties"])
 
 
 def render(catalog: dict) -> str:
     if catalog["version"] != 2:
-        raise ValueError("Generate the reference from daedalus-ctl rpc list --version 2.")
+        raise ValueError(
+            "Generate the reference from daedalus-ctl rpc list --version 2."
+        )
     lines = [
         "# Daedalus v2 actions",
         "",
-        "Generated from `daedalus-ctl rpc list --version 2`. Run that command for the full",
-        "input and result schemas. Mutations require a UUID in the envelope's `request_id`.",
+        "Run `daedalus-ctl rpc list --version 2` for the complete action schemas.",
+        "Mutations require a UUID in the envelope's `request_id`.",
         "All successful replies include an event cursor.",
         "",
         "| Action | Effect | Request fields | Result |",
@@ -49,20 +56,25 @@ def render(catalog: dict) -> str:
         request = action["input_schema"]["properties"]["request"]
         result = action["output_schema"]["properties"]["result"]
         effect = "Write" if action["mutates"] else "Read"
-        lines.append(
-            f"| `{action['id']}` | {effect} | {format_fields(request)} | {format_result(result)} |"
-        )
+        fields = format_fields(request)
+        reply = format_result(result)
+        lines.append(f"| `{action['id']}` | {effect} | {fields} | {reply} |")
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", type=Path, help="compare the result with a checked-in reference")
+    parser.add_argument(
+        "--check", type=Path, help="compare the result with a checked-in reference"
+    )
     args = parser.parse_args()
     reference = render(json.load(sys.stdin))
     if args.check:
         if args.check.read_text(encoding="utf8") != reference:
-            print(f"{args.check} differs from the generated catalog reference", file=sys.stderr)
+            print(
+                f"{args.check} differs from the generated catalog reference",
+                file=sys.stderr,
+            )
             return 1
     else:
         sys.stdout.write(reference)

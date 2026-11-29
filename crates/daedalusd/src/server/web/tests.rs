@@ -201,3 +201,110 @@ async fn v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_on
     assert!(!serialized.contains(&directory.path().display().to_string()));
     assert!(router.registry.list_workspaces().await.is_empty());
 }
+
+#[tokio::test]
+async fn v2_http_and_legacy_ipc_apply_the_same_settings_transition() {
+    use daedalus_proto::actions_v2::ActionValue;
+    use daedalus_proto::{ClientMessage, ResponsePayload};
+    let directory = TempDir::new().unwrap();
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let registry = Arc::new(Registry::new_with_state_store(
+        Supervisor::with_mode(if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        }),
+        ShellIntegration::prepare(directory.path()).unwrap(),
+        events,
+        None,
+    ));
+    let http_workspace = registry
+        .create_workspace(
+            "Fixture".into(),
+            directory.path().into(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ipc_workspace = registry
+        .create_workspace(
+            "Fixture".into(),
+            directory.path().into(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let router = Routes {
+        registry,
+        host: "127.0.0.1:44000".into(),
+        origin: "http://127.0.0.1:44000".into(),
+        token: "workbench-token".into(),
+        credentials: Arc::new(Credentials::default()),
+        actions: Arc::new(Semaphore::new(MAX_ACTIONS as usize)),
+    };
+    let cursor = router.registry.action_cursor().await;
+    let mut document = router
+        .registry
+        .workbench(http_workspace)
+        .await
+        .unwrap()
+        .document;
+    document.name = "Reviewed settings".into();
+    document.layout.split_view = true;
+    let request = V2Request::UpdateSettings {
+        workspace_id: http_workspace,
+        revision: 0,
+        document: document.clone(),
+        scope: None,
+    };
+    let post = || {
+        let call = ActionCall {
+            request_id: Some(Uuid::new_v4()),
+            session_id: None,
+            request: request.clone(),
+        };
+        Request::post("/api/v2/actions/settings.update")
+            .header(header::HOST, &router.host)
+            .header(header::AUTHORIZATION, "Bearer workbench-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(serde_json::to_vec(&call).unwrap())))
+            .unwrap()
+    };
+    let response = router.handle(post()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first: daedalus_proto::actions_v2::ActionReply =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let legacy = super::super::dispatch_request(
+        &router.registry,
+        &super::super::Subscription::default(),
+        ClientMessage::UpdateWorkbench {
+            workspace_id: ipc_workspace,
+            revision: 0,
+            document,
+            layout_only: false,
+            edit: None,
+        },
+        ActionOrigin::DaemonRpc,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.result, ActionValue::from(legacy));
+    assert_eq!(
+        router.registry.workbench(ipc_workspace).await.unwrap(),
+        router.registry.workbench(http_workspace).await.unwrap()
+    );
+
+    let stale = router.handle(post()).await;
+    assert_eq!(stale.status(), StatusCode::OK);
+    let stale: daedalus_proto::actions_v2::ActionReply =
+        serde_json::from_slice(&stale.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(matches!(stale.result, ActionValue::Rpc(reply)
+        if matches!(reply.as_ref(), ResponsePayload::WorkbenchConflict(state) if state.revision == 1)));
+    let events = router.registry.action_events_v2(Some(cursor)).await.events;
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event.action == "settings.update"));
+    assert_eq!(events[0].workspace_id, Some(http_workspace));
+    assert_eq!(events[1].workspace_id, Some(ipc_workspace));
+}

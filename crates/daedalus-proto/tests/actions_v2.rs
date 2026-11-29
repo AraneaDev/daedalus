@@ -61,3 +61,31 @@ fn v2_json_rejects_extra_fields_inside_reviewed_setup() {
     typo["request"]["assignments"][0]["arguments"] = json!(["wrong"]);
     assert!(ActionCall::from_json(typo.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn widget_action_schema_validates_nested_variants_and_expected_revision() {
+    let mut request = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {
+            "action": "widget.create",
+            "workspace_id": Uuid::new_v4(),
+            "revision": 3,
+            "widget": {
+                "id": "build", "name": "Build", "pinned": true,
+                "definition": {"sources": [{"id": "local", "kind": "git"}]}
+            }
+        }
+    });
+    assert!(ActionCall::from_json(request.to_string().as_bytes()).is_ok());
+    request["request"]["widget"]["definition"]["sources"][0]["port"] = json!(4000);
+    assert!(ActionCall::from_json(request.to_string().as_bytes()).is_err());
+    request["request"]["widget"]["definition"]["sources"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("port");
+    request["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("revision");
+    assert!(ActionCall::from_json(request.to_string().as_bytes()).is_err());
+}

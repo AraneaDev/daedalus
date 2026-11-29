@@ -1,7 +1,7 @@
 use super::{BranchIntent, EventCursor, SettingsScope};
 use crate::actions::{ActionDefinition, DefaultAgent, PaneProvisionOptions};
 use crate::{
-    ActivityCursor,
+    ActivityCursor, ActivityPage,
     agent_bus::{ApprovalMode, Outcome},
     workbench::{
         WidgetActionResult, WidgetLibrary, WidgetResult, WidgetSnapshot, WidgetTemplate,
@@ -53,6 +53,7 @@ macro_rules! record {
     };
 }
 
+mod coordination;
 mod workbench;
 mod workspace;
 
@@ -149,7 +150,10 @@ shape!(
     fields(json!({"epoch": Uuid::shape(), "sequence": u64::shape()}))
 );
 
-pub(super) fn definition(id: &str, mutates: bool, request: Value) -> ActionDefinition {
+pub(super) fn definition(id: &str, mutates: bool, mut request: Value) -> ActionDefinition {
+    if id == "widget.move" {
+        request["properties"]["position"]["minimum"] = json!(1);
+    }
     let mut required = vec!["request".into()];
     if mutates {
         required.push("request_id".into());
@@ -206,6 +210,48 @@ fn description(id: &str) -> &str {
         "terminal.forward_failure" => "Paste a runner failure into the selected Agent terminal",
         "terminal.preview_image" => "Read a preview of a daemon workspace image",
         "workspace.run_manifest_action" => "Run an action declared in the workspace manifest",
+        "settings.get" => "Read the workbench configuration and current revision",
+        "settings.update" => "Apply a revision-checked settings change",
+        "widget.create" => "Create a widget or instantiate an existing template",
+        "widget.update" => "Update the selected widget",
+        "widget.duplicate" => "Duplicate a widget under a new ID",
+        "widget.remove" => "Remove the selected widget",
+        "widget.move" => "Move a widget to a one-based final position",
+        "widget.pin" => "Pin or unpin the selected widget",
+        "widget.preview" => "Preview the current widget draft",
+        "widget.results" => "Read the workspace's widget results",
+        "widget.refresh" => "Refresh the selected widget",
+        "widget.activate" => "Activate a widget action from a reviewed revision",
+        "widget.template.list" => "List the shared widget template library",
+        "widget.template.update" => "Update the template library at the expected revision",
+        "widget.template.decode" => "Validate and decode a portable widget template",
+        "widget.template.encode" => "Encode a portable widget template",
+        "sharing.preview_import" => "Review a workspace import from a document or repository",
+        "sharing.resolve_import" => "Preview conflict resolutions on the reviewed revision",
+        "sharing.apply_import" => "Apply the reviewed workspace import",
+        "sharing.export" => "Export the workspace as a portable document",
+        "sharing.preview_creation" => "Review a new workspace from portable configuration",
+        "sharing.apply_creation" => "Create the workspace from the reviewed configuration",
+        "sharing.repo_status" => "Check the daemon-host repository for a workspace document",
+        "agent.join" => "Register an eligible Agent terminal on the board",
+        "agent.leave" => "Remove a board participant",
+        "agent.select_orchestrator" => "Choose the workspace orchestrator",
+        "agent.list" => "List board participants",
+        "agent.board" => "Read the workspace board",
+        "agent.set_approval_mode" => "Set the dispatch approval policy",
+        "agent.dispatch" => "Propose or dispatch a task",
+        "agent.approve" => "Approve a pending proposal",
+        "agent.reject" => "Reject a pending proposal",
+        "agent.claim" => "Claim a pending assigned task",
+        "agent.finish" => "Report an outcome for a claimed task",
+        "agent.cancel" => "Cancel a task",
+        "agent.send" => "Send a message to a participant",
+        "agent.inbox" => "Read a participant's tasks and messages",
+        "agent.timeline" => "Read board events from a sequence cursor",
+        "status.publish" => "Publish a workspace status",
+        "status.clear" => "Clear a workspace status",
+        "status.set_agent" => "Set an Agent terminal's status",
+        "workspace.activity" => "Read the workspace's recent activity",
         _ => id,
     }
 }
@@ -354,8 +400,8 @@ fn output(id: &str) -> Value {
         ),
         "sharing.apply_creation" => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
         "sharing.repo_status" => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
-        "workspace.activity" => rpc("Activity", json!({"type": "object"})),
-        agent if agent.starts_with("agent.") => rpc("AgentBus", json!({"type": "object"})),
+        "workspace.activity" => rpc("Activity", ActivityPage::shape()),
+        agent if agent.starts_with("agent.") => rpc("AgentBus", coordination::reply(agent)),
         _ => result("rpc", json!({"const": "Ok"})),
     }
 }
@@ -401,7 +447,17 @@ pub(super) fn accepts(shape: &Value, value: &Value) -> bool {
         Some("null") => value.is_null(),
         Some("boolean") => value.is_boolean(),
         Some("string") => value.is_string(),
-        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("integer") => {
+            (value.is_i64() || value.is_u64())
+                && value.as_f64().is_some_and(|number| {
+                    shape["minimum"]
+                        .as_f64()
+                        .is_none_or(|minimum| number >= minimum)
+                        && shape["maximum"]
+                            .as_f64()
+                            .is_none_or(|maximum| number <= maximum)
+                })
+        }
         Some("number") => value.is_number(),
         _ => true,
     }

@@ -4649,3 +4649,184 @@ async fn v2_reconnect_reconciles_the_workspace_before_retrying_an_accepted_reque
     shutdown.send(()).unwrap();
     server_task.await.unwrap().unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
+    use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions};
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest as Action, ActionValue};
+    use uuid::Uuid;
+
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    image::save_buffer(
+        project.join("preview.png"),
+        &[16, 32, 64, 255],
+        1,
+        1,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    let socket = directory.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let server_task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut client = IpcStream::connect(&socket).await.unwrap();
+    let session_id = Uuid::new_v4();
+    let mut id = 0;
+    let mut call = async |action: Action| {
+        id += 1;
+        let request_id = action.mutates().then(Uuid::new_v4);
+        let reply = send_rpc(
+            &mut client,
+            id,
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id,
+                session_id: Some(session_id),
+                request: action,
+            })),
+        )
+        .await;
+        match reply {
+            ResponsePayload::ActionV2(reply) => reply.result,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    };
+    assert!(matches!(
+        call(Action::InspectSession {}).await,
+        ActionValue::Session(info) if info.session_id == session_id
+    ));
+    let options = PaneProvisionOptions {
+        agent: DefaultAgent::Shell,
+        cols: 80,
+        rows: 24,
+        launch_project_commands: false,
+    };
+    let ActionValue::Provisioned(created) = call(Action::CreateWorkspace {
+        name: "Terminal parity".into(),
+        root_dir: project.clone(),
+        options,
+        env: None,
+    })
+    .await
+    else {
+        panic!("expected provisioned workspace")
+    };
+    let workspace_id = created.workspace_id;
+    assert_eq!(created.outcomes.len(), 3);
+    assert!(
+        matches!(call(Action::WorkspaceList {}).await, ActionValue::Rpc(reply)
+        if matches!(reply.as_ref(), ResponsePayload::Workspaces(workspaces)
+            if workspaces.len() == 1 && workspaces[0].id == workspace_id))
+    );
+    assert!(
+        matches!(call(Action::RecentProjects {}).await, ActionValue::Rpc(reply)
+        if matches!(reply.as_ref(), ResponsePayload::RecentProjects(projects)
+            if projects.iter().any(|entry| entry.root_dir.canonicalize().ok() == project.canonicalize().ok())))
+    );
+    assert!(
+        matches!(call(Action::InspectWorkspace { workspace_id }).await, ActionValue::Workspace(state)
+        if state.workbench_revision == 0 && state.workspace.panes.len() == 3)
+    );
+    assert!(
+        matches!(call(Action::InspectSetup { root_dir: project, executables: vec!["sh".into()] })
+        .await, ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::SetupInspection(_)))
+    );
+    assert!(
+        matches!(call(Action::PreviewImage { workspace_id, path: "preview.png".into() })
+        .await, ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::ImagePreview(image)
+            if image.valid() && image.rgba == [16, 32, 64, 255]))
+    );
+
+    let ActionValue::Rpc(spawned) = call(Action::SpawnPane {
+        workspace_id,
+        role: PaneRole::Runner,
+        command: None,
+        shell: Some("/bin/sh".into()),
+        cols: 80,
+        rows: 24,
+        env: Default::default(),
+    })
+    .await
+    else {
+        panic!("expected spawned pane")
+    };
+    let ResponsePayload::PaneSpawned(pane) = *spawned else {
+        panic!("expected live Runner pane")
+    };
+    let pane_id = pane.id;
+    assert!(
+        matches!(call(Action::TakeResizeOwnership { pane_id }).await,
+        ActionValue::ResizeOwner { owner: Some(owner) } if owner == session_id)
+    );
+    let ActionValue::Terminal(initial) = call(Action::TerminalUpdates {
+        pane_id,
+        after: None,
+    })
+    .await
+    else {
+        panic!("expected initial terminal grid")
+    };
+    let earlier = initial.snapshot.unwrap().seq;
+    assert_eq!(
+        call(Action::TerminalInput {
+            pane_id,
+            text: "printf '%s\\n' 'daedalus-'parity".into(),
+            submit: true,
+        })
+        .await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+
+    let snapshot = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let ActionValue::Rpc(reply) = call(Action::TerminalSnapshot { pane_id }).await else {
+                panic!("expected grid snapshot")
+            };
+            let ResponsePayload::Snapshot(snapshot) = *reply else {
+                panic!("expected full grid")
+            };
+            if snapshot.rows_data.iter().any(|row| {
+                row.cells
+                    .iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    == "daedalus-parity"
+            }) {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the same PTY should execute the input");
+    assert!(snapshot.seq > earlier);
+    assert!(
+        matches!(call(Action::TerminalUpdates { pane_id, after: Some(earlier) }).await,
+        ActionValue::Terminal(update) if update.resize_owner == Some(session_id)
+            && (update.snapshot.is_some() || !update.deltas.is_empty()))
+    );
+    assert!(
+        matches!(call(Action::SearchPane { pane_id, query: "daedalus-parity".into(), case_sensitive: true }).await,
+        ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::SearchMatches { matches, .. }
+            if matches.len() == 1))
+    );
+    assert_eq!(
+        call(Action::ClosePane { pane_id }).await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+    shutdown.send(()).unwrap();
+    server_task.await.unwrap().unwrap();
+}
