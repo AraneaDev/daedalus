@@ -49,15 +49,29 @@ def choose(ui, title, path):
             ui.key("Shift_L", "minus")
         else:
             ui.key(keys.get(char, char))
-    ui.key("Return")
-    time.sleep(0.4)
-    # GTK 3's open chooser resolves the location and keeps its Open button.
-    try:
-        still_open = window.get_attributes().map_state == X.IsViewable
-    except BadWindow:
-        still_open = False
-    if still_open:
-        ui.key("Return")
+    close_picker(ui, window, "Return")
+
+
+def close_picker(ui, window, key):
+    # GTK maps the chooser before it can accept its initial selection. Wait
+    # for the actual window to close and keep input scoped to that window.
+    next_key = 0.0
+
+    def closed():
+        nonlocal next_key
+        try:
+            if window.get_attributes().map_state != X.IsViewable:
+                return True
+            now = time.monotonic()
+            if now >= next_key:
+                window.set_input_focus(X.RevertToParent, X.CurrentTime)
+                ui.key(key)
+                next_key = now + 0.35
+        except BadWindow:
+            return True
+        return False
+
+    until("native file picker to close", closed)
 
 
 def exercise(bin_dir, scratch, screen):
@@ -192,8 +206,7 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
             opened = submit("file.pick_open", kind="workspace")
             description = review("Open Workspace TOML", opened)
             assert "returned to the requester" in description
-            picker(ui, "Workspace TOML")
-            ui.key("Return")
+            close_picker(ui, picker(ui, "Workspace TOML"), "Return")
             assert settled(opened) == {
                 "state": "completed",
                 "result": {
@@ -205,8 +218,7 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
 
             cancelled = submit("file.pick_open", kind="widget_template")
             review("Open Widget-template TOML", cancelled)
-            picker(ui, "Widget-template TOML")
-            ui.key("Escape")
+            close_picker(ui, picker(ui, "Widget-template TOML"), "Escape")
             assert settled(cancelled) == {"state": "cancelled"}
 
             editor_file = project / "editor file.txt"
