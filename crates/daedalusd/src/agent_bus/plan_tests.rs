@@ -514,3 +514,128 @@ fn retained_receipt_replays_history_that_has_rolled_out_of_the_board() {
     assert!(f.plan(first).is_err());
     assert!(f.board().board.active.is_none());
 }
+
+#[test]
+fn blocked_attempt_retains_evidence_and_recovery_rejects_its_late_result() {
+    let f = Fixture::new(None);
+    f.start(vec![
+        task("patch", "builder", TaskAccess::Write, &[]),
+        task("review", "reviewer", TaskAccess::Read, &["patch"]),
+    ]);
+    let builder = f.claim("builder").unwrap();
+    let blocked = f.report(&builder, Outcome::Blocked);
+    let board = f.plan(blocked.clone()).unwrap();
+    assert_eq!(f.plan(blocked).unwrap(), board);
+    let plan = board.board.active.unwrap();
+    assert_eq!(plan.tasks[0].status, TaskStatus::Blocked);
+    assert_eq!(plan.tasks[1].status, TaskStatus::WaitingOnPrerequisites);
+    assert!(f.claim("reviewer").is_none());
+
+    let recovery = |attempt_id, assignee| Command::Recover {
+        plan_id: f.id,
+        task_id: "patch".into(),
+        attempt_id,
+        assignee,
+        confirm_stopped: false,
+    };
+    assert!(f.plan(recovery(Uuid::new_v4(), None)).is_err());
+    assert!(
+        f.plan(recovery(builder.attempt_id, Some("outsider".into())))
+            .is_err()
+    );
+    let recovered = f.plan(recovery(builder.attempt_id, None)).unwrap();
+    let plan = recovered.board.active.unwrap();
+    assert_eq!(plan.tasks[0].status, TaskStatus::Ready);
+    assert_eq!(plan.tasks[0].attempts[0].outcome, Some(Outcome::Blocked));
+    assert_eq!(plan.tasks[0].recoveries[0].attempt_id, builder.attempt_id);
+    let fresh = f.claim("builder").unwrap();
+    assert_ne!(builder.attempt_id, fresh.attempt_id);
+    assert!(f.plan(f.report(&builder, Outcome::Completed)).is_err());
+    f.plan(f.report(&fresh, Outcome::Completed)).unwrap();
+    let reviewer = f.claim("reviewer").unwrap();
+    assert_eq!(reviewer.prerequisites[0].task_id, "patch");
+}
+
+#[test]
+fn malformed_handoff_references_leave_the_attempt_claimed_for_a_corrected_report() {
+    let f = Fixture::new(None);
+    f.start(vec![
+        task("build", "builder", TaskAccess::Write, &[]),
+        task("review", "reviewer", TaskAccess::Read, &["build"]),
+    ]);
+    let claimed = f.claim("builder").unwrap();
+    let report = |artifacts| Command::Report {
+        plan_id: f.id,
+        task_id: claimed.task.id.clone(),
+        attempt_id: claimed.attempt_id,
+        assignee: claimed.task.assignee.clone(),
+        outcome: Outcome::Completed,
+        result: TaskResult {
+            summary: "Ready to review".into(),
+            artifacts,
+        },
+    };
+    let artifact = |kind, value: &str| Artifact {
+        kind,
+        value: value.into(),
+    };
+    for reference in [
+        artifact(ArtifactKind::GitCommit, "cafebabe"),
+        artifact(ArtifactKind::WorkspacePath, "../other/report.txt"),
+        artifact(ArtifactKind::WorkspacePath, "C:/other/report.txt"),
+        artifact(ArtifactKind::WorkspacePath, "."),
+    ] {
+        assert!(f.plan(report(vec![reference])).is_err());
+    }
+    assert!(
+        f.plan(report(vec![
+            artifact(ArtifactKind::TestSummary, "Passed");
+            9
+        ]))
+        .is_err()
+    );
+    assert_eq!(f.claim("builder").as_ref(), Some(&claimed));
+    assert!(f.claim("reviewer").is_none());
+    let references = vec![
+        artifact(ArtifactKind::WorkspacePath, "tests/results.txt"),
+        artifact(ArtifactKind::TestSummary, "All tests passed"),
+    ];
+    f.plan(report(references.clone())).unwrap();
+    let review = f.claim("reviewer").unwrap();
+    assert_eq!(review.prerequisites[0].result.artifacts, references);
+}
+
+#[test]
+fn invalid_task_fields_cannot_displace_an_accepted_proposal() {
+    let f = Fixture::new(None);
+    f.plan(f.create()).unwrap();
+    let valid = task("patch", "builder", TaskAccess::Write, &[]);
+    let accepted = f.plan(f.proposal(0, vec![valid.clone()])).unwrap();
+
+    let bad_id = TaskSpec {
+        id: "contains space".into(),
+        ..valid.clone()
+    };
+    let oversized_outputs = TaskSpec {
+        expected_outputs: vec!["Patch".into(); 9],
+        ..valid.clone()
+    };
+    let oversized_graph = (0..17)
+        .map(|index| TaskSpec {
+            id: format!("patch-{index}"),
+            ..valid.clone()
+        })
+        .collect();
+    for invalid in [
+        vec![],
+        vec![bad_id],
+        vec![oversized_outputs],
+        oversized_graph,
+    ] {
+        assert!(f.plan(f.proposal(1, invalid)).is_err());
+    }
+    assert_eq!(f.board().board, accepted.board);
+    f.plan(f.approve(1)).unwrap();
+    assert!(f.plan(f.proposal(1, vec![valid])).is_err());
+    assert_eq!(f.board().board.active.unwrap().status, PlanStatus::Running);
+}

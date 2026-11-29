@@ -512,7 +512,37 @@ async fn agent_plan_cli_hands_a_builder_commit_to_the_reviewer() {
         .is_none()
     );
 
-    let approved = plan(&socket, &workspace, &["approve", &id, &revision]).await;
+    let feedback = "Record the test result with the build commit";
+    let returned = plan(
+        &socket,
+        &workspace,
+        &["send-back", &id, &revision, feedback],
+    )
+    .await;
+    let returned = returned.board.active.unwrap();
+    assert_eq!(returned.status, PlanStatus::WaitingForPlan);
+    assert_eq!(returned.feedback.as_deref(), Some(feedback));
+
+    let revised = plan(
+        &socket,
+        &workspace,
+        &["propose", &id, &revision, "lead", "--file", &proposal],
+    )
+    .await;
+    let revised_revision = revised.revision.unwrap();
+    assert_eq!(revised_revision, proposed.revision.unwrap() + 1);
+    let stale_approval = agent(&socket, &workspace, &["plan", "approve", &id, &revision])
+        .output()
+        .await
+        .unwrap();
+    assert!(!stale_approval.status.success());
+
+    let approved = plan(
+        &socket,
+        &workspace,
+        &["approve", &id, &revised_revision.to_string()],
+    )
+    .await;
     let approved = approved.board.active.unwrap();
     assert_eq!(approved.tasks[0].status, TaskStatus::Ready);
     assert_eq!(approved.tasks[1].status, TaskStatus::WaitingOnPrerequisites);
@@ -546,12 +576,41 @@ async fn agent_plan_cli_hands_a_builder_commit_to_the_reviewer() {
     let replacement = spawn_agent(&socket, &workspace).await;
     request(&socket, &workspace, &["join", "builder", &replacement]).await;
     let old_attempt = claim.attempt_id;
-    plan(
-        &socket,
-        &workspace,
-        &["recover", &id, "build", &old_attempt.to_string()],
-    )
-    .await;
+    let old_attempt_id = old_attempt.to_string();
+    let recover = ["plan", "recover", &id, "build", &old_attempt_id];
+    let output = agent(&socket, &workspace, &recover).output().await.unwrap();
+    if output.status.success() {
+        let recovered: PlanReply = serde_json::from_str(&stdout(output)).unwrap();
+        assert_eq!(
+            recovered.board.active.unwrap().tasks[0].status,
+            TaskStatus::Ready
+        );
+    } else {
+        // Closing a pane may leave its process tree unverified, especially on Windows.
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(
+                "Confirm that the previous writer has stopped before recovering this task"
+            ),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let recovered = plan(
+            &socket,
+            &workspace,
+            &[
+                "recover",
+                &id,
+                "build",
+                &old_attempt_id,
+                "--confirm-stopped",
+            ],
+        )
+        .await;
+        assert_eq!(
+            recovered.board.active.unwrap().tasks[0].status,
+            TaskStatus::Ready
+        );
+    }
     let claim = plan(&socket, &workspace, &["claim", &id, "builder"])
         .await
         .claim
@@ -622,6 +681,32 @@ async fn agent_plan_cli_hands_a_builder_commit_to_the_reviewer() {
             .summary,
         "Approved"
     );
+
+    let successor = plan(
+        &socket,
+        &workspace,
+        &["goal", "Review another change", "--lead", "lead"],
+    )
+    .await
+    .board
+    .active
+    .unwrap();
+    let reason = "Change withdrawn";
+    let archived = plan(
+        &socket,
+        &workspace,
+        &["cancel", &successor.id.to_string(), "0", reason],
+    )
+    .await
+    .board;
+    assert!(archived.active.is_none());
+    let cancelled = archived
+        .history
+        .iter()
+        .find(|plan| plan.id == successor.id)
+        .unwrap();
+    assert_eq!(cancelled.status, PlanStatus::Cancelled);
+    assert_eq!(cancelled.cancellation_reason.as_deref(), Some(reason));
 
     shutdown.send(()).unwrap();
     daemon.await.unwrap().unwrap();
