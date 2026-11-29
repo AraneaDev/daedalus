@@ -104,12 +104,6 @@ impl WorkbenchStore {
                 RepoLink::Clear => None,
                 RepoLink::Link(baseline) => Some(*baseline),
             };
-            if let Some(state) = current
-                && state.document == document
-                && state.repo_baseline == repo_baseline
-            {
-                return Ok(Change::Applied(state));
-            }
             validate_workspace(&document)
                 .map_err(|error| ProtoError::InvalidRequest(error.to_string()))?;
             let state = WorkbenchState {

@@ -30,6 +30,7 @@ impl Registry {
             return Ok(Change::Conflict(state));
         }
 
+        let before = state.document.clone();
         let document = &mut state.document;
         match edit {
             WidgetEdit::Create(widget) => {
@@ -66,6 +67,9 @@ impl Registry {
                 let index = widget_index(document, &id)?;
                 document.widgets[index].pinned = pinned;
             }
+        }
+        if state.document == before {
+            return Ok(Change::Applied(state));
         }
         self.commit_workbench_locked(id, Some(revision), state.document, RepoLink::Keep)
             .await

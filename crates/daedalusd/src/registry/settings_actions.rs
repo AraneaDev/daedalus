@@ -631,7 +631,7 @@ mod tests {
                     workspace_id,
                     revision: initial.revision,
                     document: initial.document.clone(),
-                    scope: None,
+                    scope: Some(SettingsScope::Layout),
                 })
                 .await
                 .unwrap(),
