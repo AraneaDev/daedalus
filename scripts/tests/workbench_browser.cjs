@@ -120,6 +120,8 @@ async function main() {
     await page.getByRole("button", { name: "Replace agent", exact: true }).click();
     await page.getByText("The terminal selection changed. Reopen terminal actions.").waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, [pane]);
+    const recent = page.getByTestId("action-activity");
+    if ((await recent.getAttribute("open")) === null) await recent.locator("summary").click();
     await page.getByText("Closed terminal · CLI (declared)").waitFor();
     await page.getByRole("button", { name: "Terminal actions" }).click();
     await page.getByRole("button", { name: "Close terminal" }).click();

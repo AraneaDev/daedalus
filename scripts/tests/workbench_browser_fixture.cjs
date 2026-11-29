@@ -770,6 +770,51 @@ test("repository creation uses its reviewed payload and status actions keep jour
   assert.equal(writes[2].source, "ci");
 });
 
+test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const rail = page.getByRole("navigation", { name: "Workspaces" });
+  const toggle = page.getByRole("button", { name: "Workspaces", exact: true });
+  await rail.getByText("main", { exact: true }).waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  await toggle.click();
+  await rail.waitFor({ state: "hidden" });
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.click();
+  await rail.waitFor();
+
+  const divider = page.getByRole("separator", { name: "Terminal column width" });
+  const tabs = page.getByRole("navigation", { name: "Terminals" });
+  await tabs.getByRole("button", { name: "Runner", exact: true }).click();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await divider.waitFor();
+  await page.getByRole("complementary", { name: "Other terminals" }).waitFor();
+  await page.getByRole("button", { name: "Focus", exact: true }).click();
+  await divider.waitFor({ state: "hidden" });
+  assert.equal(await tabs.getByRole("button", { name: "Runner", exact: true }).getAttribute("aria-current"), "true");
+  assert(!calls.some(({ request }) => request.action === "settings.update"));
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Split terminal view").check();
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await divider.waitFor();
+
+  await rail.getByRole("button", { name: "Worktree", exact: false }).click();
+  await page.getByRole("dialog", { name: "Worktrees" }).waitFor();
+  await page.keyboard.press("Escape");
+  await rail.getByRole("button", { name: "Worktree", exact: false }).waitFor();
+  await page.setViewportSize({ width: 781, height: 440 });
+  await divider.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollHeight === innerHeight));
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
 test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 1440, height: 900 });

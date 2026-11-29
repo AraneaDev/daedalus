@@ -14,76 +14,93 @@
 <body>
   <a class="skip" href="#workbench">Skip to workbench</a>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">›_</span>Daedalus</div>
+    <div class="workspace-heading" data-agent-action="workspace.state">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div class="workspace-title">
+        <h1 id="workspace-name">Daedalus</h1>
+        <div class="workspace-context mono">
+          <span id="workspace-branch" hidden></span>
+          <span id="workspace-path" hidden></span>
+        </div>
+      </div>
+    </div>
     <div class="controls">
       <button type="button" id="open-commands" data-testid="open-commands">Commands <kbd>⌘/Ctrl K</kbd></button>
+      <button id="open-board" type="button" data-agent-action="agent.board" hidden>Agent Board</button>
       <button type="button" id="theme" data-testid="theme-toggle">Change theme</button>
     </div>
   </header>
+  <nav class="workbench-toolbar controls" aria-label="Workbench controls">
+    <div class="controls">
+      <button id="toggle-workspaces" type="button" aria-expanded="true" aria-controls="workspace-rail">Workspaces</button>
+      <button id="toggle-split" type="button" aria-controls="split-terminals" hidden>Split</button>
+      <button id="workspace-actions" type="button" aria-label="Launch and workspace actions" hidden>Launch</button>
+      <button id="open-settings" type="button" data-agent-action="settings.get">Settings</button>
+    </div>
+    <div class="controls">
+      <button id="add-terminal" type="button" data-agent-action="terminal.spawn" hidden>Add terminal</button>
+      <button id="open-sharing" type="button" data-agent-action="sharing.repo_status">Sharing</button>
+      <button id="open-activity" type="button" data-agent-action="workspace.activity" hidden>Activity</button>
+      <button id="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
+    </div>
+  </nav>
   <div class="layout">
-    <nav aria-label="Workspaces" class="rail">
-      <header>
-        <h2>Workspaces</h2>
-        <button type="button" id="new-workspace" class="primary" data-agent-action="workspace.create_manual">New workspace</button>
-      </header>
+    <nav id="workspace-rail" aria-label="Workspaces" class="rail">
       <div id="workspaces" data-testid="workspace-list" data-agent-action="workspace.list" aria-busy="true">
         <div class="skeleton" aria-hidden="true"></div>
       </div>
+      <div class="rail-actions">
+        <button type="button" id="new-workspace" aria-label="New workspace" data-agent-action="workspace.create_manual"><span aria-hidden="true">+</span> Workspace</button>
+        <button type="button" id="quick-worktrees" data-agent-action="worktree.list" hidden>+ Worktree</button>
+      </div>
+      <details id="workspace-details" hidden>
+        <summary>Workspace details</summary>
+        <ul id="workspace-info"></ul>
+      </details>
+      <details id="activity" data-testid="action-activity" hidden>
+        <summary>Recent actions</summary>
+        <ol id="events"></ol>
+      </details>
     </nav>
-    <main id="workbench" tabindex="-1">
-      <header class="workspace-heading" data-agent-action="workspace.state">
-        <div>
-          <h1 id="workspace-name">Workbench</h1>
-          <p id="workspace-path" class="mono"></p>
-        </div>
-        <div class="controls">
-          <button id="add-terminal" type="button" class="primary" data-agent-action="terminal.spawn" hidden>Add terminal</button>
-          <button id="workspace-actions" type="button" hidden>Workspace actions</button>
-          <button id="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
-        </div>
-      </header>
-      <nav class="workspace-sections controls" aria-label="Workbench sections">
-        <button id="open-settings" type="button" data-agent-action="settings.get">Settings</button>
-        <button id="open-sharing" type="button" data-agent-action="sharing.repo_status">Sharing</button>
-        <button id="open-board" type="button" data-agent-action="agent.board" hidden>Agent Board</button>
-        <button id="open-activity" type="button" data-agent-action="workspace.activity" hidden>Activity</button>
-      </nav>
+    <main id="workbench" aria-labelledby="workspace-name" tabindex="-1">
       <p id="empty-state" role="status">Connecting to the daemon…</p>
-      <div id="terminal-layout">
-      <section id="terminal-area" aria-labelledby="terminal-heading" hidden>
-        <h2 id="terminal-heading" class="sr-only">Terminal</h2>
-        <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
-        <div id="terminal-actions" class="terminal-bar controls">
-          <button id="toggle-search" type="button" aria-expanded="false" aria-controls="search-form">Find</button>
-          <button id="older-output" type="button" data-agent-action="terminal.scrollback">Older output</button>
-          <button id="live-output" type="button" hidden>Live output</button>
-          <button id="terminal-tools" type="button">Terminal actions</button>
-          <button id="take-size" type="button" data-agent-action="terminal.take_resize_ownership">Take control of size</button>
-        </div>
-        <form id="search-form" data-agent-action="terminal.search" hidden>
-          <label for="search">Find terminal text</label>
-          <div class="controls">
-            <input id="search" type="search" required data-testid="terminal-search-query">
-            <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
-            <button type="submit" data-testid="terminal-search-submit">Search terminal</button>
-            <button id="previous-match" type="button" disabled>Previous match</button>
-            <button id="next-match" type="button" disabled>Next match</button>
+      <div id="terminal-layout" hidden>
+        <section id="terminal-area" aria-labelledby="terminal-heading">
+          <h2 id="terminal-heading" class="sr-only">Terminal</h2>
+          <header class="terminal-header">
+            <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
+            <div id="terminal-actions" class="terminal-bar controls">
+              <button id="toggle-search" type="button" aria-expanded="false" aria-controls="search-form">Find</button>
+              <button id="older-output" type="button" data-agent-action="terminal.scrollback">Older output</button>
+              <button id="live-output" type="button" hidden>Live output</button>
+              <button id="terminal-tools" type="button">Terminal actions</button>
+              <button id="take-size" type="button" data-agent-action="terminal.take_resize_ownership">Take control of size</button>
+            </div>
+          </header>
+          <form id="search-form" data-agent-action="terminal.search" hidden>
+            <label for="search">Find terminal text</label>
+            <div class="controls">
+              <input id="search" type="search" required data-testid="terminal-search-query">
+              <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
+              <button type="submit" data-testid="terminal-search-submit">Search terminal</button>
+              <button id="previous-match" type="button" disabled>Previous match</button>
+              <button id="next-match" type="button" disabled>Next match</button>
+            </div>
+            <p id="search-result" role="status" aria-live="polite"></p>
+          </form>
+          <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
+            <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
+            <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
+              data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
+              spellcheck="false" wrap="off"></textarea>
+            <span id="terminal-measure" aria-hidden="true">M</span>
           </div>
-          <p id="search-result" role="status" aria-live="polite"></p>
-        </form>
-        <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
-          <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
-          <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
-            data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
-            spellcheck="false" wrap="off"></textarea>
-          <span id="terminal-measure" aria-hidden="true">M</span>
-        </div>
-        <p id="terminal-help" class="sr-only">Type to send input. Press Shift+Tab to leave the terminal. Use Shift with the mouse to select when mouse reporting is active.</p>
-        <footer class="terminal-footer">
-          <code id="pane-id"></code>
-          <span id="terminal-meta" data-agent-action="terminal.updates"></span>
-        </footer>
-      </section>
+          <p id="terminal-help" class="sr-only">Type to send input. Press Shift+Tab to leave the terminal. Use Shift with the mouse to select when mouse reporting is active.</p>
+          <footer class="terminal-footer">
+            <code id="pane-id" class="sr-only"></code>
+            <span id="terminal-meta" data-agent-action="terminal.updates"></span>
+          </footer>
+        </section>
         <div id="terminal-divider" role="separator" aria-label="Terminal column width" aria-orientation="vertical"
           aria-controls="terminal-area split-terminals" aria-valuemin="25" aria-valuemax="75" tabindex="0"
           data-agent-action="settings.update" hidden></div>
@@ -91,14 +108,6 @@
       </div>
       <div id="pane-widget-summary" class="controls" hidden></div>
       <section id="pinned-widgets" aria-label="Pinned widgets" hidden></section>
-      <details id="workspace-details" hidden>
-        <summary>Workspace details</summary>
-        <ul id="workspace-info"></ul>
-      </details>
-      <details id="activity" data-testid="action-activity" open hidden>
-        <summary>Recent actions</summary>
-        <ol id="events"></ol>
-      </details>
     </main>
   </div>
   <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>

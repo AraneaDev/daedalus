@@ -57,7 +57,7 @@ function syncBrowserPreferences() {
   byId("preference-font-value").textContent = size + " px";
   document.documentElement.style.setProperty("--terminal-font-size", size + "px");
   byId("preference-details").checked = readBrowserPreference("open-details", "false") === "true";
-  byId("preference-activity").checked = readBrowserPreference("open-activity", "true") === "true";
+  byId("preference-activity").checked = readBrowserPreference("open-activity", "false") === "true";
   byId("workspace-details").open = byId("preference-details").checked;
   byId("activity").open = byId("preference-activity").checked;
 }
@@ -1002,32 +1002,54 @@ function drawSplitFraction(value) {
   holder.style.setProperty("--terminal-column", value + "fr");
   holder.style.setProperty("--secondary-column", (100 - value) + "fr");
 }
+let layoutOverride;
+on("toggle-split", "click", () => {
+  const state = sharedStates.get(workspaceId);
+  layoutOverride = {
+    workspace: workspaceId,
+    savedSplit: Boolean(state?.document.layout?.split_view),
+    visible: byId("terminal-layout").dataset.split !== "true",
+  };
+  renderSplitLayout();
+});
+
 function renderSplitLayout() {
   const holder = byId("terminal-layout");
   const paneArea = byId("split-terminals");
   const state = sharedStates.get(workspaceId);
-  const panes = (activeWorkspace?.panes ?? []).filter(({ id }) => id !== paneId);
-  const active = Boolean(state?.document.layout?.split_view && paneId && panes.length);
+  const panes = labeledPanes(activeWorkspace?.panes ?? []).filter(([pane]) => pane.id !== paneId);
+  const savedSplit = Boolean(state?.document.layout?.split_view);
+  if (layoutOverride && (layoutOverride.workspace !== workspaceId || (state && layoutOverride.savedSplit !== savedSplit))) {
+    layoutOverride = undefined;
+  }
+  const canSplit = Boolean(state && paneId && panes.length);
+  const active = canSplit && (layoutOverride?.visible ?? savedSplit);
+  const toggle = byId("toggle-split");
+  toggle.hidden = !canSplit;
+  toggle.textContent = active ? "Focus" : "Split";
   holder.dataset.split = String(active);
   byId("terminal-divider").hidden = !active;
   paneArea.hidden = !active;
   if (!active) return;
-  const activeIds = new Set(panes.map(({ id }) => id));
+  const activeIds = new Set(panes.map(([pane]) => pane.id));
   for (const id of splitPaneCache.keys()) {
     if (!activeIds.has(id)) splitPaneCache.delete(id);
   }
   if (!splitDrag && !splitPending && !splitWrite) drawSplitFraction(currentSplitPercent(state.document.layout));
-  const signature = JSON.stringify([workspaceId, paneId, panes.map(({ id, role }) => [id, role])]);
-  stableList(paneArea, signature, () => panes.map((pane, index) => {
+  const signature = JSON.stringify([workspaceId, paneId, panes.map(([pane, name]) => [pane.id, name])]);
+  stableList(paneArea, signature, () => panes.map(([pane, name]) => {
     const article = element("section");
     article.className = "split-pane";
     article.dataset.pane = pane.id;
-    article.setAttribute("aria-label", roleLabels[pane.role] + " terminal " + (index + 1));
+    article.setAttribute("aria-label", name + " terminal");
     const title = element("header");
-    title.append(button("Focus " + roleLabels[pane.role] + " " + (index + 1), () => {
+    const focus = button(name, () => {
       setPane(pane.id);
       focusTerminalCapture();
-    }, "terminal.snapshot"));
+    }, "terminal.snapshot");
+    focus.dataset.role = pane.role;
+    focus.setAttribute("aria-label", "Focus " + name + " terminal");
+    title.append(focus);
     const view = element("pre", "Loading terminal…");
     view.setAttribute("aria-label", "Terminal output");
     view.tabIndex = 0;
