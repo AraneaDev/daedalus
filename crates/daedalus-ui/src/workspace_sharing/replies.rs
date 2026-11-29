@@ -237,6 +237,7 @@ impl DaedalusApp {
                     && let WorkbenchOperation::WidgetAction {
                         widget,
                         detail_session,
+                        ..
                     } = operation
                     && self
                         .state

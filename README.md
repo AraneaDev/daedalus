@@ -446,7 +446,7 @@ Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON s
 input. The [v2 action reference](docs/workbench/actions.md) lists requests and replies.
 The [parity matrix](docs/workbench/action-inventory.tsv) tracks each action's verification.
 
-For example, inspect a workspace and its settings revision:
+This command inspects a workspace and its settings revision.
 
 ```sh
 printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}\n' "$WORKSPACE_ID" |
@@ -476,6 +476,13 @@ worktree branch. The workbench shows individual launch outcomes so you can retry
 assignments. Use **Find** to search terminal output and scrollback. **Take size control**
 lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
 Use **Commands** or **Ctrl/Cmd+K** to search for actions.
+
+**Settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
+file or the daemon-host repository configuration before applying it. When a preview reports
+conflicts, choose which values to keep and review the result before saving. **Agent Board**
+shows participants, tasks, approvals, inboxes, and the timeline. Approval is required for
+dispatch by default. Workspace activity and connection diagnostics show attribution and
+state changes from the UI and command-line clients.
 
 | Method and route | Purpose |
 | --- | --- |

@@ -57,6 +57,7 @@ All successful replies include an event cursor.
 | `widget.activate` | Write | `action_id` (optional), `cols`, `revision`, `rows`, `widget`, `workspace_id` | `WidgetAction` |
 | `widget.create` | Write | `revision`, `widget`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
 | `widget.duplicate` | Write | `new_id`, `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `widget.invoke` | Write | `action_id`, `revision`, `widget`, `workspace_id` | `WidgetAction` |
 | `widget.move` | Write | `position`, `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
 | `widget.pin` | Write | `pinned`, `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
 | `widget.preview` | Read | `definition`, `name`, `workspace_id` | `WidgetResult` |

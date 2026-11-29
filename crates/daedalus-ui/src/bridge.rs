@@ -95,6 +95,7 @@ pub enum WorkbenchOperation {
     WidgetAction {
         widget: String,
         detail_session: uuid::Uuid,
+        revision: u64,
     },
     WidgetButton {
         widget: String,
@@ -790,7 +791,25 @@ async fn session_loop(
                     });
                     continue;
                 }
-                let prepare = |request| conn.prepare_background(request);
+                let prepare = |request| {
+                    match (&cmd, &request) {
+                        (
+                            UiCommand::Workbench {
+                                operation: WorkbenchOperation::WidgetAction { revision, .. },
+                                ..
+                            },
+                            ClientMessage::InvokeWidgetAction { workspace_id, widget, action },
+                        ) if conn.supports("widget.invoke") => conn.action_message(
+                            daedalus_proto::actions_v2::ActionRequest::WidgetInvoke {
+                                workspace_id: *workspace_id,
+                                widget: widget.clone(),
+                                revision: *revision,
+                                action_id: action.clone(),
+                            },
+                        ),
+                        _ => conn.prepare_background(request),
+                    }
+                };
                 if (conn.capabilities.workbench_supported || conn.supports("settings.get"))
                     && (repo_status.dispatch(&cmd, prepare) || widgets.dispatch(&cmd, prepare))
                 {

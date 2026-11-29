@@ -91,6 +91,7 @@ impl Registry {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn invoke_widget_action(
         &self,
         id: WorkspaceId,
@@ -146,6 +147,7 @@ impl Registry {
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn activate_widget(
         &self,
         id: WorkspaceId,

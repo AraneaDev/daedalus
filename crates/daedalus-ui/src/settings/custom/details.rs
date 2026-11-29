@@ -90,13 +90,10 @@ impl SettingsDialog {
                     .widget_definition(widget)
                     .ok_or("No widget definition")?;
                 let action = definition.actions.get(index).ok_or("Select an action")?;
-                return Ok(Some(ClientMessage::ActivateWidget {
+                return Ok(Some(ClientMessage::InvokeWidgetAction {
                     workspace_id: id,
                     widget: widget.id.clone(),
-                    revision: state.revision,
-                    action: Some(action.id.clone()),
-                    cols: 120,
-                    rows: 36,
+                    action: action.id.clone(),
                 }));
             }
             _ => {}
@@ -128,9 +125,8 @@ impl SettingsDialog {
                 indices.push(index);
             }
         }
-        let primary = definition.primary_action();
-        for (index, action) in definition.actions.iter().enumerate() {
-            if (index < 4 || primary == Some(action)) && !indices.contains(&index) {
+        for index in 0..definition.actions.len() {
+            if !indices.contains(&index) {
                 indices.push(index);
             }
         }

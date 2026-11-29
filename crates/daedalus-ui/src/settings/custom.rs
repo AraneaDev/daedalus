@@ -233,13 +233,18 @@ impl SettingsDialog {
                         };
                         WorkbenchOperation::WidgetRefresh(state.revision)
                     }
-                    ClientMessage::ActivateWidget { widget, .. } => {
+                    ClientMessage::InvokeWidgetAction { widget, .. } => {
+                        let Some(revision) = self.custom.state.as_ref().map(|state| state.revision)
+                        else {
+                            return SettingsAction::None;
+                        };
                         let Some(detail_session) = self.custom.detail_session() else {
                             return SettingsAction::None;
                         };
                         WorkbenchOperation::WidgetAction {
                             widget: widget.clone(),
                             detail_session,
+                            revision,
                         }
                     }
                     ClientMessage::PreviewWorkspaceImport { .. }
