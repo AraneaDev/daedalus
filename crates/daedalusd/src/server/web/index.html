@@ -119,8 +119,7 @@
           <h1 id="board-heading" tabindex="-1">Agent Board</h1>
           <p id="board-workspace"></p>
           <p id="board-approval"></p>
-          <div class="controls">
-            <button id="dispatch-task" class="primary" type="button" data-agent-action="agent.dispatch">Propose task</button>
+          <div id="board-header-actions" class="controls">
             <button id="reload-board" type="button" data-agent-action="agent.board">Refresh board</button>
           </div>
           <p id="board-guidance" hidden>
@@ -138,6 +137,11 @@
         <div id="board-content">
           <div id="board-destinations">
             <section id="board-tasks" aria-label="Tasks">
+              <div id="board-task-actions" class="controls">
+                <button id="dispatch-task" class="primary" type="button" data-agent-action="agent.dispatch">Propose task</button>
+                <button id="board-new-goal" type="button" data-agent-action="agent.plan.apply" disabled>New goal</button>
+                <span id="board-new-goal-status" class="plan-meta"></span>
+              </div>
               <section id="board-attention" aria-labelledby="board-attention-heading" hidden>
                 <h2 id="board-attention-heading">Needs you</h2>
                 <div id="board-attention-list" class="product-list"></div>
@@ -151,10 +155,6 @@
               <div id="board-task-list"></div>
             </section>
             <section id="board-participants" aria-label="Participants" hidden>
-              <div class="controls">
-                <button id="board-new-goal" type="button" data-agent-action="agent.plan.apply" disabled>New goal</button>
-                <span id="board-new-goal-status" class="plan-meta"></span>
-              </div>
               <div class="controls">
                 <label for="board-approval-mode">Approval mode</label>
                 <select id="board-approval-mode">

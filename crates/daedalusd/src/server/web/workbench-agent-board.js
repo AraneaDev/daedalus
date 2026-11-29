@@ -85,6 +85,7 @@ function selectBoardSection(view, section, load = true) {
   if (view.section !== section) {
     closeBoardOperation(view, false);
     closeTaskDetails(view, false);
+    byId(section === "tasks" ? "board-task-actions" : "board-header-actions").prepend(byId("dispatch-task"));
   }
   view.section = section;
   writeBrowserPreference("board-section." + view.workspace, section);
@@ -198,14 +199,21 @@ async function writeBoard(view, action, fields, success, operation = null) {
     confirmed = true;
     if (!isCurrentBoard(view)) return;
     const selected = sameSelection();
-    if (operation && selected) closeBoardOperation(view);
+    if (operation && selected && operation.shouldClose?.(reply) !== false) closeBoardOperation(view);
     const message = success(reply, selected);
     boardStatus(message);
     if (planAction) {
       view.plans = reply.board;
       renderPlanBoard(view);
     } else {
-      void readPlanBoard(view).catch(() => {});
+      const pendingPlanRead = action === "agent.join" ? view.planRead : null;
+      if (pendingPlanRead) {
+        void pendingPlanRead.catch(() => {}).then(() => {
+          if (isCurrentBoard(view)) return readPlanBoard(view);
+        }).catch(() => {});
+      } else {
+        void readPlanBoard(view).catch(() => {});
+      }
     }
     try {
       await readCurrent();
@@ -259,6 +267,7 @@ function renderBoard(view) {
   renderAttention(view);
   renderTasks(view);
   renderMembers(view);
+  renderGoalEntry(view);
   updateBoardOperationOptions(view);
   renderTaskDetails(view);
 }
@@ -589,34 +598,38 @@ async function requireAvailablePane(view, pane) {
   const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
   requireBoard(availableAgentPanes(view, workspace).some(({ id }) => id === pane), "Choose an open, unbound Agent terminal.");
 }
+async function registrationFields(view, name, pane) {
+  requireBoard(/^[A-Za-z0-9._-]{1,64}$/.test(name), "Use 1–64 letters, digits, dots, underscores, or hyphens.");
+  requireBoard(!member(view, name), "This name is registered. Use Reconnect participant if it is offline.");
+  await requireAvailablePane(view, pane);
+  return { name, pane };
+}
 on("agent-join-form", "submit", (event) => {
   event.preventDefault();
   const view = boardView;
   const name = valueOf("join-agent-name").trim();
   const pane = valueOf("join-agent-pane");
-  void writeBoard(view, "agent.join", async () => {
-    requireBoard(/^[A-Za-z0-9._-]{1,64}$/.test(name), "Use 1–64 letters, digits, dots, underscores, or hyphens.");
-    requireBoard(!member(view, name), "This name is registered. Use Reconnect participant if it is offline.");
-    await requireAvailablePane(view, pane);
-    return { name, pane };
-  }, (_, selected) => {
+  void writeBoard(view, "agent.join", () => registrationFields(view, name, pane), (_, selected) => {
     if (selected && valueOf("join-agent-name").trim() === name) setValue("join-agent-name", "");
     return "Participant registered.";
   });
 });
 
-function openBoardOperation(view, title, label, action, build, submit, success, refreshOptions) {
+function openBoardOperation(view, title, label, action, build, submit, success, refreshOptions, behavior = {}) {
   const fields = byId("board-operation-fields");
   fields.replaceChildren();
   build(fields);
-  view.operation = { action, submit, success, refreshOptions, origin: document.activeElement };
+  view.operation = { action, submit, success, refreshOptions, origin: document.activeElement, ...behavior };
   byId("board-operation-heading").textContent = title;
-  byId("board-operation-submit").textContent = label;
-  byId("board-operation-submit").dataset.agentAction = action;
+  const confirm = byId("board-operation-submit");
+  confirm.textContent = label;
+  confirm.disabled = false;
+  confirm.dataset.agentAction = action;
   byId("board-operation-status").textContent = "";
   byId("board-detail").hidden = true;
   byId("board-operation").hidden = false;
   updateBoardPanel();
+  renderGoalEntry(view);
   updateBoardOperationOptions(view);
   byId("dispatch-task").hidden = action === "agent.dispatch";
   byId("board-operation-heading").focus();
@@ -627,6 +640,7 @@ function closeBoardOperation(view, focus = true) {
   view.operation = null;
   byId("board-operation").hidden = true;
   byId("dispatch-task").hidden = false;
+  renderGoalEntry(view);
   if (view.state) renderTaskDetails(view);
   updateBoardPanel();
   if (focus && operation.attentionOrigin) focusAttention(view, operation.attentionOrigin);
@@ -788,7 +802,11 @@ on("send-agent-message", "click", () => {
     updateRequiredOptions("message-recipient", participantOptions(boardParticipants(view)), "Choose a recipient");
   });
 });
-on("board-operation-back", "click", () => closeBoardOperation(boardView));
+function backBoardOperation(view) {
+  if (view.operation?.back) view.operation.back();
+  else closeBoardOperation(view);
+}
+on("board-operation-back", "click", () => backBoardOperation(boardView));
 on("board-operation-form", "submit", (event) => {
   event.preventDefault();
   const view = boardView;
@@ -929,7 +947,7 @@ document.addEventListener("keydown", (event) => {
   const view = boardView;
   if (event.key !== "Escape" || !view || !isCurrentBoard(view) || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
-  if (view.operation) closeBoardOperation(view);
+  if (view.operation) backBoardOperation(view);
   else if (view.details) closeTaskDetails(view);
   else if (view.attentionPlan && view.section === "tasks") closeAttentionPlan(view);
   else leaveAgentBoard();

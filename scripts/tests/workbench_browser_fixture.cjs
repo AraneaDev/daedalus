@@ -302,7 +302,15 @@ async function start(t, workspace = userWorkspace) {
           send({ error: { code: "invalid_request", message: "Unknown action agent.plan.get" } }, 400);
           return;
         }
-        result = rpc("AgentPlan", { board: { participants: state.board.participants, ...state.plans }, claim: null, revision: null });
+        result = rpc("AgentPlan", { board: {
+          participants: data.workspace_id === fixture.workspace ? state.board.participants :
+            state.agentBoards.get(data.workspace_id)?.participants ?? [],
+          ...state.plans,
+        }, claim: null, revision: null });
+        if (state.afterPlanRead) {
+          result = structuredClone(result);
+          await state.afterPlanRead();
+        }
         break;
       case "agent.plan.apply": {
         const command = data.command;
@@ -313,10 +321,11 @@ async function start(t, workspace = userWorkspace) {
         }
         if (command.kind === "create") {
           const { plan_id: id, goal, lead, team } = command;
-          state.plans.active = {
+          state.plans.active = state.nextCreatePlan ?? {
             id, goal, lead, team, status: "waiting_for_plan", revision: 0,
             approval: null, feedback: null, cancellation_reason: null, tasks: [],
           };
+          state.nextCreatePlan = null;
         } else if (["approve", "send_back", "cancel"].includes(command.kind) && command.revision !== plan.revision) {
           send({ error: { code: "invalid_request", message: "Current revision is " + plan.revision } }, 400);
           return;
@@ -970,6 +979,209 @@ test("Agent Board keeps attention focus during live changes", async (t) => {
     .evaluate((button) => button === document.activeElement));
 });
 
+test("Agent Board registers an existing terminal from a goal draft", async (t) => {
+  const workspace = { ...userWorkspace, panes: [
+    ...userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })),
+    { ...userWorkspace.panes[0], id: spawnedPane, launch_preset: "Spare" },
+  ] };
+  const { page, calls, state } = await start(t, workspace);
+  await page.setViewportSize({ width: 320, height: 780 });
+  state.board.participants = [
+    { name: "planner", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
+  state.plans.lead = "planner";
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const tasks = board.getByRole("region", { name: "Tasks", exact: true });
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click({ timeout: 3000 });
+  await draft.getByLabel("Goal", { exact: true }).fill("Prepare release notes");
+  await draft.getByRole("checkbox", { name: "reviewer" }).check();
+  await draft.getByRole("button", { name: "Add existing terminal" }).click({ timeout: 3000 });
+  await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
+  await registration.getByLabel("Participant name").fill("writer");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  state.agentBeforeRequest = ({ action }) => action === "agent.join" ? "Registration failed temporarily" : null;
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await registration.getByText("Registration failed temporarily", { exact: true }).waitFor();
+  assert.equal(await registration.getByLabel("Participant name").inputValue(), "writer");
+  assert.equal(await registration.getByLabel("Agent terminal").inputValue(), spawnedPane);
+  await registration.getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare release notes");
+  assert.equal(await draft.getByLabel("Lead", { exact: true }).inputValue(), "planner");
+  assert(await draft.getByRole("checkbox", { name: "reviewer" }).isChecked());
+
+  let rejectBoardRead = false;
+  state.agentBeforeRequest = ({ action }) => action === "agent.board" && rejectBoardRead ? "Board refresh failed" : null;
+  state.agentAfterRequest = ({ action }) => { if (action === "agent.join") rejectBoardRead = true; };
+  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
+  await registration.getByLabel("Participant name").fill("writer");
+  let releasePlanRead;
+  const oldPlanRead = new Promise((resolve) => { releasePlanRead = resolve; });
+  t.after(releasePlanRead);
+  let oldPlanRequested = false;
+  state.afterPlanRead = async () => {
+    if (oldPlanRequested) return;
+    oldPlanRequested = true;
+    await oldPlanRead;
+  };
+  await refreshAttentionFixture(page);
+  await poll(() => oldPlanRequested);
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await board.getByText(/Participant registered.*could not refresh/).waitFor();
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare release notes");
+  assert.equal(await draft.getByLabel("Lead", { exact: true }).inputValue(), "planner");
+  assert(await draft.getByRole("checkbox", { name: "reviewer" }).isChecked());
+  assert.equal(await draft.getByRole("checkbox", { name: "writer" }).count(), 0);
+  releasePlanRead();
+  const writerChoice = draft.getByRole("checkbox", { name: "writer" });
+  await writerChoice.waitFor({ timeout: 3000 });
+  assert.equal(await writerChoice.isChecked(), false);
+  assert.equal(calls.filter(({ request }) => request.command?.kind === "create").length, 0);
+  assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 2);
+  assert.equal(state.board.participants.filter(({ name }) => name === "writer").length, 1);
+  rejectBoardRead = false;
+  await board.getByRole("button", { name: "Refresh board" }).click();
+  await board.getByText("Board refreshed. Check the current assignments before taking another action.").waitFor();
+  await draft.getByRole("button", { name: "Back", exact: true }).click();
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.getByRole("heading", { name: "writer", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  await draft.getByLabel("Goal", { exact: true }).fill("Prepare release notes");
+  await draft.getByLabel("Lead", { exact: true }).selectOption("writer");
+  await draft.getByRole("checkbox", { name: "reviewer" }).check();
+  await draft.getByRole("button", { name: "Create goal" }).click();
+
+  const leadBrief = tasks.getByRole("button", { name: "Copy lead brief" });
+  await leadBrief.waitFor();
+  const created = calls.find(({ request }) => request.command?.kind === "create").request;
+  assert.match(created.command.plan_id, uuid);
+  assert.deepEqual(created.command.team, ["reviewer"]);
+  assert.equal(created.command.lead, "writer");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Prepare release notes");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await leadBrief.click();
+  await board.getByText("Lead brief copied.", { exact: true }).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert(copied.includes("Prepare release notes"));
+  assert(copied.includes(created.command.plan_id));
+  assert(copied.includes("daedalus-ctl agent plan status --workspace " + fixture.workspace));
+  await tasks.getByRole("button", { name: "Open lead terminal" }).click();
+  await board.waitFor({ state: "hidden" });
+  await poll(() => calls.some(({ request }) => request.pane_id === spawnedPane && request.action === "terminal.updates"));
+});
+
+test("Agent Board retains a goal draft when its roster or active goal changes", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const nextWorkspace = { ...workspace, id: "10300000-0000-4000-8000-000000000006", name: "Other workspace",
+    panes: [{ ...workspace.panes[0], id: spawnedPane, workspace_id: "10300000-0000-4000-8000-000000000006" }] };
+  state.workspaces = [workspace, nextWorkspace];
+  let releaseJoin;
+  const joinPending = new Promise((resolve) => { releaseJoin = resolve; });
+  t.after(releaseJoin);
+  state.agentAfterRequest = async ({ action, workspace_id }) => {
+    if (action === "agent.join" && workspace_id === fixture.workspace) await joinPending;
+  };
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const newGoal = board.getByRole("button", { name: "New goal", exact: true });
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+  await newGoal.click({ timeout: 3000 });
+  await draft.getByLabel("Goal", { exact: true }).fill("Original draft");
+  assert(await newGoal.isVisible());
+  await newGoal.evaluate((button) => button.click());
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Original draft");
+  await draft.getByRole("button", { name: "Add existing terminal" }).click({ timeout: 3000 });
+  await registration.getByLabel("Agent terminal").selectOption(fixture.pane);
+  await registration.getByLabel("Participant name").fill("original-lead");
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await poll(() => state.board.participants.some(({ name }) => name === "original-lead"));
+  assert(await newGoal.isVisible());
+  await newGoal.evaluate((button) => button.click());
+  assert.equal(await registration.getByLabel("Participant name").inputValue(), "original-lead");
+  const reply = page.waitForResponse((response) => response.url().endsWith("/agent.join"));
+  await page.getByTestId("workspace-" + nextWorkspace.id).click();
+  await board.getByText("Other workspace", { exact: true }).waitFor();
+  await newGoal.click();
+  const goal = draft.getByLabel("Goal", { exact: true });
+  const lead = draft.getByLabel("Lead", { exact: true });
+  await goal.fill("Different workspace draft");
+  releaseJoin();
+  await reply;
+  assert.equal(await goal.inputValue(), "Different workspace draft");
+  assert.equal(await lead.inputValue(), "");
+  assert.equal(await draft.getByRole("option", { name: "original-lead" }).count(), 0);
+  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
+  await registration.getByLabel("Participant name").fill("other-lead");
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await draft.getByRole("option", { name: "other-lead", exact: true }).waitFor({ state: "attached" });
+  assert.equal(await goal.inputValue(), "Different workspace draft");
+  assert.equal(await lead.inputValue(), "");
+  assert(await draft.getByRole("button", { name: "Create goal" }).isDisabled());
+  await lead.selectOption("other-lead");
+  assert(await draft.getByRole("button", { name: "Create goal" }).isEnabled());
+
+  await page.getByTestId("workspace-" + workspace.id).click();
+  await board.getByText(workspace.name, { exact: true }).waitFor();
+  await newGoal.click();
+  await goal.fill("Draft through concurrent changes");
+  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await registration.getByLabel("Agent terminal").selectOption(secondPane);
+  await registration.getByLabel("Participant name").fill("new-lead");
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await draft.getByRole("option", { name: "new-lead", exact: true }).waitFor({ state: "attached" });
+  assert.equal(await lead.inputValue(), "original-lead");
+  await lead.selectOption("new-lead");
+  await draft.getByRole("checkbox", { name: "original-lead" }).check();
+  state.board.participants.find(({ name }) => name === "new-lead").online = false;
+  await refreshAttentionFixture(page);
+  await draft.getByText("new-lead is offline. Update your goal roles to continue.", { exact: true }).waitFor();
+  assert.equal(await lead.inputValue(), "new-lead");
+  assert(await draft.getByRole("checkbox", { name: "original-lead" }).isChecked());
+  const submit = draft.getByRole("button", { name: "Create goal" });
+  assert.equal(await submit.isDisabled(), true);
+
+  state.board.participants.find(({ name }) => name === "new-lead").online = true;
+  state.plans.active = {
+    id: "10300000-0000-4000-8000-000000000007", goal: "Competing goal", status: "waiting_for_plan",
+    lead: "original-lead", team: [], revision: 0, tasks: [],
+  };
+  await refreshAttentionFixture(page);
+  await draft.getByText(/another goal is active/i).waitFor();
+  assert.equal(await goal.inputValue(), "Draft through concurrent changes");
+  assert.equal(await submit.isDisabled(), true);
+  assert.equal(calls.filter(({ request }) => request.command?.kind === "create").length, 0);
+
+  const competingPlan = state.plans.active;
+  state.plans.active = null;
+  state.nextCreatePlan = competingPlan;
+  await refreshAttentionFixture(page);
+  await draft.getByText(/another goal is active/i).waitFor({ state: "hidden" });
+  await submit.click();
+  await draft.getByText(/another goal is active/i).waitFor();
+  assert.equal(await goal.inputValue(), "Draft through concurrent changes");
+  assert.equal(await lead.inputValue(), "new-lead");
+  assert(await draft.getByRole("checkbox", { name: "original-lead" }).isChecked());
+  assert.equal(await board.getByRole("button", { name: "Copy lead brief" }).count(), 0);
+
+  state.plans.active = null;
+  await refreshAttentionFixture(page);
+  await draft.getByText(/another goal is active/i).waitFor({ state: "hidden" });
+  await submit.click();
+  await board.getByRole("button", { name: "Copy lead brief" }).waitFor();
+  const planIds = calls.filter(({ request }) => request.command?.kind === "create").map(({ request }) => request.command.plan_id);
+  assert.equal(planIds.length, 2);
+  assert.equal(planIds[0], planIds[1]);
+});
+
 test("Agent Board keeps standalone coordination available when the daemon lacks goal plans", async (t) => {
   const { page, calls, state } = await start(t);
   state.planUnsupported = true;
@@ -978,9 +1190,7 @@ test("Agent Board keeps standalone coordination available when the daemon lacks 
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByText(/Goal plans unavailable/).waitFor();
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   assert.equal(await board.getByRole("button", { name: "New goal" }).isDisabled(), true);
-  await board.getByRole("button", { name: "Tasks", exact: true }).click();
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
   const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
   await dispatch.getByLabel("Recipient").selectOption("lead");
@@ -1002,8 +1212,7 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   state.plans.lead = "planner";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
-  await board.getByRole("button", { name: "New goal" }).click({ timeout: 3000 });
+  await board.getByRole("region", { name: "Tasks", exact: true }).getByRole("button", { name: "New goal" }).click({ timeout: 3000 });
   const create = board.getByRole("region", { name: "New goal", exact: true });
   await create.getByLabel("Goal", { exact: true }).fill("Prepare a verified patch");
   assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
