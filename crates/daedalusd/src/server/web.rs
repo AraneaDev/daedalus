@@ -1,6 +1,7 @@
 use super::{action_auth::Credentials, actions, constant_time_eq};
 use crate::registry::Registry;
 use daedalus_proto::actions::{ActionOrigin, ActionRequest, VERSION, catalog, error_code};
+use daedalus_proto::actions_v2::client_local::{self, ClientCommand};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest as V2Request, EventCursor};
 use daedalus_proto::{ProtoError, WorkspaceId};
 use http_body_util::{BodyExt, Full, Limited};
@@ -133,6 +134,10 @@ impl Routes {
                     "text/javascript; charset=utf-8",
                     include_str!("web/workbench-settings.js"),
                 )),
+                "/workbench-client-local.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_str!("web/workbench-client-local.js"),
+                )),
                 "/workbench-coordination.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_str!("web/workbench-coordination.js"),
@@ -142,6 +147,41 @@ impl Routes {
             if let Some((kind, content)) = asset {
                 return response(StatusCode::OK, kind, Bytes::from_static(content.as_bytes()));
             }
+        }
+        if path.starts_with("/api/v2/client/") {
+            if request.method() != Method::POST
+                || headers
+                    .get(header::ORIGIN)
+                    .is_none_or(|value| value != self.origin.as_str())
+                || headers
+                    .get(header::CONTENT_TYPE)
+                    .is_none_or(|value| value != "application/json")
+            {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "unauthorized",
+                    "Use the same-origin workbench.",
+                );
+            }
+            let credential = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
+            return match path {
+                "/api/v2/client/register"
+                    if credential
+                        .is_some_and(|token| constant_time_eq(token, self.token.as_bytes())) =>
+                {
+                    self.register_browser(request).await
+                }
+                "/api/v2/client/command" => {
+                    let key = credential.and_then(|key| Uuid::try_parse_ascii(key).ok());
+                    match key {
+                        Some(key) => self.browser_command(request, key).await,
+                        None => browser_unauthorized(),
+                    }
+                }
+                _ => browser_unauthorized(),
+            };
         }
         let authorized = headers
             .get(header::AUTHORIZATION)
@@ -303,6 +343,47 @@ impl Routes {
         }
     }
 
+    async fn register_browser<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Registration {
+            session_id: Uuid,
+            clipboard: bool,
+        }
+        let Some(registration): Option<Registration> = read_client_body(request, 1024).await else {
+            return invalid_action();
+        };
+        match self
+            .registry
+            .client_local
+            .register_browser(registration.session_id, registration.clipboard)
+        {
+            Ok(credential) => json_response(StatusCode::OK, json!({"credential": credential})),
+            Err(_) => invalid_action(),
+        }
+    }
+
+    async fn browser_command<B>(&self, request: Request<B>, key: Uuid) -> Response<Full<Bytes>>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let Some(command): Option<ClientCommand> =
+            read_client_body(request, MAX_V2_ACTION_BYTES).await
+        else {
+            return invalid_action();
+        };
+        match self.registry.client_local_command(key, true, command).await {
+            Ok(reply) => json_response(StatusCode::OK, json!(reply)),
+            Err(ProtoError::Unauthorized(_)) => browser_unauthorized(),
+            Err(_) => invalid_action(),
+        }
+    }
+
     async fn catalog(&self, scope: CatalogScope) -> Response<Full<Bytes>> {
         let pane = match scope.pane {
             Some(id) => self.registry.get_pane(id).await.ok(),
@@ -328,7 +409,13 @@ impl Routes {
                 let requires_pane = ["pane_id", "runner_pane_id", "pane"]
                     .into_iter()
                     .any(|field| properties.get(field).is_some());
-                let reason = if definition.id == "terminal.preview_image" && !cfg!(unix) {
+                let reason = if scope.query && client_local::is_operation(&definition.id) {
+                    scope
+                        .session
+                        .map_or(Some("Select a connected client window or tab."), |id| {
+                            self.registry.client_local.unavailable(id, &definition.id)
+                        })
+                } else if definition.id == "terminal.preview_image" && !cfg!(unix) {
                     Some("Image previews are unavailable on this daemon host.")
                 } else if scope.query && requires_workspace && !workspace {
                     Some("Select an available workspace.")
@@ -472,6 +559,28 @@ impl CatalogScope {
         }
         Ok(scope)
     }
+}
+
+async fn read_client_body<B, T>(request: Request<B>, limit: usize) -> Option<T>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn Error + Send + Sync>>,
+    T: serde::de::DeserializeOwned,
+{
+    let body = Limited::new(request.into_body(), limit).collect();
+    let body = tokio::time::timeout(Duration::from_secs(5), body)
+        .await
+        .ok()?
+        .ok()?;
+    serde_json::from_slice(&body.to_bytes()).ok()
+}
+
+fn browser_unauthorized() -> Response<Full<Bytes>> {
+    error(
+        StatusCode::FORBIDDEN,
+        "unauthorized",
+        "This browser registration is unavailable.",
+    )
 }
 
 fn read_call(request: V2Request) -> ActionCall {

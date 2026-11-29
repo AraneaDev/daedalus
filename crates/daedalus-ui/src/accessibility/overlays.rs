@@ -1,8 +1,10 @@
 use super::{
-    ACTIONS, CLOSE, NEW_WORKSPACE, PICKER, SEARCH, SETTINGS, SETUP_REVIEW, TerminalControls,
-    WORKTREE,
+    ACTIONS, CLOSE, LOCAL_ACTION, NEW_WORKSPACE, PICKER, SEARCH, SETTINGS, SETUP_REVIEW,
+    TerminalControls, WORKTREE,
 };
-use super::{close_workspace, search, settings, setup_review, workspace_form, worktree};
+use super::{
+    close_workspace, local_action, search, settings, setup_review, workspace_form, worktree,
+};
 use accesskit::{Node, NodeId};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::state::AppState;
@@ -16,6 +18,9 @@ pub(super) fn append(
     search_bar: Option<Rect>,
 ) -> NodeId {
     let focus = match id {
+        LOCAL_ACTION => {
+            local_action::append(state, &mut node, nodes, (width, height, scale), controls)
+        }
         SETUP_REVIEW => setup_review::fields(
             &state.setup_review,
             &mut node,

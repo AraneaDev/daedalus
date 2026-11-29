@@ -2,6 +2,8 @@
 
 Run `daedalus-ctl rpc list --version 2` for the complete action schemas.
 Mutations require a UUID in the envelope's `request_id`.
+Client-local operations also require the target `session_id` and return a private receipt.
+Poll `client.request.status` with that receipt to read the outcome.
 All successful replies include an event cursor.
 
 | Action | Effect | Request fields | Result |
@@ -21,6 +23,14 @@ All successful replies include an event cursor.
 | `agent.send` | Write | `from`, `text`, `to`, `workspace_id` | `AgentBus` |
 | `agent.set_approval_mode` | Write | `mode`, `workspace_id` | `AgentBus` |
 | `agent.timeline` | Read | `after`, `workspace_id` | `AgentBus` |
+| `app.open_editor` | Write | `column` (optional), `line` (optional), `path` | `client_receipt` |
+| `app.open_url` | Write | `url` | `client_receipt` |
+| `client.request.status` | Read | `receipt` | `client_status` |
+| `client.sessions.list` | Read | None | `client_sessions` |
+| `clipboard.read_text` | Write | None | `client_receipt` |
+| `clipboard.write_text` | Write | `text` | `client_receipt` |
+| `file.pick_open` | Write | `kind` | `client_receipt` |
+| `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
 | `session.inspect` | Read | None | `session` |
 | `settings.get` | Read | `workspace_id` | `Workbench` |
 | `settings.update` | Write | `document`, `revision`, `scope` (optional), `workspace_id` | `Workbench` or `WorkbenchConflict` |

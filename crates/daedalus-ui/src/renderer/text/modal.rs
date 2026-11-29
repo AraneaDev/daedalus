@@ -572,6 +572,82 @@ impl TextRenderer {
         });
     }
 
+    pub(super) fn build_local_action_items(
+        &mut self,
+        prompt: &daedalus_proto::actions_v2::client_local::Prompt,
+        theme: &Theme,
+        width: f32,
+        height: f32,
+    ) {
+        let (modal, [decline, approve]) =
+            crate::layout::overlays::local_action_rects(width, height, self.scale_factor);
+        let metrics = close_modal_metrics(modal, self.scale_factor);
+        let s = metrics.scale;
+        let pad = 10.0 * s;
+        let title = prompt.title();
+        let target = prompt.target();
+        let header_bottom = modal.y + metrics.header_height * s;
+        let body_top = header_bottom + 8.0 * s;
+        let target_top = body_top + 25.0 * s;
+        let inner_width = modal.width - 2.0 * pad;
+        let target_bounds = Rect::new(
+            modal.x + pad,
+            target_top,
+            inner_width,
+            (decline.y - target_top - 8.0 * s).max(0.0),
+        );
+        let font_scale = s / self.scale_factor;
+        for (text, top, color, bold) in [
+            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, true),
+            (prompt.requester_label(), body_top, theme.text_muted, false),
+        ] {
+            self.push_modal_line(ChromeLineSpec {
+                text,
+                top,
+                color,
+                bold,
+                left: modal.x + pad,
+                max_w: inner_width,
+                bounds: modal,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            });
+        }
+        if let Some(item) = self.build_chrome_text(
+            ChromeLineSpec {
+                text: &target,
+                left: target_bounds.x,
+                top: target_bounds.y,
+                max_w: target_bounds.width,
+                bounds: target_bounds,
+                color: theme.text_primary,
+                bold: false,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            },
+            false,
+            true,
+        ) {
+            self.modal_items.push(item);
+        }
+        for (text, rect) in [
+            ("Decline · Esc", decline),
+            ("Approve · Ctrl+Enter", approve),
+        ] {
+            self.push_modal_button(ChromeLineSpec {
+                text,
+                left: rect.x,
+                top: rect.y,
+                max_w: rect.width - 4.0 * s,
+                bounds: rect,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                color: theme.text_primary,
+                bold: false,
+            });
+        }
+    }
+
     pub(super) fn build_search_bar_items(
         &mut self,
         search: &SearchState,

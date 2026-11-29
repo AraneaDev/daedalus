@@ -51,6 +51,10 @@ pub struct SetupInspection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
     ExecuteActionV2(Box<crate::actions_v2::ActionCall>),
+    RegisterDesktopClient {
+        session_id: uuid::Uuid,
+    },
+    LocalClient(crate::actions_v2::client_local::ClientCommand),
     ReadActionEventsV2 {
         after: Option<crate::actions_v2::EventCursor>,
     },
@@ -383,6 +387,7 @@ pub struct PongInfo {
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
     ActionV2(Box<crate::actions_v2::ActionReply>),
+    LocalClient(crate::actions_v2::client_local::ClientReply),
     ActionEventsV2(crate::actions_v2::EventPage),
     Action(crate::actions::ActionResult),
     ActionEvents(crate::actions::ActionEventPage),

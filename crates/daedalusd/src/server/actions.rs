@@ -17,6 +17,13 @@ pub(super) async fn execute(
         ));
     }
     let id = call.request.id();
+    if daedalus_proto::actions_v2::client_local::is_operation(id)
+        || matches!(id, "client.sessions.list" | "client.request.status")
+    {
+        let cursor = registry.action_cursor().await;
+        let result = registry.client_local.execute(call, origin)?;
+        return Ok(ActionReply { result, cursor });
+    }
     let mutates = call.request.mutates();
     registry
         .deduplicate_action(&call, origin, || async {

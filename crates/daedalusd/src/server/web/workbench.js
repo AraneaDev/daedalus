@@ -977,7 +977,7 @@ function focusTerminalCapture(event) {
 }
 async function copyText(text) {
   try {
-    await navigator.clipboard.writeText(text);
+    await localClipboardWrite(text);
     announce("Terminal selection copied.");
   } catch {
     announce("Clipboard access was denied. Use your browser’s copy command on the selection.", true);
@@ -1691,7 +1691,7 @@ on("paste-clipboard", "click", async () => {
   const target = menuPane;
   byId("terminal-menu").close();
   try {
-    const text = await navigator.clipboard.readText();
+    const text = await localClipboardRead();
     if (target === paneId) sendPaste(text);
     else announce("The terminal selection changed. Open Terminal actions and paste again.", true);
   } catch {

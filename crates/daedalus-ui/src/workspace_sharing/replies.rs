@@ -146,7 +146,7 @@ impl DaedalusApp {
             }
             ResponsePayload::WorkbenchToml(text) => {
                 if let WorkbenchOperation::Export(path) = operation {
-                    match std::fs::write(&path, text) {
+                    match daedalus_ui::local_document::write_text(&path, &text) {
                         Ok(()) => self.show_toast(format!("Exported {}", path.display()), false),
                         Err(error) if settings => {
                             self.state.settings.error = Some(error.to_string())

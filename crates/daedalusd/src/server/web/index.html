@@ -9,6 +9,7 @@
   <script defer src="/workbench.js"></script>
   <script defer src="/workbench-settings.js"></script>
   <script defer src="/workbench-coordination.js"></script>
+  <script defer src="/workbench-client-local.js"></script>
 </head>
 <body>
   <a class="skip" href="#workbench">Skip to workbench</a>
@@ -545,5 +546,15 @@
     <ol id="journal-list"></ol>
   </dialog>
 
+  <dialog id="client-local-approval" aria-labelledby="client-local-title" aria-describedby="client-local-requester client-local-target">
+    <h2 id="client-local-title">Local action request</h2>
+    <p id="client-local-requester"></p>
+    <p id="client-local-target" dir="auto"></p>
+    <div class="controls">
+      <button type="button" id="client-local-decline" autofocus>Decline</button>
+      <button type="button" id="client-local-approve">Approve</button>
+    </div>
+    <input type="file" id="client-local-file" accept=".toml" hidden>
+  </dialog>
 </body>
 </html>

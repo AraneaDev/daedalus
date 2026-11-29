@@ -19,6 +19,7 @@ impl DaedalusApp {
     }
 
     fn on_daemon_disconnected(&mut self) {
+        self.state.local_prompt = None;
         self.state.persistence_health = None;
         self.state.agent_board.pending = None;
         self.state.agent_board.active_request = None;
@@ -76,6 +77,10 @@ impl DaedalusApp {
         }
         self.sync_history_visit();
         match event {
+            UiEvent::LocalPrompt(prompt) => {
+                self.state.local_prompt = prompt;
+            }
+            UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
             UiEvent::AgentBoardDetail {
                 workspace_id,
                 ticket,

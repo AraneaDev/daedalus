@@ -948,3 +948,163 @@ async fn live_http_rejects_mismatched_and_oversized_action_bodies_before_mutatin
     assert_eq!(web.routes.registry.action_cursor().await, committed.cursor);
     web.stop().await;
 }
+
+#[tokio::test]
+async fn client_local_http_registration_receipts_and_journal_are_isolated() {
+    use daedalus_proto::actions_v2::client_local::{
+        ClientCommand, ClientReply, Completion, Output, Receipt, Status,
+    };
+    use daedalus_proto::actions_v2::{ActionReply, ActionValue, EventPage};
+    let web = LiveWorkbench::start().await;
+    let origin = web.routes.origin.as_str();
+    let post = |route, bearer, body: String| {
+        let web = &web;
+        async move {
+            web.request(
+                "POST",
+                route,
+                &[
+                    ("Authorization", bearer),
+                    ("Origin", origin),
+                    ("Content-Type", "application/json"),
+                ],
+                &body,
+            )
+            .await
+        }
+    };
+    let register = "/api/v2/client/register";
+    let command = "/api/v2/client/command";
+    let session = Uuid::new_v4();
+    let registration = json!({"session_id": session, "clipboard": true});
+    assert_eq!(
+        post(register, "Bearer automation-key", registration.to_string())
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        web.request(
+            "POST",
+            register,
+            &[
+                ("Authorization", &web.bearer),
+                ("Content-Type", "application/json")
+            ],
+            &registration.to_string()
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let tab: Value = json_ok(post(register, &web.bearer, registration.to_string()).await);
+    let second_tab: Value = json_ok(
+        post(
+            register,
+            &web.bearer,
+            json!({"session_id": Uuid::new_v4(), "clipboard": true}).to_string(),
+        )
+        .await,
+    );
+    let owner = format!("Bearer {}", tab["credential"].as_str().unwrap());
+    let wrong_owner = format!("Bearer {}", second_tab["credential"].as_str().unwrap());
+    let initial: EventPage = json_ok(web.get("/api/v2/events").await);
+    let call = ActionCall {
+        session_id: Some(session),
+        request_id: Some(Uuid::new_v4()),
+        request: V2Request::ClipboardWriteText {
+            text: "disposable private text".into(),
+        },
+    };
+    let ActionReply {
+        result: ActionValue::ClientReceipt(receipt),
+        ..
+    } = json_ok(web.call(&call, "Bearer automation-key").await)
+    else {
+        panic!("receipt")
+    };
+    assert_eq!(
+        web.call(&call, &web.bearer).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let status = |receipt| ActionCall {
+        session_id: None,
+        request_id: None,
+        request: V2Request::ClientRequestStatus { receipt },
+    };
+    assert_eq!(
+        web.call(&status(Receipt(Uuid::new_v4())), &web.bearer)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let poll = serde_json::to_string(&ClientCommand::Poll).unwrap();
+    assert_eq!(
+        post(command, &web.bearer, poll.clone()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        json_ok::<ClientReply>(post(command, &wrong_owner, poll.clone()).await),
+        ClientReply::Prompt(None)
+    );
+    let ClientReply::Prompt(Some(prompt)) = json_ok(post(command, &owner, poll).await) else {
+        panic!("prompt")
+    };
+    let approval_id = prompt.approval_id;
+    let begin = serde_json::to_string(&ClientCommand::Begin { approval_id }).unwrap();
+    assert_eq!(
+        post(command, &wrong_owner, begin.clone()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        json_ok::<ClientReply>(post(command, &owner, begin).await),
+        ClientReply::Ok
+    );
+    let finish = serde_json::to_string(&ClientCommand::Finish {
+        approval_id,
+        outcome: Completion::Completed(Output::Done),
+    })
+    .unwrap();
+    assert_eq!(
+        json_ok::<ClientReply>(post(command, &owner, finish.clone()).await),
+        ClientReply::Ok
+    );
+    assert_eq!(
+        post(command, &owner, finish).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let result: ActionReply = json_ok(web.call(&status(receipt.clone()), &web.bearer).await);
+    assert_eq!(
+        result.result,
+        ActionValue::ClientStatus(Status::Completed(Output::Done))
+    );
+    let rejected_editor = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        request: V2Request::OpenEditor {
+            path: std::env::current_dir().unwrap().join("file.toml"),
+            line: Some(1),
+            column: None,
+        },
+        ..call
+    };
+    assert_eq!(
+        web.call(&rejected_editor, &web.bearer).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = web
+        .get(&format!(
+            "/api/v2/events?epoch={}&after={}",
+            initial.cursor.epoch, initial.cursor.sequence
+        ))
+        .await;
+    assert!(!response.body().contains("disposable private text"));
+    assert!(!response.body().contains(&receipt.0.to_string()));
+    assert!(!response.body().contains(&approval_id.to_string()));
+    let page: EventPage = json_ok(response);
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].action, "clipboard.write_text");
+    assert_eq!(page.events[0].origin, ActionOrigin::AutomationAuthenticated);
+    assert_eq!(page.events[0].workspace_id, None);
+    web.stop().await;
+}

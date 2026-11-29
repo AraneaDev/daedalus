@@ -345,6 +345,18 @@ pub fn close_modal_confirm_rect(modal: Rect, scale_factor: f32) -> Rect {
     Rect::new(cancel.right() + gap, cancel.y, btn_w, cancel.height)
 }
 
+/// Shared geometry for the approval panel and its accessible controls.
+pub fn local_action_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 2]) {
+    let modal = close_workspace_modal_rect(width, height, scale);
+    (
+        modal,
+        [
+            close_modal_cancel_rect(modal, scale),
+            close_modal_confirm_rect(modal, scale),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -89,3 +89,21 @@ fn widget_action_schema_validates_nested_variants_and_expected_revision() {
         .remove("revision");
     assert!(ActionCall::from_json(request.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn client_local_actions_require_an_explicit_target_and_request_id() {
+    use daedalus_proto::actions_v2::ActionCall;
+    use serde_json::json;
+    let id = uuid::Uuid::new_v4();
+    let mut call = json!({
+        "session_id": id,
+        "request_id": id,
+        "request": {"action": "clipboard.read_text"}
+    });
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_ok());
+    call["session_id"] = serde_json::Value::Null;
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+    call["session_id"] = json!(id);
+    call["request_id"] = json!(uuid::Uuid::nil());
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+}

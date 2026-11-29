@@ -6,6 +6,7 @@ pub mod config;
 pub mod input;
 pub mod layout;
 pub mod links;
+pub mod local_document;
 pub mod project_setups;
 pub mod recap;
 pub mod renderer;

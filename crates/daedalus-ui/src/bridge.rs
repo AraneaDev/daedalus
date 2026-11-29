@@ -1,6 +1,7 @@
 mod background_rpc;
 mod image_requests;
 mod launch;
+mod local_client;
 #[cfg(test)]
 mod negotiation_tests;
 mod recent_projects;
@@ -116,6 +117,14 @@ pub enum AssignmentLaunch {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    DecideLocalAction {
+        approval_id: uuid::Uuid,
+        approved: bool,
+    },
+    FinishLocalAction {
+        approval_id: uuid::Uuid,
+        outcome: daedalus_proto::actions_v2::client_local::Completion,
+    },
     AgentBoard {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
@@ -292,6 +301,8 @@ pub struct DiagnosticReport {
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum UiEvent {
+    LocalPrompt(Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>),
+    RunLocalAction(Box<daedalus_proto::actions_v2::client_local::Prompt>),
     AgentBoardDetail {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
@@ -666,6 +677,10 @@ async fn session_loop(
     endpoint: &std::path::Path,
     auth_token: Option<&str>,
 ) {
+    let supports_local_client = conn.supports("client.sessions.list");
+    let mut local_client: Option<local_client::LocalClient> = None;
+    let mut local_poll = tokio::time::interval(Duration::from_millis(500));
+    local_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let membership = conn.membership_notifications();
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
@@ -703,6 +718,13 @@ async fn session_loop(
             _ = conn.disconnected() => {
                 return;
             }
+            _ = local_poll.tick(), if supports_local_client => {
+                if let Some(local) = &mut local_client {
+                    local.poll(conn, sink).await;
+                } else {
+                    local_client = local_client::LocalClient::register(conn).await;
+                }
+            }
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = repo_status.join_next(), if repo_status.has_job() => {}
             Some(Ok(events)) = agent_board.join_next(), if !agent_board.is_empty() => {
@@ -734,6 +756,12 @@ async fn session_loop(
                 };
                 if matches!(cmd, UiCommand::Shutdown) {
                     return;
+                }
+                if matches!(cmd, UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }) {
+                    if let Some(local) = &mut local_client {
+                        local.handle(conn, sink, cmd).await;
+                    }
+                    continue;
                 }
                 if matches!(cmd, UiCommand::RefreshRecentProjects) {
                     refresh_recents = conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
@@ -1211,7 +1239,9 @@ async fn handle_command(
         } => {
             terminal::forward_failure(conn, sink, runner_pane_id, agent_pane_id).await?;
         }
-        UiCommand::Shutdown => {}
+        UiCommand::DecideLocalAction { .. }
+        | UiCommand::FinishLocalAction { .. }
+        | UiCommand::Shutdown => {}
     }
 
     Ok(())

@@ -778,8 +778,7 @@ on("template-import-form", "submit", (event) => {
 async function readTomlFile(input, missing) {
   const file = input.files?.[0];
   if (!file) throw new Error(missing);
-  if (file.size > 2 * 1024 * 1024) throw new Error("Choose a TOML file smaller than 2 MiB.");
-  return file.text();
+  return localReadToml(file, 2 * 1024 * 1024, false);
 }
 function downloadToml(text, name) {
   const url = URL.createObjectURL(new Blob([text], { type: "application/toml" }));

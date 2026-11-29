@@ -38,7 +38,17 @@ fn handle_overlay_click(
         })
     };
     let overlay = state.active_overlay();
-    let effect = if overlay == Some(ActiveOverlay::FailureRecipients)
+    let effect = if overlay == Some(ActiveOverlay::LocalAction) {
+        let (_, [decline, approve]) =
+            daedalus_ui::layout::overlays::local_action_rects(width, height, scale);
+        if approve.contains(x, y) {
+            OverlayClick::Action(UiAction::DecideLocalAction(true))
+        } else if decline.contains(x, y) {
+            OverlayClick::Action(UiAction::DecideLocalAction(false))
+        } else {
+            OverlayClick::Consumed
+        }
+    } else if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = &mut state.failure_recipients
     {
         let (modal, visible) =

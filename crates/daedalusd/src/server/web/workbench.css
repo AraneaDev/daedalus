@@ -229,3 +229,5 @@ dialog input[type="number"], #preference-font { width: auto; }
 .widget-result[data-level="warn"] .widget-indicator { color: #edcb72; }
 :root[data-theme="light"] .widget-result[data-level="ok"] .widget-indicator { color: #28682d; }
 :root[data-theme="light"] .widget-result[data-level="warn"] .widget-indicator { color: #855511; }
+
+#client-local-target { overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }

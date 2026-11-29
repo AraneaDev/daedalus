@@ -137,6 +137,7 @@ pub enum ActiveOverlay {
     AgentPicker,
     Worktree,
     CloseWorkspace,
+    LocalAction,
     Search,
 }
 
@@ -179,6 +180,7 @@ pub struct AppState {
     pub picker: PickerState,
     pub worktree_modal: WorktreeModalState,
     pub close_modal: CloseWorkspaceModalState,
+    pub local_prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
@@ -216,6 +218,7 @@ impl AppState {
     /// Frontmost input surface in the same order as visual overlays.
     pub fn active_overlay(&self) -> Option<ActiveOverlay> {
         [
+            (self.local_prompt.is_some(), ActiveOverlay::LocalAction),
             (
                 self.failure_recipients.is_some(),
                 ActiveOverlay::FailureRecipients,
@@ -280,6 +283,7 @@ impl AppState {
             picker: PickerState::default(),
             worktree_modal: WorktreeModalState::default(),
             close_modal: CloseWorkspaceModalState::default(),
+            local_prompt: None,
             search: None,
             spawning_workspaces: HashSet::new(),
             toast: None,

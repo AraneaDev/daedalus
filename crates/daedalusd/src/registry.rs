@@ -2,6 +2,7 @@ mod action_calls;
 mod action_log;
 mod actions;
 mod agent_bridge;
+pub(crate) mod client_local;
 mod panes;
 mod persistence;
 mod projects;
@@ -221,6 +222,7 @@ pub struct Registry {
     journal_epoch: WorkspaceId,
     action_log: Mutex<action_log::ActionLog>,
     action_calls: action_calls::ActionCalls,
+    pub(crate) client_local: client_local::ClientLocal,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: broadcast::Sender<ServerEvent>,
@@ -260,6 +262,7 @@ impl Registry {
             journal_epoch: WorkspaceId::new(),
             action_log: Mutex::default(),
             action_calls: action_calls::ActionCalls::default(),
+            client_local: Default::default(),
             supervisor,
             shell_integration,
             event_tx,
@@ -321,6 +324,27 @@ impl Registry {
             >,
     {
         self.action_calls.execute(call, origin, execute).await
+    }
+
+    pub(crate) async fn client_local_command(
+        &self,
+        owner: uuid::Uuid,
+        browser: bool,
+        command: daedalus_proto::actions_v2::client_local::ClientCommand,
+    ) -> Result<daedalus_proto::actions_v2::client_local::ClientReply, ProtoError> {
+        use daedalus_proto::actions_v2::client_local::ClientCommand;
+        if matches!(command, ClientCommand::Finish { .. }) {
+            // Publish the result and its redacted event without yielding between them.
+            let mut log = self.action_log.lock().await;
+            let (reply, event) = self.client_local.command(owner, browser, command)?;
+            if let Some((action, origin)) = event {
+                log.record_v2(None, action, origin);
+            }
+            return Ok(reply);
+        }
+        self.client_local
+            .command(owner, browser, command)
+            .map(|(reply, _)| reply)
     }
 
     pub(crate) async fn record_action(

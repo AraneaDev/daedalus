@@ -22,6 +22,13 @@ pub(super) fn translate(
     match overlay {
         ActiveOverlay::AgentPicker => translate_picker_key(key, mods, is_macos),
         ActiveOverlay::Worktree => translate_worktree_modal_key(key, text, mods, is_macos),
+        ActiveOverlay::LocalAction => match key {
+            Key::Named(NamedKey::Escape) => UiAction::DecideLocalAction(false),
+            Key::Named(NamedKey::Enter) if mods.control_key() && !mods.alt_key() => {
+                UiAction::DecideLocalAction(true)
+            }
+            _ => UiAction::Ignore,
+        },
         ActiveOverlay::CloseWorkspace => translate_close_modal_key(key, mods),
         ActiveOverlay::Search => translate_search_key(key, text, mods, is_macos),
         ActiveOverlay::ActionPalette => {

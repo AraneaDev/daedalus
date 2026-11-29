@@ -6,6 +6,7 @@ arch=('x86_64')
 url='https://github.com/AraneaDev/daedalus'
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcb' 'wayland' 'git')
+optdepends=('zenity: native file dialogs when a desktop portal is unavailable')
 options=('!strip' '!debug')
 source=('daedalus-ui' 'daedalus-ctl' 'daedalusd' 'daedalus.desktop' 'daedalus.png' 'LICENSE')
 

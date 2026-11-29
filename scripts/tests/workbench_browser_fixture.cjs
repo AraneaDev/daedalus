@@ -73,6 +73,7 @@ async function start(t, workspace = userWorkspace) {
       "/workbench.js": ["workbench.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
+      "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
     }[path];
     if (asset) {
       response.writeHead(200, {
