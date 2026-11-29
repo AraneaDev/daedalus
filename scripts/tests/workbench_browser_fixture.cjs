@@ -908,7 +908,9 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   assert.equal(await attention.getByText("Publish release", { exact: true }).count(), 0);
   await recovery.click();
   await goalPlan.getByText(/Confirm that it stopped before recovering this task/).waitFor();
-  await goalPlan.getByRole("button", { name: "Task details · Build release" }).click();
+  const recoveryDetails = goalPlan.getByRole("button", { name: "Task details · Build release" });
+  assert(await recoveryDetails.evaluate((button) => button === document.activeElement));
+  await recoveryDetails.click();
   assert(await recovery.evaluate((button) => button === document.activeElement));
 
   await recovery.click();
@@ -1238,7 +1240,13 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   };
   Object.assign(state.plans.active, { revision: 1, status: "awaiting_approval", tasks: [build, review] });
   state.eventGap = true;
-  await board.getByRole("button", { name: "Review revision 1" }).click();
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  await attention.getByRole("button", { name: "Review revision", exact: true }).click();
+  assert(await board.getByRole("button", { name: "Open lead terminal", exact: true }).isVisible());
+  const planDetails = board.getByRole("button", { name: "Hide plan details", exact: true });
+  assert(await planDetails.evaluate((button) => button === document.activeElement));
+  await planDetails.click();
+  await board.getByRole("button", { name: "Review revision 1", exact: true }).click();
   await board.getByText("Patch commit", { exact: true }).waitFor();
   await board.getByText("Record verdict", { exact: true }).waitFor();
   assert.equal(await board.getByText("Read-only", { exact: false }).count(), 1);

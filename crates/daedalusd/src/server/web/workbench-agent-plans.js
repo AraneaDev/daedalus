@@ -185,7 +185,8 @@ function openAttentionPlan(view, target, origin) {
   const key = taskKey ?? target.planId;
   const card = [...byId("board-plan").querySelectorAll("[data-focus-group]")]
     .find((node) => node.dataset.focusGroup === key);
-  card?.querySelector("button")?.focus();
+  const focusKey = taskKey ? "task-details" : "plan-details";
+  card?.querySelector(':scope > [data-focus-key="' + focusKey + '"]')?.focus();
 }
 
 function closeAttentionPlan(view, focus = true, hidePlan = false) {
@@ -221,6 +222,7 @@ function planTaskCard(view, plan, task, active, review = false) {
       view.planSelection.expandedTask = open ? null : key;
       renderPlanBoard(view);
     });
+    toggle.dataset.focusKey = "task-details";
     toggle.setAttribute("aria-label", "Task details · " + task.spec.goal);
     toggle.setAttribute("aria-expanded", String(open));
     card.append(toggle);
