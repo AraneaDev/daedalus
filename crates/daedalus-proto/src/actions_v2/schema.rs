@@ -221,7 +221,8 @@ fn description(id: &str) -> &str {
         "widget.preview" => "Preview the current widget draft",
         "widget.results" => "Read the workspace's widget results",
         "widget.refresh" => "Refresh the selected widget",
-        "widget.activate" => "Activate a widget action from a reviewed revision",
+        "widget.activate" => "Activate a displayed widget control from a reviewed revision",
+        "widget.invoke" => "Invoke a declared widget action from a reviewed revision",
         "widget.template.list" => "List the shared widget template library",
         "widget.template.update" => "Update the template library at the expected revision",
         "widget.template.decode" => "Validate and decode a portable widget template",
@@ -377,7 +378,7 @@ fn output(id: &str) -> Value {
         }
         "widget.preview" => rpc("WidgetResult", WidgetResult::shape()),
         "widget.results" | "widget.refresh" => rpc("WidgetResults", Vec::<WidgetSnapshot>::shape()),
-        "widget.activate" => rpc("WidgetAction", WidgetActionResult::shape()),
+        "widget.activate" | "widget.invoke" => rpc("WidgetAction", WidgetActionResult::shape()),
         "widget.template.list" => rpc("WidgetLibrary", WidgetLibrary::shape()),
         "widget.template.update" => {
             let library = WidgetLibrary::shape();

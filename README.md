@@ -443,7 +443,10 @@ printf '{"source":"cassandra","root_dir":"%s","level":"error","label":"retry 3/5
 
 Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON schemas.
 `daedalus-ctl rpc run --file request.json` accepts a v2 envelope from a file or standard
-input. For example, inspect a workspace and its settings revision:
+input. The [v2 action reference](docs/workbench/actions.md) lists requests and replies.
+The [parity matrix](docs/workbench/action-inventory.tsv) tracks each action's verification.
+
+For example, inspect a workspace and its settings revision:
 
 ```sh
 printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}\n' "$WORKSPACE_ID" |

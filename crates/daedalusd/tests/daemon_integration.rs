@@ -4731,16 +4731,11 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
             if workspaces.len() == 1 && workspaces[0].id == workspace_id))
     );
     assert!(
-        matches!(call(Action::RecentProjects {}).await, ActionValue::Rpc(reply)
-        if matches!(reply.as_ref(), ResponsePayload::RecentProjects(projects)
-            if projects.iter().any(|entry| entry.root_dir.canonicalize().ok() == project.canonicalize().ok())))
-    );
-    assert!(
         matches!(call(Action::InspectWorkspace { workspace_id }).await, ActionValue::Workspace(state)
         if state.workbench_revision == 0 && state.workspace.panes.len() == 3)
     );
     assert!(
-        matches!(call(Action::InspectSetup { root_dir: project, executables: vec!["sh".into()] })
+        matches!(call(Action::InspectSetup { root_dir: project.clone(), executables: vec!["sh".into()] })
         .await, ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::SetupInspection(_)))
     );
     assert!(
@@ -4826,6 +4821,21 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     assert_eq!(
         call(Action::ClosePane { pane_id }).await,
         ActionValue::from(ResponsePayload::Ok)
+    );
+    assert_eq!(
+        call(Action::CloseWorkspace {
+            workspace_id,
+            compose_down: false,
+            remove_worktree: false,
+            force_remove_worktree: false,
+        })
+        .await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+    assert!(
+        matches!(call(Action::RecentProjects {}).await, ActionValue::Rpc(reply)
+        if matches!(reply.as_ref(), ResponsePayload::RecentProjects(projects)
+            if projects.iter().any(|entry| entry.root_dir.canonicalize().ok() == project.canonicalize().ok())))
     );
     shutdown.send(()).unwrap();
     server_task.await.unwrap().unwrap();

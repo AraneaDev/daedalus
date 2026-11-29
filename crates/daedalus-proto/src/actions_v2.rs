@@ -141,6 +141,7 @@ define_actions! {
     WidgetPreview { workspace_id: WorkspaceId, name: String, definition: WidgetDefinition } => "widget.preview", false;
     WidgetResults { workspace_id: WorkspaceId } => "widget.results", false;
     WidgetRefresh { workspace_id: WorkspaceId, widget: String } => "widget.refresh", true;
+    WidgetInvoke { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: String } => "widget.invoke", true;
     WidgetActivate { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: Option<String>, cols: u16, rows: u16 } => "widget.activate", true;
     ListTemplates {} => "widget.template.list", false;
     UpdateTemplates { revision: u64, templates: Vec<WidgetTemplate> } => "widget.template.update", true;

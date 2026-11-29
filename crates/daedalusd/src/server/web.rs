@@ -325,8 +325,9 @@ impl Routes {
                 let requires_workspace = required
                     .as_array()
                     .is_some_and(|required| required.iter().any(|item| item == "workspace_id"));
-                let requires_pane = properties.get("pane_id").is_some()
-                    || properties.get("runner_pane_id").is_some();
+                let requires_pane = ["pane_id", "runner_pane_id", "pane"]
+                    .into_iter()
+                    .any(|field| properties.get(field).is_some());
                 let reason = if definition.id == "terminal.preview_image" && !cfg!(unix) {
                     Some("Image previews are unavailable on this daemon host.")
                 } else if scope.query && requires_workspace && !workspace {
@@ -338,6 +339,13 @@ impl Routes {
                     })
                 {
                     Some("Select an available terminal in this workspace.")
+                } else if scope.query
+                    && definition.id == "agent.join"
+                    && pane
+                        .as_ref()
+                        .is_some_and(|pane| pane.role() != daedalus_proto::PaneRole::Agent)
+                {
+                    Some("Choose an Agent terminal to join the board.")
                 } else if scope.query
                     && matches!(
                         definition.id.as_str(),
