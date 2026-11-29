@@ -67,7 +67,7 @@ async function main() {
     const first = cli(["pane", "spawn", workspace, "--shell", shell]);
     const other = cli(["pane", "spawn", workspace, "--shell", shell]);
     await page.getByRole("heading", { name: "Browser parity" }).waitFor();
-    await page.getByRole("button", { name: "Terminal 2" }).waitFor();
+    await page.getByRole("button", { name: "Agent 2" }).waitFor();
     assert(!new URL(page.url()).hash);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
@@ -78,13 +78,16 @@ async function main() {
     await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "hidden" });
 
     const command = "printf '%s\\n' 'daedalus-browser-'42";
-    await page.getByLabel("Terminal input").fill(command);
-    await page.getByRole("button", { name: "Send with Enter" }).click();
+    const input = page.getByRole("textbox", { name: "Interactive terminal" });
+    await input.press("End");
+    await page.keyboard.type(command);
+    await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.getElementById("screen").textContent.includes("daedalus-browser-42"));
     const pane = await page.locator("#pane-id").textContent();
     const remaining = pane === first ? other : first;
-    await page.getByLabel("Find terminal text").fill("daedalus-browser-42");
     await page.getByRole("button", { name: "Find", exact: true }).click();
+    await page.getByLabel("Find terminal text").fill("daedalus-browser-42");
+    await page.getByRole("button", { name: "Search terminal" }).click();
     await page.getByText(/match(?:es)? · rows?/).waitFor();
     assert.equal(rpc({ action: "terminal.search", pane_id: pane, query: "daedalus-browser-42", case_sensitive: false }).matches.length, 1);
 
@@ -98,8 +101,9 @@ async function main() {
     }
     const closed = rpc({ action: "terminal.close", pane_id: remaining });
     assert.equal(closed.pane_id, remaining);
-    await page.getByRole("button", { name: "Terminal 2" }).waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Agent 2" }).waitFor({ state: "hidden" });
     await page.getByText("Closed terminal · CLI (declared)").waitFor();
+    await page.getByRole("button", { name: "Terminal actions" }).click();
     await page.getByRole("button", { name: "Close terminal" }).click();
     const dialog = page.getByRole("dialog", { name: "Close terminal?" });
     await dialog.getByRole("button", { name: "Close terminal" }).click();
@@ -113,9 +117,9 @@ async function main() {
     const create = page.getByRole("dialog", { name: "New workspace" });
     await create.getByLabel("Name", { exact: true }).fill("Created in browser");
     await create.getByLabel("Directory on daemon host").fill(nextProject);
-    await create.getByRole("button", { name: "Create and start terminals" }).click();
+    await create.getByRole("button", { name: "Open with default terminals" }).click();
     await page.getByRole("heading", { name: "Created in browser" }).waitFor();
-    await page.getByRole("button", { name: "Terminal 3" }).waitFor();
+    await page.getByRole("navigation", { name: "Terminals" }).getByRole("button", { name: "Runner" }).waitFor();
     const newId = new URL(page.url()).searchParams.get("workspace");
     const created = rpc({ action: "workspace.state", workspace_id: newId });
     assert.equal(created.pane_ids.length, 3);
@@ -124,6 +128,7 @@ async function main() {
       options: { agent: "shell", cols: 120, rows: 40, launch_project_commands: false } });
     assert.deepEqual(retried.outcomes.map((outcome) => outcome.state), ["existing", "existing", "existing"]);
     const active = await page.locator("#pane-id").textContent();
+    await page.getByRole("button", { name: "Terminal actions" }).click();
     await page.getByLabel("Terminal input").fill("unfinished draft");
     rpc({ action: "terminal.close", pane_id: active });
     await page.waitForFunction((old) => document.getElementById("pane-id").textContent !== old, active);

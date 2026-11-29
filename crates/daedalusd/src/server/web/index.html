@@ -11,65 +11,88 @@
 <body>
   <a class="skip" href="#workbench">Skip to workbench</a>
   <header class="topbar">
-    <div class="brand">Daedalus</div>
-    <div class="header-actions">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">›_</span>Daedalus</div>
+    <div class="controls">
       <button type="button" id="open-commands" data-testid="open-commands">Commands <kbd>⌘/Ctrl K</kbd></button>
       <button type="button" id="theme" data-testid="theme-toggle">Change theme</button>
     </div>
   </header>
   <div class="layout">
     <nav aria-label="Workspaces" class="rail">
-      <h2>Workspaces</h2>
-      <button type="button" id="new-workspace" data-agent-action="workspace.create_and_provision">New workspace</button>
-      <div id="workspaces" data-testid="workspace-list" aria-busy="true">
+      <header>
+        <h2>Workspaces</h2>
+        <button type="button" id="new-workspace" class="primary" data-agent-action="workspace.create_manual">New workspace</button>
+      </header>
+      <div id="workspaces" data-testid="workspace-list" data-agent-action="workspace.list" aria-busy="true">
         <div class="skeleton" aria-hidden="true"></div>
       </div>
     </nav>
     <main id="workbench" tabindex="-1">
-      <header class="workspace-heading">
-        <div><h1 id="workspace-name">Workbench</h1><p id="workspace-path" class="mono"></p></div>
-        <div class="header-actions">
-          <button id="provision" type="button" data-agent-action="workspace.provision" hidden>Start default terminals</button>
+      <header class="workspace-heading" data-agent-action="workspace.state">
+        <div>
+          <h1 id="workspace-name">Workbench</h1>
+          <p id="workspace-path" class="mono"></p>
+        </div>
+        <div class="controls">
+          <button id="add-terminal" type="button" class="primary" data-agent-action="terminal.spawn" hidden>Add terminal</button>
+          <button id="workspace-actions" type="button" hidden>Workspace actions</button>
           <button id="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
         </div>
       </header>
-      <p id="status" role="status" aria-live="polite" data-testid="workbench-status">Connecting to the daemon…</p>
+      <p id="empty-state" role="status">Connecting to the daemon…</p>
       <section id="terminal-area" aria-labelledby="terminal-heading" hidden>
-        <header class="terminal-heading">
-          <div><h2 id="terminal-heading">Terminal</h2><code id="pane-id"></code></div>
-          <button id="close-pane" type="button" data-agent-action="terminal.close">Close terminal</button>
-        </header>
+        <h2 id="terminal-heading" class="sr-only">Terminal</h2>
         <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
-        <form id="search-form" data-agent-action="terminal.search">
+        <div id="terminal-actions" class="terminal-bar controls">
+          <button id="toggle-search" type="button" aria-expanded="false" aria-controls="search-form">Find</button>
+          <button id="older-output" type="button" data-agent-action="terminal.scrollback">Older output</button>
+          <button id="live-output" type="button" hidden>Live output</button>
+          <button id="terminal-tools" type="button">Terminal actions</button>
+          <button id="take-size" type="button" data-agent-action="terminal.take_resize_ownership">Take control of size</button>
+        </div>
+        <form id="search-form" data-agent-action="terminal.search" hidden>
           <label for="search">Find terminal text</label>
-          <div class="search-controls">
+          <div class="controls">
             <input id="search" type="search" required data-testid="terminal-search-query">
             <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
-            <button type="submit" data-testid="terminal-search-submit">Find</button>
+            <button type="submit" data-testid="terminal-search-submit">Search terminal</button>
+            <button id="previous-match" type="button" disabled>Previous match</button>
+            <button id="next-match" type="button" disabled>Next match</button>
           </div>
           <p id="search-result" role="status" aria-live="polite"></p>
         </form>
-        <pre id="screen" tabindex="0" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
-        <form id="terminal-input-form" data-agent-action="terminal.input">
-          <label for="terminal-input">Terminal input</label>
-          <div class="search-controls">
-            <input id="terminal-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" data-testid="terminal-input">
-            <button type="submit" id="submit-input" data-testid="send-terminal-input">Send with Enter</button>
-          </div>
-        </form>
+        <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
+          <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
+          <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
+            data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
+            spellcheck="false" wrap="off"></textarea>
+          <span id="terminal-measure" aria-hidden="true">M</span>
+        </div>
+        <p id="terminal-help" class="sr-only">Type to send input. Press Shift+Tab to leave the terminal. Use Shift with the mouse to select when mouse reporting is active.</p>
+        <footer class="terminal-footer">
+          <code id="pane-id"></code>
+          <span id="terminal-meta" data-agent-action="terminal.updates"></span>
+        </footer>
       </section>
-      <section id="activity" aria-labelledby="activity-heading" data-testid="action-activity" hidden>
-        <h2 id="activity-heading">Recent actions</h2>
+      <details id="workspace-details" hidden>
+        <summary>Workspace details</summary>
+        <ul id="workspace-info"></ul>
+      </details>
+      <details id="activity" data-testid="action-activity" open hidden>
+        <summary>Recent actions</summary>
         <ol id="events"></ol>
-      </section>
+      </details>
     </main>
   </div>
+  <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
+
   <dialog id="commands" aria-labelledby="commands-heading" data-testid="command-palette">
     <header><h2 id="commands-heading">Command palette</h2><button id="dismiss-commands" type="button">Close</button></header>
     <label for="command-query">Search commands</label>
     <input id="command-query" type="search" autofocus>
-    <div id="command-results" data-testid="command-results"></div>
+    <div id="command-results" class="button-list" data-testid="command-results"></div>
   </dialog>
+
   <dialog id="create-workspace" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
     <h2 id="create-heading">New workspace</h2>
     <form id="workspace-form" data-testid="create-workspace-form">
@@ -84,19 +107,172 @@
         <option value="claude">Claude</option>
         <option value="agy">Antigravity</option>
       </select>
-      <label class="launch-option"><input id="launch-project-commands" type="checkbox"> Launch commands configured by this project</label>
+      <details id="recent-projects" open data-agent-action="workspace.recent">
+        <summary>Recent projects</summary>
+        <div id="recent-list" class="button-list"></div>
+      </details>
       <p id="create-status" role="status"></p>
       <div class="dialog-actions">
-        <button id="cancel-create" type="button">Cancel</button>
-        <button id="submit-create" type="submit">Create and start terminals</button>
+        <button id="cancel-create" type="button" data-close>Cancel</button>
+        <button id="create-defaults" type="submit" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
+        <button id="create-empty" type="submit" data-agent-action="workspace.create_manual">Open without terminals</button>
+        <button id="submit-create" class="primary" type="submit" data-agent-action="setup.inspect">Review setup</button>
       </div>
     </form>
   </dialog>
+
+  <dialog id="setup-review" aria-labelledby="review-heading">
+    <h2 id="review-heading">Review setup</h2>
+    <p id="review-context" class="mono"></p>
+    <form id="review-form">
+      <div id="review-fields"></div>
+      <div class="controls">
+        <button id="add-assignment" type="button">Add assignment</button>
+        <button id="check-tools" type="button" data-agent-action="setup.inspect">Check executables</button>
+      </div>
+      <div id="setup-installers" class="button-list"></div>
+      <p id="review-status" role="status"></p>
+      <ul id="launch-outcomes" hidden></ul>
+      <div class="dialog-actions">
+        <button type="button" data-close>Cancel</button>
+        <button id="review-back" type="button">Back</button>
+        <button id="load-baseline" type="button" hidden>Load current setup</button>
+        <button id="retry-launches" type="button" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>
+        <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden>Launch saved selections</button>
+        <button id="save-and-launch" type="submit" class="primary" data-agent-action="setup.save_and_launch">Save and launch</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="workspace-menu" aria-labelledby="workspace-menu-heading">
+    <header><h2 id="workspace-menu-heading">Workspace actions</h2><button type="button" data-close>Close</button></header>
+    <div class="button-list">
+      <button id="open-setup" type="button" data-agent-action="setup.inspect">Review saved setup</button>
+      <button id="provision" type="button" data-agent-action="workspace.provision">Start default terminals</button>
+      <button id="open-worktrees" type="button" data-agent-action="worktree.list">Worktrees</button>
+      <button id="close-workspace" type="button" class="danger" data-agent-action="workspace.close">Close workspace</button>
+    </div>
+    <div id="manifest-actions" class="button-list"></div>
+  </dialog>
+
+  <dialog id="worktrees" aria-labelledby="worktrees-heading">
+    <h2 id="worktrees-heading">Worktrees</h2>
+    <p id="worktree-root" class="mono"></p>
+    <div id="worktree-list" class="button-list"></div>
+    <form id="worktree-form" data-agent-action="worktree.create">
+      <label for="branch">Branch</label>
+      <input id="branch" type="text" required>
+      <fieldset>
+        <legend>Branch intent</legend>
+        <label class="checkbox"><input type="radio" name="branch-intent" value="create" checked> Create a new branch</label>
+        <label class="checkbox"><input type="radio" name="branch-intent" value="existing"> Use an existing branch</label>
+      </fieldset>
+      <p id="worktree-status" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="primary">Create worktree</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="workspace-close-dialog" aria-labelledby="workspace-close-heading">
+    <h2 id="workspace-close-heading">Close workspace?</h2>
+    <p id="close-workspace-name"></p>
+    <form id="workspace-close-form" data-agent-action="workspace.close">
+      <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down"> Stop Compose services</label>
+      <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree"> Remove Git worktree</label>
+      <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree"> Confirm removal of a worktree with local changes</label>
+      <p id="workspace-close-status" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" autofocus data-close>Cancel</button>
+        <button type="submit" class="danger">Close workspace</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pane-dialog" aria-labelledby="pane-dialog-heading">
+    <h2 id="pane-dialog-heading">Add terminal</h2>
+    <form id="pane-form" data-agent-action="terminal.spawn">
+      <label for="pane-role">Role</label>
+      <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+      <label for="pane-preset">Launch preset</label>
+      <select id="pane-preset">
+        <option value="shell">Default shell</option><option value="codex">Codex</option>
+        <option value="claude">Claude</option><option value="agy">Antigravity</option>
+        <option value="custom">Custom command</option>
+      </select>
+      <div id="pane-custom" hidden>
+        <label for="pane-command">Executable</label><input id="pane-command" type="text">
+        <label for="pane-arguments">Arguments, one per line</label><textarea id="pane-arguments" rows="3"></textarea>
+      </div>
+      <details id="pane-advanced">
+        <summary>Advanced launch options</summary>
+        <label for="pane-shell">Shell path on daemon host</label><input id="pane-shell" type="text">
+        <label for="pane-env">Environment, NAME=value per line</label><textarea id="pane-env" rows="3"></textarea>
+      </details>
+      <p id="pane-status" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="primary" id="start-terminal">Start terminal</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="terminal-menu" aria-labelledby="terminal-menu-heading">
+    <header><h2 id="terminal-menu-heading">Terminal actions</h2><button type="button" data-close>Close</button></header>
+    <div class="button-list">
+      <button id="interrupt" type="button" data-agent-action="terminal.send_bytes">Interrupt process</button>
+      <button id="copy-selection" type="button">Copy selection</button>
+      <button id="paste-clipboard" type="button" data-agent-action="terminal.paste">Paste from clipboard</button>
+      <button id="replace-agent" type="button" data-agent-action="terminal.replace_agent">Replace agent</button>
+      <button id="show-failure" type="button" data-agent-action="terminal.failure_trace">Inspect runner failure</button>
+      <button id="open-image" type="button" data-agent-action="terminal.preview_image">Preview workspace PNG</button>
+      <button id="close-pane" type="button" class="danger" data-agent-action="terminal.close">Close terminal</button>
+    </div>
+    <form id="terminal-input-form" data-agent-action="terminal.input">
+      <label for="terminal-input">Terminal input</label>
+      <div class="controls">
+        <input id="terminal-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" data-testid="terminal-input">
+        <button type="submit" data-testid="send-terminal-input">Send with Enter</button>
+      </div>
+      <p id="terminal-input-status" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="failure-dialog" aria-labelledby="failure-heading">
+    <h2 id="failure-heading">Runner failure</h2>
+    <p id="failure-status" role="status"></p>
+    <pre id="failure-output" tabindex="0"></pre>
+    <form id="failure-form" data-agent-action="terminal.forward_failure">
+      <label for="failure-agent">Send to agent</label>
+      <select id="failure-agent" required></select>
+      <div class="dialog-actions">
+        <button type="button" data-close>Close</button>
+        <button type="submit" id="forward-failure" class="primary">Forward failure</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="image-dialog" aria-labelledby="image-heading">
+    <h2 id="image-heading">Preview workspace PNG</h2>
+    <form id="image-form" data-agent-action="terminal.preview_image">
+      <label for="image-path">PNG path in the workspace</label>
+      <input id="image-path" type="text" required>
+      <p id="image-status" role="status"></p>
+      <canvas id="image-preview" role="img" aria-label="Image from the workspace" hidden></canvas>
+      <div class="dialog-actions">
+        <button type="button" data-close>Close</button>
+        <button type="submit" class="primary">Load preview</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-close" aria-labelledby="confirm-heading" data-testid="close-terminal-dialog">
     <h2 id="confirm-heading">Close terminal?</h2>
     <p>The daemon will stop this terminal’s process.</p>
+    <p id="close-pane-status" role="status"></p>
     <div class="dialog-actions">
-      <button id="cancel-close" autofocus type="button">Cancel</button>
+      <button type="button" autofocus data-close>Cancel</button>
       <button id="submit-close" class="danger" type="button" data-agent-action="terminal.close">Close terminal</button>
     </div>
   </dialog>
