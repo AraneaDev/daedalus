@@ -6,8 +6,8 @@ orchestrator. In **Tasks**, review proposals, queued work, and active claims. Di
 work for the recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
-create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you were
-using.
+create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you
+were using.
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.

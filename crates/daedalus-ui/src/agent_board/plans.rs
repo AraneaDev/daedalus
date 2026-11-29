@@ -188,7 +188,7 @@ pub(super) fn view_rows(
         PlanView::Plan(_) => PlanAction::Open(PlanView::Overview),
         PlanView::Task(plan, _) => PlanAction::Open(PlanView::Plan(*plan)),
     };
-    let back = back_visible.then(|| Action::Plan(back));
+    let back = back_visible.then_some(Action::Plan(back));
     if let Some(error) = &panel.plans.error {
         list.text(error, Appearance::Muted);
     }
