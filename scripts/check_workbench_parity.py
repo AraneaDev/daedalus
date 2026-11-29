@@ -65,9 +65,11 @@ def main() -> int:
     with args.matrix.open(newline="", encoding="utf8") as matrix:
         rows = list(csv.DictReader(matrix, delimiter="\t"))
     executed = {
-        surface: set().union(
-            *(passing_tests(log.read_text(encoding="utf8")) for log in vars(args)[surface])
-        )
+        surface: {
+            test
+            for log in vars(args)[surface]
+            for test in passing_tests(log.read_text(encoding="utf8"))
+        }
         for surface in SURFACES
     }
     failures = check(catalog, rows, executed)

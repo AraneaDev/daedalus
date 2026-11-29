@@ -1149,7 +1149,9 @@ async fn cli_smoke_v0_0_3_agent_state_failure_trace_status_presets_and_worktree_
 }
 
 #[tokio::test]
-async fn cli_smoke_v0_0_6_auth_token_and_custom_actions() {
+async fn authenticated_cli_runs_manifest_actions_through_legacy_and_v2() {
+    use daedalus_proto::actions_v2::{ActionCall, ActionReply, ActionRequest, EventPage};
+
     let dir = TempDir::new().unwrap();
     let runtime = dir.path().join("runtime");
     let ws_dir = dir.path().join("ws");
@@ -1161,7 +1163,7 @@ async fn cli_smoke_v0_0_6_auth_token_and_custom_actions() {
 id = "runner-ok"
 label = "Run Marker"
 target = "runner"
-command = "echo CLI_ACTION_OK"
+command = "echo CLI_ACTION_OK>>manifest-output.txt"
 shortcut = "Ctrl+R"
 "#,
     )
@@ -1287,7 +1289,10 @@ shortcut = "Ctrl+R"
         "pane spawn failed: {}",
         String::from_utf8_lossy(&spawn.stderr)
     );
-    let pane_id = String::from_utf8_lossy(&spawn.stdout).trim().to_string();
+    String::from_utf8_lossy(&spawn.stdout)
+        .trim()
+        .parse::<uuid::Uuid>()
+        .expect("pane spawn should report its ID");
 
     let list_json = Command::new(bin)
         .args([
@@ -1317,7 +1322,7 @@ shortcut = "Ctrl+R"
             id: "runner-ok".to_string(),
             label: "Run Marker".to_string(),
             target: daedalus_proto::PaneRole::Runner,
-            command: "echo CLI_ACTION_OK".to_string(),
+            command: "echo CLI_ACTION_OK>>manifest-output.txt".to_string(),
             shortcut: Some("Ctrl+R".to_string()),
         }]
     );
@@ -1343,18 +1348,25 @@ shortcut = "Ctrl+R"
 
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-    let run_action = Command::new(bin)
-        .args([
+    let authenticated = || {
+        let mut command = Command::new(bin);
+        command.args([
             "--socket",
             &endpoint_str,
             "--auth-token",
             "cli-secret-token",
-            "action",
-            "run",
-            "runner-ok",
-            "--workspace",
-            &ws_id,
-        ])
+        ]);
+        command
+    };
+    let initial = authenticated()
+        .args(["rpc", "events", "--v2"])
+        .output()
+        .await
+        .unwrap();
+    assert!(initial.status.success(), "{initial:?}");
+    let initial: EventPage = serde_json::from_slice(&initial.stdout).unwrap();
+    let run_action = authenticated()
+        .args(["action", "run", "runner-ok", "--workspace", &ws_id])
         .output()
         .await
         .unwrap();
@@ -1364,32 +1376,73 @@ shortcut = "Ctrl+R"
         String::from_utf8_lossy(&run_action.stderr)
     );
 
-    let mut found_marker = false;
-    for _ in 0..40 {
-        let snap = Command::new(bin)
-            .args([
-                "--socket",
-                &endpoint_str,
-                "--auth-token",
-                "cli-secret-token",
-                "pane",
-                "snapshot",
-                &pane_id,
-            ])
+    let call_file = dir.path().join("run-manifest-action.json");
+    let workspace_id = daedalus_proto::WorkspaceId(ws_id.parse().unwrap());
+    let call = ActionCall {
+        request_id: Some(uuid::Uuid::new_v4()),
+        session_id: None,
+        request: ActionRequest::RunWorkspaceAction {
+            workspace_id,
+            action_id: "runner-ok".into(),
+        },
+    };
+    std::fs::write(&call_file, serde_json::to_vec(&call).unwrap()).unwrap();
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        let reply = authenticated()
+            .args(["rpc", "run", "--file"])
+            .arg(&call_file)
             .output()
             .await
             .unwrap();
-        assert!(snap.status.success());
-        if String::from_utf8_lossy(&snap.stdout).contains("CLI_ACTION_OK") {
-            found_marker = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(reply.status.success(), "{reply:?}");
+        replies.push(serde_json::from_slice::<ActionReply>(&reply.stdout).unwrap());
     }
-    assert!(
-        found_marker,
-        "timed out waiting for CLI_ACTION_OK in runner pane snapshot"
+    assert_eq!(
+        replies[0].result,
+        daedalus_proto::ResponsePayload::Ok.into()
     );
+    assert_eq!(replies[0], replies[1]);
+
+    let events = authenticated()
+        .args([
+            "rpc",
+            "events",
+            "--after",
+            &initial.cursor.sequence.to_string(),
+            "--epoch",
+            &initial.cursor.epoch.to_string(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(events.status.success(), "{events:?}");
+    let events: EventPage = serde_json::from_slice(&events.stdout).unwrap();
+    assert!(!events.gap);
+    let recorded: Vec<_> = events
+        .events
+        .iter()
+        .filter(|event| {
+            event.action == call.request.id() && event.workspace_id == Some(workspace_id)
+        })
+        .collect();
+    assert_eq!(recorded.len(), 2, "one legacy commit and one typed commit");
+    assert_eq!(recorded[1].cursor, replies[0].cursor);
+
+    let manifest_output = ws_dir.join("manifest-output.txt");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(output) = tokio::fs::read_to_string(&manifest_output).await
+                && output.lines().count() >= 2
+            {
+                assert_eq!(output.lines().collect::<Vec<_>>(), ["CLI_ACTION_OK"; 2]);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both paths should run the manifest command in the Runner pane");
 
     let close = Command::new(bin)
         .args([

@@ -18,9 +18,7 @@ class MatrixTest(unittest.TestCase):
         }
 
     def test_missing_action_mapping_fails(self):
-        self.assertEqual(
-            check(self.catalog, [], {}), ["Missing action terminal.close"]
-        )
+        self.assertEqual(check(self.catalog, [], {}), ["Missing action terminal.close"])
 
     def test_missing_surface_scenario_fails(self):
         del self.row["native_test"]
