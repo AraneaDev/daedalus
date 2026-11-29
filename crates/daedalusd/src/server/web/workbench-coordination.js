@@ -226,8 +226,11 @@ function showAgentBoard() {
   boardView.timelineLoad++;
   boardView.inboxLoad++;
   for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-tasks", "inbox-list", "board-timeline-list"]) byId(id).replaceChildren();
+  fillSelect(byId("inbox-participant"), []);
   byId("dispatch-task").disabled = true;
   byId("save-approval-mode").disabled = true;
+  byId("send-agent-message").disabled = true;
+  byId("refresh-inbox").disabled = true;
   boardStatus("Loading agent board…");
   showDialog("agent-board");
   const prior = readBrowserPreference("board-section." + workspaceId, "tasks");
@@ -245,7 +248,7 @@ function selectBoardSection(section) {
     else control.removeAttribute("aria-current");
   }
   if (section === "agents" && boardView.state) void readAgentList();
-  if (section === "inbox") void readInbox();
+  if (section === "inbox" && boardView.state) void readInbox();
   if (section === "timeline") void readTimeline();
 }
 for (const control of byId("board-sections").querySelectorAll("button")) {
@@ -389,16 +392,17 @@ function renderMembers(state, online, signature) {
   fillSelect(byId("join-agent-pane"), eligible.map(({ id, launch_preset: preset }, index) => [id, (preset ?? "Agent") + " " + (index + 1)]));
   byId("join-agent").disabled = !eligible.length;
   byId("join-agent").title = eligible.length ? "" : "Start an agent terminal to register a participant.";
-  const selected = valueOf("inbox-participant") || readBrowserPreference("inbox." + boardView.workspace, "");
+  const selected = readBrowserPreference("inbox." + boardView.workspace, "");
   fillSelect(byId("inbox-participant"), state.participants.map(({ name }) => [name, name]), selected);
   byId("refresh-inbox").disabled = !state.participants.length;
   byId("send-agent-message").disabled = !online.size;
 }
 function fillSelect(select, options, preferred = select.value) {
   const signature = JSON.stringify(options);
-  if (select.dataset.options === signature) return;
-  select.dataset.options = signature;
-  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  if (select.dataset.options !== signature) {
+    select.dataset.options = signature;
+    select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  }
   if (options.some(([value]) => value === preferred)) select.value = preferred;
 }
 on("board-approval-mode", "change", () => {

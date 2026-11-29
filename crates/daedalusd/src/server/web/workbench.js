@@ -285,6 +285,17 @@ const actionLabels = {
   "terminal.paste": "Pasted terminal input", "terminal.resize": "Resized terminal",
   "terminal.take_resize_ownership": "Took control of terminal size", "terminal.replace_agent": "Replaced agent",
   "terminal.forward_failure": "Forwarded failure", "workspace.run_manifest_action": "Ran project action",
+  "settings.update": "Updated shared settings",
+  "widget.create": "Added widget", "widget.update": "Updated widget", "widget.duplicate": "Duplicated widget",
+  "widget.remove": "Removed widget", "widget.move": "Moved widget", "widget.pin": "Changed widget pin",
+  "widget.refresh": "Refreshed widget", "widget.activate": "Ran widget action", "widget.invoke": "Ran widget action",
+  "widget.template.update": "Updated widget templates",
+  "sharing.apply_import": "Imported workspace settings", "sharing.apply_creation": "Created workspace from shared settings",
+  "agent.join": "Registered participant", "agent.leave": "Removed participant",
+  "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
+  "agent.dispatch": "Requested task", "agent.approve": "Approved task", "agent.reject": "Rejected task",
+  "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
+  "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
 };
 const originLabels = {
   daemon_rpc: "Daemon RPC", desktop_declared: "Desktop (declared)", cli_declared: "CLI (declared)",
@@ -752,8 +763,8 @@ const raw = (data) => sendTerminal("terminal.send_bytes", "data", typeof data ==
 const sendText = (text, target) => sendTerminal("terminal.input", "text", text, target);
 function sendPaste(text) {
   if (!text) return;
-  if (encoder.encode(JSON.stringify(text)).length > 30 * 1024) {
-    announce("Clipboard text is too large. Paste up to 30 KiB at a time.", true);
+  if (encoder.encode(text).length > 256 * 1024) {
+    announce("Clipboard text is too large. Paste up to 256 KiB at a time.", true);
     return;
   }
   followLive();
@@ -981,7 +992,9 @@ for (const dialog of dialogs) {
   });
   dialog.addEventListener("close", () => {
     const origin = dialogOrigins.get(dialog);
-    if (!dialogs.some((dialog) => dialog.open) && origin?.isConnected && origin.getClientRects().length && !origin.disabled) {
+    const focused = document.activeElement;
+    if (!dialogs.some((dialog) => dialog.open) && origin?.isConnected && origin.getClientRects().length && !origin.disabled &&
+        (focused === document.body || focused === origin || dialog.contains(focused))) {
       origin.focus({ preventScroll: true });
     }
   });
@@ -1026,6 +1039,7 @@ function setupInspection(root, executables) {
 async function askWorkspace() {
   const list = byId("recent-list");
   byId("create-status").textContent = "";
+  byId("new-agent").value = storageGet(localStorage, "daedalus.browser.default-agent") || "shell";
   list.textContent = "Loading recent projects…";
   showDialog("create-workspace");
   try {

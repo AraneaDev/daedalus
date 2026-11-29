@@ -3,6 +3,7 @@ const { execFileSync, spawn } = require("node:child_process");
 const { mkdtempSync, mkdirSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
 
 const bin = process.env.DAEDALUS_TEST_BIN_DIR || join(__dirname, "..", "..", "target", "debug");
@@ -141,14 +142,95 @@ async function main() {
     rpc({ action: "terminal.close", pane_id: active });
     await page.waitForFunction((old) => document.getElementById("pane-id").textContent !== old, active);
     assert.equal(await page.getByLabel("Terminal input").inputValue(), "");
+    await page.keyboard.press("Escape");
+    await exerciseWave2(page, baseUrl.origin, token, newId, shell);
     assert.deepEqual(pageErrors, []);
-    console.log("Browser smoke passed: 320px layout, palette, theme, terminal input and search, attributed CLI update, browser close, creation and retry parity.");
+    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, and approval-gated Agent Board.");
   } finally {
     if (browser) await browser.close();
     daemon.kill("SIGTERM");
     await ended;
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+async function exerciseWave2(page, origin, token, workspace, shell) {
+  const sessionId = randomUUID();
+  async function read(action, fields) {
+    const response = await fetch(origin + "/api/v2/actions/" + action, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: null, session_id: sessionId, request: { action, ...fields } }),
+    });
+    const body = await response.json();
+    assert(response.ok, JSON.stringify(body));
+    return body.result.value;
+  }
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("Saved from browser");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor({ timeout: 10000 });
+  const before = (await read("settings.get", { workspace_id: workspace })).Workbench;
+  assert.equal(before.document.name, "Saved from browser");
+
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget" }).click();
+  const widget = page.getByRole("dialog", { name: "New widget" });
+  await widget.getByLabel("Widget name").fill("Browser widget");
+  await widget.getByLabel("Pin to workspace").check();
+  await widget.getByRole("button", { name: "Add element" }).click();
+  await widget.getByLabel("Label text").fill("Browser marker");
+  await widget.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByRole("heading", { name: "Browser widget" }).waitFor({ timeout: 10000 });
+  const saved = (await read("settings.get", { workspace_id: workspace })).Workbench;
+  assert.equal(saved.revision, before.revision + 1);
+  assert.equal(saved.document.widgets[0].definition.display.elements[0].text, "Browser marker");
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("region", { name: "Pinned widgets" }).getByText("Browser marker").waitFor();
+
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+    name: "import.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Browser import"\n'),
+  });
+  await sharing.getByRole("button", { name: "Preview import" }).click();
+  await sharing.getByRole("button", { name: "Apply reviewed import" }).click({ timeout: 10000 });
+  await sharing.getByText("Workspace settings imported.").waitFor({ timeout: 10000 });
+  const imported = (await read("settings.get", { workspace_id: workspace })).Workbench;
+  assert.equal(imported.document.name, "Browser import");
+  await sharing.getByRole("button", { name: "Close", exact: true }).click();
+
+  const worker = cli(["pane", "spawn", workspace, "--shell", shell]);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await board.getByLabel("Participant name").fill("browser-lead");
+  await board.getByRole("button", { name: "Register participant" }).click({ timeout: 10000 });
+  await board.getByRole("heading", { name: "browser-lead" }).waitFor({ timeout: 10000 });
+  await board.getByLabel("Participant name").fill("browser-worker");
+  await board.getByLabel("Agent terminal").selectOption(worker);
+  await board.getByRole("button", { name: "Register participant" }).click();
+  await board.getByRole("heading", { name: "browser-worker" }).waitFor({ timeout: 10000 });
+  await board.getByRole("button", { name: "Make browser-lead orchestrator" }).click();
+  await board.getByText("Orchestrator selected.").waitFor();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "Dispatch work" }).click();
+  const dispatch = page.getByRole("dialog", { name: "Dispatch work" });
+  await dispatch.getByLabel("Recipient").selectOption("browser-worker");
+  await dispatch.getByLabel("Goal").fill("Check browser parity");
+  await dispatch.getByLabel("Done when").fill("Smoke passes");
+  await dispatch.getByRole("button", { name: "Dispatch task" }).click();
+  await board.getByRole("heading", { name: "Check browser parity" }).waitFor();
+  const proposed = (await read("agent.board", { workspace_id: workspace })).AgentBus;
+  assert.equal(proposed.mode, "require_approval");
+  assert.equal(proposed.proposals.length, 1);
+  assert.equal(proposed.tasks.length, 0);
+  await board.getByRole("button", { name: "Approve task · Check browser parity" }).click();
+  await board.getByRole("button", { name: "Claim next task · browser-worker" }).click();
+  const claimed = (await read("agent.board", { workspace_id: workspace })).AgentBus;
+  assert.equal(claimed.tasks[0].claimed, true);
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

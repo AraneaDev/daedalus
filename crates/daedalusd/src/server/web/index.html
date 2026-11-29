@@ -320,6 +320,8 @@
     <section id="settings-preferences" aria-label="Browser preferences" hidden>
       <label for="preference-theme">Theme</label>
       <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      <label for="preference-agent">Default agent for new workspaces</label>
+      <select id="preference-agent"><option value="shell">Shell</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">Antigravity</option></select>
       <label for="preference-font">Terminal font size</label>
       <input id="preference-font" type="range" min="11" max="22" value="13">
       <output id="preference-font-value" for="preference-font">13 px</output>
@@ -477,7 +479,7 @@
     <section id="board-agents" aria-label="Agents" hidden>
       <label for="board-approval-mode">Approval mode</label>
       <div class="controls">
-        <select id="board-approval-mode"><option value="require_approval">Require approval</option><option value="auto_start">Auto-start approved recipients</option></select>
+        <select id="board-approval-mode"><option value="require_approval">Require approval</option><option value="auto_start">Auto-start</option></select>
         <button id="save-approval-mode" type="button" data-agent-action="agent.set_approval_mode">Save approval mode</button>
       </div>
       <div id="board-agent-list" class="product-list"></div>

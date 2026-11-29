@@ -2,7 +2,7 @@
 
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
-const browserSettings = { workspace: null, baseline: null, conflict: null, library: null, libraryConflict: null, section: "shared", launch: null };
+const browserSettings = { workspace: null, baseline: null, conflict: null, library: null, section: "shared", launch: null };
 const settingsTabs = ["preferences", "shared", "widgets", "templates"];
 const splitBoundary = { min: 25, max: 75, initial: 55 };
 let widgetResults = new Map();
@@ -52,6 +52,7 @@ function syncBrowserPreferences() {
   const size = Math.max(11, Math.min(22, Number(readBrowserPreference("terminal-font", "13")) || 13));
   const theme = storageGet(localStorage, "daedalus.theme") || "system";
   setValue("preference-theme", theme);
+  setValue("preference-agent", readBrowserPreference("default-agent", "shell"));
   setValue("preference-font", size);
   byId("preference-font-value").textContent = size + " px";
   document.documentElement.style.setProperty("--terminal-font-size", size + "px");
@@ -62,6 +63,7 @@ function syncBrowserPreferences() {
 }
 syncBrowserPreferences();
 on("preference-theme", "change", () => setTheme(valueOf("preference-theme")));
+on("preference-agent", "change", () => writeBrowserPreference("default-agent", valueOf("preference-agent")));
 on("preference-font", "input", () => {
   writeBrowserPreference("terminal-font", valueOf("preference-font"));
   syncBrowserPreferences();
@@ -78,7 +80,7 @@ on("preference-activity", "change", () => {
 
 function showSettingsSection(section) {
   browserSettings.section = section;
-  for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section;
+  for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section || (name === "shared" && !browserSettings.baseline);
   for (const control of byId("settings-sections").querySelectorAll("button")) {
     if (control.dataset.settingsSection === section) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
@@ -121,6 +123,7 @@ function replaceSettingsDraft(state) {
   byId("load-settings-current").hidden = true;
   byId("settings-save").disabled = false;
   byId("settings-save-launch").disabled = false;
+  byId("settings-shared").hidden = browserSettings.section !== "shared";
   byId("new-widget").disabled = false;
   const doc = state.document;
   setValue("settings-workspace-name", doc.name);
@@ -313,7 +316,7 @@ on("settings-retry-launch", "click", (event) => {
 });
 
 const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
-function renderWidgetResult(result, presentation = "light_and_text") {
+function renderWidgetResult(result, presentation = "light_and_text", showDetails = true) {
   const block = element("div");
   block.className = "widget-result";
   if (!result) {
@@ -332,7 +335,7 @@ function renderWidgetResult(result, presentation = "light_and_text") {
   if (presentation === "light") statusLabel.className = "sr-only";
   status.append(statusLabel);
   block.append(status);
-  if (result.details?.length) {
+  if (showDetails && result.details?.length) {
     const details = element("details");
     details.append(element("summary", "Details"));
     const list = element("dl");
@@ -398,8 +401,22 @@ function renderWidgetSettings() {
       button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove"),
     );
     if (definition?.actions?.length) {
-      for (const action of definition.actions) controls.append(button(action.label, () =>
-        void invokeWidget(widget, state.revision, action.id, browserSettings.workspace), "widget.activate"));
+      const displayed = displayedWidgetActions(definition.display);
+      const direct = element("details");
+      direct.append(element("summary", "Other declared actions"));
+      const list = element("div");
+      list.className = "button-list";
+      for (const action of definition.actions) {
+        if (displayed.has(action.id)) {
+          controls.append(button(action.label, () => void invokeWidget(widget, state.revision, action.id, browserSettings.workspace), "widget.activate"));
+        } else {
+          list.append(button(action.label, () => void invokeWidget(widget, state.revision, action.id, browserSettings.workspace, true), "widget.invoke"));
+        }
+      }
+      if (list.children.length) {
+        direct.append(list);
+        card.append(direct);
+      }
     }
     card.append(controls);
     return card;
@@ -789,6 +806,11 @@ function renderWorkspaceSurfaces() {
   renderPinnedWidgets();
   renderPaneWidgetSummary();
 }
+function displayedWidgetActions(display = {}) {
+  const actions = (display.elements ?? []).filter(({ kind }) => kind === "button").map(({ action }) => action);
+  if (display.primary_action) actions.push(display.primary_action);
+  return new Set(actions);
+}
 function renderPinnedWidgets() {
   const parent = byId("pinned-widgets");
   const state = sharedStates.get(workspaceId);
@@ -808,13 +830,15 @@ function renderPinnedWidgets() {
       title.append(icon);
     }
     title.append(document.createTextNode(widget.name));
-    card.append(title, renderWidgetResult(result, appearance.status));
+    card.append(title);
+    const elements = display.elements ?? [];
+    const presentation = appearance.status ?? (display.style === "led" ? "light" : "light_and_text");
+    const hasStatus = elements.some(({ kind }) => kind === "status");
+    if (!hasStatus) card.append(renderWidgetResult(result, presentation));
     if (appearance.accent && /^#[0-9a-f]{6}$/i.test(appearance.accent)) card.style.setProperty("--widget-accent", appearance.accent);
     if (appearance.width) card.style.setProperty("--widget-width", appearance.width + "px");
     card.dataset.surface = appearance.surface ?? "";
     card.dataset.density = appearance.density ?? "";
-    const controls = element("div");
-    controls.className = "controls";
     const actions = definition?.actions ?? [];
     const handled = new Set();
     const addWidgetAction = (id) => {
@@ -823,13 +847,16 @@ function renderPinnedWidgets() {
       handled.add(action.id);
       const control = button(action.label, () => void invokeWidget(widget, state.revision, action.id, workspaceId), "widget.activate");
       if (display.style === "button" && id === display.primary_action) control.classList.add("primary");
-      controls.append(control);
+      card.append(control);
     };
-    const elements = display.elements ?? [];
+    let hasDetails = false;
     for (const entry of elements) {
       if (entry.kind === "button") addWidgetAction(entry.action);
       if (entry.kind === "label") card.append(element("p", entry.text));
-      if (entry.kind === "status") card.append(renderWidgetResult(result, appearance.status));
+      if (entry.kind === "status") {
+        card.append(renderWidgetResult(result, presentation, !hasDetails));
+        hasDetails = true;
+      }
       if (["counter", "progress"].includes(entry.kind)) {
         const value = result?.element_values?.[entry.source]?.[entry.field];
         const label = entry.label ?? entry.field;
@@ -844,16 +871,15 @@ function renderPinnedWidgets() {
       }
     }
     if (display.primary_action) addWidgetAction(display.primary_action);
-    if (controls.children.length) card.append(controls);
     return card;
   }));
 }
-async function invokeWidget(widget, revision, action, workspace) {
+async function invokeWidget(widget, revision, action, workspace, direct = false) {
   try {
     if (workspace !== workspaceId) throw new Error("Select the original workspace before running this action.");
-    const result = await actionRpc("widget.activate", {
-      workspace_id: workspace, widget: widget.id, revision, action_id: action, ...terminalSize(),
-    }, "WidgetAction");
+    const fields = { workspace_id: workspace, widget: widget.id, revision, action_id: action };
+    const result = await actionRpc(direct ? "widget.invoke" : "widget.activate",
+      direct ? fields : { ...fields, ...terminalSize() }, "WidgetAction");
     const pane = result.Pane ?? result.RunnerStarted?.id;
     if (pane) {
       if (byId("settings").open) byId("settings").close();
@@ -992,7 +1018,9 @@ async function refreshSplitPanes() {
         }
         if (grid && (previous !== grid || !card.previewed)) {
           const view = card.querySelector("pre");
-          if (!getSelection()?.containsNode(view, true)) view.replaceChildren(...grid.rows_data.map((row) => rowNode(row)));
+          const selection = getSelection();
+          if (selection && !selection.isCollapsed && selection.containsNode(view, true)) return;
+          view.replaceChildren(...grid.rows_data.map((row) => rowNode(row)));
           card.previewed = true;
           splitPaneCache.set(target, grid);
         }
