@@ -83,6 +83,7 @@ fn is_link_click_modifier(mods: ModifiersState) -> bool {
 impl DaedalusApp {
     pub(super) fn handle_terminal_press(&mut self, role: PaneRole, col: u16, row: u16) {
         self.state.focus_clicked_pane(role);
+        self.claim_focused_terminal_size();
         if is_link_click_modifier(self.modifiers) {
             self.open_clicked_link(role, col, row);
             self.request_redraw();

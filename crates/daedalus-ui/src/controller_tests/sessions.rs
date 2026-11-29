@@ -232,3 +232,64 @@ fn saved_manifest_shell_round_trips_through_launch() {
         matches!(w.command(), UiCommand::LaunchAssignment { assignment, .. } if assignment == shell && assignment.uses_default_shell())
     );
 }
+
+#[test]
+fn runner_failure_output_does_not_replace_a_different_workspace() {
+    use daedalus_proto::FailureTrace;
+    use daedalus_ui::state::SessionAction;
+
+    let mut w = Workbench::new();
+    let mut failed = workspace("Failed Runner");
+    let runner = &mut failed.panes[2];
+    runner.status = PaneStatus::Exited { code: Some(9) };
+    runner.has_failure_trace = true;
+    let pane_id = runner.id;
+    let other = workspace("Different workspace");
+    let other_id = other.id;
+    w.app.state.set_workspaces(vec![failed, other]);
+
+    w.app.handle_ui_action(UiAction::OpenSessions);
+    let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    let index = actions
+        .iter()
+        .position(
+            |action| matches!(action, SessionAction::ViewFailure(pane, _) if *pane == pane_id),
+        )
+        .unwrap();
+    w.app.state.action_palette.selected_index = index;
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::InspectFailureTrace {
+        pane_id: target,
+        ticket,
+    } = w.command()
+    else {
+        panic!("reviewing a failed Runner must read its trace");
+    };
+    assert_eq!(target, pane_id);
+
+    let trace = FailureTrace {
+        pane_id,
+        exit_code: 9,
+        command: None,
+        cwd: None,
+        output: "failed checks".into(),
+        captured_at_ms: 7,
+        git_branch: None,
+        git_diff_stat: None,
+    };
+    w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
+        pane_id,
+        ticket: uuid::Uuid::new_v4(),
+        result: Box::new(Ok(Some(trace.clone()))),
+    });
+    assert!(!w.app.state.settings.open);
+    w.app.state.select_workspace(other_id);
+    w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
+        pane_id,
+        ticket,
+        result: Box::new(Ok(Some(trace))),
+    });
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert!(!w.app.state.settings.open);
+    assert!(w.app.runner_failure_ticket.is_none());
+}

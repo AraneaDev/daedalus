@@ -51,6 +51,11 @@ fn accepts_workspace_update_and_widget_creation() {
 #[derive(Debug, Subcommand)]
 enum Commands {
     Ping,
+    /// Discover or run typed workbench actions.
+    Rpc {
+        #[command(subcommand)]
+        action: commands::rpc_actions::Command,
+    },
     Workspace {
         #[command(subcommand)]
         action: WorkspaceAction,
@@ -136,6 +141,9 @@ enum WorkspaceAction {
         dir: PathBuf,
         #[arg(long = "env")]
         env: Vec<String>,
+        /// Start default terminals using the reviewed project manifest.
+        #[arg(long)]
+        provision: bool,
     },
     List {
         /// Print workspace identity and pane IDs as JSON.
@@ -426,9 +434,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    if let Commands::Rpc {
+        action: commands::rpc_actions::Command::List { version },
+    } = cli.command
+    {
+        return commands::rpc_actions::print_catalog(version);
+    }
+
     let mut client = DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?;
 
     match cli.command {
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::Run { file },
+        } => {
+            if !commands::rpc_actions::run(&mut client, file).await? {
+                return Err("action failed".into());
+            }
+        }
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::Events { after, v2, epoch },
+        } => {
+            commands::rpc_actions::events(&mut client, after, v2, epoch).await?;
+        }
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::List { .. },
+        } => {
+            unreachable!("catalog listing exits before daemon connect")
+        }
         Commands::Ping => match client.request(ClientMessage::Ping).await? {
             ResponsePayload::Pong(daedalus_proto::PongInfo {
                 version,

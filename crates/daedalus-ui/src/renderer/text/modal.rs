@@ -9,15 +9,17 @@ use crate::layout::overlays::{
     action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, picker_item_rect,
-    preset_picker_layout, search_bar_rect, search_controls, worktree_button_rects,
-    worktree_content_scale, worktree_input_rect, worktree_modal_rect,
+    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
+    worktree_input_rect, worktree_modal_rect,
 };
 use crate::state::{AgentPreset, FailureRecipients, SearchState};
 use crate::theme;
+use unicode_segmentation::UnicodeSegmentation;
 
 enum PickerKind {
     Preset,
     Action,
+    Global,
     Sessions,
     Recipient,
 }
@@ -27,6 +29,7 @@ impl PickerKind {
         let (title, hint) = match self {
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
             Self::Action => ("Workspace actions", "↑↓ choose · Enter runs · Esc"),
+            Self::Global => ("Command palette", "Type to search · ↑↓ choose · Enter runs"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
         };
@@ -126,6 +129,8 @@ impl TextRenderer {
         let palette = state.action_palette.open;
         let sessions = state.action_palette.session_actions.as_deref();
         let actions = state.active_actions();
+        let global = state.action_palette.global;
+        let commands = &state.action_palette.commands;
         let (modal, visible) = if palette {
             action_palette_layout(
                 screen_w,
@@ -138,22 +143,36 @@ impl TextRenderer {
             preset_picker_layout(screen_w, screen_h, s, state.picker.selected_index)
         };
 
-        self.build_picker_header(
-            modal,
-            theme,
-            if sessions.is_some() {
-                PickerKind::Sessions
-            } else if palette {
-                PickerKind::Action
-            } else {
-                PickerKind::Preset
-            },
-        );
+        let kind = if global {
+            PickerKind::Global
+        } else if sessions.is_some() {
+            PickerKind::Sessions
+        } else if palette {
+            PickerKind::Action
+        } else {
+            PickerKind::Preset
+        };
+        let [title, hint] = kind.header(modal, theme, s);
+        let query = &state.action_palette.query;
+        let query_label = format!("Search: {query}");
+        let hint = if global && !query.is_empty() {
+            ChromeLineSpec {
+                text: &query_label,
+                color: theme.text_primary,
+                ..hint
+            }
+        } else {
+            hint
+        };
+        self.push_modal_line(title);
+        self.push_modal_line(hint);
 
         if visible.is_empty() {
             let row = picker_item_rect(modal, 0, s);
             self.push_modal_line(ChromeLineSpec {
-                text: if sessions.is_some() {
+                text: if global {
+                    "No matching commands. Change the search."
+                } else if sessions.is_some() {
                     "No sessions available. Check workspace setup."
                 } else {
                     "Add actions in .daedalus.toml"
@@ -170,7 +189,12 @@ impl TextRenderer {
         }
         for (row, idx) in visible.enumerate() {
             let item_rect = picker_item_rect(modal, row, s);
-            let (selected, label) = if let Some(sessions) = sessions {
+            let (selected, label) = if global {
+                (
+                    idx == state.action_palette.selected_index,
+                    commands[idx].label().into(),
+                )
+            } else if let Some(sessions) = sessions {
                 (
                     idx == state.action_palette.selected_index,
                     sessions[idx].label(),
@@ -297,6 +321,38 @@ impl TextRenderer {
                 color: theme.text_primary,
                 bold: false,
             });
+        }
+
+        if state.worktree_discovery_supported {
+            let worktree = &state.worktree_modal;
+            let label = worktree.worktree_status();
+            let browse = worktree.worktrees.len() > 1;
+            let can_open =
+                worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
+            let labels = [("‹", browse), (label.as_str(), can_open), ("›", browse)];
+            for ((label, enabled), rect) in
+                labels
+                    .into_iter()
+                    .zip(crate::layout::overlays::worktree_discovery_rects(
+                        modal, dpi,
+                    ))
+            {
+                self.push_modal_button(ChromeLineSpec {
+                    text: label,
+                    left: rect.x + 4. * s,
+                    top: rect.y + (rect.height - 16. * s) / 2.,
+                    max_w: (rect.width - 8. * s).max(0.),
+                    bounds: rect,
+                    font_size_logical: 12. * font_scale,
+                    line_height_logical: 16. * font_scale,
+                    color: if enabled {
+                        theme.text_primary
+                    } else {
+                        theme.text_muted
+                    },
+                    bold: false,
+                });
+            }
         }
 
         let (cancel, create) = worktree_button_rects(modal, dpi);
@@ -516,6 +572,82 @@ impl TextRenderer {
         });
     }
 
+    pub(super) fn build_local_action_items(
+        &mut self,
+        prompt: &daedalus_proto::actions_v2::client_local::Prompt,
+        theme: &Theme,
+        width: f32,
+        height: f32,
+    ) {
+        let (modal, [decline, approve]) =
+            crate::layout::overlays::local_action_rects(width, height, self.scale_factor);
+        let metrics = close_modal_metrics(modal, self.scale_factor);
+        let s = metrics.scale;
+        let pad = 10.0 * s;
+        let title = prompt.title();
+        let target = prompt.target();
+        let header_bottom = modal.y + metrics.header_height * s;
+        let body_top = header_bottom + 8.0 * s;
+        let target_top = body_top + 25.0 * s;
+        let inner_width = modal.width - 2.0 * pad;
+        let target_bounds = Rect::new(
+            modal.x + pad,
+            target_top,
+            inner_width,
+            (decline.y - target_top - 8.0 * s).max(0.0),
+        );
+        let font_scale = s / self.scale_factor;
+        for (text, top, color, bold) in [
+            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, true),
+            (prompt.requester_label(), body_top, theme.text_muted, false),
+        ] {
+            self.push_modal_line(ChromeLineSpec {
+                text,
+                top,
+                color,
+                bold,
+                left: modal.x + pad,
+                max_w: inner_width,
+                bounds: modal,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            });
+        }
+        if let Some(item) = self.build_chrome_text(
+            ChromeLineSpec {
+                text: &target,
+                left: target_bounds.x,
+                top: target_bounds.y,
+                max_w: target_bounds.width,
+                bounds: target_bounds,
+                color: theme.text_primary,
+                bold: false,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            },
+            false,
+            true,
+        ) {
+            self.modal_items.push(item);
+        }
+        for (text, rect) in [
+            ("Decline · Esc", decline),
+            ("Approve · Ctrl+Enter", approve),
+        ] {
+            self.push_modal_button(ChromeLineSpec {
+                text,
+                left: rect.x,
+                top: rect.y,
+                max_w: rect.width - 4.0 * s,
+                bounds: rect,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                color: theme.text_primary,
+                bold: false,
+            });
+        }
+    }
+
     pub(super) fn build_search_bar_items(
         &mut self,
         search: &SearchState,
@@ -523,16 +655,10 @@ impl TextRenderer {
         layout: &WorkspaceLayout,
         theme: &Theme,
     ) {
-        let Some(pane_rect) = layout
-            .panes
-            .iter()
-            .find(|p| state.pane_id_for_role(p.role) == Some(search.pane_id))
-            .or_else(|| layout.pane(state.focused_role))
-        else {
+        let s = self.scale_factor;
+        let Some(bar) = layout.terminal_search_bar(state, s) else {
             return;
         };
-        let s = self.scale_factor;
-        let bar = search_bar_rect(pane_rect, s);
         let [prev, next, case] = search_controls(bar);
         let compact = bar.width < 260.0 * s;
         let case_label = match (compact, search.case_sensitive) {
@@ -549,7 +675,16 @@ impl TextRenderer {
                 has_matches,
                 false,
             ),
-            (next, "Next", has_matches, false),
+            (
+                next,
+                if search.error.is_some() {
+                    "Retry"
+                } else {
+                    "Next"
+                },
+                has_matches || search.error.is_some(),
+                false,
+            ),
             (case, case_label, true, search.case_sensitive),
         ] {
             let pad = (6.0 * s).min(rect.width * 0.1);
@@ -569,8 +704,8 @@ impl TextRenderer {
                 bold: active,
             });
         }
-        let bar = Rect::new(bar.x, bar.y, bar.width, bar.height * 0.5);
-        let counter = search.result_label().unwrap_or_default();
+        let bar = crate::layout::overlays::search_query_rect(bar);
+        let counter = search.status_label().unwrap_or_default();
         let pad = (8.0 * s).min(bar.width * 0.25);
         let content_width = bar.width - 2.0 * pad;
         let counter_w = (counter.chars().count() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * s * 0.65)
@@ -582,8 +717,12 @@ impl TextRenderer {
         let max_query_chars = ((query_max_w / approx_char_w).floor() as usize)
             .saturating_sub(prefix.chars().count() + 1)
             .max(3);
-        let display_query = truncate_left_with_ellipsis(&search.query, max_query_chars);
-        let query_line = format!("{prefix}{display_query}|");
+        let (before, after) = search.query.split_at(search.cursor());
+        let after_length = after.graphemes(true).count().min(max_query_chars / 2);
+        let before =
+            truncate_left_with_ellipsis(before, max_query_chars.saturating_sub(after_length));
+        let after = after.graphemes(true).take(after_length).collect::<String>();
+        let query_line = format!("{prefix}{before}|{after}");
 
         let query_bounds = Rect::new(bar.x + pad, bar.y, query_max_w, bar.height);
         self.push_modal_line(ChromeLineSpec {

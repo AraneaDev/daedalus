@@ -1149,21 +1149,35 @@ async fn cli_smoke_v0_0_3_agent_state_failure_trace_status_presets_and_worktree_
 }
 
 #[tokio::test]
-async fn cli_smoke_v0_0_6_auth_token_and_custom_actions() {
+async fn authenticated_cli_runs_manifest_actions_through_legacy_and_v2() {
+    use daedalus_proto::actions_v2::{
+        ActionCall, ActionReply, ActionRequest, ActionValue, EventPage,
+    };
+    use daedalus_proto::{PaneRole, ResponsePayload, WorkspaceId};
+
     let dir = TempDir::new().unwrap();
     let runtime = dir.path().join("runtime");
     let ws_dir = dir.path().join("ws");
     tokio::fs::create_dir_all(&ws_dir).await.unwrap();
+    #[cfg(unix)]
+    let runner = ["/bin/sh"].as_slice();
+    #[cfg(windows)]
+    let runner = ["cmd.exe", "/Q"].as_slice();
+    let runner = serde_json::to_string(runner).unwrap();
     tokio::fs::write(
         ws_dir.join(".daedalus.toml"),
-        r#"
+        format!(
+            r#"
+runner_command = {runner}
+
 [[actions]]
 id = "runner-ok"
 label = "Run Marker"
 target = "runner"
 command = "echo CLI_ACTION_OK"
 shortcut = "Ctrl+R"
-"#,
+"#
+        ),
     )
     .await
     .unwrap();
@@ -1191,6 +1205,16 @@ shortcut = "Ctrl+R"
     });
 
     let bin = env!("CARGO_BIN_EXE_daedalus-ctl");
+    let authenticated = || {
+        let mut command = Command::new(bin);
+        command.args([
+            "--socket",
+            &endpoint_str,
+            "--auth-token",
+            "cli-secret-token",
+        ]);
+        command
+    };
 
     let unauth_ping = Command::new(bin)
         .env_remove("DAEDALUS_AUTH_TOKEN")
@@ -1247,6 +1271,7 @@ shortcut = "Ctrl+R"
             "action-smoke",
             "--dir",
             ws_dir.to_str().unwrap(),
+            "--provision",
         ])
         .output()
         .await
@@ -1260,34 +1285,37 @@ shortcut = "Ctrl+R"
         .trim()
         .to_string();
 
-    #[cfg(unix)]
-    let shell_bin = "/bin/sh";
-    #[cfg(windows)]
-    let shell_bin = "cmd.exe";
-
-    let spawn = Command::new(bin)
-        .args([
-            "--socket",
-            &endpoint_str,
-            "--auth-token",
-            "cli-secret-token",
-            "pane",
-            "spawn",
-            &ws_id,
-            "--role",
-            "runner",
-            "--shell",
-            shell_bin,
-        ])
+    let workspace_id = WorkspaceId(ws_id.parse().unwrap());
+    let state_call = ActionCall {
+        request_id: None,
+        session_id: None,
+        request: ActionRequest::WorkspaceState { workspace_id },
+    };
+    let state_file = dir.path().join("workspace-state.json");
+    std::fs::write(&state_file, serde_json::to_vec(&state_call).unwrap()).unwrap();
+    let state = authenticated()
+        .args(["rpc", "run", "--file"])
+        .arg(&state_file)
         .output()
         .await
         .unwrap();
-    assert!(
-        spawn.status.success(),
-        "pane spawn failed: {}",
-        String::from_utf8_lossy(&spawn.stderr)
-    );
-    let pane_id = String::from_utf8_lossy(&spawn.stdout).trim().to_string();
+    assert!(state.status.success(), "{state:?}");
+    let state: ActionReply = serde_json::from_slice(&state.stdout).unwrap();
+    let ActionValue::Rpc(state) = state.result else {
+        panic!("expected typed workspace state");
+    };
+    let ResponsePayload::WorkspaceResolved(workspace) = *state else {
+        panic!("expected the provisioned workspace");
+    };
+    let runners: Vec<_> = workspace
+        .panes
+        .iter()
+        .filter(|pane| pane.role == PaneRole::Runner)
+        .collect();
+    let [runner] = runners.as_slice() else {
+        panic!("expected one provisioned Runner: {runners:?}");
+    };
+    let pane_id = runner.id.to_string();
 
     let list_json = Command::new(bin)
         .args([
@@ -1343,18 +1371,15 @@ shortcut = "Ctrl+R"
 
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-    let run_action = Command::new(bin)
-        .args([
-            "--socket",
-            &endpoint_str,
-            "--auth-token",
-            "cli-secret-token",
-            "action",
-            "run",
-            "runner-ok",
-            "--workspace",
-            &ws_id,
-        ])
+    let initial = authenticated()
+        .args(["rpc", "events", "--v2"])
+        .output()
+        .await
+        .unwrap();
+    assert!(initial.status.success(), "{initial:?}");
+    let initial: EventPage = serde_json::from_slice(&initial.stdout).unwrap();
+    let run_action = authenticated()
+        .args(["action", "run", "runner-ok", "--workspace", &ws_id])
         .output()
         .await
         .unwrap();
@@ -1364,32 +1389,84 @@ shortcut = "Ctrl+R"
         String::from_utf8_lossy(&run_action.stderr)
     );
 
-    let mut found_marker = false;
-    for _ in 0..40 {
-        let snap = Command::new(bin)
-            .args([
-                "--socket",
-                &endpoint_str,
-                "--auth-token",
-                "cli-secret-token",
-                "pane",
-                "snapshot",
-                &pane_id,
-            ])
+    let call_file = dir.path().join("run-manifest-action.json");
+    let call = ActionCall {
+        request_id: Some(uuid::Uuid::new_v4()),
+        session_id: None,
+        request: ActionRequest::RunWorkspaceAction {
+            workspace_id,
+            action_id: "runner-ok".into(),
+        },
+    };
+    std::fs::write(&call_file, serde_json::to_vec(&call).unwrap()).unwrap();
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        let reply = authenticated()
+            .args(["rpc", "run", "--file"])
+            .arg(&call_file)
             .output()
             .await
             .unwrap();
-        assert!(snap.status.success());
-        if String::from_utf8_lossy(&snap.stdout).contains("CLI_ACTION_OK") {
-            found_marker = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(reply.status.success(), "{reply:?}");
+        replies.push(serde_json::from_slice::<ActionReply>(&reply.stdout).unwrap());
     }
-    assert!(
-        found_marker,
-        "timed out waiting for CLI_ACTION_OK in runner pane snapshot"
+    assert_eq!(
+        replies[0].result,
+        daedalus_proto::ResponsePayload::Ok.into()
     );
+    assert_eq!(replies[0], replies[1]);
+
+    let events = authenticated()
+        .args([
+            "rpc",
+            "events",
+            "--after",
+            &initial.cursor.sequence.to_string(),
+            "--epoch",
+            &initial.cursor.epoch.to_string(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(events.status.success(), "{events:?}");
+    let events: EventPage = serde_json::from_slice(&events.stdout).unwrap();
+    assert!(!events.gap);
+    let recorded: Vec<_> = events
+        .events
+        .iter()
+        .filter(|event| {
+            event.action == call.request.id() && event.workspace_id == Some(workspace_id)
+        })
+        .collect();
+    assert_eq!(recorded.len(), 2, "one legacy commit and one typed commit");
+    assert_eq!(recorded[1].cursor, replies[0].cursor);
+
+    let mut last_snapshot = String::new();
+    let observed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let snapshot = authenticated()
+                .args(["pane", "snapshot", &pane_id])
+                .output()
+                .await
+                .unwrap();
+            assert!(snapshot.status.success(), "{snapshot:?}");
+            last_snapshot = String::from_utf8(snapshot.stdout).unwrap();
+            // The PTY may echo the command itself. Count only program output lines.
+            let markers = last_snapshot
+                .lines()
+                .filter(|line| line.trim() == "CLI_ACTION_OK")
+                .count();
+            if markers >= 2 {
+                break markers;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("expected both manifest actions in the Runner output: {last_snapshot:?}")
+    });
+    assert_eq!(observed, 2, "the repeated v2 request must run only once");
 
     let close = Command::new(bin)
         .args([
@@ -1977,6 +2054,7 @@ mod workspace_import_peer {
                         incoming: document.clone(),
                         linked: false,
                         resolutions: Default::default(),
+                        expected_assignments: Some(Vec::new()),
                     },
                     Ok(ResponsePayload::Workbench(WorkbenchState {
                         revision: 2,

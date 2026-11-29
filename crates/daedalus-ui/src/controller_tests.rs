@@ -762,7 +762,13 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         matches!(w.command(), UiCommand::ReplaceAgentPreset { workspace_id, preset, old_pane_id, .. }
             if workspace_id == id && preset == chosen && old_pane_id == Some(agent))
     );
+    w.app.state.worktree_discovery_supported = true;
     w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+    assert!(
+        matches!(w.command(), UiCommand::DiscoverWorktrees { session, repo_dir }
+            if session == w.app.state.worktree_modal.session()
+                && repo_dir == std::path::Path::new("/project"))
+    );
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(w.app.state.worktree_modal.missing_branch());
     w.app
@@ -1168,8 +1174,13 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
     w.app.commit_text("日本語".into());
     assert!(
-        matches!(w.command(), UiCommand::SendInput { pane_id, data} if pane_id == pane && data == "日本語".as_bytes())
+        matches!(w.command(), UiCommand::SendTerminalText { pane_id, text } if pane_id == pane && text == "日本語")
     );
+    w.app.commit_text("mixed\tinput".into());
+    assert!(matches!(
+        w.command(),
+        UiCommand::SendInput { pane_id, data } if pane_id == pane && data == b"mixed\tinput"
+    ));
     w.app.key_pressed(
         KeyCode::KeyA.into(),
         &Key::Character("a".into()),

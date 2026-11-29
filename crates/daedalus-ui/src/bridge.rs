@@ -1,6 +1,7 @@
 mod background_rpc;
 mod image_requests;
 mod launch;
+mod local_client;
 #[cfg(test)]
 mod negotiation_tests;
 mod recent_projects;
@@ -11,6 +12,7 @@ mod rpc;
 mod session_init;
 mod setup;
 pub(crate) mod terminal;
+mod typed_actions;
 mod widget_lane;
 mod workspace;
 
@@ -82,13 +84,19 @@ pub enum WorkbenchOperation {
     Read,
     Layout(uuid::Uuid),
     Migration,
+    StatusEdit,
     PaneWidgets(u64),
     WidgetEdit,
+    WidgetMutation {
+        action: Box<daedalus_proto::actions_v2::ActionRequest>,
+        save_draft: bool,
+    },
     WidgetPreview(uuid::Uuid),
     WidgetRefresh(u64),
     WidgetAction {
         widget: String,
         detail_session: uuid::Uuid,
+        revision: u64,
     },
     WidgetButton {
         widget: String,
@@ -109,6 +117,14 @@ pub enum AssignmentLaunch {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    DecideLocalAction {
+        approval_id: uuid::Uuid,
+        approved: bool,
+    },
+    FinishLocalAction {
+        approval_id: uuid::Uuid,
+        outcome: daedalus_proto::actions_v2::client_local::Completion,
+    },
     AgentBoard {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
@@ -155,10 +171,27 @@ pub enum UiCommand {
         expected: daedalus_proto::ProjectSetupBaseline,
         request_id: u64,
     },
+    ReadActionEvents {
+        token: u64,
+        after: Option<daedalus_proto::actions_v2::EventCursor>,
+    },
+    InspectFailureTrace {
+        pane_id: PaneId,
+        ticket: uuid::Uuid,
+    },
+    InspectDiagnostics {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+    },
     ReadActivity {
         workspace_id: WorkspaceId,
         cursor: Option<daedalus_proto::ActivityCursor>,
         token: u64,
+    },
+    CreateWorkspaceOnly {
+        session: u64,
+        name: String,
+        root_dir: PathBuf,
     },
     CreateManualWorkspace {
         session: u64,
@@ -169,6 +202,10 @@ pub enum UiCommand {
         name: String,
         root_dir: PathBuf,
         agent_preset: AgentPreset,
+    },
+    DiscoverWorktrees {
+        session: u64,
+        repo_dir: PathBuf,
     },
     CreateWorktreeWorkspace {
         repo_dir: PathBuf,
@@ -206,6 +243,10 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         action_id: String,
     },
+    SendTerminalText {
+        pane_id: PaneId,
+        text: String,
+    },
     SendInput {
         pane_id: PaneId,
         data: Vec<u8>,
@@ -214,6 +255,7 @@ pub enum UiCommand {
         pane_id: PaneId,
         data: Vec<u8>,
     },
+    ClaimTerminalSize(PaneId),
     ResizePane {
         pane_id: PaneId,
         cols: u16,
@@ -246,10 +288,26 @@ pub enum UiCommand {
     Shutdown,
 }
 
+#[derive(Debug, Clone)]
+pub struct DiagnosticReport {
+    pub daemon: String,
+    pub terminal: String,
+    pub isolation: String,
+    pub workspace: Option<Box<daedalus_proto::actions_v2::WorkspaceInspection>>,
+    pub session: Option<daedalus_proto::actions_v2::SessionInspection>,
+}
+
 /// Events emitted by `DaemonBridge` back to the UI thread.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum UiEvent {
+    LocalPrompt(Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>),
+    RunLocalAction(Box<daedalus_proto::actions_v2::client_local::Prompt>),
+    AgentBoardDetail {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        reply: Box<daedalus_proto::agent_bus::Reply>,
+    },
     AgentBoard {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
@@ -284,6 +342,12 @@ pub enum UiEvent {
         message: String,
     },
     JournalCapability(bool),
+    TerminalResizeOwnershipCapability(bool),
+    WorktreeDiscoveryCapability(bool),
+    WorktreesDiscovered {
+        session: u64,
+        result: Result<Vec<daedalus_proto::GitWorktreeInfo>, String>,
+    },
     DaemonCapabilities {
         persistence_health: Option<daedalus_proto::PersistenceHealth>,
         home_dir: Option<PathBuf>,
@@ -306,6 +370,21 @@ pub enum UiEvent {
         request_id: u64,
         result: Result<(), String>,
     },
+    ActionFeedCapability(bool),
+    ActionFeedPage {
+        token: u64,
+        result: Result<daedalus_proto::actions_v2::EventPage, String>,
+    },
+    Diagnostics {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Box<Result<DiagnosticReport, String>>,
+    },
+    RunnerFailureTrace {
+        pane_id: PaneId,
+        ticket: uuid::Uuid,
+        result: Box<Result<Option<daedalus_proto::FailureTrace>, String>>,
+    },
     ActivityRead {
         token: u64,
         page: daedalus_proto::ActivityPage,
@@ -319,6 +398,10 @@ pub enum UiEvent {
     WorkspaceCloseFailed(Vec<WorkspaceInfo>),
     WorkspaceCloseFinished(WorkspaceId),
     WorkspaceCreated(WorkspaceInfo),
+    WorkspaceOnlyResult {
+        session: u64,
+        result: Result<WorkspaceInfo, String>,
+    },
     ManualWorkspaceCreated {
         session: u64,
         workspace: WorkspaceInfo,
@@ -349,6 +432,11 @@ pub enum UiEvent {
         generation: u64,
         total_scrollback: usize,
         rows: Vec<GridRow>,
+    },
+    SearchFailed {
+        pane_id: PaneId,
+        generation: u64,
+        message: String,
     },
     SearchResults {
         pane_id: PaneId,
@@ -456,6 +544,8 @@ async fn run_bridge(
     session: watch::Sender<Option<mpsc::UnboundedSender<UiCommand>>>,
 ) {
     let mut bootstrapped = false;
+    let session_id = uuid::Uuid::new_v4();
+    let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let mut backoff = INITIAL_BACKOFF;
     let mut spawn_attempted = false;
 
@@ -465,6 +555,8 @@ async fn run_bridge(
                 backoff = INITIAL_BACKOFF;
                 spawn_attempted = false;
                 let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+                conn.session_id = session_id;
+                conn.resize_claims = Arc::clone(&resize_claims);
 
                 // A queue belongs to exactly one connection. Dropping the connection
                 // also invalidates commands accepted just before its loss.
@@ -564,6 +656,14 @@ async fn reconcile_membership(
     if let ResponsePayload::Workspaces(workspaces) =
         conn.call(ClientMessage::ListWorkspaces).await?
     {
+        conn.resize_claims
+            .lock()
+            .expect("resize claims lock")
+            .retain(|pane_id| {
+                workspaces
+                    .iter()
+                    .any(|workspace| workspace.panes.iter().any(|pane| pane.id == *pane_id))
+            });
         sink.emit(UiEvent::WorkspaceMembershipLoaded(workspaces));
     }
     Ok(())
@@ -577,32 +677,60 @@ async fn session_loop(
     endpoint: &std::path::Path,
     auth_token: Option<&str>,
 ) {
+    let supports_local_client = conn.supports("client.sessions.list");
+    let mut local_client: Option<local_client::LocalClient> = None;
+    let mut local_poll = tokio::time::interval(Duration::from_millis(500));
+    local_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let membership = conn.membership_notifications();
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
     let mut agent_board = JoinSet::new();
+    let mut action_feed = JoinSet::new();
     let mut recents = JoinSet::new();
     let mut images = JoinSet::new();
     let mut next_image: Option<image_requests::ImageRequest> = None;
-    let mut refresh_recents = conn.capabilities.recent_projects_supported;
+    let mut refresh_recents =
+        conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
     loop {
         if refresh_recents && recents.is_empty() {
-            recent_projects::request(&mut recents, endpoint, auth_token);
+            let request = conn.prepare_background(ClientMessage::ListRecentProjects);
+            recent_projects::request(&mut recents, endpoint, auth_token, request);
             refresh_recents = false;
         }
         if images.is_empty()
             && let Some(request) = next_image.take()
         {
-            request.start(&mut images, endpoint, auth_token);
+            let message = conn.prepare_background(ClientMessage::PreviewImage {
+                workspace_id: request.workspace_id,
+                path: request.path,
+            });
+            image_requests::start(
+                &mut images,
+                endpoint,
+                auth_token,
+                message,
+                request.pane_id,
+                request.token,
+            );
         }
         tokio::select! {
             biased;
             _ = conn.disconnected() => {
                 return;
             }
+            _ = local_poll.tick(), if supports_local_client => {
+                if let Some(local) = &mut local_client {
+                    local.poll(conn, sink).await;
+                } else {
+                    local_client = local_client::LocalClient::register(conn).await;
+                }
+            }
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = repo_status.join_next(), if repo_status.has_job() => {}
-            Some(Ok(event)) = agent_board.join_next(), if !agent_board.is_empty() => sink.emit(event),
+            Some(Ok(events)) = agent_board.join_next(), if !agent_board.is_empty() => {
+                for event in events { sink.emit(event); }
+            },
+            Some(Ok(event)) = action_feed.join_next(), if !action_feed.is_empty() => sink.emit(event),
             Some(result) = images.join_next(), if !images.is_empty() => {
                 match result {
                     Ok(event) => sink.emit(event),
@@ -629,12 +757,18 @@ async fn session_loop(
                 if matches!(cmd, UiCommand::Shutdown) {
                     return;
                 }
+                if matches!(cmd, UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }) {
+                    if let Some(local) = &mut local_client {
+                        local.handle(conn, sink, cmd).await;
+                    }
+                    continue;
+                }
                 if matches!(cmd, UiCommand::RefreshRecentProjects) {
-                    refresh_recents = conn.capabilities.recent_projects_supported;
+                    refresh_recents = conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
                     continue;
                 }
                 if let UiCommand::PreviewImage { workspace_id, pane_id, token, path } = cmd {
-                    if conn.capabilities.image_preview_supported {
+                    if conn.capabilities.image_preview_supported || conn.supports("terminal.preview_image") {
                         next_image = Some(image_requests::ImageRequest {
                             workspace_id, pane_id, token, path,
                         });
@@ -647,37 +781,88 @@ async fn session_loop(
                     }
                     continue;
                 }
+                if let UiCommand::ReadActionEvents { token, after } = cmd {
+                    let endpoint = endpoint.to_owned();
+                    let auth_token = auth_token.map(str::to_owned);
+                    action_feed.spawn(async move {
+                        let operation = background_rpc::request(&endpoint, auth_token.as_deref(), "workbench activity", ClientMessage::ReadActionEventsV2 { after });
+                        let result = match tokio::time::timeout(Duration::from_secs(5), operation).await {
+                            Ok(Ok(ResponsePayload::ActionEventsV2(page))) => Ok(page),
+                            Ok(Ok(_)) => Err("Unexpected workbench activity reply.".into()),
+                            Ok(Err(error)) => Err(error),
+                            Err(_) => Err("Workbench activity timed out.".into()),
+                        };
+                        UiEvent::ActionFeedPage { token, result }
+                    });
+                    continue;
+                }
                 if let UiCommand::AgentBoard { workspace_id, ticket, request } = cmd {
+                    use daedalus_proto::agent_bus::{Request, Reply};
+                    let action = (request != Request::Board).then(|| {
+                        let legacy = ClientMessage::AgentBus { workspace_id, request };
+                        match typed_actions::action_for(&legacy) {
+                            Some(action) if conn.supports(action.id()) => conn.action_message_with_id(action, Some(ticket)),
+                            _ => legacy,
+                        }
+                    });
+                    let board = conn.prepare_background(
+                        ClientMessage::AgentBus { workspace_id, request: Request::Board }
+                    );
                     let endpoint = endpoint.to_owned();
                     let token = auth_token.map(str::to_owned);
                     agent_board.spawn(async move {
-                        use daedalus_proto::agent_bus::{Request, Reply};
-                        let call = |request| async {
-                            background_rpc::request(
-                                &endpoint, token.as_deref(), "agent board",
-                                ClientMessage::AgentBus { workspace_id, request },
-                            ).await
-                        };
                         let operation = async {
-                            if request != Request::Board {
-                                let response = call(request).await?;
-                                if !matches!(response, ResponsePayload::AgentBus(_)) {
-                                    return Err("Unexpected agent action response.".into());
+                            let detail = if let Some(action) = action {
+                                match background_rpc::request(&endpoint, token.as_deref(), "agent board", action).await? {
+                                    ResponsePayload::AgentBus(reply) => Some(reply),
+                                    _ => return Err("Unexpected agent action response.".into()),
                                 }
-                            }
-                            match call(Request::Board).await? {
-                                ResponsePayload::AgentBus(Reply::Board(board)) => Ok(board),
-                                _ => Err("Unexpected agent board response.".into()),
-                            }
+                            } else {
+                                None
+                            };
+                            let result = match background_rpc::request(&endpoint, token.as_deref(), "agent board", board).await? {
+                                ResponsePayload::AgentBus(Reply::Board(board)) => board,
+                                _ => return Err("Unexpected agent board response.".into()),
+                            };
+                            Ok((result, detail))
                         };
                         let result = tokio::time::timeout(Duration::from_secs(5), operation)
                             .await
                             .unwrap_or_else(|_| Err("Agent board request timed out. Refresh to confirm its result.".into()));
-                        UiEvent::AgentBoard { workspace_id, ticket, result: Box::new(result) }
+                        let mut events = Vec::with_capacity(2);
+                        let result = result.map(|(board, detail)| {
+                            if let Some(reply) = detail {
+                                events.push(UiEvent::AgentBoardDetail { workspace_id, ticket, reply: Box::new(reply) });
+                            }
+                            board
+                        });
+                        events.push(UiEvent::AgentBoard { workspace_id, ticket, result: Box::new(result) });
+                        events
                     });
                     continue;
                 }
-                if conn.capabilities.workbench_supported && (repo_status.dispatch(&cmd) || widgets.dispatch(&cmd)) {
+                let prepare = |request| {
+                    match (&cmd, &request) {
+                        (
+                            UiCommand::Workbench {
+                                operation: WorkbenchOperation::WidgetAction { revision, .. },
+                                ..
+                            },
+                            ClientMessage::InvokeWidgetAction { workspace_id, widget, action },
+                        ) if conn.supports("widget.invoke") => conn.action_message(
+                            daedalus_proto::actions_v2::ActionRequest::WidgetInvoke {
+                                workspace_id: *workspace_id,
+                                widget: widget.clone(),
+                                revision: *revision,
+                                action_id: action.clone(),
+                            },
+                        ),
+                        _ => conn.prepare_background(request),
+                    }
+                };
+                if (conn.capabilities.workbench_supported || conn.supports("settings.get"))
+                    && (repo_status.dispatch(&cmd, prepare) || widgets.dispatch(&cmd, prepare))
+                {
                     continue;
                 }
                 let close_id = match &cmd {
@@ -765,6 +950,37 @@ async fn handle_command(
             )
             .await?;
         }
+        UiCommand::ReadActionEvents { .. } => {
+            unreachable!("activity events use the separate session lane")
+        }
+        UiCommand::InspectFailureTrace { pane_id, ticket } => {
+            let result = match conn.call(ClientMessage::GetFailureTrace { pane_id }).await {
+                Ok(ResponsePayload::FailureTrace(trace)) => Ok(trace),
+                Ok(_) => Err("Unexpected reply to Runner failure details.".into()),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::RunnerFailureTrace {
+                pane_id,
+                ticket,
+                result: Box::new(result),
+            });
+        }
+        UiCommand::InspectDiagnostics {
+            workspace_id,
+            ticket,
+        } => {
+            let result = match diagnostics(conn, workspace_id).await {
+                Ok(report) => Ok(report),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::Diagnostics {
+                workspace_id,
+                ticket,
+                result: Box::new(result),
+            });
+        }
         UiCommand::ReadActivity {
             workspace_id,
             cursor,
@@ -789,13 +1005,36 @@ async fn handle_command(
             operation,
             request,
         } => {
-            if conn.capabilities.workbench_supported {
+            if conn.capabilities.workbench_supported
+                || conn.supports("settings.get")
+                || operation == WorkbenchOperation::StatusEdit
+            {
                 let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
                     && !conn.capabilities.resolved_import_preview_supported
+                    && !conn.supports("sharing.resolve_import")
                 {
                     Err("Upgrade the daemon to review and apply a workspace with conflicts.".into())
                 } else {
-                    match conn.call(*request).await {
+                    let result = match &operation {
+                        WorkbenchOperation::WidgetMutation { action, .. }
+                            if conn.supports(action.id()) =>
+                        {
+                            conn.action((**action).clone())
+                                .await
+                                .and_then(typed_actions::rpc_value)
+                        }
+                        WorkbenchOperation::Layout(token) if conn.supports("settings.update") => {
+                            match typed_actions::action_for(&request) {
+                                Some(action) => conn
+                                    .action_with_id(action, Some(*token))
+                                    .await
+                                    .and_then(typed_actions::rpc_value),
+                                None => conn.call(*request).await,
+                            }
+                        }
+                        _ => conn.call(*request).await,
+                    };
+                    match result {
                         Ok(response) => Ok(response),
                         Err(RpcError::Proto(error)) => Err(error.to_string()),
                         Err(error) => return Err(error),
@@ -810,6 +1049,26 @@ async fn handle_command(
         }
         UiCommand::AgentBoard { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
+        UiCommand::CreateWorkspaceOnly {
+            session,
+            name,
+            root_dir,
+        } => {
+            let result = match conn
+                .call(ClientMessage::CreateWorkspace {
+                    name,
+                    root_dir,
+                    env: Default::default(),
+                })
+                .await
+            {
+                Ok(ResponsePayload::WorkspaceCreated(workspace)) => Ok(workspace),
+                Ok(_) => Err("Unexpected reply to workspace creation.".into()),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::WorkspaceOnlyResult { session, result });
+        }
         UiCommand::CreateManualWorkspace {
             session,
             name,
@@ -833,6 +1092,18 @@ async fn handle_command(
             )
             .await?;
         }
+        UiCommand::DiscoverWorktrees { session, repo_dir } => {
+            let result = match conn
+                .call(ClientMessage::DiscoverWorktrees { repo_dir })
+                .await
+            {
+                Ok(ResponsePayload::Worktrees(worktrees)) => Ok(worktrees),
+                Ok(_) => Err("Unexpected reply when listing worktrees.".into()),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::WorktreesDiscovered { session, result });
+        }
         UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
@@ -850,7 +1121,7 @@ async fn handle_command(
             .await?;
         }
         UiCommand::ClosePane(pane_id) => {
-            conn.call(ClientMessage::ClosePane { pane_id }).await?;
+            terminal::close(conn, pane_id).await?;
             sink.emit(UiEvent::PaneClosed { pane_id });
         }
         UiCommand::CloseWorkspace {
@@ -907,6 +1178,9 @@ async fn handle_command(
             })
             .await?;
         }
+        UiCommand::SendTerminalText { pane_id, text } => {
+            terminal::send_text(conn, pane_id, text).await?;
+        }
         UiCommand::SendInput { pane_id, data } => {
             let _ = conn
                 .call(ClientMessage::SendInput { pane_id, data })
@@ -915,18 +1189,13 @@ async fn handle_command(
         UiCommand::Paste { pane_id, data } => {
             terminal::paste(conn, pane_id, data).await?;
         }
+        UiCommand::ClaimTerminalSize(pane_id) => terminal::claim_resize(conn, pane_id).await?,
         UiCommand::ResizePane {
             pane_id,
             cols,
             rows,
         } => {
-            let _ = conn
-                .call(ClientMessage::ResizePane {
-                    pane_id,
-                    cols: cols.max(1),
-                    rows: rows.max(1),
-                })
-                .await?;
+            terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await?;
         }
         UiCommand::RequestSnapshot { pane_id } => {
             terminal::snapshot(conn, sink, pane_id).await?;
@@ -970,10 +1239,47 @@ async fn handle_command(
         } => {
             terminal::forward_failure(conn, sink, runner_pane_id, agent_pane_id).await?;
         }
-        UiCommand::Shutdown => {}
+        UiCommand::DecideLocalAction { .. }
+        | UiCommand::FinishLocalAction { .. }
+        | UiCommand::Shutdown => {}
     }
 
     Ok(())
+}
+
+async fn diagnostics(
+    conn: &RpcConnection,
+    workspace_id: WorkspaceId,
+) -> Result<DiagnosticReport, RpcError> {
+    use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
+    let workspace = if conn.supports("workspace.inspect") {
+        match conn
+            .action(ActionRequest::InspectWorkspace { workspace_id })
+            .await?
+        {
+            ActionValue::Workspace(inspection) if inspection.workspace.id == workspace_id => {
+                Some(inspection)
+            }
+            _ => return Err(typed_actions::unexpected("workspace.inspect")),
+        }
+    } else {
+        None
+    };
+    let session = if conn.supports("session.inspect") {
+        match conn.action(ActionRequest::InspectSession {}).await? {
+            ActionValue::Session(inspection) => Some(inspection),
+            _ => return Err(typed_actions::unexpected("session.inspect")),
+        }
+    } else {
+        None
+    };
+    Ok(DiagnosticReport {
+        daemon: conn.capabilities.version.clone(),
+        terminal: conn.capabilities.vt_backend.clone(),
+        isolation: conn.capabilities.isolation_mode.clone(),
+        workspace,
+        session,
+    })
 }
 
 #[cfg(test)]
@@ -984,6 +1290,151 @@ mod test_support {
     pub(super) struct NoopSink;
     impl UiEventSink for NoopSink {
         fn emit(&self, _event: UiEvent) {}
+    }
+
+    pub(super) async fn action_reply(
+        peer: &mut IpcStream,
+        id: u64,
+        value: daedalus_proto::actions_v2::ActionValue,
+    ) {
+        use daedalus_proto::{
+            ResponsePayload, ServerMessage,
+            actions_v2::{ActionReply, EventCursor},
+            write_frame,
+        };
+        let reply = ActionReply {
+            result: value,
+            cursor: EventCursor {
+                epoch: uuid::Uuid::new_v4(),
+                sequence: id,
+            },
+        };
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(ResponsePayload::ActionV2(Box::new(reply))),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn scoped_settings_and_conflict_apply_pass_guarded_typed_payloads() {
+        use super::{WorkbenchOperation, handle_command};
+        use daedalus_proto::actions_v2::{ActionRequest, SettingsScope};
+        use daedalus_proto::workbench::{ConflictChoice, WorkbenchState, WorkspaceDocument};
+        use daedalus_proto::{ClientMessage, Request, ResponsePayload, WorkspaceId, read_frame};
+        use std::sync::Arc;
+        use uuid::Uuid;
+
+        let (connection, mut peer) = ipc_pair().await;
+        let sink: Arc<dyn UiEventSink> = Arc::new(NoopSink);
+        let mut conn = super::RpcConnection::new(connection, sink.clone());
+        conn.capabilities.workbench_supported = true;
+        conn.capabilities.action_v2_ids =
+            vec!["settings.update".into(), "sharing.apply_import".into()];
+        let workspace_id = WorkspaceId::new();
+        let document = WorkspaceDocument::new("Settings".into());
+        let token = Uuid::new_v4();
+        let reviewed =
+            std::collections::BTreeMap::from([("widgets".into(), ConflictChoice::Local)]);
+        let send = async {
+            use super::UiCommand;
+            handle_command(
+                &conn,
+                &sink,
+                UiCommand::Workbench {
+                    workspace_id,
+                    operation: WorkbenchOperation::Layout(token),
+                    request: Box::new(ClientMessage::UpdateWorkbench {
+                        workspace_id,
+                        revision: 17,
+                        document: document.clone(),
+                        layout_only: true,
+                        edit: None,
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+            handle_command(
+                &conn,
+                &sink,
+                UiCommand::Workbench {
+                    workspace_id,
+                    operation: WorkbenchOperation::Import,
+                    request: Box::new(ClientMessage::ApplyWorkspaceImport {
+                        workspace_id,
+                        revision: 18,
+                        expected_assignments: Some(Vec::new()),
+                        incoming: document.clone(),
+                        linked: true,
+                        resolutions: reviewed.clone(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let serve = async {
+            let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected typed settings");
+            };
+            assert_eq!(call.request_id, Some(token));
+            assert_eq!(
+                call.request,
+                ActionRequest::UpdateSettings {
+                    workspace_id,
+                    revision: 17,
+                    document: document.clone(),
+                    scope: Some(SettingsScope::Layout)
+                }
+            );
+            action_reply(
+                &mut peer,
+                request.id,
+                ResponsePayload::Workbench(WorkbenchState {
+                    revision: 18,
+                    document: document.clone(),
+                    repo_baseline: None,
+                })
+                .into(),
+            )
+            .await;
+            let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(apply) = request.payload else {
+                panic!("expected typed sharing");
+            };
+            assert_eq!(apply.session_id, call.session_id);
+            assert!(apply.request_id.is_some());
+            assert_eq!(
+                apply.request,
+                ActionRequest::ApplyImport {
+                    workspace_id,
+                    revision: 18,
+                    expected_assignments: Vec::new(),
+                    incoming: document.clone(),
+                    linked: true,
+                    resolutions: reviewed.clone()
+                }
+            );
+            action_reply(
+                &mut peer,
+                request.id,
+                ResponsePayload::WorkbenchConflict(WorkbenchState {
+                    revision: 19,
+                    document: document.clone(),
+                    repo_baseline: None,
+                })
+                .into(),
+            )
+            .await;
+        };
+        tokio::join!(send, serve);
+        conn.close().await;
     }
 
     pub(super) async fn ipc_pair() -> (IpcStream, IpcStream) {

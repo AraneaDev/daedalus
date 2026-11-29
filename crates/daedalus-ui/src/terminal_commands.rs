@@ -3,7 +3,7 @@ use daedalus_proto::{PaneId, PaneRole};
 use daedalus_ui::{
     bridge::UiCommand,
     input::UiAction,
-    links::{browser_link_at, detect_link_in_row, open_link},
+    links::{browser_link_at, detect_link_in_row},
     selection::extract_selected_text,
 };
 use tracing::warn;
@@ -16,6 +16,18 @@ impl DaedalusApp {
             self.clipboard = Some(cb);
         }
         Ok(self.clipboard.as_mut().expect("clipboard initialized"))
+    }
+
+    pub(super) fn read_clipboard_text(&mut self) -> Result<String, String> {
+        self.ensure_clipboard()?
+            .get_text()
+            .map_err(|error| format!("Failed to read clipboard: {error}"))
+    }
+
+    pub(super) fn write_clipboard_text(&mut self, text: String) -> Result<(), String> {
+        self.ensure_clipboard()?
+            .set_text(text)
+            .map_err(|error| format!("Failed to copy to clipboard: {error}"))
     }
 
     pub(super) fn preview_image(&mut self) {
@@ -67,20 +79,14 @@ impl DaedalusApp {
             return;
         };
 
-        match self.ensure_clipboard().and_then(|cb| {
-            cb.set_text(text)
-                .map_err(|err| format!("Failed to copy to clipboard: {err}"))
-        }) {
+        match self.write_clipboard_text(text) {
             Ok(()) => self.show_toast("Copied selection to clipboard", false),
             Err(err) => self.show_toast(err, true),
         }
     }
 
     pub(super) fn clipboard_text(&mut self) -> Option<String> {
-        match self.ensure_clipboard().and_then(|cb| {
-            cb.get_text()
-                .map_err(|err| format!("Failed to read clipboard: {err}"))
-        }) {
+        match self.read_clipboard_text() {
             Ok(text) => (!text.is_empty()).then_some(text),
             Err(err) => {
                 self.show_toast(err, true);
@@ -134,7 +140,7 @@ impl DaedalusApp {
             return;
         };
 
-        if let Err(err) = open_link(&link, self.ui_config.editor.as_deref()) {
+        if let Err(err) = self.open_local_link(&link) {
             warn!(error = %err, link = ?link, "failed to open clicked link");
             self.show_toast(format!("Failed to open link: {err}"), true);
         }
@@ -175,6 +181,21 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn send_focused_terminal_input(
+        &mut self,
+        command: impl FnOnce(PaneId) -> UiCommand,
+    ) {
+        let Some(pane_id) = self.state.focused_pane_id() else {
+            return;
+        };
+        if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+            pane.reset_scroll();
+            pane.selection = None;
+        }
+        self.send_command(command(pane_id));
+        self.request_redraw();
+    }
+
     pub(super) fn handle_terminal_action(&mut self, action: UiAction) {
         match action {
             UiAction::CloseTerminal => {
@@ -203,14 +224,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::SendBytes(data) => {
-                if let Some(pane_id) = self.state.focused_pane_id() {
-                    if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-                        pane.reset_scroll();
-                        pane.selection = None;
-                    }
-                    self.send_command(UiCommand::SendInput { pane_id, data });
-                    self.request_redraw();
-                }
+                self.send_focused_terminal_input(|pane_id| UiCommand::SendInput { pane_id, data });
             }
             _ => unreachable!("action routed to the wrong handler"),
         }

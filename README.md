@@ -55,8 +55,9 @@ Select a preset or press `Enter` in the picker to add an agent in this workspace
 Press `Shift+Enter` to replace the selected Agent pane. Docker and Compose are needed only
 for container workflows. [View the agent picker](docs/images/add-agent.png).
 
-Choose **+ Workspace** to enter a name and a project folder on the daemon host. If the daemon
-refuses the folder, the form keeps your entries and selects the folder for correction.
+Choose **+ Workspace** to enter a name and a project folder on the daemon host. Select
+**Create only** to save the workspace without starting any terminals. If the daemon refuses
+the folder, the form keeps your entries and selects the folder for correction.
 The sidebar groups linked worktrees under their repository and lists tools detected in each
 workspace root. It recognizes Compose, Cargo, npm, Composer, Python, and Make. Opening a mixed
 project shows each tool and preserves the commands you set in `.daedalus.toml`.
@@ -79,7 +80,8 @@ if the daemon restarted or older events expired.
 
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
 open that terminal directly, even from another worktree. Press **Ctrl+Shift+R** to visit
-failing workspaces in sidebar order.
+failing workspaces in sidebar order. In the **Launch** palette, select **View failure** to
+read the captured output and exit code for the Runner.
 
 ![Failed run button on the orbit worktree and the selected runner showing its failed health check](docs/images/failed-run.png)
 
@@ -380,6 +382,7 @@ PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu
 | `Ctrl+Shift+P` | Open/close Agent preset picker (`agy`, `claude`, `codex`, `shell`) |
 | `Ctrl+Shift+X` | Close the focused terminal and stop its process. You can also click × on the selected terminal tab. |
 | `Ctrl+Shift+W` | Open/close New Git Worktree modal |
+| `Ctrl+K` (`Cmd+K` on macOS) | Search workbench commands. Type to filter, use ↑/↓ to choose, and press Enter to run. |
 | `Ctrl+Shift+A` | Open workspace action palette |
 | `Ctrl+Shift+N` | Open the new workspace form |
 | `Ctrl+Shift+T` | Launch the saved setup test command in the current workspace. |
@@ -399,7 +402,9 @@ PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu
 Click **Workspaces** to show or hide the sidebar at any window width. In narrow windows, the panes
 stack vertically. For long workspace lists, scroll over the sidebar or use its page arrows.
 
-On macOS, use Cmd for the workbench shortcuts shown with Ctrl+Shift.
+On macOS, use Cmd for the workbench shortcuts shown with Ctrl+Shift. On Linux and Windows,
+open the command palette and choose **Send Ctrl+K to terminal** when the focused shell or
+terminal program needs that key.
 
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
@@ -435,6 +440,113 @@ printf '{"source":"cassandra","root_dir":"%s","level":"error","label":"retry 3/5
 ```
 
 ---
+
+### Typed workbench actions
+
+Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON schemas.
+`daedalus-ctl rpc run --file request.json` accepts a v2 envelope from a file or standard
+input. The [v2 action reference](docs/workbench/actions.md) lists requests and replies.
+The [parity matrix](docs/workbench/action-inventory.tsv) tracks each action's verification.
+
+This command inspects a workspace and its settings revision.
+
+```sh
+printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}\n' "$WORKSPACE_ID" |
+  daedalus-ctl rpc run
+```
+
+For a mutation, include a UUID in `request_id`. The daemon remembers workspace and terminal
+mutation IDs until it restarts. If the connection ends before it acknowledges a change,
+read the workspace and resume the event feed. Use the same request ID and payload if you need
+to submit it again in the same daemon epoch. The reply includes the result, epoch, and cursor.
+
+Use `daedalus-ctl workspace create NAME --dir PATH --provision` to start the default
+terminals as part of workspace creation. The form without `--provision` leaves terminal
+startup pending. Use `workspace.provision` to start pending roles in an existing workspace,
+or `setup.launch_reviewed` to retry assignments from a saved setup baseline. The v1 catalog
+is still available with `daedalus-ctl rpc list`, and plain v1 action objects remain accepted.
+
+### Approve a client-local action
+
+List connected windows and tabs with `client.sessions.list`. The list contains a session ID,
+client type, and supported action IDs. The client’s connection diagnostics show its session ID.
+Pass the chosen ID as `session_id` and a fresh
+non-nil UUID as `request_id` to submit an operation.
+
+```sh
+printf '{"request":{"action":"client.sessions.list"}}\n' | daedalus-ctl rpc run
+printf '{"session_id":"%s","request_id":"%s","request":{"action":"clipboard.read_text"}}\n' \
+  "$SESSION_ID" "$REQUEST_ID" | daedalus-ctl rpc run
+printf '{"request":{"action":"client.request.status","receipt":"%s"}}\n' "$RECEIPT" |
+  daedalus-ctl rpc run
+```
+
+The person using the chosen window or tab sees the request, its attribution, and its
+target. Clipboard reads and file opens return text to the requester after approval.
+The immediate reply carries a private receipt in `result.value`. Use that receipt to
+poll `client.request.status` without putting it in a URL. Retrying the same envelope
+with the same requester credentials returns the original receipt during retention.
+Keep the request ID private and use a new ID if the payload changes.
+
+Unanswered requests expire after 60 seconds. Results are available for five minutes,
+after which the retained receipt reports `expired` for up to five more minutes. If the client
+disconnects after approval, the result is `indeterminate`. Check for any local effect
+before submitting a fresh request for approval.
+
+Clipboard text and workspace or widget-template TOML are limited to 256 KiB of UTF-8.
+File open returns a basename and text. File save accepts a suggested TOML basename
+and text. The browser opens a save picker where supported and otherwise reports that a
+download started. Both clients can open HTTP or HTTPS links. Editor launch is available
+on desktop for an existing regular file at an absolute path on the desktop host, with
+optional positive line and column numbers. A column alone uses line 1. The desktop uses its
+configured editor or platform opener. On Linux, native file dialogs use the desktop portal
+or Zenity.
+
+The same v2 envelopes work with the loopback HTTP action route. The event feed records
+successful local actions with the action ID and daemon-resolved requester attribution.
+
+### Local browser workbench
+
+Start the daemon with `daedalusd --web-port 0` to enable the optional browser workbench on
+`127.0.0.1`. Open the launch URL printed on startup. The launch credential grants access to
+its workspace and terminal operations. Workspace directories and commands resolve on the
+daemon host. Clipboard access and file selection use the browser's permissions.
+
+Open an existing or recent workspace, start a reviewed setup, or choose a new or existing
+worktree branch. The workbench shows individual launch outcomes so you can retry pending
+assignments. Use **Find** to search terminal output and scrollback. **Take size control**
+lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
+Use **Commands** or **Ctrl/Cmd+K** to search for actions.
+
+**Settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
+file or the daemon-host repository configuration before applying it. When a preview reports
+conflicts, choose which values to keep and review the result before saving. **Agent Board**
+shows participants, tasks, approvals, inboxes, and the timeline. Approval is required for
+dispatch by default. Workspace activity and connection diagnostics show attribution and
+state changes from the UI and command-line clients.
+
+| Method and route | Purpose |
+| --- | --- |
+| `GET /api/v2/actions` | Catalog and schemas. Pass `workspace_id`, `pane_id`, or `session_id` to include availability. |
+| `GET /api/v2/events?epoch={epoch}&after={sequence}` | Resume the bounded action feed. Refresh state when the response reports a gap. |
+| `GET /api/v2/workspaces` | Workspace summaries with injected environment values removed. |
+| `GET /api/v2/workspaces/{workspace_id}/state` | Workspace identity, pane membership, and setup. |
+| `POST /api/v2/actions/{action_id}` | Execute a v2 JSON envelope. Its `request.action` matches the route ID. |
+
+Send `Authorization: Bearer TOKEN` with API requests and `Content-Type: application/json`
+on POST requests. Pass `session_id` for session-scoped operations such as terminal size control.
+Existing `/api/v1` routes and IPC clients still work.
+
+Set separate `DAEDALUS_HUMAN_TOKEN` and `DAEDALUS_AUTOMATION_TOKEN` credentials on the daemon
+to attribute requests to their configured roles. Use the corresponding bearer credential
+over HTTP or `--auth-token` over IPC. A shared token identifies only the connection and
+a client-declared label remains a declaration. The event feed includes action IDs and workspace
+IDs. Terminal text, arguments, paths, and credentials stay out of feed metadata.
+
+Run `daedalus-ctl rpc events --v2` for the server's current epoch and sequence. Resume with
+`daedalus-ctl rpc events --epoch EPOCH --after SEQUENCE`. To open the remote browser workbench,
+start it on a fixed loopback port on the daemon host and use SSH local forwarding with the
+same port on both ends.
 
 ## Sidebar status widgets
 
@@ -624,6 +736,12 @@ the individual Settings and agent views. Run `scripts/screenshots.sh` for the fi
 Linux walkthroughs.
 The scripts use Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, and a working Mesa software
 renderer on a private display. The showcase also uses xwininfo, curl, and jq.
+
+On Linux, run `node scripts/tests/workbench_browser.cjs` after building the debug binaries.
+The smoke test uses Playwright with Chromium and starts a temporary daemon. Set
+`DAEDALUS_TEST_BIN_DIR` for a custom Cargo target directory,
+`DAEDALUS_PLAYWRIGHT_MODULE` for a Playwright installation outside Node's search path, and
+`DAEDALUS_CHROMIUM` for an alternate Chromium executable.
 
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 

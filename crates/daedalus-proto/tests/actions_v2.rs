@@ -1,0 +1,109 @@
+use daedalus_proto::actions_v2::{ActionCall, ActionRequest, EventCursor, action_ids};
+use daedalus_proto::{ClientMessage, Request};
+use serde_json::json;
+use uuid::Uuid;
+
+#[test]
+fn v2_calls_round_trip_over_named_messagepack() {
+    let request_id = Uuid::new_v4();
+    let pane_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let input = json!({
+        "request_id": request_id, "session_id": session_id,
+        "request": {"action": "terminal.resize", "pane_id": pane_id, "cols": 80, "rows": 24}
+    });
+    let call: ActionCall = serde_json::from_value(input.clone()).unwrap();
+    let request = Request {
+        id: 7,
+        payload: ClientMessage::ExecuteActionV2(Box::new(call)),
+    };
+    let encoded = rmp_serde::to_vec_named(&request).unwrap();
+    assert_eq!(rmp_serde::from_slice::<Request>(&encoded).unwrap(), request);
+    let ClientMessage::ExecuteActionV2(call) = request.payload else {
+        unreachable!()
+    };
+    assert_eq!(serde_json::to_value(call).unwrap(), input);
+}
+
+#[test]
+fn v2_does_not_remove_v1_actions_and_rejects_unknown_fields() {
+    let ids = action_ids();
+    for entry in daedalus_proto::actions::catalog() {
+        assert!(ids.contains(&entry.id.as_str()));
+    }
+    assert!(serde_json::from_value::<ActionRequest>(json!({
+        "action": "terminal.resize", "pane_id": Uuid::new_v4(), "cols": 80, "rows": 24, "force": true
+    })).is_err());
+    assert!(
+        serde_json::from_value::<EventCursor>(json!({
+            "epoch": Uuid::new_v4(), "sequence": 0, "ignored": true
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn v2_json_rejects_extra_fields_inside_reviewed_setup() {
+    let baseline = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {
+            "action": "setup.save_and_launch",
+            "workspace_id": Uuid::new_v4(),
+            "expected": {"assignments": null},
+            "assignments": [{"id": "runner", "name": "Tests", "role": "runner", "argv": ["cargo", "test"]}],
+            "launch": [],
+            "cols": 80,
+            "rows": 24
+        }
+    });
+    assert!(ActionCall::from_json(baseline.to_string().as_bytes()).is_ok());
+    let mut typo = baseline;
+    typo["request"]["assignments"][0]["arguments"] = json!(["wrong"]);
+    assert!(ActionCall::from_json(typo.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn widget_action_schema_validates_nested_variants_and_expected_revision() {
+    let mut request = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {
+            "action": "widget.create",
+            "workspace_id": Uuid::new_v4(),
+            "revision": 3,
+            "widget": {
+                "id": "build", "name": "Build", "pinned": true,
+                "definition": {"sources": [{"id": "local", "kind": "git"}]}
+            }
+        }
+    });
+    assert!(ActionCall::from_json(request.to_string().as_bytes()).is_ok());
+    request["request"]["widget"]["definition"]["sources"][0]["port"] = json!(4000);
+    assert!(ActionCall::from_json(request.to_string().as_bytes()).is_err());
+    request["request"]["widget"]["definition"]["sources"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("port");
+    request["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("revision");
+    assert!(ActionCall::from_json(request.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn client_local_actions_require_an_explicit_target_and_request_id() {
+    use daedalus_proto::actions_v2::ActionCall;
+    use serde_json::json;
+    let id = uuid::Uuid::new_v4();
+    let mut call = json!({
+        "session_id": id,
+        "request_id": id,
+        "request": {"action": "clipboard.read_text"}
+    });
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_ok());
+    call["session_id"] = serde_json::Value::Null;
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+    call["session_id"] = json!(id);
+    call["request_id"] = json!(uuid::Uuid::nil());
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+}

@@ -10,6 +10,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 struct Check {
     workspace_id: WorkspaceId,
     operation: WorkbenchOperation,
+    request: ClientMessage,
 }
 
 pub(super) struct RepoStatusLane<'a> {
@@ -39,7 +40,11 @@ impl<'a> RepoStatusLane<'a> {
         !self.job.is_empty()
     }
 
-    pub(super) fn dispatch(&mut self, command: &UiCommand) -> bool {
+    pub(super) fn dispatch(
+        &mut self,
+        command: &UiCommand,
+        prepare: impl FnOnce(ClientMessage) -> ClientMessage,
+    ) -> bool {
         let UiCommand::Workbench {
             operation, request, ..
         } = command
@@ -53,6 +58,7 @@ impl<'a> RepoStatusLane<'a> {
         self.pending = Some(Check {
             workspace_id: *workspace_id,
             operation: operation.clone(),
+            request: prepare((**request).clone()),
         });
         self.start_pending();
         true
@@ -92,9 +98,7 @@ impl<'a> RepoStatusLane<'a> {
                     &endpoint,
                     auth_token.as_deref(),
                     "repo status",
-                    ClientMessage::CheckWorkspaceRepo {
-                        workspace_id: check.workspace_id,
-                    },
+                    check.request.clone(),
                 ),
             )
             .await;

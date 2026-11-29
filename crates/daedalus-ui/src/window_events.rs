@@ -125,10 +125,25 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                                 if self.state.active_overlay().is_none()
                                     && let Some(action) =
                                         self.compute_current_layout().as_ref().and_then(|layout| {
-                                            accessibility::agent_board_action(layout, &request)
+                                            accessibility::agent_board_action(
+                                                &self.state,
+                                                layout,
+                                                &request,
+                                            )
                                         })
                                 {
                                     self.activate_agent_board(action);
+                                } else if let Some(action) =
+                                    self.compute_current_layout().as_ref().and_then(|layout| {
+                                        accessibility::divider_action(
+                                            &self.state,
+                                            layout,
+                                            &request,
+                                            &self.terminal_controls,
+                                        )
+                                    })
+                                {
+                                    self.handle_ui_action(action);
                                 } else if let Some(action) =
                                     accessibility::setup_action(&mut self.state, &request)
                                 {
@@ -347,6 +362,14 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             self.history.failed(token);
         }
 
+        if let Some(cmd) = self.action_feed.request(Instant::now())
+            && let UiCommand::ReadActionEvents { token, .. } = cmd
+            && !self.send_command(cmd)
+        {
+            self.action_feed
+                .received(token, Err("Daemon unavailable.".into()));
+        }
+
         let search_bar = if self.accessibility_active
             && self.state.active_overlay() == Some(ActiveOverlay::Search)
         {
@@ -400,6 +423,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         if let Some(deadline) = next_deadline
             .into_iter()
             .chain(self.history.deadline())
+            .chain(self.action_feed.deadline())
             .chain(self.widget_refresh_at)
             .chain(self.agent_board_deadline())
             .min()

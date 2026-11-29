@@ -19,8 +19,10 @@ impl DaedalusApp {
     }
 
     fn on_daemon_disconnected(&mut self) {
+        self.state.local_prompt = None;
         self.state.persistence_health = None;
         self.state.agent_board.pending = None;
+        self.state.agent_board.active_request = None;
         self.state.agent_board.deferred = None;
         self.state.agent_board.snapshot = None;
         self.state.agent_board.error = Some("Reconnect to review agent tasks.".into());
@@ -38,7 +40,11 @@ impl DaedalusApp {
                 Some("Connection lost. Run the preview again when reconnected.".into());
         }
         self.history.connection(false);
+        self.action_feed.connection(false);
+        self.diagnostic_ticket = None;
+        self.runner_failure_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
+        self.update_diagnostics_rows();
         self.state.workspace_list_loaded = false;
         let form = &mut self.state.workspace_form;
         form.finish_submission(
@@ -47,6 +53,15 @@ impl DaedalusApp {
         );
         self.state.close_modal.submitting = false;
         self.state.last_sent_sizes.clear();
+        if self.state.worktree_modal.discovery_pending {
+            self.state.worktree_modal.discovery_pending = false;
+            self.state.worktree_modal.discovery_error = Some("Reconnect to list worktrees.".into());
+        }
+        if let Some(search) = self.state.search.as_mut()
+            && !search.query.is_empty()
+        {
+            search.error = Some("Reconnect to search this terminal.".into());
+        }
         self.state.spawning_workspaces.clear();
         self.schedule_resize_flush();
     }
@@ -62,6 +77,17 @@ impl DaedalusApp {
         }
         self.sync_history_visit();
         match event {
+            UiEvent::LocalPrompt(prompt) => {
+                self.state.local_prompt = prompt;
+            }
+            UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
+            UiEvent::AgentBoardDetail {
+                workspace_id,
+                ticket,
+                reply,
+            } => {
+                self.receive_agent_detail(workspace_id, ticket, *reply);
+            }
             UiEvent::AgentBoard {
                 workspace_id,
                 ticket,
@@ -93,7 +119,43 @@ impl DaedalusApp {
                     }
                 }
             }
+            UiEvent::ActionFeedCapability(supported) => self.action_feed.connection(supported),
+            UiEvent::ActionFeedPage { token, result } => {
+                if self.action_feed.received(token, result) {
+                    self.update_diagnostics_rows();
+                }
+            }
+            UiEvent::Diagnostics {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                self.receive_diagnostics(workspace_id, ticket, *result);
+            }
             UiEvent::JournalCapability(supported) => self.history.connection(supported),
+            UiEvent::TerminalResizeOwnershipCapability(supported) => {
+                self.state.terminal_resize_ownership = supported;
+            }
+            UiEvent::WorktreeDiscoveryCapability(supported) => {
+                self.state.worktree_discovery_supported = supported;
+            }
+            UiEvent::WorktreesDiscovered { session, result } => {
+                let modal = &mut self.state.worktree_modal;
+                if modal.open && modal.session() == session {
+                    modal.discovery_pending = false;
+                    modal.worktree_index = 0;
+                    match result {
+                        Ok(worktrees) => {
+                            modal.worktrees = worktrees
+                                .into_iter()
+                                .filter(|tree| !tree.is_primary)
+                                .collect();
+                            modal.discovery_error = None;
+                        }
+                        Err(error) => modal.discovery_error = Some(error),
+                    }
+                }
+            }
             UiEvent::DaemonCapabilities {
                 persistence_health,
                 home_dir,
@@ -146,6 +208,13 @@ impl DaedalusApp {
             } => {
                 self.workspace_settings_saved(workspace_id, request_id, result);
             }
+            UiEvent::RunnerFailureTrace {
+                pane_id,
+                ticket,
+                result,
+            } => {
+                self.receive_runner_failure(pane_id, ticket, *result);
+            }
             UiEvent::ActivityRead { token, page } => {
                 use daedalus_ui::activity_history::PageUpdate;
                 match self.history.received(token, &page) {
@@ -190,6 +259,20 @@ impl DaedalusApp {
                 workspace_id,
                 error,
             } => self.setup_applied(workspace_id, error),
+            UiEvent::WorkspaceOnlyResult { session, result } => {
+                let error = result.as_ref().err().cloned();
+                let current = self.state.workspace_form.finish_submission(session, error);
+                if let Ok(workspace) = result {
+                    let id = workspace.id;
+                    self.project_setups.absorb(std::slice::from_ref(&workspace));
+                    self.state.upsert_workspace(workspace);
+                    if current {
+                        self.state.select_workspace(id);
+                        self.state.close_search();
+                        self.schedule_resize_flush();
+                    }
+                }
+            }
             UiEvent::ManualWorkspaceCreated { session, workspace } => {
                 self.setup_created(session, workspace);
             }
@@ -245,6 +328,18 @@ impl DaedalusApp {
                     pane.apply_scrollback(generation, total_scrollback, rows);
                 }
             }
+            UiEvent::SearchFailed {
+                pane_id,
+                generation,
+                message,
+            } => {
+                if let Some(search) = self.state.search.as_mut()
+                    && search.pane_id == pane_id
+                    && search.generation == generation
+                {
+                    search.error = Some(message);
+                }
+            }
             UiEvent::SearchResults {
                 pane_id,
                 generation,
@@ -288,11 +383,7 @@ impl DaedalusApp {
             }
             UiEvent::ServerEvent(server_event) => self.apply_terminal_event(server_event),
             UiEvent::Toast { message, is_error } => {
-                let had_banner = self.has_top_banner();
                 self.state.show_toast(message, is_error);
-                if !had_banner {
-                    self.schedule_resize_flush();
-                }
             }
         }
 
@@ -303,6 +394,7 @@ impl DaedalusApp {
         }
         self.state.recap.select(self.state.active_workspace_id);
         if previous_workspace != self.state.active_workspace_id {
+            self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
         self.flush_due_resizes(false);

@@ -1,7 +1,10 @@
-use super::{TerminalControls, bounds, named};
-use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
-use daedalus_ui::input::UiAction;
-use daedalus_ui::layout::{Rect, overlays::search_controls};
+use super::{TerminalControls, bounds, editable_field, named};
+use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, TreeId};
+use daedalus_ui::input::{UiAction, filter_modal_text};
+use daedalus_ui::layout::{
+    Rect,
+    overlays::{search_controls, search_query_rect},
+};
 use daedalus_ui::state::AppState;
 
 pub(super) fn append(
@@ -10,10 +13,8 @@ pub(super) fn append(
     nodes: &mut Vec<(NodeId, Node)>,
     bar: Option<Rect>,
     controls: &mut TerminalControls,
-) {
-    let Some(search) = &state.search else {
-        return;
-    };
+) -> NodeId {
+    let search = state.search.as_ref().expect("active search");
     if let Some(bar) = bar {
         search_node.set_bounds(bounds(bar));
     }
@@ -43,7 +44,7 @@ pub(super) fn append(
         if is_case {
             control.set_toggled(search.case_sensitive.into());
         }
-        if is_case || !search.matches.is_empty() {
+        if is_case || !search.matches.is_empty() || (index == 1 && search.error.is_some()) {
             control.add_action(Action::Click);
         } else {
             control.set_disabled();
@@ -52,6 +53,36 @@ pub(super) fn append(
         search_node.push_child(id);
         nodes.push((id, control));
     }
+    let query_id = NodeId(base.0 + 3);
+    let mut query = editable_field(
+        "Search query",
+        &search.query,
+        NodeId(base.0 + 4),
+        search.selection(),
+        nodes,
+    );
+    query.clear_required();
+    query.add_action(Action::Focus);
+    query.set_placeholder("Find in terminal");
+    if let Some(bar) = bar {
+        query.set_bounds(bounds(search_query_rect(bar)));
+    }
+    let children: Vec<_> = std::iter::once(query_id)
+        .chain(search_node.children().iter().copied())
+        .collect();
+    search_node.set_children(children);
+    nodes.push((query_id, query));
+    if let Some(label) = search.status_label() {
+        let mut status = named(Role::Status, label);
+        status.set_live(Live::Polite);
+        if let Some(error) = &search.error {
+            status.set_description(error);
+        }
+        let id = NodeId(base.0 + 5);
+        search_node.push_child(id);
+        nodes.push((id, status));
+    }
+    query_id
 }
 
 pub(super) fn action(
@@ -59,14 +90,28 @@ pub(super) fn action(
     request: &ActionRequest,
     controls: &TerminalControls,
 ) -> Option<UiAction> {
-    if request.target_tree != TreeId::ROOT || request.action != Action::Click {
+    if request.target_tree != TreeId::ROOT {
         return None;
     }
     let search = state.search.as_ref()?;
     let base = controls.search_base(search.session())?;
-    match request.target_node.0.checked_sub(base.0)? {
+    let control = request.target_node.0.checked_sub(base.0)?;
+    if control == 3 {
+        return match (request.action, request.data.as_ref()) {
+            (Action::Focus, _) => Some(UiAction::Ignore),
+            (Action::SetValue, Some(ActionData::Value(text))) => {
+                let query = filter_modal_text(text, true).unwrap_or_default();
+                Some(UiAction::SearchSetQuery(query))
+            }
+            _ => None,
+        };
+    }
+    if request.action != Action::Click {
+        return None;
+    }
+    match control {
         0 if !search.matches.is_empty() => Some(UiAction::SearchPrev),
-        1 if !search.matches.is_empty() => Some(UiAction::SearchNext),
+        1 if !search.matches.is_empty() || search.error.is_some() => Some(UiAction::SearchNext),
         2 => Some(UiAction::SearchToggleCase),
         _ => None,
     }

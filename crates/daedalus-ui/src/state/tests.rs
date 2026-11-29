@@ -1380,3 +1380,36 @@ fn active_overlay_matches_visible_dialog_precedence_and_keeps_search_last() {
     state.setup_review.open = true;
     assert_eq!(state.active_overlay(), Some(ActiveOverlay::SetupReview));
 }
+
+#[test]
+fn global_palette_filters_commands_and_resets_selection() {
+    let mut state = AppState::new();
+    state.open_action_palette();
+    state.action_palette.global = true;
+    assert!(
+        state
+            .global_palette_commands()
+            .iter()
+            .any(|action| action.label() == "New workspace")
+    );
+    assert!(
+        !state
+            .global_palette_commands()
+            .iter()
+            .any(|action| action.label() == "Close terminal")
+    );
+
+    state.action_palette.selected_index = 4;
+    state.action_palette.set_query("WORK SPACE".into());
+    assert_eq!(state.action_palette.selected_index, 0);
+    assert!(state.global_palette_commands().is_empty());
+    state.action_palette.set_query("NEW work".into());
+    assert_eq!(
+        state
+            .global_palette_commands()
+            .iter()
+            .map(|action| action.label())
+            .collect::<Vec<_>>(),
+        ["New workspace"]
+    );
+}

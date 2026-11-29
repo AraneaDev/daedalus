@@ -25,13 +25,26 @@ struct Args {
     /// Authentication token required for TCP RPC listeners.
     #[arg(long, env = "DAEDALUS_AUTH_TOKEN", hide_env_values = true)]
     auth_token: Option<String>,
+    /// Credential for requests attributable to a human operator.
+    #[arg(long, env = "DAEDALUS_HUMAN_TOKEN", hide_env_values = true)]
+    human_token: Option<String>,
+    /// Credential for requests attributable to automation.
+    #[arg(long, env = "DAEDALUS_AUTOMATION_TOKEN", hide_env_values = true)]
+    automation_token: Option<String>,
+    /// Enable the browser workbench on loopback. Use 0 to choose a port.
+    #[arg(long)]
+    web_port: Option<u16>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     // SAFETY: startup is still single-threaded. Remove the inherited credential before
     // starting Tokio, tracing, or any subprocesses. Clap has already copied its value.
-    unsafe { std::env::remove_var("DAEDALUS_AUTH_TOKEN") };
+    unsafe {
+        std::env::remove_var("DAEDALUS_AUTH_TOKEN");
+        std::env::remove_var("DAEDALUS_HUMAN_TOKEN");
+        std::env::remove_var("DAEDALUS_AUTOMATION_TOKEN");
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -55,7 +68,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         .state_file
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(default_state_file_path);
-    let server = DaemonServer::bind_with_auth(
+    let mut server = DaemonServer::bind_with_auth(
         socket,
         runtime_dir,
         Some(events_socket),
@@ -64,6 +77,11 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         args.auth_token,
     )
     .await?;
+    server.configure_action_credentials(args.human_token, args.automation_token)?;
+    if let Some(port) = args.web_port {
+        let launch_url = server.enable_web_workbench(port).await?;
+        eprintln!("Web workbench: {launch_url}");
+    }
     server
         .serve(async {
             let ctrl_c = tokio::signal::ctrl_c();

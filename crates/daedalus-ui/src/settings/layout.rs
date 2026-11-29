@@ -47,14 +47,16 @@ impl SettingsDialog {
     }
 
     pub fn layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
-        let has_navigation = !self.standalone_output;
+        let has_navigation = !self.is_standalone_output();
         let wide = has_navigation && modal.width >= WIDE_WIDTH * dpi;
         let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
+        let rows = self.rows();
+        let (navigation, content) = rows.split_first().expect("settings navigation");
         let section_y = HEADER
             + if wide || !has_navigation {
                 10.
             } else if compact_nav {
-                2. * ROW + 12.
+                navigation.len().div_ceil(2) as f32 * ROW + 12.
             } else {
                 ROW + 12.
             };
@@ -67,8 +69,6 @@ impl SettingsDialog {
         // small to fit one complete row alongside the navigation and actions.
         let min_height = section_y + SECTION_TITLE + GUIDANCE + 10. + preview_height + FOOTER + ROW;
         let unit = dpi.min(modal.height / min_height).min(modal.width / 320.);
-        let rows = self.rows();
-        let (navigation, content) = rows.split_first().expect("settings navigation");
         let (actions, content) = content.split_last().expect("settings actions");
         let title = Rect::new(
             modal.x + MARGIN * unit,

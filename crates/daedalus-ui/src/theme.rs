@@ -58,17 +58,17 @@ impl Rgba {
 pub const DIM_FACTOR: f32 = 0.6;
 
 // Cool neutral surfaces with a distinct focus accent and semantic status ink.
-pub const BG_WINDOW: Rgba = Rgba::from_rgb_u8(0x10, 0x13, 0x1B);
-pub const BG_SIDEBAR: Rgba = Rgba::from_rgb_u8(0x16, 0x1A, 0x24);
-pub const BG_PANE: Rgba = Rgba::from_rgb_u8(0x0C, 0x10, 0x17);
-pub const BG_HEADER: Rgba = Rgba::from_rgb_u8(0x1D, 0x22, 0x30);
-pub const BORDER_UNFOCUSED: Rgba = Rgba::from_rgb_u8(0x33, 0x3B, 0x4D);
-pub const BORDER_FOCUSED: Rgba = Rgba::from_rgb_u8(0xB0, 0xBA, 0xFF);
-pub const TEXT_PRIMARY: Rgba = Rgba::from_rgb_u8(0xEC, 0xEF, 0xF8);
-pub const TEXT_MUTED: Rgba = Rgba::from_rgb_u8(0xA2, 0xAC, 0xBF);
+pub const BG_WINDOW: Rgba = Rgba::from_rgb_u8(0x10, 0x14, 0x19);
+pub const BG_SIDEBAR: Rgba = Rgba::from_rgb_u8(0x19, 0x1F, 0x26);
+pub const BG_PANE: Rgba = Rgba::from_rgb_u8(0x0B, 0x10, 0x15);
+pub const BG_HEADER: Rgba = Rgba::from_rgb_u8(0x19, 0x1F, 0x26);
+pub const BORDER_UNFOCUSED: Rgba = Rgba::from_rgb_u8(0x3B, 0x48, 0x57);
+pub const BORDER_FOCUSED: Rgba = Rgba::from_rgb_u8(0xA4, 0xD4, 0xFF);
+pub const TEXT_PRIMARY: Rgba = Rgba::from_rgb_u8(0xED, 0xF2, 0xF8);
+pub const TEXT_MUTED: Rgba = Rgba::from_rgb_u8(0xAD, 0xB9, 0xC7);
 pub const STATUS_OK: Rgba = Rgba::from_rgb_u8(0x7B, 0xD4, 0xAE);
 pub const STATUS_BUSY: Rgba = Rgba::from_rgb_u8(0xEA, 0xBD, 0x76);
-pub const STATUS_ERR: Rgba = Rgba::from_rgb_u8(0xFF, 0x8C, 0x97);
+pub const STATUS_ERR: Rgba = Rgba::from_rgb_u8(0xFF, 0xB5, 0xAD);
 pub const SELECTION_BG: Rgba = Rgba::from_rgba_u8(0x38, 0x8B, 0xFD, 0x66);
 pub const CURSOR_BG: Rgba = Rgba::from_rgb_u8(0xAD, 0xA0, 0xEB);
 pub const PICKER_BG: Rgba = Rgba::from_rgba_u8(0x1C, 0x21, 0x2E, 0xF8);
@@ -100,6 +100,7 @@ const ANSI_16: [Rgba; 16] = [
 pub enum ThemeName {
     #[default]
     DaedalusDark,
+    DaedalusLight,
     CatppuccinMocha,
     TokyoNight,
     GruvboxDark,
@@ -107,8 +108,9 @@ pub enum ThemeName {
 }
 
 impl ThemeName {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::DaedalusDark,
+        Self::DaedalusLight,
         Self::CatppuccinMocha,
         Self::TokyoNight,
         Self::GruvboxDark,
@@ -120,6 +122,7 @@ impl ThemeName {
         let normalized = name.trim().to_ascii_lowercase().replace('_', "-");
         match normalized.as_str() {
             "daedalus-dark" => Some(Self::DaedalusDark),
+            "daedalus-light" => Some(Self::DaedalusLight),
             "catppuccin-mocha" => Some(Self::CatppuccinMocha),
             "tokyo-night" => Some(Self::TokyoNight),
             "gruvbox-dark" => Some(Self::GruvboxDark),
@@ -131,6 +134,7 @@ impl ThemeName {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::DaedalusDark => "daedalus-dark",
+            Self::DaedalusLight => "daedalus-light",
             Self::CatppuccinMocha => "catppuccin-mocha",
             Self::TokyoNight => "tokyo-night",
             Self::GruvboxDark => "gruvbox-dark",
@@ -323,10 +327,25 @@ const SOLARIZED_LIGHT_THEME: Theme = Theme {
     ],
 };
 
+const DAEDALUS_LIGHT_THEME: Theme = Theme {
+    bg_window: Rgba::from_rgb_u8(0xEE, 0xF2, 0xF6),
+    bg_sidebar: Rgba::from_rgb_u8(0xFF, 0xFF, 0xFF),
+    bg_pane: Rgba::from_rgb_u8(0xF8, 0xFA, 0xFC),
+    bg_header: Rgba::from_rgb_u8(0xFF, 0xFF, 0xFF),
+    border_unfocused: Rgba::from_rgb_u8(0xA8, 0xB3, 0xBF),
+    border_focused: Rgba::from_rgb_u8(0x16, 0x52, 0x8A),
+    text_primary: Rgba::from_rgb_u8(0x16, 0x23, 0x30),
+    text_muted: Rgba::from_rgb_u8(0x49, 0x59, 0x69),
+    status_err: Rgba::from_rgb_u8(0x9E, 0x29, 0x27),
+    picker_bg: Rgba::from_rgb_u8(0xFF, 0xFF, 0xFF),
+    ..SOLARIZED_LIGHT_THEME
+};
+
 impl Theme {
     pub const fn from_preset(preset: ThemeName) -> Self {
         match preset {
             ThemeName::DaedalusDark => DAEDALUS_DARK_THEME,
+            ThemeName::DaedalusLight => DAEDALUS_LIGHT_THEME,
             ThemeName::CatppuccinMocha => CATPPUCCIN_MOCHA_THEME,
             ThemeName::TokyoNight => TOKYO_NIGHT_THEME,
             ThemeName::GruvboxDark => GRUVBOX_DARK_THEME,
@@ -637,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn all_five_theme_presets_are_distinct_valid_and_readable() {
+    fn all_theme_presets_are_distinct_valid_and_readable() {
         assert_eq!(Theme::dark(), Theme::from_preset(ThemeName::DaedalusDark));
 
         let themes: Vec<Theme> = ThemeName::ALL
@@ -674,7 +693,10 @@ mod tests {
                 ThemeName::ALL[i]
             );
 
-            if ThemeName::ALL[i] == ThemeName::SolarizedLight {
+            if matches!(
+                ThemeName::ALL[i],
+                ThemeName::DaedalusLight | ThemeName::SolarizedLight
+            ) {
                 assert!(bg_lum > 0.8 && fg_lum < 0.25);
             } else {
                 assert!(bg_lum < 0.1 && fg_lum > 0.4);

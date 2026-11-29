@@ -88,13 +88,13 @@ async fn manual_refresh_supersedes_polling_and_rejects_another_manual_job() {
     let poll = results(id, None);
     let refresh = results(id, Some("build"));
 
-    assert!(lane.dispatch(&command(poll.clone(), id)));
+    assert!(lane.dispatch(&command(poll.clone(), id), |request| request));
     let mut poll_peer = bounded(listener.accept()).await.unwrap();
     assert_eq!(next_request(&mut poll_peer).await.payload, poll);
-    assert!(lane.dispatch(&command(poll.clone(), id)));
+    assert!(lane.dispatch(&command(poll.clone(), id), |request| request));
     assert!(events.try_recv().is_err());
 
-    assert!(lane.dispatch(&command(refresh.clone(), id)));
+    assert!(lane.dispatch(&command(refresh.clone(), id), |request| request));
     expect_toast(&mut events, "Refreshing widget…");
     assert!(
         bounded(read_frame::<_, Request>(&mut poll_peer))
@@ -106,7 +106,7 @@ async fn manual_refresh_supersedes_polling_and_rejects_another_manual_job() {
     let request = next_request(&mut refresh_peer).await;
     assert_eq!(request.payload, refresh);
 
-    assert!(lane.dispatch(&command(poll.clone(), id)));
+    assert!(lane.dispatch(&command(poll.clone(), id), |request| request));
     assert!(events.try_recv().is_err());
     let token = uuid::Uuid::new_v4();
     let rejected = UiCommand::Workbench {
@@ -118,7 +118,7 @@ async fn manual_refresh_supersedes_polling_and_rejects_another_manual_job() {
             definition: Default::default(),
         }),
     };
-    assert!(lane.dispatch(&rejected));
+    assert!(lane.dispatch(&rejected, |request| request));
     assert!(matches!(
         events.try_recv().unwrap(),
         UiEvent::Workbench { workspace_id, operation: WorkbenchOperation::WidgetPreview(request), response }
@@ -138,7 +138,7 @@ async fn manual_refresh_supersedes_polling_and_rejects_another_manual_job() {
     assert!(events.try_recv().is_err());
 
     // A skipped poll doesn't prevent the next scheduled observation from running.
-    assert!(lane.dispatch(&command(poll.clone(), id)));
+    assert!(lane.dispatch(&command(poll.clone(), id), |request| request));
     let mut renewed_peer = bounded(listener.accept()).await.unwrap();
     let request = next_request(&mut renewed_peer).await;
     assert_eq!(request.payload, poll);
@@ -170,7 +170,7 @@ async fn failed_poll_is_silent_but_unanswered_actions_report_failure() {
         } else {
             results(id, None)
         };
-        assert!(lane.dispatch(&command(expected.clone(), id)));
+        assert!(lane.dispatch(&command(expected.clone(), id), |request| request));
         if manual {
             expect_toast(&mut events, "Running widget action…");
         }

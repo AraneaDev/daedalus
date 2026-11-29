@@ -352,6 +352,49 @@ pub struct FailureTrace {
     pub git_diff_stat: Option<String>,
 }
 
+impl FailureTrace {
+    /// Format the captured failure as plain text for the selected agent's terminal.
+    pub fn prompt_text(&self) -> String {
+        let command = self
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("unknown");
+        let cwd = self
+            .cwd
+            .as_ref()
+            .map(|path| path.to_string_lossy())
+            .filter(|text| !text.is_empty())
+            .unwrap_or(std::borrow::Cow::Borrowed("unknown"));
+        let mut prompt = format!(
+            "The test/build runner failed. Please diagnose and fix:\n\
+             Command: {command}\n\
+             Exit code: {}\n\
+             CWD: {cwd}",
+            self.exit_code,
+        );
+        if let Some(branch) = self
+            .git_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            prompt.push_str(&format!("\nBranch: {branch}"));
+        }
+        if let Some(diff_stat) = self
+            .git_diff_stat
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            prompt.push_str(&format!("\n\nGit diff summary:\n{diff_stat}"));
+        }
+        prompt.push_str(&format!("\n\nOutput:\n{}", self.output.trim()));
+        prompt
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Color {
     #[default]

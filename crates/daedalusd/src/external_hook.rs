@@ -1,4 +1,5 @@
 use crate::registry::Registry;
+use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
 use daedalus_proto::{AgentState, PaneId, StatusLevel, WorkspaceId};
 use serde::Deserialize;
@@ -201,7 +202,7 @@ async fn process_line(raw: &[u8], registry: &Registry) {
         }
     };
 
-    match ingest.kind.trim().to_ascii_lowercase().as_str() {
+    let (action, outcome) = match ingest.kind.trim().to_ascii_lowercase().as_str() {
         "status" => {
             let Some(source) = ingest.source else {
                 warn!("ignoring status hook event missing 'source'");
@@ -211,31 +212,36 @@ async fn process_line(raw: &[u8], registry: &Registry) {
                 warn!("ignoring status hook event missing 'label'");
                 return;
             };
-            if let Err(e) = registry
-                .publish_external_status(
-                    ingest.workspace_id,
-                    ingest.root_dir,
-                    source,
-                    ingest.level,
-                    label,
-                    ingest.detail,
-                )
-                .await
-            {
-                warn!(error = %e, "failed to publish external status");
-            }
+            (
+                "status.publish",
+                registry
+                    .publish_external_status_tracked(
+                        ingest.workspace_id,
+                        ingest.root_dir,
+                        source,
+                        ingest.level,
+                        label,
+                        ingest.detail,
+                    )
+                    .await
+                    .map(|(_, workspace, committed)| (workspace, committed)),
+            )
         }
         "clear_status" | "clear" => {
             let Some(source) = ingest.source else {
                 warn!("ignoring clear_status hook event missing 'source'");
                 return;
             };
-            if let Err(e) = registry
-                .clear_external_status(ingest.workspace_id, ingest.root_dir, source)
-                .await
-            {
-                warn!(error = %e, "failed to clear external status");
-            }
+            (
+                "status.clear",
+                registry
+                    .clear_external_status_tracked(
+                        ingest.workspace_id,
+                        ingest.root_dir,
+                        Some(source),
+                    )
+                    .await,
+            )
         }
         "agent_state" => {
             let Some(raw_state) = ingest.state.as_deref() else {
@@ -246,16 +252,31 @@ async fn process_line(raw: &[u8], registry: &Registry) {
                 warn!(state = %raw_state, "ignoring agent_state hook event with unknown state");
                 return;
             };
-            if let Err(e) = registry
-                .set_agent_state(ingest.pane_id, ingest.workspace_id, ingest.root_dir, state)
-                .await
-            {
-                warn!(error = %e, "failed to set agent state from hook");
-            }
+            (
+                "status.set_agent",
+                registry
+                    .set_agent_state_tracked(
+                        ingest.pane_id,
+                        ingest.workspace_id,
+                        ingest.root_dir,
+                        state,
+                    )
+                    .await,
+            )
         }
         other => {
             warn!(kind = %other, "ignoring unknown external hook event kind");
+            return;
         }
+    };
+    match outcome {
+        Ok((workspace, true)) => {
+            registry
+                .record_action(Some(workspace), action, ActionOrigin::LocalHook)
+                .await;
+        }
+        Ok((_, false)) => {}
+        Err(error) => warn!(%error, "failed to apply external hook event"),
     }
 }
 

@@ -16,7 +16,8 @@ mod search;
 mod widgets;
 
 pub use dialogs::{
-    ActionPaletteState, CloseWorkspaceModalState, PickerState, SessionAction, WorktreeModalState,
+    ActionPaletteState, CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction,
+    WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;
@@ -136,6 +137,7 @@ pub enum ActiveOverlay {
     AgentPicker,
     Worktree,
     CloseWorkspace,
+    LocalAction,
     Search,
 }
 
@@ -153,6 +155,9 @@ pub struct AppState {
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     pub image_preview: Option<(PaneId, daedalus_proto::rpc::ImagePreview)>,
     pub pending_image_preview: Option<(PaneId, uuid::Uuid)>,
+    pub terminal_resize_ownership: bool,
+    pub worktree_discovery_supported: bool,
+    pub focused_divider: Option<crate::layout::Divider>,
     pub sidebar_override: Option<bool>,
     pub sidebar_first: usize,
     pub zoomed: bool,
@@ -175,6 +180,7 @@ pub struct AppState {
     pub picker: PickerState,
     pub worktree_modal: WorktreeModalState,
     pub close_modal: CloseWorkspaceModalState,
+    pub local_prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
@@ -212,6 +218,7 @@ impl AppState {
     /// Frontmost input surface in the same order as visual overlays.
     pub fn active_overlay(&self) -> Option<ActiveOverlay> {
         [
+            (self.local_prompt.is_some(), ActiveOverlay::LocalAction),
             (
                 self.failure_recipients.is_some(),
                 ActiveOverlay::FailureRecipients,
@@ -249,6 +256,9 @@ impl AppState {
             focused_role: PaneRole::Agent,
             image_preview: None,
             pending_image_preview: None,
+            terminal_resize_ownership: false,
+            worktree_discovery_supported: false,
+            focused_divider: None,
             sidebar_override: None,
             sidebar_first: 0,
             workspace_focus: HashMap::new(),
@@ -273,6 +283,7 @@ impl AppState {
             picker: PickerState::default(),
             worktree_modal: WorktreeModalState::default(),
             close_modal: CloseWorkspaceModalState::default(),
+            local_prompt: None,
             search: None,
             spawning_workspaces: HashSet::new(),
             toast: None,
@@ -591,7 +602,43 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn global_palette_commands(&self) -> Vec<GlobalCommand> {
+        use GlobalCommand::*;
+
+        let workspace = self.active_workspace().is_some();
+        let connected = self.connection == ConnectionState::Connected;
+        let terminal = self.focused_pane_id().is_some();
+        let query = self.action_palette.query.trim().to_lowercase();
+        [
+            (NewWorkspace, true),
+            (NewWorktree, connected && workspace),
+            (WorkspaceSettings, workspace),
+            (WorkspaceSessions, connected && workspace),
+            (NextWorkspace, self.workspaces.len() > 1),
+            (PreviousWorkspace, self.workspaces.len() > 1),
+            (ToggleWorkspaceSidebar, true),
+            (ToggleTerminalLayout, workspace),
+            (ResizeTerminalSplits, workspace && !self.zoomed),
+            (
+                TakeTerminalResizeOwnership,
+                connected && terminal && self.terminal_resize_ownership,
+            ),
+            (SearchTerminal, connected && terminal),
+            (CloseTerminal, connected && terminal),
+            (RunTests, self.active_test_workspace().is_some()),
+            (ForwardControlK, connected && terminal),
+        ]
+        .into_iter()
+        .filter_map(|(command, enabled)| {
+            (enabled && command.label().to_lowercase().contains(&query)).then_some(command)
+        })
+        .collect()
+    }
+
     pub fn palette_len(&self) -> usize {
+        if self.action_palette.global {
+            return self.action_palette.commands.len();
+        }
         self.action_palette
             .session_actions
             .as_ref()

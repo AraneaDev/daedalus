@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use super::choice_dialogs::ChoiceControls;
 use super::{bounds, named, overlay, workspace_controls::WorkspaceControls};
@@ -26,7 +27,10 @@ pub(crate) struct TerminalControls {
     run_tests: Option<(WorkspaceId, NodeId)>,
     cargo: Option<(WorkspaceId, NodeId)>,
     close_modal: Option<(u64, NodeId)>,
+    local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
+    dividers: Option<(WorkspaceId, NodeId)>,
+    worktree_open: Option<(u64, PathBuf, NodeId)>,
     sidebar: WorkspaceControls,
     panes: HashMap<PaneId, u64>,
     widgets: HashMap<(WorkspaceId, String), NodeId>,
@@ -65,8 +69,10 @@ impl TerminalControls {
         state: &AppState,
         root: &mut Node,
         nodes: &mut Vec<(NodeId, Node)>,
+        geometry: Option<(&WorkspaceLayout, f32)>,
     ) {
-        self.sidebar.append(state, root, nodes, &mut self.serial);
+        self.sidebar
+            .append(state, root, nodes, &mut self.serial, geometry);
     }
 
     pub(super) fn sidebar_action(
@@ -118,6 +124,21 @@ impl TerminalControls {
             })
     }
 
+    pub(super) fn register_local_prompt(&mut self, approval: uuid::Uuid) -> NodeId {
+        if let Some(base) = self.local_prompt_base(approval) {
+            return base;
+        }
+        let base = next_control_group(&mut self.serial);
+        self.local_prompt = Some((approval, base));
+        base
+    }
+
+    pub(super) fn local_prompt_base(&self, approval: uuid::Uuid) -> Option<NodeId> {
+        self.local_prompt
+            .filter(|(current, _)| *current == approval)
+            .map(|(_, base)| base)
+    }
+
     pub(super) fn register_close_modal(&mut self, session: u64) -> NodeId {
         if let Some(base) = self.close_modal_base(session) {
             return base;
@@ -131,6 +152,35 @@ impl TerminalControls {
         self.close_modal
             .filter(|(opened, _)| *opened == session)
             .map(|(_, base)| base)
+    }
+
+    pub(super) fn register_dividers(&mut self, workspace: WorkspaceId) -> NodeId {
+        if let Some(base) = self.divider_base(workspace) {
+            return base;
+        }
+        let base = next_control_group(&mut self.serial);
+        self.dividers = Some((workspace, base));
+        base
+    }
+
+    pub(super) fn divider_base(&self, workspace: WorkspaceId) -> Option<NodeId> {
+        self.dividers
+            .filter(|(owner, _)| *owner == workspace)
+            .map(|(_, base)| base)
+    }
+
+    pub(super) fn register_worktree(&mut self, session: u64, path: &Path) -> NodeId {
+        if let Some(id) = self.worktree_open_id(session, path) {
+            return id;
+        }
+        let id = next_control_group(&mut self.serial);
+        self.worktree_open = Some((session, path.to_owned(), id));
+        id
+    }
+
+    pub(super) fn worktree_open_id(&self, session: u64, path: &Path) -> Option<NodeId> {
+        let (current, selected, id) = self.worktree_open.as_ref()?;
+        (*current == session && selected == path).then_some(*id)
     }
 
     pub(super) fn register_search(&mut self, session: u64) -> NodeId {
@@ -347,6 +397,7 @@ impl TerminalControls {
         ws: &WorkspaceView,
         workspace: &mut Node,
         nodes: &mut Vec<(NodeId, Node)>,
+        layout: Option<&WorkspaceLayout>,
     ) -> Option<(NodeId, String)> {
         if ws.panes.is_empty() {
             return None;
@@ -394,6 +445,17 @@ impl TerminalControls {
                     .map_or_else(|| status.to_owned(), |text| format!("{text}. {status}"));
                 tab.set_description(description);
             }
+            if let Some(rect) = layout
+                .and_then(|layout| {
+                    layout
+                        .named_tabs
+                        .iter()
+                        .find(|tab| tab.kind.session() == Some(id))
+                })
+                .map(|tab| tab.rect)
+            {
+                tab.set_bounds(bounds(rect));
+            }
             tab.set_selected(selected);
             tab.add_action(Action::Click);
             tab.add_action(Action::Focus);
@@ -405,6 +467,11 @@ impl TerminalControls {
                     button.add_action(Action::Click);
                 } else {
                     button.set_disabled();
+                }
+                if let Some((target, rect)) = layout.and_then(|layout| layout.close_tab)
+                    && target == id
+                {
+                    button.set_bounds(bounds(rect));
                 }
                 close = Some((NodeId(base + 1), button));
                 terminal = Some((NodeId(base + 2), label));

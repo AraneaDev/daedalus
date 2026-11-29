@@ -1,5 +1,5 @@
 use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
-use daedalus_proto::{Assignment, PaneRole, PaneStatus, WorkspaceId};
+use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction};
@@ -17,6 +17,66 @@ impl DaedalusApp {
 
     pub(super) fn open_worktree_modal(&mut self) {
         self.state.open_worktree_modal();
+        self.discover_worktrees();
+        self.request_redraw();
+    }
+
+    fn discover_worktrees(&mut self) {
+        if !self.state.worktree_discovery_supported
+            || self.state.connection != ConnectionState::Connected
+            || self.state.worktree_modal.discovery_pending
+        {
+            return;
+        }
+        let repo_dir = self.worktree_repo_dir();
+        let session = self.state.worktree_modal.session();
+        if self.send_command(UiCommand::DiscoverWorktrees { session, repo_dir }) {
+            let modal = &mut self.state.worktree_modal;
+            modal.discovery_pending = true;
+            modal.discovery_error = None;
+            modal.worktrees.clear();
+            modal.worktree_index = 0;
+        }
+    }
+
+    fn worktree_repo_dir(&self) -> std::path::PathBuf {
+        self.state
+            .active_workspace()
+            .map(|workspace| workspace.root_dir.clone())
+            .unwrap_or_else(|| self.folder_suggestion())
+    }
+
+    fn open_existing_worktree(&mut self) {
+        if self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        let Some(worktree) = self.state.worktree_modal.selected_worktree() else {
+            return;
+        };
+        if let Some(id) = self
+            .state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.root_dir == worktree.path)
+            .map(|workspace| workspace.id)
+        {
+            self.state.worktree_modal.close();
+            self.activate_workspace(id);
+        } else {
+            let root_dir = worktree.path.clone();
+            let name = root_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Git worktree")
+                .to_owned();
+            if self.send_command(UiCommand::CreateWorkspace {
+                root_dir,
+                name,
+                agent_preset: self.config.default_agent,
+            }) {
+                self.state.worktree_modal.close();
+            }
+        }
         self.request_redraw();
     }
 
@@ -62,11 +122,7 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         };
-        let repo_dir = self
-            .state
-            .active_workspace()
-            .map(|ws| ws.root_dir.clone())
-            .unwrap_or_else(|| self.folder_suggestion());
+        let repo_dir = self.worktree_repo_dir();
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
@@ -153,16 +209,17 @@ impl DaedalusApp {
             }
         };
         if let Some(ws) = self.state.active_workspace() {
-            actions.extend(
-                self.state
-                    .terminal_tabs(ws)
-                    .into_iter()
-                    .filter_map(|(id, title)| {
-                        let status = self.state.panes.get(&id)?.summary.status;
-                        (!matches!(status, PaneStatus::Exited { .. }))
-                            .then_some(SessionAction::Stop(id, title))
-                    }),
-            );
+            for (id, title) in self.state.terminal_tabs(ws) {
+                let Some(pane) = self.state.panes.get(&id).map(|pane| &pane.summary) else {
+                    continue;
+                };
+                if !matches!(pane.status, PaneStatus::Exited { .. }) {
+                    actions.push(SessionAction::Stop(id, title.clone()));
+                }
+                if pane.role == PaneRole::Runner && pane.has_failure_trace {
+                    actions.push(SessionAction::ViewFailure(id, title));
+                }
+            }
         }
         self.pointer.end_drag();
         self.state.open_action_palette();
@@ -209,14 +266,82 @@ impl DaedalusApp {
                 }
                 self.send_command(UiCommand::ClosePane(id))
             }
+            SessionAction::ViewFailure(pane_id, _) => {
+                if !self.has_runner_failure(workspace, pane_id) {
+                    self.show_toast("This Runner failure is no longer available.", false);
+                    return;
+                }
+                let ticket = uuid::Uuid::new_v4();
+                let sent = self.send_command(UiCommand::InspectFailureTrace { pane_id, ticket });
+                if sent {
+                    self.runner_failure_ticket = Some((workspace, pane_id, ticket));
+                }
+                sent
+            }
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
         }
     }
 
+    fn has_runner_failure(&self, workspace: WorkspaceId, pane: PaneId) -> bool {
+        self.state.panes.get(&pane).is_some_and(|pane| {
+            let summary = &pane.summary;
+            summary.workspace_id == workspace
+                && summary.role == PaneRole::Runner
+                && summary.has_failure_trace
+        })
+    }
+
+    pub(super) fn receive_runner_failure(
+        &mut self,
+        pane: PaneId,
+        ticket: uuid::Uuid,
+        result: Result<Option<FailureTrace>, String>,
+    ) {
+        let Some((workspace, _, _)) = self
+            .runner_failure_ticket
+            .take_if(|(_, target, pending)| (*target, *pending) == (pane, ticket))
+        else {
+            return;
+        };
+        if self.state.active_workspace_id != Some(workspace)
+            || !self.has_runner_failure(workspace, pane)
+            || self.state.active_overlay().is_some()
+        {
+            return;
+        }
+        match result {
+            Ok(Some(trace)) if trace.pane_id == pane => {
+                self.state.settings.open_runner_failure(workspace, trace);
+                self.request_redraw();
+            }
+            Ok(_) => self.show_toast("This Runner failure is no longer available.", false),
+            Err(error) => self.show_toast(error, true),
+        }
+    }
+
     pub(super) fn confirm_workspace_action(&mut self) {
         let selected = self.state.action_palette.selected_index;
+        if self.state.action_palette.global {
+            let action = self.state.action_palette.commands.get(selected).copied();
+            if let Some(action) = action {
+                let current = (self.state.active_workspace_id, self.state.focused_pane_id());
+                let available = self.state.action_palette.context == current
+                    && self.state.global_palette_commands().contains(&action);
+                self.state.action_palette.close();
+                if available {
+                    self.handle_ui_action(action.ui_action());
+                } else {
+                    self.show_toast(
+                        "The active workspace or terminal changed. Reopen Commands to retry.",
+                        true,
+                    );
+                }
+                self.request_redraw();
+            }
+            return;
+        }
         if let Some(actions) = self.state.action_palette.session_actions.take() {
             self.state.action_palette.close();
             if let Some(action) = actions.into_iter().nth(selected) {
@@ -249,6 +374,37 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            UiAction::ToggleCommandPalette => {
+                if self.state.action_palette.open && self.state.action_palette.global {
+                    self.state.action_palette.close();
+                } else {
+                    self.pointer.end_drag();
+                    self.state.open_action_palette();
+                    self.state.action_palette.global = true;
+                    self.state.action_palette.commands = self.state.global_palette_commands();
+                    self.state.action_palette.context =
+                        (self.state.active_workspace_id, self.state.focused_pane_id());
+                }
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteText(ref text) if self.state.action_palette.global => {
+                self.state.action_palette.edit_query(Some(text));
+                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteBackspace if self.state.action_palette.global => {
+                self.state.action_palette.edit_query(None);
+                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteSetQuery(query) if self.state.action_palette.global => {
+                self.state.action_palette.set_query(query);
+                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteText(_)
+            | UiAction::CommandPaletteBackspace
+            | UiAction::CommandPaletteSetQuery(_) => {}
             UiAction::ActionPaletteUp | UiAction::ActionPaletteDown => {
                 let count = self.state.palette_len();
                 if action == UiAction::ActionPaletteUp {
@@ -272,8 +428,12 @@ impl DaedalusApp {
                 }
             }
             UiAction::ToggleWorktreeModal => {
-                self.state.toggle_worktree_modal();
-                self.request_redraw();
+                if self.state.worktree_modal.open {
+                    self.state.worktree_modal.close();
+                    self.request_redraw();
+                } else {
+                    self.open_worktree_modal();
+                }
             }
             UiAction::OpenCloseWorkspaceModal => {
                 if let Some(ws_id) = self.state.active_workspace_id {
@@ -296,6 +456,15 @@ impl DaedalusApp {
             }
             UiAction::PickerCancel => {
                 self.state.picker.close();
+                self.request_redraw();
+            }
+            UiAction::WorktreeCycle(direction) => {
+                self.state.worktree_modal.advance_worktree(direction);
+                self.request_redraw();
+            }
+            UiAction::WorktreeOpenExisting => self.open_existing_worktree(),
+            UiAction::WorktreeRefresh => {
+                self.discover_worktrees();
                 self.request_redraw();
             }
             UiAction::WorktreeModalText(text) => {

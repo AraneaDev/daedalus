@@ -1,0 +1,1113 @@
+const assert = require("node:assert/strict");
+const { createServer } = require("node:http");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
+const fixture = require("./fixtures/workbench-actions-v2.json");
+
+const assets = join(__dirname, "../../crates/daedalusd/src/server/web");
+const token = "b".repeat(32);
+const secondPane = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const spawnedPane = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const replacementPane = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const installerPane = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const templateToml = 'version = 1\n[template]\nid = "review-health"\nname = "Imported health"\n[template.definition.display]\nelements = [{ kind = "label", text = "Checks" }]\n';
+const reviewedTemplateToml = templateToml.replace("Imported health", "Reviewed health");
+const rpc = (key, data) => ({ type: "rpc", value: { [key]: data } });
+const row = (text, num, abs = num) => ({
+  row_index: num, abs_row: abs, wraps: false,
+  cells: Array.from(text, (text) => ({ text, fg: "Default", bg: "Default", flags: "", width: 1 })),
+});
+const userWorkspace = {
+  id: fixture.workspace, root_dir: "/fixture/project", name: "Fixture project",
+  slot_index: 0, injected_env: {}, port_offset: 0, compose_project_name: null,
+  git_branch: "main", git_status: null, bound_ports: [], containers: [], external_statuses: [],
+  project: { repository: "/fixture/project", tools: [] }, manifest: null, setup: null,
+  panes: [fixture.pane, secondPane].map((id, index) => ({
+    id, role: index ? "runner" : "agent", workspace_id: fixture.workspace, status: "idle",
+    cwd: "/fixture/project", cols: 24, rows: 4, last_exit_code: null, has_failure_trace: false, agent_state: null,
+  })),
+};
+const snapshot = {
+  pane_id: fixture.pane, seq: 8, cols: 24, rows: 4, scrollback_len: 12, history_generation: 0,
+  cursor: { visible: true, col: 1, row: 0 },
+  terminal_modes: { mouse: "Drag", sgr_mouse: true, bracketed_paste: true },
+  rows_data: [row("Initial text", 0, 12), row("Rendered live row", 1, 13), row("", 2, 14), row("", 3, 15)],
+};
+const delta = {
+  pane_id: snapshot.pane_id, seq: 9, cols: snapshot.cols, rows: snapshot.rows, cursor: snapshot.cursor,
+  history_generation: 0, scrollback_len: 12, terminal_modes: snapshot.terminal_modes,
+  dirty_rows: [row("Delta arrived", 1, 13)],
+};
+const inspection = {
+  commands: [["service", ["serve", "--address", "one two"]], ["runner", ["test"]]],
+  available: ["serve", "test", "sh"], dependency_install: null, host: "Fixture host", platform: "linux",
+};
+const mutates = new Set([
+  "terminal.input", "terminal.send_bytes", "terminal.paste", "terminal.resize",
+  "terminal.take_resize_ownership", "workspace.create_manual", "setup.save_and_launch", "setup.launch_reviewed",
+  "terminal.forward_failure", "worktree.create", "workspace.close", "setup.launch_runner",
+]);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+async function start(t, workspace = userWorkspace) {
+  const calls = [];
+  const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
+  const state = {
+    settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
+    library: { revision: 2, templates: [] }, board: { mode: "require_approval", orchestrator: null, participants: [], proposals: [], tasks: [], recent: [] },
+    workspace, appliedCreation: null, statusChanges: 0, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
+  const paneOutput = new Map([
+    [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
+  ]);
+  const addPane = (id, role, { cols, rows }) => {
+    const pane = { ...userWorkspace.panes[0], id, role, cols, rows, cwd: state.workspace.root_dir };
+    state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
+    return rpc("PaneSpawned", pane);
+  };
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url, "http://localhost").pathname;
+    const asset = {
+      "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
+      "/workbench.js": ["workbench.js", "text/javascript"],
+      "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
+      "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
+      "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
+    }[path];
+    if (asset) {
+      response.writeHead(200, {
+        "Content-Type": asset[1],
+        "Content-Security-Policy": "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      });
+      response.end(readFileSync(join(assets, asset[0])));
+      return;
+    }
+    const send = (body, status = 200) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    if (request.headers.authorization !== "Bearer " + token) {
+      send({ error: { code: "unauthorized", message: "Missing token" } }, 401);
+      return;
+    }
+    if (path === "/api/v2/actions") {
+      send({ version: 2, actions: [] });
+      return;
+    }
+    if (path === "/api/v2/events") {
+      send({ cursor: fixture.cursor, gap: false, events: [] });
+      return;
+    }
+    if (path === "/api/v1/workspaces") {
+      send({ workspaces: [[fixture.workspace, userWorkspace.name]] });
+      return;
+    }
+    if (path.startsWith("/api/v1/workspaces/")) {
+      send({ result: { ...userWorkspace, pane_ids: [fixture.pane], provision_pending: false } });
+      return;
+    }
+    if (path === "/api/v1/actions/terminal.snapshot") {
+      send({ result: { rows: ["Initial text"] } });
+      return;
+    }
+    if (!path.startsWith("/api/v2/actions/") || request.method !== "POST") {
+      send({ error: { code: "invalid_request", message: "Expected a v2 action" } }, 404);
+      return;
+    }
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const call = JSON.parse(Buffer.concat(parts));
+    calls.push(call);
+    const data = call.request;
+    let result;
+    const agent = (kind, values = {}) => rpc("AgentBus", { kind, ...values });
+    const record = (kind, values) => state.board.recent.push({ sequence: state.board.recent.length + 1, kind, ...values });
+    switch (data.action) {
+      case "settings.get": result = rpc("Workbench", state.settings); break;
+      case "settings.update":
+        if (state.settingsConflict) {
+          state.settingsConflict = false;
+          state.settings = { revision: 4, document: { ...state.settings.document, name: "Changed in another client" } };
+          result = rpc("WorkbenchConflict", state.settings);
+          break;
+        }
+        assert.equal(data.revision, state.settings.revision);
+        state.settings = { revision: data.revision + 1, document: data.document };
+        result = rpc("Workbench", state.settings);
+        break;
+      case "widget.create":
+        assert.equal(data.revision, state.settings.revision);
+        if (data.widget.template) {
+          const template = state.library.templates.find(({ id }) => id === data.widget.template);
+          assert(template);
+          assert.equal(data.widget.definition, undefined);
+          state.settings.document.templates.push(template);
+        }
+        state.settings = { revision: data.revision + 1, document: { ...state.settings.document, widgets: [...state.settings.document.widgets, data.widget] } };
+        result = rpc("Workbench", state.settings);
+        break;
+      case "widget.preview":
+        result = rpc("WidgetResult", { label: "Checks passing", level: "ok", details: [["Branch", "main"]] });
+        break;
+      case "widget.update":
+      case "widget.duplicate":
+      case "widget.move":
+      case "widget.remove": {
+        assert.equal(data.revision, state.settings.revision);
+        const widgets = [...state.settings.document.widgets];
+        const index = widgets.findIndex(({ id }) => id === (data.widget?.id ?? data.widget_id));
+        assert(index >= 0);
+        if (data.action === "widget.update") widgets[index] = data.widget;
+        if (data.action === "widget.duplicate") {
+          const { name } = widgets[index];
+          widgets.splice(index + 1, 0, { ...widgets[index], id: data.new_id, name: name + " copy" });
+        }
+        if (data.action === "widget.move") {
+          const [widget] = widgets.splice(index, 1);
+          widgets.splice(data.position - 1, 0, widget);
+        }
+        if (data.action === "widget.remove") widgets.splice(index, 1);
+        state.settings = { revision: data.revision + 1, document: { ...state.settings.document, widgets } };
+        result = rpc("Workbench", state.settings);
+        break;
+      }
+      case "widget.refresh":
+        result = rpc("WidgetResults", [{ id: data.widget, result: { label: "Checks just refreshed", level: "ok", details: [] } }]);
+        break;
+      case "widget.results": result = rpc("WidgetResults", state.settings.document.widgets.map(({ id }) => ({ id, result: { label: "Healthy", level: "ok", details: [] } }))); break;
+      case "widget.pin": {
+        assert.equal(data.revision, state.settings.revision);
+        state.settings.document.widgets.find(({ id }) => id === data.widget_id).pinned = data.pinned;
+        state.settings.revision++;
+        result = rpc("Workbench", state.settings);
+        break;
+      }
+      case "widget.activate": result = rpc("WidgetAction", { Output: { label: "Action performed", level: "ok", details: [] } }); break;
+      case "widget.invoke": result = rpc("WidgetAction", { Output: { label: "Declared action performed", level: "ok", details: [] } }); break;
+      case "widget.template.list": result = rpc("WidgetLibrary", state.library); break;
+      case "widget.template.decode":
+        result = rpc("WidgetTemplate", {
+          id: "review-health", name: "Imported health", definition: { display: { elements: [{ kind: "label", text: "Checks" }] } },
+        });
+        break;
+      case "widget.template.encode": result = rpc("WorkbenchToml", reviewedTemplateToml); break;
+      case "widget.template.update":
+        assert.equal(data.revision, state.library.revision);
+        state.library = { revision: data.revision + 1, templates: data.templates };
+        result = rpc("WidgetLibrary", state.library);
+        break;
+      case "sharing.repo_status": result = rpc("WorkspaceRepoStatus", true); break;
+      case "sharing.preview_import":
+        result = rpc("WorkspaceImportPreview", {
+          workspace_id: fixture.workspace, revision: state.settings.revision, linked: data.linked,
+          incoming: { ...state.settings.document, name: "Imported project" },
+          current: state.settings.document, proposed: state.settings.document,
+          conflicts: [{ path: "name", base: '"Base"', local: '"Fixture project"', incoming: '"Imported project"' }],
+        });
+        break;
+      case "sharing.resolve_import":
+        result = rpc("WorkspaceImportPreview", {
+          workspace_id: fixture.workspace, revision: data.revision, linked: data.linked, incoming: data.incoming,
+          current: state.settings.document, proposed: data.incoming, conflicts: [],
+        });
+        break;
+      case "sharing.apply_import":
+        assert.equal(data.revision, state.settings.revision);
+        assert.deepEqual(data.resolutions, { name: "incoming" });
+        state.settings = { revision: data.revision + 1, document: data.incoming };
+        result = rpc("Workbench", state.settings);
+        break;
+      case "sharing.export": result = rpc("WorkbenchToml", 'version = 1\nname = "Fixture project"\n'); break;
+      case "sharing.preview_creation":
+        result = rpc("WorkspaceCreationPreview", {
+          root_dir: data.root_dir, linked: data.linked, incoming: { ...state.settings.document, name: "Shared checkout" },
+        });
+        break;
+      case "sharing.apply_creation":
+        state.appliedCreation = data.preview;
+        state.workspace = { ...userWorkspace, name: data.preview.incoming.name, root_dir: data.preview.root_dir, panes: [] };
+        result = rpc("WorkbenchCreated", state.workspace);
+        break;
+      case "status.publish":
+        state.workspace = { ...state.workspace, external_statuses: [
+          ...state.workspace.external_statuses,
+          { source: data.source, label: data.label, level: data.level, detail: data.detail, updated_at_ms: 1 },
+        ] };
+        state.statusChanges++;
+        result = { type: "rpc", value: "Ok" };
+        break;
+      case "status.clear":
+        state.workspace = { ...state.workspace, external_statuses: state.workspace.external_statuses.filter(({ source }) => data.source && data.source !== source) };
+        state.statusChanges++;
+        result = { type: "rpc", value: "Ok" };
+        break;
+      case "status.set_agent":
+        state.workspace = { ...state.workspace, panes: state.workspace.panes.map((pane) => pane.id === data.pane_id ? { ...pane, agent_state: data.state } : pane) };
+        state.statusChanges++;
+        result = { type: "rpc", value: "Ok" };
+        break;
+      case "workspace.activity":
+        result = rpc("Activity", {
+          workspace_id: state.workspace.id, cursor: { epoch: fixture.workspace, seq: state.statusChanges }, gap: false,
+          entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: { pane_id: fixture.pane, abs_row: 12, pane_seq: 1, history_generation: 0 } } }],
+        });
+        break;
+      case "agent.board": result = agent("board", state.board); break;
+      case "agent.list":
+        if (state.agentList) {
+          state.board.participants = state.agentList;
+          state.agentList = null;
+        }
+        result = agent("members", { participants: state.board.participants, orchestrator: state.board.orchestrator });
+        break;
+      case "agent.join":
+        state.board.participants.push({ name: data.name, pane: data.pane, online: true });
+        record("joined", { name: data.name, pane: data.pane });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.select_orchestrator":
+        state.board.orchestrator = data.name;
+        record("orchestrator_selected", { name: data.name });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.set_approval_mode":
+        state.board.mode = data.mode;
+        record("approval_mode_changed", { mode: data.mode });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.leave":
+        state.board.participants = state.board.participants.filter(({ name }) => name !== data.name);
+        record("participant_left", { name: data.name });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.dispatch": {
+        const task = { id: "88888888-8888-4888-8888-888888888888", from: data.from, to: data.to, goal: data.goal, done_when: data.done_when, artifacts: data.artifacts, claimed: false };
+        const proposal = state.board.mode === "require_approval";
+        (proposal ? state.board.proposals : state.board.tasks).push(task);
+        record(proposal ? "task_proposed" : "task_dispatched", { task });
+        result = agent(proposal ? "proposed" : "dispatched", { task });
+        break;
+      }
+      case "agent.approve": {
+        const [task] = state.board.proposals.splice(0, 1);
+        state.board.tasks.push(task);
+        record("task_dispatched", { task });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      }
+      case "agent.reject":
+      case "agent.cancel": {
+        const task = [...state.board.proposals, ...state.board.tasks].find(({ id }) => id === data.task);
+        state.board.proposals = state.board.proposals.filter(({ id }) => id !== data.task);
+        state.board.tasks = state.board.tasks.filter(({ id }) => id !== data.task);
+        record(data.action === "agent.reject" ? "task_rejected" : "task_cancelled", { task: data.task, to: task.to, by: data.from });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      }
+      case "agent.claim": {
+        const task = state.board.tasks.find(({ to }) => to === data.name);
+        if (task) task.claimed = true;
+        if (task) record("task_claimed", { name: data.name, task: task.id });
+        result = agent("claimed", { task });
+        break;
+      }
+      case "agent.finish":
+        state.board.tasks = state.board.tasks.filter(({ id }) => id !== data.task);
+        record("task_finished", { name: data.name, task: data.task, outcome: data.outcome, result: data.result });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.send":
+        record("message", { from: data.from, to: data.to, text: data.text });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.inbox":
+        result = agent("inbox", {
+          tasks: state.board.tasks.filter(({ to }) => to === data.name),
+          messages: { cursor: state.board.recent.length, gap: false, events: state.board.recent.filter((e) => e.kind === "message" && e.to === data.name && e.sequence > data.after) },
+        });
+        break;
+      case "agent.timeline":
+        result = agent("timeline", { page: { cursor: state.board.recent.length, gap: false, events: state.board.recent.filter((e) => e.sequence > data.after) } });
+        break;
+      case "workspace.list": result = rpc("Workspaces", state.workspace ? [state.workspace] : []); break;
+      case "workspace.state": result = rpc("WorkspaceResolved", state.workspace); break;
+      case "session.inspect":
+        result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated" } };
+        break;
+      case "workspace.inspect":
+        result = { type: "workspace", value: {
+          workspace: state.workspace, workbench_revision: 12,
+          board: { orchestrator: null, approval_mode: "required", participants: 0, proposals: 0, tasks: 0 },
+        } };
+        break;
+      case "worktree.list":
+        result = rpc("Worktrees", [{ path: state.workspace.root_dir, branch: "main", head: "abc", is_primary: true, is_detached: false }]);
+        break;
+      case "worktree.create":
+        if (state.treeAttempts++ === 0) {
+          send({ error: { code: "invalid_request", message: "Branch already exists." } }, 400);
+          return;
+        }
+        state.workspace = {
+          ...state.workspace, name: data.branch, git_branch: data.branch, compose_project_name: "fixture-tests",
+          git_status: { is_worktree: true, dirty: true, ahead: 0, behind: 0 },
+        };
+        result = { type: "provisioned", value: { workspace_id: state.workspace.id, outcomes: [] } };
+        break;
+      case "workspace.close":
+        if (data.remove_worktree && !data.force_remove_worktree) {
+          send({ error: { code: "invalid_request", message: "The daemon could not execute the action. Refresh the workspace and retry." } }, 400);
+          return;
+        }
+        state.workspace = null;
+        result = { type: "rpc", value: "Ok" };
+        break;
+      case "workspace.recent":
+        result = rpc("RecentProjects", [{ name: userWorkspace.name, root_dir: userWorkspace.root_dir, last_used: 1, has_setup: false }]);
+        break;
+      case "workspace.create":
+      case "workspace.create_manual":
+        state.workspace = {
+          ...userWorkspace, name: data.name, root_dir: data.root_dir, panes: [],
+          default_panes_pending: data.action === "workspace.create", injected_env: data.env ?? {},
+        };
+        result = rpc("WorkspaceCreated", state.workspace);
+        break;
+      case "workspace.provision":
+        state.workspace = { ...state.workspace, default_panes_pending: false, panes: userWorkspace.panes };
+        result = { type: "provisioned", value: { workspace_id: state.workspace.id, outcomes: [] } };
+        break;
+      case "workspace.run_manifest_action": result = { type: "rpc", value: "Ok" }; break;
+      case "setup.inspect": result = rpc("SetupInspection", state.inspection ?? inspection); break;
+      case "setup.save_and_launch":
+      case "setup.launch_reviewed": {
+        state.launches++;
+        const assignments = data.assignments ?? state.workspace.setup;
+        if (state.launches === 1) {
+          state.workspace = { ...state.workspace, setup: assignments };
+          result = { type: "setup", value: { committed: false, baseline: { assignments }, outcomes: [] } };
+          break;
+        }
+        const outcomes = data.launch.map((id) => {
+          const role = assignments.find((a) => a.id === id).role;
+          const pane = role === "runner" && state.launches === 2 ? null : { ...userWorkspace.panes[role === "runner" ? 1 : 0], role };
+          return { assignment_id: id, role, pane, error_code: pane ? null : "spawn_failed" };
+        });
+        state.workspace = { ...state.workspace, setup: assignments, panes: [...state.workspace.panes, ...outcomes.flatMap(({ pane }) => pane ?? [])] };
+        result = { type: "setup", value: { committed: true, baseline: { assignments }, outcomes } };
+        break;
+      }
+      case "terminal.updates": {
+        const value = { ...fixture.terminal.result.value, resize_owner: state.owner };
+        const output = paneOutput.get(data.pane_id);
+        const activeSnapshot = {
+          ...snapshot, pane_id: data.pane_id,
+          rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
+        };
+        if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
+        else if (data.after == null && !state.snapshotFallback) value.snapshot = activeSnapshot;
+        else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [delta];
+        result = { type: "terminal", value };
+        break;
+      }
+      case "terminal.snapshot":
+        state.snapshotFallback = false;
+        result = rpc("Snapshot", {
+          ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
+        });
+        break;
+      case "terminal.spawn": result = addPane(spawnedPane, data.role, data); break;
+      case "terminal.replace_agent":
+        state.workspace.panes = state.workspace.panes.filter(({ id }) => id !== data.old_pane_id);
+        result = addPane(replacementPane, "agent", data);
+        break;
+      case "terminal.preview_image": result = rpc("ImagePreview", { width: 1, height: 1, rgba: [17, 93, 185, 255] }); break;
+      case "terminal.take_resize_ownership":
+        state.owner = call.session_id;
+        result = { type: "resize_owner", value: { owner: state.owner } };
+        break;
+      case "terminal.search":
+        result = rpc("SearchMatches", { pane_id: fixture.pane, total_scrollback: 12, matches: [
+          { abs_row: 3, start_col: 0, end_col: 7 }, { abs_row: 13, start_col: 0, end_col: 7 },
+        ] });
+        break;
+      case "terminal.scrollback":
+        result = rpc("ScrollbackRows", {
+          pane_id: fixture.pane, total_scrollback: 12,
+          rows: [row("Earlier row", 0, 3), row("Older output", 1, 4), row("", 2, 5), row("", 3, 6)],
+        });
+        break;
+      case "terminal.failure_trace":
+        result = rpc("FailureTrace", {
+          pane_id: secondPane, command: "run-check", exit_code: 4, cwd: state.workspace.root_dir,
+          output: "Expected marker was absent", captured_at_ms: 1, git_branch: "main",
+          git_diff_stat: null,
+        });
+        break;
+      case "terminal.forward_failure": result = { type: "forwarded", value: { exit_code: 4 } }; break;
+      case "setup.install": result = addPane(installerPane, "runner", data); break;
+      case "setup.launch_runner": result = addPane(secondPane, "runner", data); break;
+      case "terminal.input":
+        if (state.failResponse) {
+          state.failResponse = false;
+          response.writeHead(200, { "Content-Type": "application/json", "Content-Length": 400 });
+          response.write("{");
+          setTimeout(() => response.destroy(), 25);
+          return;
+        }
+        result = { type: "rpc", value: "Ok" };
+        break;
+      case "terminal.send_bytes":
+      case "terminal.paste":
+      case "terminal.resize": result = { type: "rpc", value: "Ok" }; break;
+      default: send({ error: { code: "invalid_request", message: data.action + " is unsupported in this fixture" } }, 400); return;
+    }
+    send({ result, cursor: fixture.cursor });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  page.setDefaultTimeout(3000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
+  return { page, calls, state, errors };
+}
+
+async function poll(fn) {
+  for (let i = 0; i < 100 && !fn(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
+  assert(fn());
+}
+
+test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
+  const { page, calls, state, errors } = await start(t);
+  const screen = page.getByTestId("terminal-output");
+  await screen.getByText("Initial text", { exact: false }).waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await screen.click({ position: { x: 16, y: 8 }, modifiers: ["Shift"] });
+  await input.press("ArrowUp");
+  await input.press("Control+c");
+  await input.evaluate((node) => {
+    node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "漢字" }));
+    const data = new DataTransfer();
+    data.setData("text/plain", "pasted\ntext");
+    node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data, cancelable: true }));
+  });
+  await poll(() => calls.some(({ request }) => request.action === "terminal.paste"));
+  const writes = calls.filter(({ request }) => ["terminal.send_bytes", "terminal.input", "terminal.paste"].includes(request.action));
+  assert.equal(writes.filter(({ request }) => request.action === "terminal.send_bytes")
+    .map(({ request }) => Buffer.from(request.data).toString()).join(""), "\x1b[A\x03");
+  assert.deepEqual(writes.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request.text), ["漢字"]);
+  assert.equal(writes.at(-1).request.text, "pasted\ntext");
+  await screen.click({ position: { x: 25, y: 18 } });
+  await poll(() => /\x1b\[<0;\d+;\d+M\x1b\[<0;\d+;\d+m/.test(
+    calls.filter(({ request }) => request.action === "terminal.send_bytes")
+      .map(({ request }) => Buffer.from(request.data).toString()).join("")));
+  state.sendDelta = true;
+  await screen.getByText("Delta arrived", { exact: false }).waitFor();
+  await screen.getByText("Initial text", { exact: false }).waitFor();
+  state.replace = true;
+  await screen.getByText("Recovered snapshot", { exact: false }).waitFor();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert(!calls.some(({ request }) => request.action === "terminal.resize"));
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  await poll(() => calls.some(({ request }) => request.action === "terminal.resize"));
+  for (const { request, request_id, session_id } of calls) {
+    assert.match(session_id, uuid);
+    if (mutates.has(request.action)) assert.match(request_id, uuid);
+    else assert.equal(request_id, null);
+    assert.equal(session_id, calls[0].session_id);
+  }
+  assert(!new URL(page.url()).hash);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+});
+
+test("terminal search moves between history and live rows without sending input", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.sendDelta = true;
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("earlier");
+  await page.getByLabel("Match case").check();
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await page.getByTestId("terminal-output").getByText("Earlier row", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Next match" }).click();
+  await page.getByTestId("terminal-output").getByText("Delta arrived", { exact: false }).waitFor();
+  assert.equal(calls.find(({ request }) => request.action === "terminal.search").request.case_sensitive, true);
+  const history = calls.find(({ request }) => request.action === "terminal.scrollback");
+  assert(history.request.offset_from_bottom > 0 && history.request.count <= 200);
+});
+
+test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
+  const { page, calls } = await start(t, null);
+  await page.getByRole("button", { name: "New workspace" }).click();
+  await page.getByRole("dialog", { name: "New workspace" }).getByRole("button", { name: "Fixture project" }).click();
+  await page.getByRole("button", { name: "Review setup" }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByLabel("Development server arguments").inputValue().then((value) => assert.equal(value, "--address\none two"));
+  await review.getByLabel("Start tests").check();
+  await review.getByRole("button", { name: "Save and launch" }).click();
+  await review.getByText(/changed since you reviewed/).waitFor();
+  await review.getByRole("button", { name: "Load current setup" }).click();
+  await review.getByLabel("Start tests").check();
+  await review.getByRole("button", { name: "Save and launch" }).click();
+  await review.getByText(/spawn failed/i).waitFor();
+  await review.getByRole("button", { name: "Retry failed launches" }).click();
+  await review.waitFor({ state: "hidden" });
+  const [first, second, retry] = calls.filter(({ request }) => request.action.startsWith("setup.") && request.action !== "setup.inspect");
+  assert.equal(first.request.expected.assignments, null);
+  assert.deepEqual(second.request.expected.assignments, first.request.assignments);
+  const failed = second.request.assignments.find(({ role }) => role === "runner");
+  assert.deepEqual(retry.request.launch, [failed.id]);
+  assert.equal(retry.request.action, "setup.launch_reviewed");
+  assert.equal(calls.filter(({ request }) => request.action === "workspace.create_manual").length, 1);
+});
+
+test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Worktrees" }).click();
+  const dialog = page.getByRole("dialog", { name: "Worktrees" });
+  await dialog.getByRole("button", { name: /main · Primary checkout/ }).waitFor();
+  await dialog.getByLabel("Branch", { exact: true }).fill("feature");
+  await dialog.getByRole("button", { name: "Create worktree" }).click();
+  await dialog.getByText("Branch already exists.").waitFor();
+  await dialog.getByRole("radio", { name: "Use an existing branch" }).check();
+  await dialog.getByRole("button", { name: "Create worktree" }).click();
+  await page.getByRole("heading", { name: "feature" }).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "worktree.create")
+    .map(({ request }) => [request.repo_dir, request.branch, request.intent]),
+  [[userWorkspace.root_dir, "feature", "create"], [userWorkspace.root_dir, "feature", "existing"]]);
+
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Close workspace" }).click();
+  const close = page.getByRole("dialog", { name: "Close workspace?" });
+  const teardown = close.getByLabel("Stop Compose services");
+  await teardown.check();
+  await close.getByLabel("Remove Git worktree").check();
+  const confirm = close.getByLabel("Confirm removal of a worktree with local changes");
+  assert.equal(await confirm.isChecked(), false);
+  await close.getByRole("button", { name: "Close workspace" }).click();
+  await close.getByText("Confirm removal of the worktree with local changes before closing.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "workspace.close"));
+  await confirm.check();
+  await close.getByRole("button", { name: "Close workspace" }).click();
+  await page.getByText("No open workspaces.", { exact: false }).waitFor();
+  const data = calls.find(({ request }) => request.action === "workspace.close").request;
+  assert.equal(data.workspace_id, fixture.workspace);
+  assert(data.compose_down && data.remove_worktree && data.force_remove_worktree);
+});
+
+test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Runner" }).click();
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Inspect runner failure" }).click();
+  const failure = page.getByRole("dialog", { name: "Runner failure" });
+  await failure.getByText("Expected marker was absent", { exact: false }).waitFor();
+  await failure.getByRole("button", { name: "Forward failure" }).click();
+  await page.waitForFunction((pane) => document.getElementById("pane-id").textContent === pane, fixture.pane);
+  const data = calls.find(({ request }) => request.action === "terminal.forward_failure").request;
+  assert.equal(data.runner_pane_id, secondPane);
+  assert.equal(data.agent_pane_id, fixture.pane);
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Diagnostics" }).click();
+  const diagnostics = page.getByRole("dialog", { name: "Diagnostics" });
+  await diagnostics.getByText("Session origin · Human (authenticated)").waitFor();
+  await diagnostics.getByText("Workbench revision · 12").waitFor();
+});
+
+test("an ambiguous write reconciles workspace state and reuses its mutation ID", async (t) => {
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  state.failResponse = true;
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.press("a");
+  await poll(() => calls.filter(({ request }) => request.action === "terminal.input").length === 2);
+  const before = calls.findIndex(({ request }) => request.action === "terminal.input");
+  const after = calls.findLastIndex(({ request }) => request.action === "terminal.input");
+  assert.deepEqual(calls[before], calls[after]);
+  assert(calls.slice(before + 1, after).some(({ request }) => request.action === "workspace.state"));
+});
+
+test("settings preserve a stale draft and widget preview and create use the reviewed revision", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.settingsConflict = true;
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("My draft");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText(/changed since you opened settings/i).waitFor();
+  assert.equal(await settings.getByLabel("Workspace name").inputValue(), "My draft");
+  await settings.getByRole("button", { name: "Load current settings" }).click();
+  assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Changed in another client");
+  await settings.getByLabel("Workspace name").fill("Reviewed name");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget" }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Build health");
+  await editor.getByRole("button", { name: "Add element" }).click();
+  await editor.getByLabel("Label text").fill("Checks");
+  await editor.getByRole("button", { name: "Preview widget" }).click();
+  await editor.getByText(/Checks passing/).waitFor();
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByRole("heading", { name: "Build health" }).waitFor();
+  const mutation = calls.find(({ request }) => request.action === "widget.create");
+  assert.equal(mutation.request.revision, 5);
+  assert.deepEqual(mutation.request.widget.definition.display.elements, [{ kind: "label", text: "Checks" }]);
+  assert.match(mutation.request_id, uuid);
+});
+
+test("sharing previews a browser file and requires a reviewed conflict resolution before apply", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  await sharing.getByText("Repository configuration is available to review.").waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
+    { action: "sharing.repo_status", workspace_id: fixture.workspace });
+  const contents = 'version = 1\nname = "Imported project"\n';
+  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+    name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from(contents),
+  });
+  await sharing.getByRole("button", { name: "Preview import" }).click();
+  await sharing.getByText("A choice is required for each conflict.").waitFor();
+  await sharing.getByRole("radio", { name: "Use incoming" }).check();
+  await sharing.getByRole("button", { name: "Review resolutions" }).click();
+  await sharing.getByText("Review complete. Apply the proposed workspace settings.").waitFor();
+  await sharing.getByRole("button", { name: "Apply reviewed import" }).click();
+  await sharing.getByText("Workspace settings imported.").waitFor();
+  const preview = calls.find(({ request }) => request.action === "sharing.preview_import");
+  const applied = calls.find(({ request }) => request.action === "sharing.apply_import");
+  assert.deepEqual(preview.request.source, { Text: contents });
+  assert.equal(applied.request.revision, 3);
+  assert.deepEqual(applied.request.resolutions, { name: "incoming" });
+  const download = page.waitForEvent("download");
+  await sharing.getByRole("button", { name: "Export workspace TOML" }).click();
+  assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
+});
+
+test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "worker", pane: secondPane, online: true },
+  ];
+  state.board.orchestrator = "lead";
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Dispatch work" }).click();
+  const dispatch = page.getByRole("dialog", { name: "Dispatch work" });
+  await dispatch.getByLabel("Recipient").selectOption("worker");
+  await dispatch.getByLabel("Goal").fill("Run the fixture");
+  await dispatch.getByLabel("Done when").fill("Output is green");
+  await dispatch.getByRole("button", { name: "Dispatch task" }).click();
+  await board.getByRole("heading", { name: "Run the fixture" }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.claim"));
+  await board.getByRole("button", { name: "Approve task · Run the fixture" }).click();
+  await board.getByRole("button", { name: "Claim next task · worker" }).click();
+  await board.getByRole("button", { name: "Finish task · Run the fixture" }).click();
+  const finish = page.getByRole("dialog", { name: "Finish task" });
+  await finish.getByLabel("Result").fill("All green");
+  await finish.getByRole("button", { name: "Save task outcome" }).click();
+  await board.getByText("Task finished.").waitFor();
+  assert.deepEqual(calls.filter(({ request }) => ["agent.dispatch", "agent.approve", "agent.claim", "agent.finish"].includes(request.action))
+    .map(({ request }) => request.action), ["agent.dispatch", "agent.approve", "agent.claim", "agent.finish"]);
+  assert.equal(calls.find(({ request }) => request.action === "agent.finish").request.name, "worker");
+});
+
+test("repository creation uses its reviewed payload and status actions keep journal cursors", async (t) => {
+  const { page, calls, state } = await start(t, null);
+  await page.getByText(/No open workspaces/).waitFor();
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  await sharing.getByLabel("Directory on daemon host").fill("/fixture/new");
+  await sharing.getByRole("radio", { name: "Repository configuration" }).check();
+  await sharing.getByLabel("Link to repository for updates").check();
+  await sharing.getByRole("button", { name: "Preview import" }).click();
+  await sharing.getByRole("button", { name: "Create reviewed workspace" }).click();
+  await sharing.getByText("Workspace created from the reviewed settings.").waitFor();
+  assert.deepEqual(state.appliedCreation, { root_dir: "/fixture/new", linked: true, incoming: { ...state.settings.document, name: "Shared checkout" } });
+  await sharing.getByRole("button", { name: "Close", exact: true }).click();
+  state.workspace = { ...state.workspace, panes: userWorkspace.panes };
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Manage status" }).click();
+  const status = page.getByRole("dialog", { name: "Manage status" });
+  await status.getByLabel("Source", { exact: true }).fill("ci");
+  await status.getByLabel("Level").selectOption("ok");
+  await status.getByLabel("Label", { exact: true }).fill("Verified");
+  await status.getByLabel("Detail").fill("Checks passed");
+  await status.getByRole("button", { name: "Publish status" }).click();
+  await status.getByText("Status published.").waitFor();
+  await status.getByLabel("Agent state").selectOption("thinking");
+  await status.getByRole("button", { name: "Set agent state" }).click();
+  await status.getByText("Agent state updated.").waitFor();
+  await status.getByRole("button", { name: "Clear Verified · ci" }).click();
+  await status.getByText("Status cleared.").waitFor();
+  await status.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await activity.getByRole("button", { name: "View recorded output", exact: true }).waitFor();
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 2);
+  const history = calls.filter(({ request }) => request.action === "workspace.activity");
+  assert.deepEqual(history[1].request.after, { epoch: fixture.workspace, seq: 3 });
+  const writes = calls.filter(({ request }) => request.action.startsWith("status.")).map(({ request }) => request);
+  assert.deepEqual(writes.map(({ action }) => action), ["status.publish", "status.set_agent", "status.clear"]);
+  assert.equal(writes[0].detail, "Checks passed");
+  assert.equal(writes[1].pane_id, fixture.pane);
+  assert.equal(writes[2].source, "ci");
+});
+
+test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Split terminal view").check();
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  await settings.getByRole("slider", { name: "Terminal font size" }).press("End");
+  assert.equal(await settings.getByRole("slider", { name: "Terminal font size" }).inputValue(), "22");
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  const divider = page.getByRole("separator", { name: "Terminal column width" });
+  await divider.press("ArrowRight");
+  await poll(() => calls.some(({ request }) => request.action === "settings.update" && request.scope === "layout"));
+  const layout = calls.find(({ request }) => request.scope === "layout").request;
+  assert.equal(layout.document.layout.splits.column, 570);
+  const secondary = page.getByRole("complementary", { name: "Other terminals" });
+  await secondary.getByText("Initial text", { exact: false }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "terminal.resize"));
+  await page.reload();
+  await divider.waitFor();
+  assert.equal(await divider.getAttribute("aria-valuenow"), "57");
+  assert.equal(await page.locator("#terminal-viewport").evaluate((node) => getComputedStyle(node).fontSize), "22px");
+  await page.setViewportSize({ width: 320, height: 720 });
+  await divider.waitFor({ state: "hidden" });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("Agent Board permits custom registration and reads persisted inbox and timeline events", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await board.getByLabel("Participant name").fill("custom-lead");
+  await board.getByRole("button", { name: "Register participant" }).click();
+  await board.getByRole("heading", { name: "custom-lead" }).waitFor();
+  await board.getByLabel("Participant name").fill("reviewer");
+  await board.getByLabel("Agent terminal").selectOption(secondPane);
+  await board.getByRole("button", { name: "Register participant" }).click();
+  await board.getByRole("heading", { name: "reviewer" }).waitFor();
+  await board.getByRole("button", { name: "Make custom-lead orchestrator" }).click();
+  await board.getByText("Orchestrator selected.").waitFor();
+  await board.getByLabel("Approval mode").selectOption("auto_start");
+  await board.getByRole("button", { name: "Save approval mode" }).click();
+  await board.getByText("Approval mode updated.").waitFor();
+  await board.getByRole("button", { name: "Inbox", exact: true }).click();
+  await board.getByLabel("Inbox participant").selectOption("reviewer");
+  await board.getByRole("button", { name: "Send a message" }).click();
+  const message = page.getByRole("dialog", { name: "Send a message" });
+  await message.getByLabel("Message", { exact: true }).fill("Review findings");
+  await message.getByRole("button", { name: "Send message", exact: true }).click();
+  await board.getByText("custom-lead → reviewer · Review findings").waitFor();
+  await board.getByRole("button", { name: "Timeline", exact: true }).click();
+  await board.getByText("custom-lead became orchestrator").waitFor();
+  await board.getByRole("button", { name: "Check for new events", exact: true }).click();
+  await poll(() => calls.filter(({ request }) => request.action === "agent.timeline").length >= 2);
+  assert(calls.filter(({ request }) => request.action === "agent.timeline").at(-1).request.after > 0);
+  await board.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  await board.getByText("custom-lead became orchestrator").waitFor();
+});
+
+test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.library.templates = [{
+    id: "health", name: "Team health", definition: {
+      sources: [], rules: [],
+      actions: [{ id: "visible", label: "Show result", kind: "diff" }, { id: "other", label: "Open other result", kind: "diff" }],
+      display: { primary_action: "visible", summary: [], details: [], elements: [
+        { kind: "label", text: "First element" }, { kind: "button", action: "visible" }, { kind: "label", text: "Last element" },
+      ] },
+    },
+  }];
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await settings.getByRole("button", { name: "Use template" }).click();
+  await settings.getByText("Template added to the workspace.").waitFor();
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Pin", exact: true }).click();
+  await settings.getByText("Widget pinned.").waitFor();
+  await settings.getByText("Other declared actions").click();
+  await settings.getByRole("button", { name: "Open other result" }).click();
+  const result = page.getByRole("dialog", { name: "Widget result" });
+  await result.getByText(/Declared action performed/).waitFor();
+  await result.getByRole("button", { name: "Close", exact: true }).click();
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  const text = await pinned.textContent();
+  assert(text.indexOf("First element") < text.indexOf("Show result"));
+  assert(text.indexOf("Show result") < text.indexOf("Last element"));
+  await pinned.getByRole("button", { name: "Show result" }).click();
+  await result.getByText(/Action performed/).waitFor();
+  assert.equal(calls.find(({ request }) => request.action === "widget.create").request.widget.template, "health");
+  assert.equal(calls.find(({ request }) => request.action === "widget.invoke").request.revision, 5);
+  assert.equal(calls.find(({ request }) => request.action === "widget.activate").request.action_id, "visible");
+});
+
+test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  const rejected = "88888888-8888-4888-8888-888888888888";
+  const canceled = "99999999-9999-4999-8999-999999999999";
+  const task = { from: "lead", to: "worker", done_when: "", artifacts: [], claimed: false };
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.agentList = [...state.board.participants, { name: "worker", pane: secondPane, online: true }];
+  state.board.proposals = [{ ...task, id: rejected, goal: "Review notes" }];
+  state.board.tasks = [{ ...task, id: canceled, goal: "Collect notes" }];
+
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  const remove = board.getByRole("button", { name: "Remove participant worker" });
+  await remove.waitFor();
+  assert(await remove.isDisabled());
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "Reject task · Review notes" }).click();
+  await board.getByText("Task rejected.").waitFor();
+  await board.getByRole("heading", { name: "Review notes" }).waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Cancel task · Collect notes" }).click();
+  await board.getByText("Task canceled.").waitFor();
+  await board.getByText("There are no proposed or active tasks.").waitFor();
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await remove.click();
+  await board.getByText("Participant removed.").waitFor();
+  await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });
+
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.list")[0].request,
+    { action: "agent.list", workspace_id: fixture.workspace });
+  assert.deepEqual(calls.filter(({ request }) => ["agent.reject", "agent.cancel", "agent.leave"].includes(request.action)).map(({ request }) => request), [
+    { action: "agent.reject", workspace_id: fixture.workspace, task: rejected },
+    { action: "agent.cancel", workspace_id: fixture.workspace, from: "lead", task: canceled },
+    { action: "agent.leave", workspace_id: fixture.workspace, name: "worker" },
+  ]);
+});
+
+test("opening for later preserves host environment and the default terminals can start afterward", async (t) => {
+  const { page, calls } = await start(t, null);
+  await page.getByRole("button", { name: "New workspace" }).click();
+  const create = page.getByRole("dialog", { name: "New workspace" });
+  await create.getByLabel("Name", { exact: true }).fill("Deferred setup");
+  await create.getByLabel("Directory on daemon host").fill("/fixture/deferred");
+  await create.getByText("Advanced workspace options").click();
+  await create.getByLabel("Environment on daemon host", { exact: false }).fill("MODE=review\nLABEL=one two");
+  await create.getByRole("button", { name: "Open and set up later" }).click();
+  await page.getByRole("heading", { name: "Deferred setup" }).waitFor();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Start default terminals" }).click();
+  await page.getByText("Default terminals ready.").waitFor();
+  await page.getByRole("button", { name: "Agent", exact: true }).waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "workspace.create").request, {
+    action: "workspace.create", name: "Deferred setup", root_dir: "/fixture/deferred",
+    env: { MODE: "review", LABEL: "one two" },
+  });
+  assert.deepEqual(calls.find(({ request }) => request.action === "workspace.provision").request, {
+    action: "workspace.provision", workspace_id: fixture.workspace,
+    options: { agent: "shell", cols: 120, rows: 40, launch_project_commands: false },
+  });
+});
+
+test("review launches an installer and workspace actions launch a saved runner and send a manifest action", async (t) => {
+  const runner = { id: "tests", name: "Unit tests", role: "runner", argv: ["test", "--unit"] };
+  const workspace = {
+    ...userWorkspace, panes: userWorkspace.panes.slice(0, 1), setup: [runner],
+    manifest: { actions: [{ id: "format", label: "Format sources", target: "agent", command: "format" }] },
+  };
+  const { page, calls, state } = await start(t, workspace);
+  state.inspection = { ...inspection, dependency_install: ["sh", "-c", "install fixture"] };
+  const actions = page.getByRole("button", { name: "Workspace actions" });
+  await actions.click();
+  await page.getByRole("button", { name: "Run saved tests · Unit tests" }).click();
+  await page.getByText("Saved tests started.").waitFor();
+  await page.getByRole("button", { name: "Runner", exact: true }).waitFor();
+  await actions.click();
+  await page.getByRole("button", { name: "Format sources" }).click();
+  await page.getByText("Project action sent to its terminal.").waitFor();
+  await actions.click();
+  await page.getByRole("button", { name: "Review saved setup" }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByRole("button", { name: "Install project dependencies", exact: false }).click();
+  await review.getByText("Installer started in a terminal.", { exact: false }).waitFor();
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByTestId("terminal-output").getByText("Installer output", { exact: false }).waitFor();
+
+  const saved = calls.find(({ request }) => request.action === "setup.launch_runner").request;
+  assert.equal(saved.workspace_id, fixture.workspace);
+  assert.deepEqual(saved.expected, runner);
+  assert(Number.isInteger(saved.cols) && Number.isInteger(saved.rows));
+  assert.deepEqual(calls.find(({ request }) => request.action === "workspace.run_manifest_action").request, {
+    action: "workspace.run_manifest_action", workspace_id: fixture.workspace, action_id: "format",
+  });
+  assert.deepEqual(calls.find(({ request }) => request.action === "setup.install").request, {
+    action: "setup.install", workspace_id: fixture.workspace, argv: ["sh", "-c", "install fixture"], cols: 120, rows: 40,
+  });
+});
+
+test("terminal controls spawn and replace panes, load a snapshot and render workspace PNG pixels", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.snapshotFallback = true;
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Fallback snapshot", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Add terminal", exact: true }).click();
+  let terminal = page.getByRole("dialog", { name: "Add terminal" });
+  await terminal.getByLabel("Role").selectOption("runner");
+  await terminal.getByLabel("Launch preset").selectOption("custom");
+  await terminal.getByLabel("Executable").fill("test");
+  await terminal.getByLabel("Arguments, one per line").fill("--pattern\none two");
+  await terminal.getByText("Advanced launch options").click();
+  await terminal.getByLabel("Shell path on daemon host").fill("/bin/sh");
+  await terminal.getByLabel("Environment, NAME=value per line").fill("MODE=review");
+  await terminal.getByRole("button", { name: "Start terminal" }).click();
+  await page.getByText("Terminal started.").waitFor();
+  await output.getByText("Started runner output", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  const tools = page.getByRole("button", { name: "Terminal actions" });
+  await tools.click();
+  await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+  terminal = page.getByRole("dialog", { name: "Replace agent" });
+  await terminal.getByLabel("Launch preset").selectOption("claude");
+  await terminal.getByRole("button", { name: "Start terminal" }).click();
+  await page.getByText("Agent replaced.").waitFor();
+  await output.getByText("Replacement output", { exact: false }).waitFor();
+  await tools.click();
+  await page.getByRole("button", { name: "Preview workspace PNG" }).click();
+  const image = page.getByRole("dialog", { name: "Preview workspace PNG" });
+  await image.getByLabel("PNG path in the workspace").fill("reports/plot.png");
+  await image.getByRole("button", { name: "Load preview" }).click();
+  const canvas = image.getByRole("img", { name: "Image from the workspace" });
+  await canvas.waitFor();
+  assert.deepEqual(await canvas.evaluate((node) => Array.from(node.getContext("2d").getImageData(0, 0, 1, 1).data)),
+    [17, 93, 185, 255]);
+
+  for (const action of ["terminal.spawn", "terminal.replace_agent"]) {
+    const { workspace_id, cols, rows, ...fields } = calls.find(({ request }) => request.action === action).request;
+    assert.equal(workspace_id, fixture.workspace);
+    assert(Number.isInteger(cols) && Number.isInteger(rows));
+    assert.deepEqual(fields, action === "terminal.spawn" ? {
+      action, role: "runner", command: ["test", "--pattern", "one two"], shell: "/bin/sh", env: { MODE: "review" },
+    } : { action, old_pane_id: fixture.pane, command: ["claude"] });
+  }
+  assert.deepEqual(calls.find(({ request }) => request.action === "terminal.snapshot").request,
+    { action: "terminal.snapshot", pane_id: fixture.pane });
+  assert.deepEqual(calls.find(({ request }) => request.action === "terminal.preview_image").request,
+    { action: "terminal.preview_image", workspace_id: fixture.workspace, path: "reports/plot.png" });
+});
+
+test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
+  const { page, calls, state } = await start(t);
+  const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
+  state.settings.document.widgets = [
+    { id: "health", name: "Health", pinned: false, definition },
+    { id: "quality", name: "Quality", pinned: false, definition },
+  ];
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
+  const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+  await health.getByRole("button", { name: "Edit widget" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  await editor.getByLabel("Widget name").fill("Build health");
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByText("Widget saved.").waitFor();
+  const original = cards.filter({ has: page.getByRole("heading", { name: "Build health", exact: true }) });
+  await original.getByRole("button", { name: "Duplicate", exact: true }).click();
+  await settings.getByText("Widget duplicated.").waitFor();
+  const duplicate = cards.filter({ has: page.getByRole("heading", { name: "Build health copy", exact: true }) });
+  await duplicate.getByRole("button", { name: "Move earlier" }).click();
+  await settings.getByText("Widget moved.").waitFor();
+  assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Build health copy", "Build health", "Quality"]);
+
+  const resultCalls = calls.filter(({ request }) => request.action === "widget.results").length;
+  await settings.getByRole("button", { name: "Refresh widget list" }).click();
+  await settings.getByText("Widget results loaded.").waitFor();
+  await duplicate.getByText("Healthy", { exact: false }).waitFor();
+  assert(calls.filter(({ request }) => request.action === "widget.results").length > resultCalls);
+  assert.deepEqual(calls.findLast(({ request }) => request.action === "widget.results").request,
+    { action: "widget.results", workspace_id: fixture.workspace });
+  await duplicate.getByRole("button", { name: "Refresh result" }).click();
+  await duplicate.getByText("Checks just refreshed", { exact: false }).waitFor();
+  await duplicate.getByRole("button", { name: "Remove widget" }).click();
+  await settings.getByText("Widget removed.").waitFor();
+  await duplicate.waitFor({ state: "hidden" });
+
+  const action = (name) => calls.find(({ request }) => request.action === "widget." + name).request;
+  const update = action("update");
+  assert.equal(update.workspace_id, fixture.workspace);
+  assert.equal(update.revision, 3);
+  assert.equal(update.widget.id, "health");
+  assert.equal(update.widget.name, "Build health");
+  const { new_id } = action("duplicate");
+  assert.match(new_id, uuid);
+  assert.deepEqual(action("duplicate"), {
+    action: "widget.duplicate", workspace_id: fixture.workspace, revision: 4, widget_id: "health", new_id,
+  });
+  assert.deepEqual(action("move"), {
+    action: "widget.move", workspace_id: fixture.workspace, revision: 5, widget_id: new_id, position: 1,
+  });
+  assert.deepEqual(action("refresh"), { action: "widget.refresh", workspace_id: fixture.workspace, widget: new_id });
+  assert.deepEqual(action("remove"), {
+    action: "widget.remove", workspace_id: fixture.workspace, revision: 6, widget_id: new_id,
+  });
+});
+
+test("template controls decode a local file, commit the reviewed definition and export its TOML", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await settings.getByLabel("Template TOML file").setInputFiles({
+    name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from(templateToml),
+  });
+  await settings.getByRole("button", { name: "Review template file" }).click();
+  const editor = page.getByRole("dialog", { name: "New template" });
+  assert.equal(await editor.getByLabel("Widget ID").inputValue(), "review-health");
+  assert.equal(await editor.getByLabel("Widget name").inputValue(), "Imported health");
+  assert(!calls.some(({ request }) => request.action === "widget.template.update"));
+  await editor.getByLabel("Widget name").fill("Reviewed health");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await settings.getByText("Template saved.").waitFor();
+  await settings.getByRole("heading", { name: "Reviewed health" }).waitFor();
+  const pending = page.waitForEvent("download");
+  await settings.getByRole("button", { name: "Export template TOML" }).click();
+  const download = await pending;
+  assert.equal(download.suggestedFilename(), "daedalus-widget-template.toml");
+  assert.equal(readFileSync(await download.path(), "utf8"), reviewedTemplateToml);
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.template.decode").request,
+    { action: "widget.template.decode", text: templateToml });
+  const update = calls.find(({ request }) => request.action === "widget.template.update").request;
+  assert.equal(update.revision, 2);
+  assert.equal(update.templates.length, 1);
+  assert.equal(update.templates[0].id, "review-health");
+  assert.equal(update.templates[0].name, "Reviewed health");
+  assert.deepEqual(update.templates[0].definition.display.elements, [{ kind: "label", text: "Checks" }]);
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.template.encode").request,
+    { action: "widget.template.encode", template: update.templates[0] });
+});

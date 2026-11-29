@@ -135,6 +135,7 @@ impl SettingsDialog {
                 return Ok(Some(ClientMessage::ApplyWorkspaceImport {
                     workspace_id: id,
                     revision: preview.revision,
+                    expected_assignments: Some(preview.current.assignments.clone()),
                     incoming: preview.incoming.clone(),
                     linked: preview.linked,
                     resolutions: editor.resolutions.clone(),
@@ -179,5 +180,6 @@ fn file_path(path: &str) -> Result<&str, String> {
 }
 
 fn read_file(path: &str) -> Result<String, String> {
-    std::fs::read_to_string(file_path(path)?).map_err(|error| error.to_string())
+    crate::local_document::read_text(std::path::Path::new(file_path(path)?), None)
+        .map_err(|error| error.to_string())
 }

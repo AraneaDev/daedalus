@@ -114,19 +114,6 @@ pub(super) fn collect_prepared_quads(
         }
     }
 
-    // 2. Top disconnect / toast banner.
-    if let Some(banner) = layout.banner {
-        let (banner_bg, message) = banner_appearance(state, theme);
-        quads.push(QuadInstance::new(banner, banner_bg));
-        quads.push(QuadInstance::from_xywh(
-            banner.x,
-            banner.bottom() - border_w,
-            banner.width,
-            border_w,
-            message.map_or(theme.border_unfocused, |(_, color)| color),
-        ));
-    }
-
     // 3. Semantic panes (background, header, pills, merged cell bgs, selection, decorations, cursor, border).
     for pane_rect in &layout.panes {
         pane::collect_pane_quads(&mut quads, pane_rect, state, theme, s, border_w, cell_size);
@@ -175,42 +162,22 @@ pub(super) fn collect_prepared_quads(
         }
     }
 
-    if state.active_workspace_id.is_some()
-        && let [agent, service, runner] = layout.panes.as_slice()
-    {
-        let agent = agent.outer;
-        let service = service.outer;
-        let runner = runner.outer;
-        let length = 24. * s;
-        let thickness = 2. * s;
-        let mut horizontal_grip = |x: f32, y: f32| {
-            quads.push(
-                QuadInstance::from_xywh(
-                    x - length / 2.,
-                    y - thickness / 2.,
-                    length,
-                    thickness,
-                    theme.text_muted,
-                )
-                .rounded(thickness / 2., 0., 0.),
-            );
-        };
-        let right_center = service.x + service.width / 2.;
-        if layout.stacked {
-            horizontal_grip(right_center, service.y);
-            horizontal_grip(right_center, runner.y);
-        } else {
-            horizontal_grip(right_center, (service.bottom() + runner.y) / 2.);
-            quads.push(
-                QuadInstance::from_xywh(
-                    (agent.right() + service.x - thickness) / 2.,
-                    agent.y + (agent.height - length) / 2.,
-                    thickness,
-                    length,
-                    theme.text_muted,
-                )
-                .rounded(thickness / 2., 0., 0.),
-            );
+    if state.active_workspace_id.is_some() {
+        for handle in layout.dividers(s) {
+            let grip = handle.grip(s);
+            let focused = state.focused_divider == Some(handle.divider);
+            if focused {
+                quads.push(QuadInstance::new(
+                    handle.bounds,
+                    theme.border_focused.with_alpha(0.35),
+                ));
+            }
+            let color = if focused {
+                theme.border_focused
+            } else {
+                theme.text_muted
+            };
+            quads.push(QuadInstance::new(grip, color).rounded(s, 0., 0.));
         }
     }
 
@@ -240,7 +207,7 @@ pub(super) fn collect_prepared_quads(
                     .border_focused
                     .with_alpha(if focused { 1.0 } else { 0.45 }),
             ),
-            Appearance::Button => (
+            Appearance::Button | Appearance::Input => (
                 theme.bg_header,
                 if focused {
                     theme.border_focused
@@ -265,6 +232,16 @@ pub(super) fn collect_prepared_quads(
             &mut quads,
             &header_button(header, s, layout.agent_board.is_some()),
         );
+        if let Some(command) = layout.command_palette_button(s) {
+            push_control(
+                &mut quads,
+                command,
+                theme.bg_window,
+                theme.border_unfocused,
+                border_w,
+                6. * s,
+            );
+        }
     }
     if let Some(board) = &layout.agent_board {
         quads.push(QuadInstance::new(board.bounds, theme.bg_pane));
@@ -285,6 +262,18 @@ pub(super) fn collect_prepared_quads(
     }
 
     let base_quad_count = quads.len() as u32;
+
+    if let Some(banner) = layout.banner {
+        let (fill, message) = banner_appearance(state, theme);
+        push_control(
+            &mut quads,
+            banner,
+            fill,
+            message.map_or(theme.border_unfocused, |(_, color)| color),
+            border_w,
+            5. * s,
+        );
+    }
 
     collect_overlay_quads(
         &mut quads,

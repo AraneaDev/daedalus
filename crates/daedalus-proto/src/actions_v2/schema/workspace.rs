@@ -1,0 +1,266 @@
+use super::{Shape, fields, json, object};
+use crate::{RecentProject, SetupInspection, types::*};
+use std::{collections::HashMap, path::PathBuf};
+
+shape!(
+    u32,
+    json!({"type": "integer", "minimum": 0, "maximum": u32::MAX})
+);
+shape!(
+    PaneStatus,
+    json!({"anyOf": [
+        {"enum": ["starting", "idle", "busy"]},
+        fields(json!({"exited": fields(json!({"code": Option::<i32>::shape()}))}))
+    ]})
+);
+shape!(
+    AgentState,
+    json!({"enum": ["idle", "thinking", "waiting_for_approval", "error"]})
+);
+shape!(
+    StatusLevel,
+    json!({"enum": ["info", "ok", "warn", "error"]})
+);
+shape!(PortSource, json!({"enum": ["docker", "local_process"]}));
+shape!(
+    MouseTracking,
+    json!({"enum": ["Off", "Press", "Button", "Drag", "Any"]})
+);
+shape!(
+    Color,
+    json!({"anyOf": [
+        {"const": "Default"},
+        fields(json!({"Indexed": u8::shape()})),
+        fields(json!({"Rgb": {"type": "array", "items": u8::shape(), "minItems": 3, "maxItems": 3}}))
+    ]})
+);
+shape!(CellFlags, String::shape());
+
+impl<A: Shape, B: Shape> Shape for (A, B) {
+    fn shape() -> serde_json::Value {
+        json!({"type": "array", "prefixItems": [A::shape(), B::shape()], "minItems": 2, "maxItems": 2})
+    }
+}
+
+record!(SetupInspection {
+    commands: Vec<(PaneRole, Vec<String>)>,
+    available: Vec<String>,
+    dependency_install: Option<Vec<String>>,
+    host: String,
+    platform: String,
+});
+
+record!(PaneSummary {
+    id: PaneId,
+    workspace_id: WorkspaceId,
+    role: PaneRole,
+    status: PaneStatus,
+    cols: u16,
+    rows: u16,
+    cwd: Option<PathBuf>,
+    last_exit_code: Option<i32>,
+    has_failure_trace: bool,
+    agent_state: Option<AgentState>,
+} optional {
+    launch_preset: String,
+    default_shell_fallback: String,
+});
+
+record!(GitWorktreeInfo {
+    path: PathBuf,
+    branch: Option<String>,
+    head: String,
+    is_primary: bool,
+    is_detached: bool,
+});
+
+record!(GitWorkspaceStatus {
+    is_worktree: bool,
+    dirty: bool,
+    ahead: u32,
+    behind: u32,
+});
+
+record!(PortMapping {
+    host_port: u16,
+    container_port: Option<u16>,
+    service: Option<String>,
+    source: PortSource,
+});
+
+record!(ContainerHealth {
+    name: String,
+    service: Option<String>,
+    state: String,
+    health: Option<String>,
+    ports: Vec<u16>,
+});
+
+record!(ExternalStatus {
+    source: String,
+    level: StatusLevel,
+    label: String,
+    detail: Option<String>,
+    updated_at_ms: u64,
+});
+
+record!(CustomAction {
+    id: String,
+    label: String,
+    target: PaneRole,
+    command: String,
+    shortcut: Option<String>,
+});
+
+record!(ProjectInfo {
+    repository: Option<PathBuf>,
+    tools: Vec<String>,
+});
+
+record!(StatusProvider {
+    id: String,
+    statuses: Vec<String>,
+});
+
+record!(SidebarWidget {
+    title: String,
+    provider: String,
+    statuses: Vec<String>,
+});
+
+record!(WidgetConfig {} optional {
+    preset: Option<String>,
+    label: Option<String>,
+    show_duration: Option<bool>,
+    show_warnings: Option<bool>,
+});
+
+record!(WorkspaceManifest {
+    agent_preset: Option<String>,
+    agent_command: Option<Vec<String>>,
+    service_command: Option<Vec<String>>,
+    runner_command: Option<Vec<String>>,
+    actions: Vec<CustomAction>,
+    status_providers: Vec<StatusProvider>,
+    sidebar_widgets: Vec<SidebarWidget>,
+} optional {
+    runner_widget: WidgetConfig,
+    service_widget: WidgetConfig,
+});
+
+record!(WorkspaceInfo {
+    id: WorkspaceId,
+    name: String,
+    root_dir: PathBuf,
+    slot_index: u16,
+    injected_env: HashMap<String, String>,
+    panes: Vec<PaneSummary>,
+    default_panes_pending: Option<bool>,
+    port_offset: u16,
+    compose_project_name: Option<String>,
+    git_branch: Option<String>,
+    git_status: Option<GitWorkspaceStatus>,
+    bound_ports: Vec<PortMapping>,
+    containers: Vec<ContainerHealth>,
+    external_statuses: Vec<ExternalStatus>,
+    manifest: Option<WorkspaceManifest>,
+    project: ProjectInfo,
+    setup: Option<Vec<crate::project::Assignment>>,
+});
+
+record!(FailureTrace {
+    pane_id: PaneId,
+    command: Option<String>,
+    exit_code: i32,
+    cwd: Option<PathBuf>,
+    output: String,
+    captured_at_ms: u64,
+    git_branch: Option<String>,
+    git_diff_stat: Option<String>,
+});
+
+record!(RunnerInsight {
+    phase: String,
+    passed: u32,
+    failed: u32,
+    warnings: u32,
+    elapsed_secs: u64,
+    diagnostic: Option<String>,
+});
+
+record!(TerminalActivity {
+    title: String,
+    attention_seq: u64,
+});
+
+record!(TerminalModes {
+    mouse: MouseTracking,
+    sgr_mouse: bool,
+    bracketed_paste: bool,
+});
+
+record!(CursorState {
+    col: u16,
+    row: u16,
+    visible: bool,
+});
+
+record!(Cell {
+    text: String,
+    fg: Color,
+    bg: Color,
+    flags: CellFlags,
+    width: u8,
+});
+
+record!(LinkSpan {
+    start: u16,
+    end: u16,
+    url: String,
+});
+
+record!(GridRow {
+    wraps: bool,
+    row_index: u16,
+    abs_row: u64,
+    cells: Vec<Cell>,
+} optional {
+    links: Vec<LinkSpan>,
+});
+
+record!(GridSnapshot {
+    pane_id: PaneId,
+    seq: u64,
+    cols: u16,
+    rows: u16,
+    cursor: CursorState,
+    rows_data: Vec<GridRow>,
+    scrollback_len: usize,
+    history_generation: u64,
+} optional {
+    terminal_modes: TerminalModes,
+    insight: RunnerInsight,
+    activity: TerminalActivity,
+});
+
+record!(GridDelta {
+    pane_id: PaneId,
+    seq: u64,
+    cols: u16,
+    rows: u16,
+    cursor: CursorState,
+    dirty_rows: Vec<GridRow>,
+    history_generation: u64,
+    scrollback_len: Option<usize>,
+} optional {
+    terminal_modes: TerminalModes,
+    insight: RunnerInsight,
+    activity: TerminalActivity,
+});
+
+record!(RecentProject {
+    name: String,
+    root_dir: PathBuf,
+    last_used: u64,
+    has_setup: bool,
+});

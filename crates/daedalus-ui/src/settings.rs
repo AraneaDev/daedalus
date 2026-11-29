@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
 mod custom;
+mod diagnostics;
 mod layout;
 pub use layout::SettingsLayout;
 mod pane_widgets;
@@ -22,6 +23,9 @@ pub enum SettingsAction {
     SaveWidgets(WorkspaceWidgets),
     InspectWidget(usize),
     OpenAgents,
+    RefreshDiagnostics,
+    CopyDiagnostics,
+    NextTheme,
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
@@ -34,6 +38,22 @@ pub enum Control {
     WidgetsPage,
     CustomWidgetsPage,
     AgentDispatch,
+    DiagnosticsPage,
+    DiagnosticRefresh,
+    DiagnosticCopy,
+    DiagnosticTheme,
+    DiagnosticLine(usize),
+    DiagnosticPrev,
+    DiagnosticNext,
+    StatusPage,
+    StatusSource,
+    StatusLabel,
+    StatusDetail,
+    StatusLevelChoice,
+    PublishStatus,
+    ClearStatus,
+    AgentStateChoice,
+    SetAgentStatus,
     SelectAssignment(usize),
     SelectWidget(usize),
     CustomNew,
@@ -150,7 +170,7 @@ impl Control {
     pub fn is_settings_navigation(self) -> bool {
         matches!(
             self,
-            AssignmentsPage | WidgetsPage | CustomWidgetsPage | AgentDispatch
+            AssignmentsPage | WidgetsPage | CustomWidgetsPage | AgentDispatch | DiagnosticsPage
         )
     }
 
@@ -186,6 +206,9 @@ impl Control {
             CustomPath => "TOML file path".into(),
             CustomRoot => "New workspace folder (optional, on daemon host)".into(),
             CustomDefinition => "Widget definition (JSON)".into(),
+            StatusSource => "Status source".into(),
+            StatusLabel => "Status label".into(),
+            StatusDetail => "Detail (optional)".into(),
             _ => return None,
         })
     }
@@ -197,6 +220,8 @@ enum Page {
     Assignments,
     PaneWidgets,
     CustomWidgets,
+    Diagnostics,
+    Status,
 }
 
 static NEXT_SAVE_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -212,13 +237,14 @@ struct PendingSave {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsDialog {
     pub open: bool,
-    standalone_output: bool,
+    standalone_output: Option<&'static str>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
     page: Page,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
+    pub diagnostics: diagnostics::Diagnostics,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
     pub widget_workspace: Option<WorkspaceId>,
@@ -308,7 +334,7 @@ impl SettingsDialog {
     }
 
     fn rows(&self) -> Vec<Vec<Control>> {
-        if self.standalone_output {
+        if self.is_standalone_output() {
             let mut rows = vec![Vec::new()];
             if self.custom.action_output {
                 self.append_detail_rows(&mut rows);
@@ -320,11 +346,13 @@ impl SettingsDialog {
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
-        pages.push(AgentDispatch);
+        pages.extend([DiagnosticsPage, AgentDispatch]);
         match self.page {
             Page::Assignments => self.assignment_rows(pages),
             Page::PaneWidgets => self.pane_widget_rows(pages),
             Page::CustomWidgets => self.custom_rows(pages),
+            Page::Diagnostics => self.diagnostic_rows(pages),
+            Page::Status => self.status_rows(pages),
         }
     }
 
@@ -341,10 +369,11 @@ impl SettingsDialog {
     }
 
     pub fn is_read_only_text(&self, control: Control) -> bool {
-        self.is_import_review_text(control)
+        matches!(control, DiagnosticLine(_))
+            || self.is_import_review_text(control)
             || (self.is_custom_page()
                 && self.custom.showing_details
-                && matches!(control, CustomDetail(index) if self.standalone_output || self.is_composed_detail(index)))
+                && matches!(control, CustomDetail(index) if self.is_standalone_output() || self.is_composed_detail(index)))
     }
 
     pub fn open_custom_page(&mut self) {
@@ -368,8 +397,11 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
-        if self.standalone_output && c == Cancel {
+        if self.is_standalone_output() && c == Cancel {
             return "Close".into();
+        }
+        if let Some(label) = self.diagnostic_label(c) {
+            return label;
         }
         if let Some(label) = self.custom_label(c) {
             return label;
@@ -448,7 +480,7 @@ impl SettingsDialog {
     }
 
     pub(crate) fn position_label(&self) -> String {
-        if self.is_custom_page() && (self.custom.sharing || self.standalone_output) {
+        if self.is_custom_page() && (self.custom.sharing || self.is_standalone_output()) {
             let pages = self.detail_line_count().div_ceil(self.detail_page_size());
             if pages > 1 {
                 format!("Page {} of {pages}", self.custom.detail_page + 1)
@@ -475,7 +507,13 @@ impl SettingsDialog {
     }
 
     pub fn heading(&self) -> String {
-        if self.is_custom_page() {
+        if self.standalone_output == Some("Runner failure") {
+            "Captured result".into()
+        } else if self.page == Page::Diagnostics {
+            "Diagnostics and activity".into()
+        } else if self.page == Page::Status {
+            "Publish workspace status".into()
+        } else if self.is_custom_page() {
             if self.custom.sharing {
                 "Workspace sharing".into()
             } else if self.custom.showing_details {
@@ -506,15 +544,11 @@ impl SettingsDialog {
     }
 
     pub fn dialog_title(&self) -> &'static str {
-        if self.standalone_output {
-            "Widget output"
-        } else {
-            "Workspace settings"
-        }
+        self.standalone_output.unwrap_or("Workspace settings")
     }
 
     pub fn is_standalone_output(&self) -> bool {
-        self.standalone_output
+        self.standalone_output.is_some()
     }
 
     pub fn open_widget_output(
@@ -531,12 +565,50 @@ impl SettingsDialog {
         self.custom.open_details(index);
         self.custom.action_output = true;
         self.custom.preview = Some(result);
-        self.standalone_output = true;
+        self.standalone_output = Some("Widget output");
+        self.focus = Cancel;
+    }
+
+    pub fn open_runner_failure(
+        &mut self,
+        workspace: WorkspaceId,
+        trace: daedalus_proto::FailureTrace,
+    ) {
+        let mut details = vec![("Exit code".into(), trace.exit_code.to_string())];
+        if let Some(command) = trace.command {
+            details.push(("Command".into(), command));
+        }
+        if let Some(cwd) = trace.cwd {
+            details.push((
+                "Working directory".into(),
+                cwd.to_string_lossy().into_owned(),
+            ));
+        }
+        details.push(("Output".into(), trace.output));
+        if let Some(branch) = trace.git_branch {
+            details.push(("Branch".into(), branch));
+        }
+        if let Some(diff) = trace.git_diff_stat {
+            details.push(("Git diff".into(), diff));
+        }
+
+        self.begin(Vec::new());
+        self.page = Page::CustomWidgets;
+        self.widget_workspace = Some(workspace);
+        self.custom.showing_details = true;
+        self.custom.action_output = true;
+        self.custom.preview = Some(daedalus_proto::workbench::WidgetResult {
+            element_values: Default::default(),
+            label: "Runner failure".into(),
+            level: daedalus_proto::StatusLevel::Error,
+            details,
+        });
+        self.standalone_output = Some("Runner failure");
         self.focus = Cancel;
     }
 
     pub fn guidance(&self) -> [&'static str; 2] {
-        if self.standalone_output {
+        if self.is_standalone_output() {
             return if self.custom.action_output {
                 ["", ""]
             } else {
@@ -554,6 +626,14 @@ impl SettingsDialog {
             Page::PaneWidgets => [
                 "Set Service and Runner pane badges.",
                 "Save to apply. Defaults inherit.",
+            ],
+            Page::Diagnostics => [
+                "Daemon, session and attributed activity.",
+                "Theme changes apply to this desktop profile.",
+            ],
+            Page::Status => [
+                "Workspace status appears in navigation.",
+                "Agent status targets the current Agent pane.",
             ],
             Page::CustomWidgets if self.custom.sharing => [
                 "Import or export this workspace.",
@@ -592,8 +672,15 @@ impl SettingsDialog {
         if self.is_saving() {
             return false;
         }
-        if self.standalone_output && !matches!(c, Cancel | CustomDetailPrev | CustomDetailNext) {
+        if self.is_standalone_output() && !matches!(c, Cancel | CustomDetailPrev | CustomDetailNext)
+        {
             return false;
+        }
+        if c.is_settings_navigation() {
+            return true;
+        }
+        if matches!(self.page, Page::Diagnostics | Page::Status) {
+            return self.diagnostic_enabled(c);
         }
         if self.is_custom_page() {
             return self.custom_enabled(c);
@@ -613,6 +700,7 @@ impl SettingsDialog {
             Page::Assignments => self.assignment_field(),
             Page::PaneWidgets => self.pane_widget_field(),
             Page::CustomWidgets => self.custom_field(),
+            Page::Diagnostics | Page::Status => self.diagnostic_field(self.focus),
         }
     }
 
@@ -652,6 +740,9 @@ impl SettingsDialog {
     }
 
     pub fn value(&self, control: Control) -> Option<&str> {
+        if matches!(self.page, Page::Diagnostics | Page::Status) {
+            return self.diagnostic_value(control);
+        }
         if self.is_custom_page() {
             return self.custom_value(control);
         }
@@ -737,12 +828,18 @@ impl SettingsDialog {
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
             AgentDispatch => return SettingsAction::OpenAgents,
+            DiagnosticsPage => {
+                self.page = Page::Diagnostics;
+                return SettingsAction::RefreshDiagnostics;
+            }
+            StatusPage => self.page = Page::Status,
             Cancel => return SettingsAction::Cancel,
             _ => {
                 return match self.page {
                     Page::Assignments => self.apply_assignment_control(c),
                     Page::PaneWidgets => self.apply_pane_widget_control(c),
                     Page::CustomWidgets => self.apply_custom_control(c),
+                    Page::Diagnostics | Page::Status => self.diagnostic_command(c),
                 };
             }
         }
@@ -754,6 +851,7 @@ impl SettingsDialog {
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
             Page::CustomWidgets => CustomWidgetsPage,
+            Page::Diagnostics | Page::Status => DiagnosticsPage,
         }
     }
 

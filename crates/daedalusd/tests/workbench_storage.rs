@@ -106,6 +106,7 @@ impl DaemonFixture {
         self.call(ClientMessage::ApplyWorkspaceImport {
             workspace_id: preview.workspace_id,
             revision: preview.revision,
+            expected_assignments: None,
             incoming: preview.incoming,
             linked: preview.linked,
             resolutions: Default::default(),
@@ -506,6 +507,7 @@ async fn saved_project_setup_survives_reopen_without_inheriting_a_workspace_impo
     let replace = |revision, document| ClientMessage::ApplyWorkspaceImport {
         workspace_id,
         revision,
+        expected_assignments: None,
         incoming: document,
         linked: false,
         resolutions: Default::default(),
@@ -1095,6 +1097,7 @@ async fn linked_import_applies_the_explicit_choices_from_a_renewed_preview() {
         |preview: WorkspaceImportPreview, resolutions| ClientMessage::ApplyWorkspaceImport {
             workspace_id,
             revision: preview.revision,
+            expected_assignments: None,
             incoming: preview.incoming,
             linked: preview.linked,
             resolutions,

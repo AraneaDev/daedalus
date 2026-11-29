@@ -18,6 +18,33 @@ pub(super) struct ViewportMetrics {
 }
 
 impl DaedalusApp {
+    pub(super) fn claim_focused_terminal_size(&mut self) {
+        self.state.focused_divider = None;
+        if self.state.terminal_resize_ownership
+            && self.state.connection == ConnectionState::Connected
+            && let Some(pane_id) = self.state.focused_pane_id()
+            && self.send_command(UiCommand::ClaimTerminalSize(pane_id))
+        {
+            self.state.last_sent_sizes.remove(&pane_id);
+            self.schedule_resize_flush();
+        }
+    }
+
+    pub(super) fn claim_visible_terminal_sizes(&mut self) {
+        if !self.state.terminal_resize_ownership
+            || self.state.connection != ConnectionState::Connected
+        {
+            return;
+        }
+        for role in [PaneRole::Agent, PaneRole::Service, PaneRole::Runner] {
+            if let Some(pane_id) = self.state.pane_id_for_role(role)
+                && self.send_command(UiCommand::ClaimTerminalSize(pane_id))
+            {
+                self.state.last_sent_sizes.remove(&pane_id);
+            }
+        }
+    }
+
     pub(super) fn schedule_resize_flush(&mut self) {
         self.pending_resize_flush_at = Some(Instant::now() + RESIZE_DEBOUNCE);
     }

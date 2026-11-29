@@ -15,6 +15,7 @@ pub(super) fn control_node(form: &WorkspaceForm, control: Control) -> NodeId {
         Control::Folder => form_node(form, 1),
         Control::Cancel => form_node(form, 2),
         Control::Save => form_node(form, 3),
+        Control::CreateOnly => form_node(form, 7),
         Control::Recent(i) => NodeId((0b110 << 61) | form.recent_row_id(i)),
     }
 }
@@ -96,6 +97,7 @@ pub(super) fn workspace_fields(
             Control::Cancel if form.submitting() => "Dismiss",
             Control::Cancel => "Cancel",
             Control::Save => "Review environment",
+            Control::CreateOnly => "Create workspace only",
             Control::Recent(_) => "",
         };
         let mut node = if let Control::Recent(i) = control {

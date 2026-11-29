@@ -6,6 +6,9 @@ pub(super) use setup_review::setup_action;
 mod active_workspace;
 mod choice_dialogs;
 mod close_workspace;
+mod dividers;
+mod local_action;
+pub(super) use dividers::action as divider_action;
 mod overlays;
 mod search;
 mod settings;
@@ -34,6 +37,7 @@ const PICKER: NodeId = NodeId(7);
 const ACTIONS: NodeId = NodeId(8);
 const WORKTREE: NodeId = NodeId(9);
 const CLOSE: NodeId = NodeId(10);
+const LOCAL_ACTION: NodeId = NodeId(26);
 const SEARCH: NodeId = NodeId(11);
 
 const SETUP_REVIEW: NodeId = NodeId(19);
@@ -41,13 +45,15 @@ const SETTINGS: NodeId = NodeId(14);
 const OPEN_SETTINGS: NodeId = NodeId(17);
 const TOGGLE_LAYOUT: NodeId = NodeId(20);
 const OPEN_SESSIONS: NodeId = NodeId(21);
+const OPEN_COMMANDS: NodeId = NodeId(22);
+const WORKSPACE_TITLE: NodeId = NodeId(25);
 const NEW_WORKSPACE: NodeId = NodeId(15);
 const VALIDATION: NodeId = NodeId(12);
 const BRANCH_TEXT: NodeId = NodeId(13);
 
 fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
     // Queued platform actions from a prior dialog must not affect its successor.
-    let first = 100 + state.worktree_modal.session() * 3;
+    let first = 100 + state.worktree_modal.session() * 6;
     (NodeId(first), NodeId(first + 1), NodeId(first + 2))
 }
 
@@ -63,6 +69,9 @@ pub(super) fn action(
         match request.target_node {
             TOGGLE_LAYOUT if state.active_workspace().is_some() => {
                 return Some(UiAction::ToggleZoom);
+            }
+            OPEN_COMMANDS if state.active_workspace().is_some() => {
+                return Some(UiAction::ToggleCommandPalette);
             }
             OPEN_SESSIONS
                 if state.connection == ConnectionState::Connected
@@ -94,6 +103,9 @@ pub(super) fn action(
         return None;
     }
     let overlay = state.active_overlay();
+    if overlay == Some(ActiveOverlay::LocalAction) {
+        return local_action::action(state, request, controls);
+    }
     if overlay == Some(ActiveOverlay::Search) {
         return search::action(state, request, controls);
     }
@@ -115,6 +127,23 @@ pub(super) fn action(
         };
         return Some(UiAction::WorktreeModalSetText(text));
     }
+    if request.action == Action::Click
+        && state.worktree_discovery_supported
+        && state.connection == ConnectionState::Connected
+    {
+        let modal = &state.worktree_modal;
+        if let Some(tree) = modal.selected_worktree()
+            && controls.worktree_open_id(modal.session(), &tree.path) == Some(request.target_node)
+        {
+            return Some(UiAction::WorktreeOpenExisting);
+        }
+        match request.target_node.0.checked_sub(branch.0) {
+            Some(3) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(-1)),
+            Some(4) if modal.discovery_error.is_some() => return Some(UiAction::WorktreeRefresh),
+            Some(5) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(1)),
+            _ => {}
+        }
+    }
     if request.action != Action::Click {
         return None;
     }
@@ -129,12 +158,26 @@ pub(super) fn action(
 
 fn named(role: Role, name: impl Into<String>) -> Node {
     let mut node = Node::new(role);
-    node.set_label(name.into());
+    let name = name.into();
+    if role == Role::Label {
+        node.set_value(name.clone());
+    }
+    node.set_label(name);
     node
 }
 
 fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     let overlay = state.active_overlay();
+    if let Some(prompt) = &state.local_prompt {
+        let mut dialog = named(Role::Dialog, prompt.title());
+        dialog.set_modal();
+        dialog.set_description(format!(
+            "{}. {} Control+Enter to approve. Escape to decline.",
+            prompt.requester_label(),
+            prompt.target()
+        ));
+        return Some((LOCAL_ACTION, dialog));
+    }
     let (id, label, description) = if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = &state.failure_recipients
     {
@@ -191,7 +234,14 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             || "No actions configured for this workspace.".to_string(),
             |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
         );
-        if state.action_palette.session_actions.is_some() {
+        if state.action_palette.global {
+            (
+                ACTIONS,
+                "Command palette",
+                "Search commands, use Up and Down to choose, Enter to run, or Escape to close."
+                    .into(),
+            )
+        } else if state.action_palette.session_actions.is_some() {
             (
                 ACTIONS,
                 "Workspace sessions",
@@ -369,7 +419,12 @@ pub(super) fn workbench_tree_with_layout(
     let mut nodes = vec![(STATUS, status)];
     let current_overlay = overlay(state);
     if state.workspace_list_loaded && current_overlay.is_none() {
-        controls.append_sidebar(state, &mut root, &mut nodes);
+        controls.append_sidebar(
+            state,
+            &mut root,
+            &mut nodes,
+            layout.map(|layout| (layout, scale)),
+        );
         controls.append_run_tests(state, &mut root, &mut nodes);
         controls.append_widgets(state, &mut root, &mut nodes, layout);
         controls.append_failed_runs(state, &mut root, &mut nodes);
@@ -388,11 +443,20 @@ pub(super) fn workbench_tree_with_layout(
         )
     } else if let Some(ws) = state.active_workspace() {
         root.push_child(WORKSPACE);
-        active_workspace::append_active_workspace(state, ws, controls, &mut nodes)
+        active_workspace::append_active_workspace(state, ws, controls, &mut nodes, layout, scale)
     } else if state.workspace_list_loaded {
         OPEN_NEW_WORKSPACE
     } else {
         WINDOW
+    };
+    let focus = if state.active_overlay().is_none() {
+        layout
+            .and_then(|layout| {
+                dividers::append(state, layout, scale, controls, &mut root, &mut nodes)
+            })
+            .unwrap_or(focus)
+    } else {
+        focus
     };
     let focus = if state.active_overlay().is_none() {
         layout
@@ -411,10 +475,11 @@ pub(super) fn workbench_tree_with_layout(
 }
 
 pub(super) fn agent_board_action(
+    state: &AppState,
     layout: &WorkspaceLayout,
     request: &ActionRequest,
 ) -> Option<daedalus_ui::agent_board::Action> {
-    agent_board::action(layout, request)
+    agent_board::action(state, layout, request)
 }
 
 #[cfg(test)]
@@ -431,6 +496,166 @@ mod tests {
 
     fn tree(state: &AppState) -> TreeUpdate {
         super::tree(state, 1200.0, 800.0, 1.0)
+    }
+
+    #[test]
+    fn worktree_open_action_does_not_retarget_after_browsing() {
+        use daedalus_proto::GitWorktreeInfo;
+        let mut state = agent_workspace();
+        state.connection = ConnectionState::Connected;
+        state.worktree_discovery_supported = true;
+        state.worktree_modal.open();
+        state.worktree_modal.worktrees = ["feature-one", "feature-two"]
+            .into_iter()
+            .map(|branch| GitWorktreeInfo {
+                path: format!("/tmp/{branch}").into(),
+                branch: Some(branch.into()),
+                head: "revision".into(),
+                is_primary: false,
+                is_detached: false,
+            })
+            .collect();
+        let mut controls = TerminalControls::default();
+        let worktree_action = |state: &AppState, controls: &mut TerminalControls| {
+            let tree = workbench_tree(state, 800., 600., 1., controls);
+            let target = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        .is_some_and(|label| label.starts_with("Open feature-"))
+                })
+                .unwrap()
+                .0;
+            ActionRequest {
+                target_tree: TreeId::ROOT,
+                target_node: target,
+                action: Action::Click,
+                data: None,
+            }
+        };
+        let before = worktree_action(&state, &mut controls);
+        assert_eq!(
+            super::action(&state, &before, &controls),
+            Some(UiAction::WorktreeOpenExisting)
+        );
+        state.worktree_modal.advance_worktree(1);
+        let after = worktree_action(&state, &mut controls);
+        assert_ne!(before.target_node, after.target_node);
+        assert_eq!(super::action(&state, &before, &controls), None);
+        assert_eq!(
+            super::action(&state, &after, &controls),
+            Some(UiAction::WorktreeOpenExisting)
+        );
+    }
+
+    #[test]
+    fn command_button_shares_pointer_bounds_and_tree_ids_remain_unique() {
+        use daedalus_ui::layout::{HitTarget, LayoutInput, compute_layout, hit_test};
+        let state = agent_workspace();
+        let mut layout = compute_layout(&LayoutInput {
+            window_w: 900.,
+            window_h: 600.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 16.,
+            sidebar_override: None,
+            has_top_banner: false,
+            zoomed: true,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        });
+        layout.workspace_header = Some(Rect::new(0., 0., 900., 40.));
+        let mut controls = TerminalControls::default();
+        let tree =
+            workbench_tree_with_layout(&state, 900., 600., 1., &mut controls, None, Some(&layout));
+        let mut ids = std::collections::HashSet::new();
+        assert!(tree.nodes.iter().all(|(id, _)| ids.insert(*id)));
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Search commands"))
+            .unwrap();
+        let rect = layout.command_palette_button(1.).unwrap();
+        assert_eq!(node.bounds(), Some(bounds(rect)));
+        assert_eq!(
+            hit_test(&layout, 1, 1., 8., 16., rect.x + 2., rect.y + 2.),
+            HitTarget::OpenCommands
+        );
+        let click = ActionRequest {
+            action: Action::Click,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        };
+        assert_eq!(
+            super::action(&state, &click, &controls),
+            Some(UiAction::ToggleCommandPalette)
+        );
+    }
+
+    #[test]
+    fn keyboard_splitter_advertises_the_same_bounds_as_the_drag_target() {
+        use daedalus_ui::layout::{
+            Divider, DividerChange, LayoutInput, PaneSplits, compute_split_layout,
+        };
+        let mut state = agent_workspace();
+        state.zoomed = false;
+        let input = LayoutInput {
+            window_w: 1100.,
+            window_h: 760.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 16.,
+            sidebar_override: Some(false),
+            has_top_banner: false,
+            zoomed: false,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        };
+        let mut splits = PaneSplits::default();
+        let layout = compute_split_layout(&input, &splits);
+        let first = layout.dividers(1.)[0];
+        state.focused_divider = Some(first.divider);
+        let mut controls = TerminalControls::default();
+        let rendered =
+            workbench_tree_with_layout(&state, 1100., 760., 1., &mut controls, None, Some(&layout));
+        let (id, node) = rendered
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Resize Agent and right terminals"))
+            .unwrap();
+        assert_eq!(node.role(), Role::Splitter);
+        assert_eq!(node.bounds(), Some(bounds(first.bounds)));
+        assert_eq!(rendered.focus, *id);
+        let increment = ActionRequest {
+            action: Action::Increment,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        };
+        assert_eq!(
+            divider_action(&state, &layout, &increment, &controls),
+            Some(UiAction::ResizeDivider {
+                divider: Divider::Column,
+                change: DividerChange::Increase
+            })
+        );
+        splits.adjust_divider(Divider::Column, DividerChange::Increase);
+        let resized = compute_split_layout(&input, &splits);
+        assert!(resized.dividers(1.)[0].center > first.center);
+        state.worktree_modal.open();
+        assert_eq!(
+            divider_action(&state, &resized, &increment, &controls),
+            None
+        );
+    }
+
+    #[test]
+    fn static_labels_expose_text_to_atspi() {
+        let node = named(Role::Label, "Checks passed");
+        assert_eq!(node.label(), Some("Checks passed"));
+        assert_eq!(node.value(), Some("Checks passed"));
     }
 
     #[test]
@@ -676,7 +901,13 @@ mod tests {
         state.toggle_search(daedalus_proto::PaneId::new());
         for expected in ["Match case off", "Match case on"] {
             let update = tree(&state);
-            assert_eq!(update.focus, SEARCH);
+            let focused = &update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .unwrap()
+                .1;
+            assert_eq!(focused.label(), Some("Search query"));
             let search = &update
                 .nodes
                 .iter()
@@ -720,11 +951,31 @@ mod tests {
             .find(|entry| entry.0 == SEARCH)
             .unwrap()
             .1;
-        let [prev, next, case] = group.children() else {
-            panic!("expected two navigation buttons and a match-case toggle");
+        let [query, prev, next, case] = group.children() else {
+            panic!("expected a query, two navigation buttons and a match-case toggle");
         };
+        assert_eq!(first.focus, *query);
+        let query_node = &first.nodes.iter().find(|(id, _)| id == query).unwrap().1;
+        assert_eq!(
+            query_node.bounds(),
+            Some(bounds(daedalus_ui::layout::overlays::search_query_rect(
+                bar
+            )))
+        );
+        assert_eq!(query_node.role(), Role::TextInput);
+        assert!(query_node.supports_action(Action::SetValue));
+        let set_query = ActionRequest {
+            action: Action::SetValue,
+            target_node: *query,
+            target_tree: TreeId::ROOT,
+            data: Some(ActionData::Value("a match".into())),
+        };
+        assert_eq!(
+            super::action(&state, &set_query, &controls),
+            Some(UiAction::SearchSetQuery("a match".into()))
+        );
         let expected_rects = daedalus_ui::layout::overlays::search_controls(bar);
-        for (id, rect) in group.children().iter().zip(expected_rects) {
+        for (id, rect) in [prev, next, case].into_iter().zip(expected_rects) {
             let node = &first.nodes.iter().find(|entry| entry.0 == *id).unwrap().1;
             assert_eq!(node.bounds(), Some(bounds(rect)));
             assert_eq!(node.is_disabled(), id != case);

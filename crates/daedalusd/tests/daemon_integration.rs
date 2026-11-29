@@ -437,8 +437,9 @@ async fn wait_for_command_finished(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn terminal_paste_uses_the_current_pty_mode() {
+async fn terminal_paste_uses_the_current_pty_mode_over_legacy_and_v2() {
     use ResponsePayload::{Ok, PaneSpawned, WorkspaceCreated};
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
 
     let dir = TempDir::new().unwrap();
     let socket = dir.path().join("daemon.sock");
@@ -477,7 +478,9 @@ async fn terminal_paste_uses_the_current_pty_mode() {
                 "/bin/sh".into(),
                 "-c".into(),
                 "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=15 of=wrapped 2>/dev/null; \
-                 printf '\\033[?2004l'; dd bs=1 count=3 of=plain 2>/dev/null"
+                 printf '\\033[?2004l'; dd bs=1 count=3 of=plain 2>/dev/null; \
+                 printf '\\033[?2004h'; dd bs=1 count=15 of=typed-wrapped 2>/dev/null; \
+                 printf '\\033[?2004l'; dd bs=1 count=3 of=typed-plain 2>/dev/null"
                     .into(),
             ]),
             shell: None,
@@ -491,9 +494,13 @@ async fn terminal_paste_uses_the_current_pty_mode() {
         panic!("expected pane");
     };
 
-    for (enabled, path, expected) in [
-        (true, "wrapped", &b"\x1b[200~a\nb\x1b[201~"[..]),
-        (false, "plain", &b"a b"[..]),
+    let wrapped = &b"\x1b[200~a\nb\x1b[201~"[..];
+    let plain = &b"a b"[..];
+    for (enabled, path, expected, typed) in [
+        (true, "wrapped", wrapped, false),
+        (false, "plain", plain, false),
+        (true, "typed-wrapped", wrapped, true),
+        (false, "typed-plain", plain, true),
     ] {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -514,18 +521,28 @@ async fn terminal_paste_uses_the_current_pty_mode() {
         })
         .await
         .expect("terminal paste mode did not update");
-        assert!(matches!(
-            send_rpc(
-                &mut client,
-                4,
-                ClientMessage::Paste {
+        let input = "a\x1b[201~\nb";
+        let request = if typed {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: Some(uuid::Uuid::new_v4()),
+                session_id: None,
+                request: ActionRequest::TerminalPaste {
                     pane_id: pane.id,
-                    data: b"a\x1b[201~\nb".to_vec(),
+                    text: input.into(),
                 },
-            )
-            .await,
-            Ok
-        ));
+            }))
+        } else {
+            ClientMessage::Paste {
+                pane_id: pane.id,
+                data: input.as_bytes().to_vec(),
+            }
+        };
+        let reply = send_rpc(&mut client, 4, request).await;
+        if typed {
+            assert!(matches!(reply, ResponsePayload::ActionV2(reply) if reply.result == Ok.into()));
+        } else {
+            assert_eq!(reply, Ok);
+        }
         let path = dir.path().join(path);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -561,7 +578,8 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
             .await;
     });
 
-    // Client 1: create workspace, spawn bash runner pane, subscribe
+    // Keep command replies separate from pane events. A short command can finish before
+    // the input acknowledgement, while send_rpc discards subscription events.
     let mut c1 = IpcStream::connect(&sock).await.unwrap();
     let ws = match send_rpc(
         &mut c1,
@@ -597,8 +615,9 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
         other => panic!("unexpected: {other:?}"),
     };
 
+    let mut events = IpcStream::connect(&sock).await.unwrap();
     send_rpc(
-        &mut c1,
+        &mut events,
         3,
         ClientMessage::Subscribe {
             pane_ids: Some(vec![pane.id]),
@@ -607,8 +626,21 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
     )
     .await;
 
-    // Wait briefly for initial bash prompt
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The shell sends its working directory from the first prompt hook.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = send_rpc(&mut c1, 3, ClientMessage::ListWorkspaces).await;
+            if matches!(response, ResponsePayload::Workspaces(workspaces)
+                if workspaces.iter().flat_map(|workspace| &workspace.panes)
+                    .any(|candidate| candidate.id == pane.id && candidate.cwd.is_some()))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Bash shell integration did not reach its first prompt");
 
     // Run passing command
     send_rpc(
@@ -620,7 +652,7 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
         },
     )
     .await;
-    let (_, code, has_trace) = wait_for_command_finished(&mut c1, 0).await;
+    let (_, code, has_trace) = wait_for_command_finished(&mut events, 0).await;
     assert_eq!(code, 0);
     assert!(!has_trace);
 
@@ -634,11 +666,12 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
         },
     )
     .await;
-    let (_, code, has_trace) = wait_for_command_finished(&mut c1, 42).await;
+    let (_, code, has_trace) = wait_for_command_finished(&mut events, 42).await;
     assert_eq!(code, 42);
     assert!(has_trace);
 
     // Disconnect client 1 and reconnect with client 2
+    drop(events);
     drop(c1);
     let mut c2 = IpcStream::connect(&sock).await.unwrap();
 
@@ -3506,6 +3539,15 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
         remove_worktree: true,
         force_remove_worktree: true,
     };
+    let ResponsePayload::ActionEventsV2(start) = send_rpc(
+        &mut client,
+        13,
+        ClientMessage::ReadActionEventsV2 { after: None },
+    )
+    .await
+    else {
+        panic!("expected event watermark");
+    };
     let error = send_rpc_result(&mut client, 3, close.clone())
         .await
         .unwrap_err()
@@ -3522,6 +3564,27 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
     assert_eq!(list[0].id, ws.id);
     assert_eq!(list[0].compose_project_name, ws.compose_project_name);
     assert!(list[0].panes.is_empty());
+    let ResponsePayload::ActionEventsV2(events) = send_rpc(
+        &mut client,
+        14,
+        ClientMessage::ReadActionEventsV2 {
+            after: Some(start.cursor),
+        },
+    )
+    .await
+    else {
+        panic!("expected action events");
+    };
+    let closes: Vec<_> = events
+        .events
+        .iter()
+        .filter(|event| event.action == "workspace.close" && event.workspace_id == Some(ws.id))
+        .collect();
+    assert_eq!(
+        closes.len(),
+        1,
+        "partial pane removal must produce one action event"
+    );
     std::fs::write(marker, "").unwrap();
     assert_eq!(send_rpc(&mut client, 5, close).await, ResponsePayload::Ok);
     assert!(!checkout.exists());
@@ -4447,4 +4510,586 @@ async fn rejected_snapshot_reports_temporary_workspace_changes() {
         shutdown.send(()).unwrap();
         task.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn shared_terminal_close_matches_existing_rpc_and_updates_workspace_state() {
+    use daedalus_proto::actions::{ActionRequest, ActionResult, VERSION};
+
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("daedalusd.sock");
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        dir.path().join("runtime"),
+        None,
+        None,
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let server_task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut client = IpcStream::connect(&socket).await.unwrap();
+    assert!(matches!(
+        send_rpc(&mut client, 1, ClientMessage::Ping).await,
+        ResponsePayload::Pong(info) if info.action_api_version == Some(VERSION)
+    ));
+    let workspace_id = match send_rpc(
+        &mut client,
+        2,
+        ClientMessage::CreateWorkspace {
+            name: "Parity".into(),
+            root_dir: dir.path().to_path_buf(),
+            env: HashMap::from([("DAEDALUS_TEST_SECRET".into(), "opaque".into())]),
+        },
+    )
+    .await
+    {
+        ResponsePayload::WorkspaceCreated(workspace) => workspace.id,
+        other => panic!("unexpected create response: {other:?}"),
+    };
+    let state = ClientMessage::ExecuteAction(ActionRequest::WorkspaceState { workspace_id });
+    for (mode, use_shared) in [false, true].into_iter().enumerate() {
+        let id = 3 + mode as u64 * 4;
+        let pane = match send_rpc(
+            &mut client,
+            id,
+            ClientMessage::SpawnPane {
+                workspace_id,
+                role: PaneRole::Agent,
+                command: None,
+                shell: None,
+                cols: 80,
+                rows: 24,
+                env: HashMap::new(),
+            },
+        )
+        .await
+        {
+            ResponsePayload::PaneSpawned(pane) => pane.id,
+            other => panic!("unexpected spawn response: {other:?}"),
+        };
+        let response = send_rpc(&mut client, id + 1, state.clone()).await;
+        assert!(matches!(
+            &response,
+            ResponsePayload::Action(ActionResult::WorkspaceState { pane_ids, .. }) if pane_ids == &[pane]
+        ));
+        assert!(!serde_json::to_string(&response).unwrap().contains("opaque"));
+        let close = if use_shared {
+            ClientMessage::ExecuteAction(ActionRequest::ClosePane { pane_id: pane })
+        } else {
+            ClientMessage::ClosePane { pane_id: pane }
+        };
+        let response = send_rpc(&mut client, id + 2, close).await;
+        if use_shared {
+            assert_eq!(
+                response,
+                ResponsePayload::Action(ActionResult::PaneClosed { pane_id: pane })
+            );
+        } else {
+            assert_eq!(response, ResponsePayload::Ok);
+        }
+        assert!(matches!(
+            send_rpc(&mut client, id + 3, state.clone()).await,
+            ResponsePayload::Action(ActionResult::WorkspaceState { pane_ids, .. }) if pane_ids.is_empty()
+        ));
+    }
+    let _ = shutdown.send(());
+    server_task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn v2_reconnect_reconciles_the_workspace_before_retrying_an_accepted_request() {
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
+    use uuid::Uuid;
+
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("daedalusd.sock");
+    let mut server = DaemonServer::bind_with_options(
+        socket.clone(),
+        dir.path().join("runtime"),
+        None,
+        None,
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    server
+        .configure_action_credentials(None, Some("automation-fixture".into()))
+        .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let server_task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut first = IpcStream::connect(&socket).await.unwrap();
+    let auth = ClientMessage::Authenticate {
+        token: "automation-fixture".into(),
+    };
+    assert_eq!(
+        send_rpc(&mut first, 1, auth.clone()).await,
+        ResponsePayload::Ok
+    );
+    let start = match send_rpc(
+        &mut first,
+        2,
+        ClientMessage::ReadActionEventsV2 { after: None },
+    )
+    .await
+    {
+        ResponsePayload::ActionEventsV2(page) => page.cursor,
+        other => panic!("unexpected action event response: {other:?}"),
+    };
+    let mutation = ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request: ActionRequest::CreateWorkspaceOnly {
+            name: "Recovered".into(),
+            root_dir: dir.path().to_path_buf(),
+            env: HashMap::from([("FIXTURE_VALUE".into(), "private-value".into())]),
+        },
+    }));
+    write_frame(
+        &mut first,
+        &Request {
+            id: 3,
+            payload: mutation.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    drop(first);
+
+    let mut reconnect = IpcStream::connect(&socket).await.unwrap();
+    assert_eq!(send_rpc(&mut reconnect, 1, auth).await, ResponsePayload::Ok);
+    let mut next_id = 2;
+    let workspace_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = send_rpc(&mut reconnect, next_id, ClientMessage::ListWorkspaces).await;
+            next_id += 1;
+            if let ResponsePayload::Workspaces(items) = response
+                && let [created] = &items[..]
+            {
+                break created.id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("accepted mutation should complete after disconnect");
+
+    let retry = send_rpc(&mut reconnect, next_id, mutation).await;
+    assert!(matches!(&retry, ResponsePayload::ActionV2(reply)
+        if matches!(&reply.result, ActionValue::Rpc(value)
+            if matches!(value.as_ref(), ResponsePayload::WorkspaceCreated(info)
+                if info.id == workspace_id && info.injected_env.is_empty()))));
+    let events = send_rpc(
+        &mut reconnect,
+        next_id + 1,
+        ClientMessage::ReadActionEventsV2 { after: Some(start) },
+    )
+    .await;
+    let ResponsePayload::ActionEventsV2(events) = events else {
+        panic!("expected v2 events");
+    };
+    let created: Vec<_> = events
+        .events
+        .iter()
+        .filter(|event| event.action == "workspace.create")
+        .collect();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].workspace_id, Some(workspace_id));
+    assert_eq!(
+        created[0].origin,
+        daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
+    );
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("private-value")
+    );
+    shutdown.send(()).unwrap();
+    server_task.await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
+    use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions};
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest as Action, ActionValue};
+    use uuid::Uuid;
+
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    image::save_buffer(
+        project.join("preview.png"),
+        &[16, 32, 64, 255],
+        1,
+        1,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    let socket = directory.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let server_task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut client = IpcStream::connect(&socket).await.unwrap();
+    let session_id = Uuid::new_v4();
+    let mut id = 0;
+    let mut call = async |action: Action| {
+        id += 1;
+        let request_id = action.mutates().then(Uuid::new_v4);
+        let reply = send_rpc(
+            &mut client,
+            id,
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id,
+                session_id: Some(session_id),
+                request: action,
+            })),
+        )
+        .await;
+        match reply {
+            ResponsePayload::ActionV2(reply) => reply.result,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    };
+    assert!(matches!(
+        call(Action::InspectSession {}).await,
+        ActionValue::Session(info) if info.session_id == session_id
+    ));
+    let options = PaneProvisionOptions {
+        agent: DefaultAgent::Shell,
+        cols: 80,
+        rows: 24,
+        launch_project_commands: false,
+    };
+    let ActionValue::Provisioned(created) = call(Action::CreateWorkspace {
+        name: "Terminal parity".into(),
+        root_dir: project.clone(),
+        options,
+        env: None,
+    })
+    .await
+    else {
+        panic!("expected provisioned workspace")
+    };
+    let workspace_id = created.workspace_id;
+    assert_eq!(created.outcomes.len(), 3);
+    assert!(
+        matches!(call(Action::WorkspaceList {}).await, ActionValue::Rpc(reply)
+        if matches!(reply.as_ref(), ResponsePayload::Workspaces(workspaces)
+            if workspaces.len() == 1 && workspaces[0].id == workspace_id))
+    );
+    assert!(
+        matches!(call(Action::InspectWorkspace { workspace_id }).await, ActionValue::Workspace(state)
+        if state.workbench_revision == 0 && state.workspace.panes.len() == 3)
+    );
+    assert!(
+        matches!(call(Action::InspectSetup { root_dir: project.clone(), executables: vec!["sh".into()] })
+        .await, ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::SetupInspection(_)))
+    );
+    assert!(
+        matches!(call(Action::PreviewImage { workspace_id, path: "preview.png".into() })
+        .await, ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::ImagePreview(image)
+            if image.valid() && image.rgba == [16, 32, 64, 255]))
+    );
+
+    let ActionValue::Rpc(spawned) = call(Action::SpawnPane {
+        workspace_id,
+        role: PaneRole::Runner,
+        command: None,
+        shell: Some("/bin/sh".into()),
+        cols: 80,
+        rows: 24,
+        env: Default::default(),
+    })
+    .await
+    else {
+        panic!("expected spawned pane")
+    };
+    let ResponsePayload::PaneSpawned(pane) = *spawned else {
+        panic!("expected live Runner pane")
+    };
+    let pane_id = pane.id;
+    assert!(
+        matches!(call(Action::TakeResizeOwnership { pane_id }).await,
+        ActionValue::ResizeOwner { owner: Some(owner) } if owner == session_id)
+    );
+    let ActionValue::Terminal(initial) = call(Action::TerminalUpdates {
+        pane_id,
+        after: None,
+    })
+    .await
+    else {
+        panic!("expected initial terminal grid")
+    };
+    let earlier = initial.snapshot.unwrap().seq;
+    assert_eq!(
+        call(Action::TerminalInput {
+            pane_id,
+            text: "printf '%s\\n' 'daedalus-'parity".into(),
+            submit: true,
+        })
+        .await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+
+    let snapshot = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let ActionValue::Rpc(reply) = call(Action::TerminalSnapshot { pane_id }).await else {
+                panic!("expected grid snapshot")
+            };
+            let ResponsePayload::Snapshot(snapshot) = *reply else {
+                panic!("expected full grid")
+            };
+            if snapshot.rows_data.iter().any(|row| {
+                row.cells
+                    .iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    == "daedalus-parity"
+            }) {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the same PTY should execute the input");
+    assert!(snapshot.seq > earlier);
+    assert!(
+        matches!(call(Action::TerminalUpdates { pane_id, after: Some(earlier) }).await,
+        ActionValue::Terminal(update) if update.resize_owner == Some(session_id)
+            && (update.snapshot.is_some() || !update.deltas.is_empty()))
+    );
+    assert!(
+        matches!(call(Action::SearchPane { pane_id, query: "daedalus-parity".into(), case_sensitive: true }).await,
+        ActionValue::Rpc(reply) if matches!(reply.as_ref(), ResponsePayload::SearchMatches { matches, .. }
+            if matches.len() == 1))
+    );
+    assert_eq!(
+        call(Action::ClosePane { pane_id }).await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+    assert_eq!(
+        call(Action::CloseWorkspace {
+            workspace_id,
+            compose_down: false,
+            remove_worktree: false,
+            force_remove_worktree: false,
+        })
+        .await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+    assert!(
+        matches!(call(Action::RecentProjects {}).await, ActionValue::Rpc(reply)
+        if matches!(reply.as_ref(), ResponsePayload::RecentProjects(projects)
+            if projects.iter().any(|entry| entry.root_dir.canonicalize().ok() == project.canonicalize().ok())))
+    );
+    shutdown.send(()).unwrap();
+    server_task.await.unwrap().unwrap();
+}
+
+#[path = "daemon_integration/typed_workbench.rs"]
+mod typed_workbench;
+
+#[tokio::test]
+async fn client_local_ipc_routes_privately_and_reconciles_disconnect() {
+    use daedalus_proto::actions_v2::client_local::{
+        ClientCommand, ClientReply, Completion, DocumentKind, Output, Receipt, Status,
+    };
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
+    use uuid::Uuid;
+
+    async fn execute(stream: &mut IpcStream, call: ActionCall) -> Result<ActionValue, ProtoError> {
+        match send_rpc_result(stream, 7, ClientMessage::ExecuteActionV2(Box::new(call))).await? {
+            ResponsePayload::ActionV2(reply) => Ok(reply.result),
+            reply => panic!("Unexpected reply: {reply:?}"),
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_supervisor(
+        socket.clone(),
+        dir.path().join("runtime"),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut requester = IpcStream::connect(&socket).await.unwrap();
+    let mut desktop = IpcStream::connect(&socket).await.unwrap();
+    let mut other = IpcStream::connect(&socket).await.unwrap();
+    let session_id = Uuid::new_v4();
+    for (client, id) in [(&mut desktop, session_id), (&mut other, Uuid::new_v4())] {
+        assert_eq!(
+            send_rpc(
+                client,
+                1,
+                ClientMessage::RegisterDesktopClient { session_id: id }
+            )
+            .await,
+            ResponsePayload::Ok
+        );
+    }
+    assert!(
+        send_rpc_result(
+            &mut requester,
+            1,
+            ClientMessage::RegisterDesktopClient { session_id }
+        )
+        .await
+        .is_err()
+    );
+    let call = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: Some(session_id),
+        request: ActionRequest::PickOpen {
+            kind: DocumentKind::Workspace,
+        },
+    };
+    let ActionValue::ClientReceipt(receipt) = execute(&mut requester, call.clone()).await.unwrap()
+    else {
+        panic!("receipt")
+    };
+    assert_eq!(
+        execute(&mut requester, call.clone()).await.unwrap(),
+        ActionValue::ClientReceipt(receipt.clone())
+    );
+    assert!(
+        execute(
+            &mut requester,
+            ActionCall {
+                request: ActionRequest::ClipboardWriteText {
+                    text: "another payload".into()
+                },
+                ..call.clone()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        execute(
+            &mut requester,
+            ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                request: ActionRequest::ClipboardWriteText {
+                    text: "é".repeat(131_073)
+                },
+                ..call.clone()
+            }
+        )
+        .await
+        .is_err()
+    );
+    let poll = ClientMessage::LocalClient(ClientCommand::Poll);
+    assert_eq!(
+        send_rpc(&mut other, 2, poll.clone()).await,
+        ResponsePayload::LocalClient(ClientReply::Prompt(None))
+    );
+    let ResponsePayload::LocalClient(ClientReply::Prompt(Some(prompt))) =
+        send_rpc(&mut desktop, 2, poll.clone()).await
+    else {
+        panic!("prompt")
+    };
+    let status = |receipt| ActionCall {
+        request_id: None,
+        session_id: None,
+        request: ActionRequest::ClientRequestStatus { receipt },
+    };
+    assert!(
+        execute(&mut requester, status(Receipt(call.request_id.unwrap())))
+            .await
+            .is_err()
+    );
+    assert!(
+        execute(&mut requester, status(Receipt(prompt.approval_id)))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        execute(&mut requester, status(receipt.clone()))
+            .await
+            .unwrap(),
+        ActionValue::ClientStatus(Status::Pending)
+    );
+    let approval_id = prompt.approval_id;
+    let begin = ClientMessage::LocalClient(ClientCommand::Begin { approval_id });
+    let finish = ClientMessage::LocalClient(ClientCommand::Finish {
+        approval_id,
+        outcome: Completion::Completed(Output::SelectedFile {
+            basename: "private.toml".into(),
+            text: "private-text".into(),
+        }),
+    });
+    assert!(send_rpc_result(&mut other, 3, begin.clone()).await.is_err());
+    assert!(
+        send_rpc_result(&mut desktop, 3, finish.clone())
+            .await
+            .is_err()
+    );
+    send_rpc(&mut desktop, 4, begin).await;
+    assert_eq!(
+        execute(&mut requester, status(receipt.clone()))
+            .await
+            .unwrap(),
+        ActionValue::ClientStatus(Status::Running)
+    );
+    assert!(
+        send_rpc_result(&mut other, 4, finish.clone())
+            .await
+            .is_err()
+    );
+    drop(desktop);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if execute(&mut requester, status(receipt.clone()))
+                .await
+                .unwrap()
+                == ActionValue::ClientStatus(Status::Indeterminate)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        execute(&mut requester, call).await.unwrap(),
+        ActionValue::ClientReceipt(receipt)
+    );
+    let mut replacement = IpcStream::connect(&socket).await.unwrap();
+    send_rpc(
+        &mut replacement,
+        1,
+        ClientMessage::RegisterDesktopClient { session_id },
+    )
+    .await;
+    assert_eq!(
+        send_rpc(&mut replacement, 2, poll).await,
+        ResponsePayload::LocalClient(ClientReply::Prompt(None))
+    );
+    assert!(send_rpc_result(&mut replacement, 3, finish).await.is_err());
+    shutdown.send(()).unwrap();
+    task.await.unwrap().unwrap();
 }

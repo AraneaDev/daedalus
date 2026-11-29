@@ -81,10 +81,13 @@ impl SettingsDialog {
             }
             CustomViewAction(index) => {
                 let widget = editor.selected().ok_or("Select a widget")?;
-                let definition = editor
+                let state = editor
                     .state
                     .as_ref()
-                    .and_then(|state| state.document.widget_definition(widget))
+                    .ok_or("Workspace settings are still loading")?;
+                let definition = state
+                    .document
+                    .widget_definition(widget)
                     .ok_or("No widget definition")?;
                 let action = definition.actions.get(index).ok_or("Select an action")?;
                 return Ok(Some(ClientMessage::InvokeWidgetAction {
@@ -122,9 +125,8 @@ impl SettingsDialog {
                 indices.push(index);
             }
         }
-        let primary = definition.primary_action();
-        for (index, action) in definition.actions.iter().enumerate() {
-            if (index < 4 || primary == Some(action)) && !indices.contains(&index) {
+        for index in 0..definition.actions.len() {
+            if !indices.contains(&index) {
                 indices.push(index);
             }
         }

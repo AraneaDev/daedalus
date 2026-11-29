@@ -103,6 +103,14 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         response: Result<ResponsePayload, String>,
     ) {
+        if operation == WorkbenchOperation::StatusEdit {
+            match response {
+                Ok(ResponsePayload::Ok) => self.show_toast("Workspace status updated.", false),
+                Ok(_) => self.show_toast("Unexpected reply while updating workspace status.", true),
+                Err(message) => self.show_toast(message, true),
+            }
+            return;
+        }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
         let applies = match operation {
             WorkbenchOperation::WidgetPreview(token) => {
@@ -167,7 +175,10 @@ impl DaedalusApp {
     fn finish_workbench_operation(&mut self, operation: WorkbenchOperation) {
         let editor = &mut self.state.settings.custom;
         match operation {
-            WorkbenchOperation::WidgetEdit if editor.draft_matches_saved_widget() => {
+            WorkbenchOperation::WidgetEdit
+            | WorkbenchOperation::WidgetMutation {
+                save_draft: true, ..
+            } if editor.draft_matches_saved_widget() => {
                 editor.draft = None;
                 editor.clear_preview();
             }

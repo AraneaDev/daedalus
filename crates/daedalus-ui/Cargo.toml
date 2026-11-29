@@ -10,6 +10,7 @@ accesskit_winit = "0.34.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 arboard.workspace = true
+rfd = "0.18"
 bytemuck.workspace = true
 clap.workspace = true
 daedalus-proto = { path = "../daedalus-proto" }

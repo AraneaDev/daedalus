@@ -88,25 +88,27 @@ class Accessibility:
             self.call(node, "org.a11y.atspi.Accessible.GetChildren"),
         )
 
-    def name(self, node):
+    def property(self, node, name):
         reply = self.call(
             node,
             "org.freedesktop.DBus.Properties.Get",
             "string:org.a11y.atspi.Accessible",
-            "string:Name",
+            f"string:{name}",
         )
         match = re.search(r'string "([^"]*)"', reply)
         return match[1] if match else ""
 
-    def find(self, root, label, *, prefix=False):
+    def find_all(self, root, label, *, prefix=False):
         nodes = deque(self.children(root))
         while nodes:
             node = nodes.popleft()
-            name = self.name(node)
+            name = self.property(node, "Name")
             if name.startswith(label) if prefix else name == label:
-                return node
+                yield node
             nodes.extend(self.children(node))
-        return None
+
+    def find(self, root, label, *, prefix=False):
+        return next(self.find_all(root, label, prefix=prefix), None)
 
     def window(self):
         for app in self.children(self.ROOT):
@@ -114,6 +116,11 @@ class Accessibility:
             if window:
                 return window
         return None
+
+    def focused(self, node):
+        reply = self.call(node, "org.a11y.atspi.Accessible.GetState")
+        words = re.findall(r"uint32 (\d+)", reply)
+        return bool(words and int(words[0]) & (1 << 12))  # ATSPI_STATE_FOCUSED
 
     def center(self, node, *, button):
         if button:
@@ -163,6 +170,10 @@ class Workbench:
     def shortcut(self, name):
         self.key("Control_L", "Shift_L", name)
 
+    def type_text(self, text):
+        for char in text:
+            self.key("space" if char == " " else char)
+
     def click(self, x, y):
         xtest.fake_input(self.screen, X.MotionNotify, x=x, y=y)
         for event in (X.ButtonPress, X.ButtonRelease):
@@ -178,10 +189,20 @@ class Workbench:
     def wait_absent(self, label, *, prefix=False):
         until(f"{label} to close", lambda: not self.find(label, prefix=prefix))
 
-    def click_control(self, label, *, prefix=False, button=True):
+    def wait_focus(self, label):
+        def focused():
+            node = self.find(label)
+            return node if node and self.a11y.focused(node) else None
+
+        return until(f"keyboard focus on {label}", focused)
+
+    def click_control(self, label, *, prefix=False, button=True, index=0):
         def target():
-            node = self.find(label, prefix=prefix)
-            return self.a11y.center(node, button=button) if node else None
+            nodes = self.a11y.find_all(self.tree, label, prefix=prefix)
+            for match, node in enumerate(nodes):
+                if match == index:
+                    return self.a11y.center(node, button=button)
+            return None
 
         self.click(*until(f"enabled, visible {label}", target))
 
@@ -219,7 +240,12 @@ exec cat
 AGENT
         chmod +x "$PATH/codex" ;;
     ci) mkdir node_modules ;;
-    test) echo ran >> test-runs ;;
+    test)
+        if [ -f fail-tests ]; then
+            echo "parity runner failure"
+            exit 9
+        fi
+        echo ran >> test-runs ;;
     'run dev') touch server-started ;;
     *) exit 3 ;;
 esac
@@ -310,6 +336,7 @@ def exercise(binaries, scratch, screen):
             ui.wait_absent("Review environment")
             ui.wait_control("Workspace orbit")
             ui.wait_control("Run tests")
+            exercise_keyboard(ui)
             ui.shortcut("t")
             runs = project / "test-runs"
             until(
@@ -504,8 +531,123 @@ def exercise(binaries, scratch, screen):
             ui.wait_absent(project_dialog)
             ui.wait_control("Workspace orbit")
             assert cli("workspace", "list").stdout.count("panes=") == 1
+            exercise_workspace_status(ui, cli)
             exercise_agent_board(ui, cli)
+            exercise_runner_failure(ui, project)
             ui.close(client)
+
+        listing = cli("workspace", "list", "--json")
+        assert listing.returncode == 0, listing.stderr
+        previous = json.loads(listing.stdout)[0]["id"]
+        assert cli("workspace", "close", previous).returncode == 0
+        with running(
+            binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
+        ) as client:
+            ui = Workbench(screen, client)
+            ui.click_control("Create workspace only")
+            ui.wait_control("Workspace orbit")
+            listing = cli("workspace", "list", "--json")
+            assert listing.returncode == 0, listing.stderr
+            created = json.loads(listing.stdout)
+            assert len(created) == 1
+            assert created[0]["id"] != previous
+            assert created[0]["root_dir"] == str(project)
+            assert created[0]["pane_ids"] == []
+            ui.close(client)
+
+
+def exercise_keyboard(ui):
+    terminal = "Coding agent, Agent pane in orbit"
+    ui.wait_focus(terminal)
+    ui.type_text("paritymarker")
+    ui.key("Return")
+
+    ui.key("Control_L", "k")
+    ui.wait_control("Command palette")
+    ui.type_text("search term")
+    ui.wait_control("Search terminal")
+    ui.key("Return")
+    ui.wait_absent("Command palette")
+    query = ui.wait_focus("Search query")
+    assert ui.a11y.center(query, button=False)
+    ui.type_text("paritymarker")
+
+    def previous_match():
+        node = ui.find("Previous match")
+        return node and ui.a11y.center(node, button=True)
+
+    until("an enabled terminal search match", previous_match)
+    ui.key("Escape")
+    ui.wait_absent("Search pane")
+    ui.wait_focus(terminal)
+
+    if ui.find("Split view"):
+        ui.shortcut("z")
+    divider = "Resize Agent and right terminals"
+    ui.wait_control(divider)
+    ui.key("F6")
+    node = ui.wait_focus(divider)
+    before = ui.a11y.center(node, button=False)
+    assert before
+
+    def divider_moved():
+        after = ui.a11y.center(node, button=False)
+        return after and after[0] > before[0]
+
+    ui.key("Right")
+    until("keyboard resize to move the column divider", divider_moved)
+    ui.key("Escape")
+    ui.wait_focus(terminal)
+
+
+def exercise_runner_failure(ui, project):
+    (project / "fail-tests").touch()
+    ui.click_control("Agent board")
+    ui.shortcut("t")
+    ui.wait_control("Open failed run in orbit")
+    ui.shortcut("u")
+    ui.click_control("View failure · ", prefix=True)
+    ui.wait_control("Runner failure")
+    ui.wait_control("Exit code · 9")
+    ui.wait_control("Output · parity runner failure")
+    ui.click_control("Close")
+    ui.wait_absent("Runner failure")
+
+
+def exercise_workspace_status(ui, cli):
+    ui.shortcut("s")
+    ui.click_control("Diagnostics")
+    ui.click_control("Refresh diagnostics")
+    ui.wait_control("Settings revision · ", prefix=True)
+    ui.click_control("Next activity")
+    ui.wait_control("Agents · 0 participants, 0 proposals, 0 tasks")
+    session = ui.wait_control("Session ", prefix=True)
+    identity = ui.a11y.property(session, "Name")
+    assert re.fullmatch(r"Session [0-9a-f-]{36} · Daemon RPC", identity), identity
+    ui.click_control("Workspace status")
+    ui.click_control("Status label", button=False)
+    ui.type_text("release ready")
+    ui.click_control("Level · Info")
+    ui.click_control("Publish status")
+
+    def has_status():
+        result = cli("workspace", "list")
+        assert result.returncode == 0, result.stderr
+        return "desktop.manual:release ready" in result.stdout
+
+    until("published source on the workspace", has_status)
+    ui.click_control("Clear source")
+    until("cleared source on the workspace", lambda: not has_status())
+    ui.click_control("Agent · idle")
+    ui.wait_control("Agent · thinking")
+    ui.click_control("Set agent status")
+    ui.key("Escape")
+
+    def agent_thinking():
+        node = ui.find("Coding agent, Agent pane in orbit")
+        return node and "Agent thinking" in ui.a11y.property(node, "Description")
+
+    until("daemon agent status in the terminal accessibility tree", agent_thinking)
 
 
 def exercise_agent_board(ui, cli):
@@ -536,26 +678,93 @@ def exercise_agent_board(ui, cli):
     )
 
     ui.click_control("Tasks")
-    goal = "Review the workspace checks"
-    proposal = agent("dispatch", lead, worker, goal, "--done-when", "Checks pass")
-    assert proposal["kind"] == "proposed"
-    assert agent("next", worker)["task"] is None
+
+    def edit(label, value):
+        ui.click_control(label, button=False)
+        ui.type_text(value)
+
+    def dispatch(goal):
+        ui.click_control("Dispatch task")
+        edit("Goal", goal)
+        edit("Done when", "checks pass")
+        ui.click_control("Submit")
+
+    goal = "review workspace checks"
+    dispatch(goal)
+
+    def proposed():
+        proposals = agent("board")["proposals"]
+        return proposals[0] if proposals and proposals[0]["goal"] == goal else None
+
+    proposal = until("native dispatch proposes the reviewed goal", proposed)
+    assert proposal["from"] == lead
+    assert proposal["to"] == worker
+    assert proposal["done_when"] == "checks pass"
     ui.click_control("Approve")
-    ui.wait_control("Open terminal")
-    claimed = agent("next", worker)["task"]
-    assert claimed["id"] == proposal["task"]["id"]
-    agent("finish", worker, claimed["id"], "completed", "Checks passed")
-    ui.wait_absent("Open terminal")
+    ui.wait_control("Claim next")
+    ui.click_control("Claim next")
+
+    def claimed():
+        tasks = agent("board")["tasks"]
+        return next(
+            (
+                task
+                for task in tasks
+                if task["id"] == proposal["id"] and task["claimed"]
+            ),
+            None,
+        )
+
+    until("native claim updates the reviewed task", claimed)
+    ui.click_control("Finish")
+    edit("Result", "checks passed")
+    ui.click_control("Submit")
+    until("native finish removes the task", lambda: not agent("board")["tasks"])
+    ui.click_control("Timeline")
+    ui.wait_control("checks passed")
+    ui.click_control("Tasks")
+
+    goal = "review rejected work"
+    dispatch(goal)
+    until("second proposal", proposed)
+    ui.click_control("Reject")
+    until("native reject removes the proposal", lambda: not agent("board")["proposals"])
+    ui.click_control("Timeline")
+    ui.wait_control("Proposal rejected")
+    ui.click_control("Tasks")
 
     ui.click_control("Auto-start")
     until("Auto-start mode", lambda: agent("board")["mode"] == "auto_start")
-    goal = "Review the follow-up"
-    task = agent("dispatch", lead, worker, goal, "--done-when", "Review is complete")
-    assert task["kind"] == "dispatched"
-    assert not agent("board")["proposals"]
-    ui.wait_control("Open terminal")
-    ui.click_control("Activity")
-    ui.wait_absent("Open terminal")
+    goal = "review cancelled work"
+    dispatch(goal)
+    ui.wait_control(f"Queued · {goal}")
+    ui.click_control("Cancel task")
+    until("native cancel removes the queued task", lambda: not agent("board")["tasks"])
+    ui.click_control("Timeline")
+    ui.wait_control("Task cancelled")
+    ui.click_control("Tasks")
+
+    ui.click_control("Send message")
+    edit("Message", "check the release notes")
+    ui.click_control("Submit")
+    ui.click_control("Timeline")
+    ui.wait_control(f"{lead} → {worker}")
+    ui.wait_control("check the release notes")
+
+    ui.click_control("Inbox")
+    members = [member["name"] for member in agent("board")["participants"]]
+    ui.click_control("Open inbox", index=members.index(worker))
+    ui.wait_control("Refresh inbox")
+    ui.wait_control("check the release notes")
+
+    ui.click_control("Agents")
+    ui.click_control("Refresh participants")
+    ui.wait_control(worker)
+    ui.click_control("Leave")
+    until(
+        "native leave removes a participant",
+        lambda: len(agent("board")["participants"]) == 1,
+    )
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

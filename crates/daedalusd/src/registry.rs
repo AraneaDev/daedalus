@@ -1,12 +1,18 @@
+mod action_calls;
+mod action_log;
+mod actions;
 mod agent_bridge;
+pub(crate) mod client_local;
 mod panes;
 mod persistence;
 mod projects;
+mod settings_actions;
 mod status;
 mod widget_actions;
 mod widget_runtime;
 mod workbench_config;
 mod workbench_import;
+mod workspace_actions;
 
 use self::panes::DefaultPanes;
 use self::persistence::WorkspaceChange;
@@ -22,8 +28,8 @@ use crate::workbench::scheduler::WidgetCommands;
 use crate::workbench::store::WorkbenchStore;
 use crate::worktree::{self, WorktreeError};
 use daedalus_proto::{
-    AgentState, ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo,
-    PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, ProtoError, ServerEvent, WorkspaceId,
+    ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, PaneId,
+    PaneRole, PaneStatus, PaneSummary, PortMapping, ProtoError, ServerEvent, WorkspaceId,
     WorkspaceInfo, WorkspaceManifest,
 };
 use std::collections::{HashMap, HashSet};
@@ -214,6 +220,9 @@ fn build_workspace_record(
 
 pub struct Registry {
     journal_epoch: WorkspaceId,
+    action_log: Mutex<action_log::ActionLog>,
+    action_calls: action_calls::ActionCalls,
+    pub(crate) client_local: client_local::ClientLocal,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: broadcast::Sender<ServerEvent>,
@@ -251,6 +260,9 @@ impl Registry {
             crate::agent_bus::Store::new(state_directory.map(|parent| parent.join("agent-bus")));
         Self {
             journal_epoch: WorkspaceId::new(),
+            action_log: Mutex::default(),
+            action_calls: action_calls::ActionCalls::default(),
+            client_local: Default::default(),
             supervisor,
             shell_integration,
             event_tx,
@@ -297,6 +309,65 @@ impl Registry {
             .get(&id)
             .ok_or(ProtoError::WorkspaceNotFound(id))?;
         Ok(ws.journal.read(id, self.journal_epoch, cursor))
+    }
+
+    pub(crate) async fn deduplicate_action<F, Fut>(
+        &self,
+        call: &daedalus_proto::actions_v2::ActionCall,
+        origin: daedalus_proto::actions::ActionOrigin,
+        execute: F,
+    ) -> Result<daedalus_proto::actions_v2::ActionReply, ProtoError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<
+                Output = Result<daedalus_proto::actions_v2::ActionReply, ProtoError>,
+            >,
+    {
+        self.action_calls.execute(call, origin, execute).await
+    }
+
+    pub(crate) async fn client_local_command(
+        &self,
+        owner: uuid::Uuid,
+        browser: bool,
+        command: daedalus_proto::actions_v2::client_local::ClientCommand,
+    ) -> Result<daedalus_proto::actions_v2::client_local::ClientReply, ProtoError> {
+        use daedalus_proto::actions_v2::client_local::ClientCommand;
+        if matches!(command, ClientCommand::Finish { .. }) {
+            // Publish the result and its redacted event without yielding between them.
+            let mut log = self.action_log.lock().await;
+            let (reply, event) = self.client_local.command(owner, browser, command)?;
+            if let Some((action, origin)) = event {
+                log.record_v2(None, action, origin);
+            }
+            return Ok(reply);
+        }
+        self.client_local
+            .command(owner, browser, command)
+            .map(|(reply, _)| reply)
+    }
+
+    pub(crate) async fn record_action(
+        &self,
+        workspace: Option<WorkspaceId>,
+        action: &'static str,
+        origin: daedalus_proto::actions::ActionOrigin,
+    ) -> daedalus_proto::actions_v2::EventCursor {
+        self.action_log
+            .lock()
+            .await
+            .record_v2(workspace, action, origin)
+    }
+
+    pub(crate) async fn action_cursor(&self) -> daedalus_proto::actions_v2::EventCursor {
+        self.action_log.lock().await.cursor()
+    }
+
+    pub(crate) async fn action_events_v2(
+        &self,
+        after: Option<daedalus_proto::actions_v2::EventCursor>,
+    ) -> daedalus_proto::actions_v2::EventPage {
+        self.action_log.lock().await.page_v2(after)
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<ServerEvent> {
@@ -615,14 +686,35 @@ impl Registry {
         remove_worktree: bool,
         force_remove_worktree: bool,
     ) -> Result<(), ProtoError> {
-        self.close_workspace_internal(
+        self.close_workspace_tracked(
             workspace_id,
             compose_down,
             remove_worktree,
             force_remove_worktree,
-            true,
         )
         .await
+        .0
+    }
+
+    pub(crate) async fn close_workspace_tracked(
+        &self,
+        workspace_id: WorkspaceId,
+        compose_down: bool,
+        remove_worktree: bool,
+        force_remove_worktree: bool,
+    ) -> (Result<(), ProtoError>, bool) {
+        let mut committed = false;
+        let result = self
+            .close_workspace_internal(
+                workspace_id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree,
+                true,
+                &mut committed,
+            )
+            .await;
+        (result, committed)
     }
 
     async fn close_workspace_internal(
@@ -632,6 +724,7 @@ impl Registry {
         remove_worktree: bool,
         force_remove_worktree: bool,
         persist: bool,
+        committed: &mut bool,
     ) -> Result<(), ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let (root_dir, project, remove_worktree) = {
@@ -676,6 +769,7 @@ impl Registry {
             handles
         };
         let had_panes = !handles.is_empty();
+        *committed = had_panes;
         for handle in handles {
             handle.close().await;
         }
@@ -701,6 +795,7 @@ impl Registry {
             {
                 workspace.compose_removed |= compose_removed;
                 workspace.worktree_removed |= remove_worktree;
+                *committed = true;
             }
             if let Err(error) = self
                 .commit_workspace_change(WorkspaceChange::Close(workspace_id))
@@ -728,6 +823,7 @@ impl Registry {
                 .forget_workspace(workspace_id);
             self.notify_membership();
         }
+        *committed = true;
         Ok(())
     }
 
@@ -773,7 +869,7 @@ impl Registry {
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {
             let _ = self
-                .close_workspace_internal(id, false, false, false, false)
+                .close_workspace_internal(id, false, false, false, false, &mut false)
                 .await;
         }
     }
@@ -821,52 +917,6 @@ impl Registry {
                 "either workspace_id or root_dir must be provided".to_string(),
             ))
         }
-    }
-
-    pub async fn set_agent_state(
-        &self,
-        pane_id: Option<PaneId>,
-        workspace_id: Option<WorkspaceId>,
-        root_dir: Option<PathBuf>,
-        state: AgentState,
-    ) -> Result<(), ProtoError> {
-        let handle = if let Some(pid) = pane_id {
-            self.get_pane(pid).await?
-        } else {
-            if workspace_id.is_none() && root_dir.is_none() {
-                return Err(ProtoError::InvalidRequest(
-                    "one of pane_id, workspace_id, or root_dir must be provided".to_string(),
-                ));
-            }
-            let canonical_target =
-                Self::canonicalize_target(workspace_id, root_dir.as_deref()).await;
-
-            let ws_id;
-            let agent_handle = {
-                let ws_map = self.workspaces.read().await;
-                let pane_map = self.panes.read().await;
-                ws_id = Self::resolve_workspace_in_map(
-                    &ws_map,
-                    workspace_id,
-                    root_dir.as_deref(),
-                    canonical_target.as_deref(),
-                )?;
-                let ws = ws_map
-                    .get(&ws_id)
-                    .ok_or(ProtoError::WorkspaceNotFound(ws_id))?;
-                ws.pane_ids
-                    .iter()
-                    .filter_map(|pid| pane_map.get(pid))
-                    .find(|h| h.role() == PaneRole::Agent)
-                    .cloned()
-            };
-
-            agent_handle.ok_or_else(|| {
-                ProtoError::InvalidRequest(format!("workspace {ws_id} has no agent pane"))
-            })?
-        };
-
-        handle.set_agent_state(state).await
     }
 
     pub async fn preview_image(
@@ -1061,6 +1111,12 @@ impl Registry {
         };
 
         if changed {
+            self.record_action(
+                Some(workspace_id),
+                "workspace.runtime_updated",
+                daedalus_proto::actions::ActionOrigin::DaemonBackground,
+            )
+            .await;
             let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
                 workspace_id,
                 bound_ports,

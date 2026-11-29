@@ -8,7 +8,7 @@ const PICKER_ITEM_LOGICAL_GAP: f32 = 4.0;
 const PICKER_PAD_LOGICAL: f32 = 12.0;
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
-const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 184.0;
+const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 226.0;
 pub(crate) const WORKTREE_HEADER_LOGICAL_HEIGHT: f32 = 38.0;
 const WORKTREE_INPUT_LOGICAL_HEIGHT: f32 = 36.0;
 const WORKTREE_PAD_LOGICAL: f32 = 20.0;
@@ -134,6 +134,23 @@ pub fn worktree_input_rect(modal: Rect, scale_factor: f32) -> Rect {
     Rect::new(x, y, w, WORKTREE_INPUT_LOGICAL_HEIGHT * s)
 }
 
+pub fn worktree_discovery_rects(modal: Rect, scale: f32) -> [Rect; 3] {
+    let input = worktree_input_rect(modal, scale);
+    let s = worktree_content_scale(modal, scale);
+    let button = (32. * s).min(input.width * 0.16);
+    let y = input.bottom() + 10. * s;
+    [
+        Rect::new(input.x, y, button, 30. * s),
+        Rect::new(
+            input.x + button,
+            y,
+            (input.width - 2. * button).max(0.),
+            30. * s,
+        ),
+        Rect::new(input.right() - button, y, button, 30. * s),
+    ]
+}
+
 /// Computes the top-right floating physical-pixel rectangle of the scrollback search bar
 /// inside `pane_rect`.
 pub fn search_bar_rect(pane_rect: &PaneRect, scale_factor: f32) -> Rect {
@@ -146,6 +163,10 @@ pub fn search_bar_rect(pane_rect: &PaneRect, scale_factor: f32) -> Rect {
     let x = pane_rect.outer.right() - bar_w - margin;
     let y = pane_rect.header.bottom() + top_margin;
     Rect::new(x, y, bar_w, bar_h)
+}
+
+pub fn search_query_rect(bar: Rect) -> Rect {
+    Rect::new(bar.x, bar.y, bar.width, bar.height * 0.5)
 }
 
 /// Previous, next and match-case hit areas occupy the lower row of the search bar.
@@ -322,6 +343,18 @@ pub fn close_modal_confirm_rect(modal: Rect, scale_factor: f32) -> Rect {
     let pad = metrics.pad * s;
     let btn_w = (modal.right() - pad - (cancel.right() + gap)).max(0.0);
     Rect::new(cancel.right() + gap, cancel.y, btn_w, cancel.height)
+}
+
+/// Shared geometry for the approval panel and its accessible controls.
+pub fn local_action_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 2]) {
+    let modal = close_workspace_modal_rect(width, height, scale);
+    (
+        modal,
+        [
+            close_modal_cancel_rect(modal, scale),
+            close_modal_confirm_rect(modal, scale),
+        ],
+    )
 }
 
 #[cfg(test)]

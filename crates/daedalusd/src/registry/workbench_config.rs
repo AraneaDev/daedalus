@@ -1,6 +1,7 @@
 use super::Registry;
 use crate::workbench::scheduler::WidgetCommands;
 use crate::workbench::store::{Change, RepoLink};
+use daedalus_proto::actions_v2::SettingsScope;
 use daedalus_proto::workbench::{PaneWidgets, WorkbenchState, WorkspaceDocument};
 use daedalus_proto::{PaneRole, ProtoError, ServerEvent, WorkspaceId};
 use std::sync::Arc;
@@ -9,6 +10,13 @@ impl Registry {
     pub(crate) async fn workbench(&self, id: WorkspaceId) -> Result<WorkbenchState, ProtoError> {
         let registration = self.workbench_widget_commands(id).await?;
         self.workbench_for_registration(id, registration).await
+    }
+
+    pub(super) async fn configured_workbench(&self, id: WorkspaceId) -> Option<WorkbenchState> {
+        self.workbench(id)
+            .await
+            .ok()
+            .filter(|state| state.revision > 0)
     }
 
     pub(super) async fn workbench_for_registration(
@@ -31,7 +39,7 @@ impl Registry {
         revision: Option<u64>,
         document: WorkspaceDocument,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
-        self.commit_workbench(id, revision, document, RepoLink::Keep)
+        self.edit_workbench(id, revision, |current| *current = document)
             .await
     }
 
@@ -41,25 +49,74 @@ impl Registry {
         revision: Option<u64>,
         edit: impl FnOnce(&mut WorkspaceDocument),
     ) -> Result<Change<WorkbenchState>, ProtoError> {
+        self.edit_workbench_document(id, revision, false, edit)
+            .await
+    }
+
+    async fn edit_workbench_document(
+        &self,
+        id: WorkspaceId,
+        revision: Option<u64>,
+        scoped: bool,
+        edit: impl FnOnce(&mut WorkspaceDocument),
+    ) -> Result<Change<WorkbenchState>, ProtoError> {
         let _guard = self.lock_workspace_lifecycle(id).await?;
         let mut state = self.workbench(id).await?;
         if state.revision != revision.unwrap_or(0) {
             return Ok(Change::Conflict(state));
         }
+        let before = (scoped && state.revision == 0).then(|| state.document.clone());
         edit(&mut state.document);
+        if before.as_ref() == Some(&state.document) {
+            return Ok(Change::Applied(state));
+        }
         self.commit_workbench_locked(id, revision, state.document, RepoLink::Keep)
             .await
     }
 
-    pub(super) async fn commit_workbench(
+    pub(crate) async fn update_workbench_settings(
         &self,
         id: WorkspaceId,
-        revision: Option<u64>,
+        revision: u64,
         document: WorkspaceDocument,
-        repo_link: RepoLink,
+        scope: Option<SettingsScope>,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
-        let _guard = self.lock_workspace_lifecycle(id).await?;
-        self.commit_workbench_locked(id, revision, document, repo_link)
+        let Some(scope) = scope else {
+            return self.update_workbench(id, Some(revision), document).await;
+        };
+        self.edit_workbench_document(id, Some(revision), true, |current| match scope {
+            SettingsScope::Layout => current.layout = document.layout,
+            SettingsScope::PaneWidgets => current.pane_widgets = document.pane_widgets,
+            SettingsScope::Widgets => {
+                current.widgets = document.widgets;
+                current.templates = document.templates;
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn update_reviewed_workbench(
+        &self,
+        id: WorkspaceId,
+        revision: u64,
+        document: WorkspaceDocument,
+        scope: Option<SettingsScope>,
+    ) -> Result<Change<WorkbenchState>, ProtoError> {
+        if revision != 0 || scope.is_some() {
+            return self
+                .update_workbench_settings(id, revision, document, scope)
+                .await;
+        }
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        // At revision zero, setup defaults can change through another workspace
+        // for this folder. Serialize with setup persistence so the check and
+        // the first document commit see the same defaults.
+        let _setup = self.persist_lock.lock().await;
+        let current = self.workbench(id).await?;
+        if current.revision != 0 || current.document.assignments != document.assignments {
+            return Ok(Change::Conflict(current));
+        }
+        self.commit_workbench_locked(id, Some(revision), document, RepoLink::Keep)
             .await
     }
 
@@ -76,7 +133,9 @@ impl Registry {
             .workbench_store
             .update_workspace(id, revision, document, repo_link, setup)
             .await?;
-        if let Change::Applied(state) = &result {
+        if let Change::Applied(state) = &result
+            && state.revision != revision.unwrap_or(0)
+        {
             self.project_setups.write().await.forget_workspace(id);
             Self::publish_workbench_change(&self.event_tx, id, &widget_commands, state);
         }

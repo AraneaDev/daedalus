@@ -178,12 +178,21 @@ impl Registry {
         &self,
         id: WorkspaceId,
         revision: u64,
+        expected_assignments: Option<Vec<daedalus_proto::Assignment>>,
         incoming: WorkspaceDocument,
         linked: bool,
         resolutions: BTreeMap<String, ConflictChoice>,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let _setup = if revision == 0 && expected_assignments.is_some() {
+            Some(self.persist_lock.lock().await)
+        } else {
+            None
+        };
         let state = self.workbench(id).await?;
-        if state.revision != revision {
+        if state.revision != revision
+            || expected_assignments.is_some_and(|expected| expected != state.document.assignments)
+        {
             return Ok(Change::Conflict(state));
         }
         self.check_linked_import(id, &incoming, linked).await?;
@@ -198,7 +207,7 @@ impl Registry {
                 fields.join(", ")
             )));
         }
-        self.commit_workbench(
+        self.commit_workbench_locked(
             id,
             Some(revision),
             document,
@@ -402,7 +411,7 @@ mod tests {
         );
         assert!(matches!(
             registry
-                .apply_workspace_import(workspace.id, saved.revision, incoming.clone(), true, BTreeMap::new())
+                .apply_workspace_import(workspace.id, saved.revision, None, incoming.clone(), true, BTreeMap::new())
                 .await,
             Err(ProtoError::InvalidRequest(message)) if message.contains(&conflict.path)
         ));

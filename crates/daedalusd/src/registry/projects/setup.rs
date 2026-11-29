@@ -1,9 +1,41 @@
 use super::Registry;
 use crate::persistence::{PersistedProjectSetup, PersistedState, PersistedWorkspaceSetup};
+use crate::registry::persistence::PersistenceWriteState;
 use crate::workbench::store::next_revision;
+use daedalus_proto::actions_v2::{AssignmentOutcome, SetupLaunch};
+use daedalus_proto::workbench::WorkbenchState;
 use daedalus_proto::{Assignment, ProjectSetupBaseline, ProtoError, WorkspaceId, WorkspaceInfo};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use tokio::sync::OwnedMutexGuard;
+
+struct SetupReview {
+    root_dir: PathBuf,
+    canonical_root: PathBuf,
+    workbench: WorkbenchState,
+    folder: Option<Vec<Assignment>>,
+}
+
+impl SetupReview {
+    fn baseline(&self) -> ProjectSetupBaseline {
+        ProjectSetupBaseline {
+            assignments: if self.workbench.revision > 0 {
+                Some(self.workbench.document.assignments.clone())
+            } else {
+                self.folder.clone()
+            },
+        }
+    }
+
+    fn needs_save(&self, assignments: &[Assignment]) -> bool {
+        let effective = if self.workbench.revision > 0 {
+            Some(self.workbench.document.assignments.as_slice())
+        } else {
+            self.folder.as_deref()
+        };
+        effective != Some(assignments) || self.folder.as_deref() != Some(assignments)
+    }
+}
 
 #[derive(Default)]
 pub(in crate::registry) struct ProjectSetupState {
@@ -134,23 +166,46 @@ impl Registry {
         workspace_id: WorkspaceId,
         assignments: Vec<Assignment>,
     ) -> Result<(), ProtoError> {
-        self.try_set_project_setup(workspace_id, assignments, None)
+        self.try_set_project_setup_tracked(workspace_id, assignments, None)
             .await
             .map(|_| ())
     }
 
-    pub(crate) async fn try_set_project_setup(
+    pub(crate) async fn try_set_project_setup_tracked(
         &self,
         workspace_id: WorkspaceId,
         assignments: Vec<Assignment>,
         expected: Option<ProjectSetupBaseline>,
-    ) -> Result<Option<ProjectSetupBaseline>, ProtoError> {
+    ) -> Result<(Option<ProjectSetupBaseline>, bool), ProtoError> {
         daedalus_proto::validate_assignments(&assignments).map_err(ProtoError::InvalidRequest)?;
         let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         // Two workspace IDs can refer to the same folder. Serialize the
         // baseline check with other writes of that folder's default.
         let mode = self.persist_lock.clone().lock_owned().await;
-        let mut state = self.workbench(workspace_id).await?;
+        let review = self.setup_review(workspace_id).await?;
+        if let Some(expected) = expected {
+            let current = review.baseline();
+            if current != expected {
+                // An unrelated edit can create the first workbench document
+                // and materialize the folder defaults without changing setup.
+                let unchanged_defaults = review.workbench.revision > 0
+                    && expected.assignments == review.folder
+                    && review.workbench.document.assignments
+                        == self.initial_workbench(workspace_id).await?.assignments;
+                if !unchanged_defaults {
+                    return Ok((Some(current), false));
+                }
+            }
+        }
+        if !review.needs_save(&assignments) {
+            return Ok((None, false));
+        }
+        self.save_setup_review(workspace_id, review, assignments, lifecycle, mode)
+            .await?;
+        Ok((None, true))
+    }
+
+    async fn setup_review(&self, workspace_id: WorkspaceId) -> Result<SetupReview, ProtoError> {
         let (root_dir, canonical_root) = {
             let workspaces = self.workspaces.read().await;
             let workspace = workspaces
@@ -161,55 +216,144 @@ impl Registry {
                 workspace.canonical_root_dir.clone(),
             )
         };
-        if let Some(expected) = expected {
-            let folder = self
-                .project_setups
-                .read()
-                .await
-                .folder(&root_dir, &canonical_root)
-                .cloned();
-            let current = ProjectSetupBaseline {
-                assignments: if state.revision > 0 {
-                    Some(state.document.assignments.clone())
-                } else {
-                    folder.clone()
-                },
-            };
-            if current != expected {
-                // An unrelated edit can create the first workbench document
-                // and materialize the folder defaults without changing setup.
-                let unchanged_defaults = state.revision > 0
-                    && expected.assignments == folder
-                    && state.document.assignments
-                        == self.initial_workbench(workspace_id).await?.assignments;
-                if !unchanged_defaults {
-                    return Ok(Some(current));
-                }
-            }
-        }
-        let versioned = if state.revision > 0 {
-            state.revision = next_revision(state.revision)?;
-            state.document.assignments.clone_from(&assignments);
-            Some((workspace_id, state))
+        let workbench = self.workbench(workspace_id).await?;
+        let folder = self
+            .project_setups
+            .read()
+            .await
+            .folder(&root_dir, &canonical_root)
+            .cloned();
+        Ok(SetupReview {
+            root_dir,
+            canonical_root,
+            workbench,
+            folder,
+        })
+    }
+
+    async fn save_setup_review(
+        &self,
+        workspace_id: WorkspaceId,
+        mut review: SetupReview,
+        assignments: Vec<Assignment>,
+        lifecycle: OwnedMutexGuard<()>,
+        mode: OwnedMutexGuard<PersistenceWriteState>,
+    ) -> Result<(OwnedMutexGuard<()>, OwnedMutexGuard<PersistenceWriteState>), ProtoError> {
+        let versioned = if review.workbench.revision > 0 {
+            review.workbench.revision = next_revision(review.workbench.revision)?;
+            review
+                .workbench
+                .document
+                .assignments
+                .clone_from(&assignments);
+            Some((workspace_id, review.workbench))
         } else {
             None
         };
         self.persist_project_setup(
-            root_dir,
-            canonical_root,
+            review.root_dir,
+            review.canonical_root,
             assignments,
             versioned,
             lifecycle,
             mode,
         )
-        .await?;
-        Ok(None)
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::registry) async fn launch_setup_review(
+        &self,
+        workspace_id: WorkspaceId,
+        expected: ProjectSetupBaseline,
+        draft: Option<Vec<Assignment>>,
+        launch: Vec<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(SetupLaunch, bool), ProtoError> {
+        let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        let mode = self.persist_lock.clone().lock_owned().await;
+        let review = self.setup_review(workspace_id).await?;
+        let mut baseline = review.baseline();
+        if baseline != expected {
+            return Ok((
+                SetupLaunch {
+                    committed: false,
+                    baseline,
+                    outcomes: Vec::new(),
+                },
+                false,
+            ));
+        }
+        let reviewed = draft
+            .as_deref()
+            .or(baseline.assignments.as_deref())
+            .unwrap_or(&[]);
+        daedalus_proto::validate_assignments(reviewed).map_err(ProtoError::InvalidRequest)?;
+        let ids: HashSet<_> = launch.iter().map(String::as_str).collect();
+        if ids.len() != launch.len()
+            || ids
+                .iter()
+                .any(|id| !reviewed.iter().any(|entry| entry.id == *id))
+        {
+            return Err(ProtoError::InvalidRequest(
+                "Launch selections must identify distinct assignments in the reviewed setup."
+                    .into(),
+            ));
+        }
+        let selected = reviewed
+            .iter()
+            .filter(|entry| ids.contains(entry.id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut changed = draft.as_ref().is_some_and(|draft| review.needs_save(draft));
+        let (_lifecycle, _mode) = if let Some(assignments) = draft.filter(|_| changed) {
+            baseline.assignments = Some(assignments.clone());
+            self.save_setup_review(workspace_id, review, assignments, lifecycle, mode)
+                .await?
+        } else {
+            (lifecycle, mode)
+        };
+
+        let mut outcomes = Vec::with_capacity(selected.len());
+        for assignment in selected {
+            let mut outcome = AssignmentOutcome {
+                assignment_id: assignment.id.clone(),
+                role: assignment.role,
+                pane: None,
+                error_code: None,
+            };
+            match self
+                .previously_launched_assignment(workspace_id, &assignment)
+                .await
+            {
+                Ok(Some(pane)) => outcome.pane = Some(pane),
+                Ok(None) => match self
+                    .install_assignment(workspace_id, assignment, cols, rows)
+                    .await
+                {
+                    Ok(pane) => {
+                        outcome.pane = Some(pane);
+                        changed = true;
+                    }
+                    Err(error) => outcome.error_code = Some(setup_error_code(&error).into()),
+                },
+                Err(error) => outcome.error_code = Some(setup_error_code(&error).into()),
+            }
+            outcomes.push(outcome);
+        }
+        Ok((
+            SetupLaunch {
+                committed: true,
+                baseline,
+                outcomes,
+            },
+            changed,
+        ))
     }
 
     pub(crate) async fn attach_project_setup(&self, info: &mut WorkspaceInfo) {
-        if let Ok(state) = self.workbench(info.id).await
-            && state.revision > 0
-        {
+        if let Some(state) = self.configured_workbench(info.id).await {
             info.name = state.document.name;
             info.setup = Some(state.document.assignments);
             return;
@@ -229,5 +373,17 @@ impl Registry {
                 canonical_root.as_deref().unwrap_or(&info.root_dir),
             )
             .cloned();
+    }
+}
+
+fn setup_error_code(error: &ProtoError) -> &'static str {
+    match error {
+        ProtoError::WorkspaceNotFound(_) => "workspace_not_found",
+        ProtoError::PaneNotFound(_) => "pane_not_found",
+        ProtoError::InvalidRequest(_) => "invalid_request",
+        ProtoError::Unauthorized(_) => "unauthorized",
+        ProtoError::SpawnFailed(_) => "spawn_failed",
+        ProtoError::IoError(_) => "io_error",
+        ProtoError::Internal(_) => "internal",
     }
 }

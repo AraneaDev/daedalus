@@ -125,3 +125,926 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         }
     ));
 }
+
+#[test]
+fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
+    use accesskit::{Action as AccessAction, ActionData, ActionRequest, Role, TreeId};
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+    let mut w = Workbench::new();
+    let workspace = workspace("Dispatch review");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let UiCommand::AgentBoard { ticket, .. } = w.command() else {
+        panic!("expected board request")
+    };
+    w.app.receive_agent_board(
+        id,
+        ticket,
+        Ok(Board {
+            orchestrator: Some("lead".into()),
+            participants: ["lead", "builder"]
+                .into_iter()
+                .map(|name| Participant {
+                    name: name.into(),
+                    pane: daedalus_proto::PaneId::new(),
+                    online: true,
+                })
+                .collect(),
+            ..Default::default()
+        }),
+    );
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(400, 600),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        400.,
+        600.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (_, goal) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Goal"))
+        .unwrap();
+    assert_eq!(goal.role(), Role::TextInput);
+    assert!(goal.supports_action(AccessAction::SetValue));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let field = layout
+        .agent_board
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Field(Field::Goal, session)))
+        .unwrap()
+        .rect;
+    assert_eq!(goal.bounds().unwrap().x0, f64::from(field.x));
+    let submit = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Submit"))
+        .unwrap()
+        .0;
+    let submit_request = ActionRequest {
+        action: AccessAction::Click,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: submit,
+    };
+    w.app.activate_agent_board(Action::CancelEdit);
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    assert!(
+        accessibility::agent_board_action(
+            &w.app.state,
+            &w.app.layout_for(metrics),
+            &submit_request
+        )
+        .is_none()
+    );
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        400.,
+        600.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let node = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Goal"))
+        .unwrap()
+        .0;
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("Run checks".into())),
+        target_tree: TreeId::ROOT,
+        target_node: node,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    w.app.activate_agent_board(Action::SetField(
+        Field::DoneWhen,
+        session,
+        "Checks pass".into(),
+    ));
+    w.app.activate_agent_board(Action::Submit);
+    assert!(
+        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, .. }, .. } if from == "lead" && to == "builder" && goal == "Run checks" && done_when == "Checks pass")
+    );
+    assert_eq!(
+        w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
+        ApprovalMode::RequireApproval
+    );
+}
+
+#[test]
+fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
+    use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board with participants");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    let metrics = ViewportMetrics {
+        size: (1450, 840).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let click = |app: &mut DaedalusApp, label: &str| {
+        let board = app.layout_for(metrics).agent_board.unwrap();
+        let target = board
+            .items
+            .iter()
+            .find(|item| item.label == label && item.action.is_some())
+            .unwrap()
+            .rect;
+        app.pointer.painted_agent_board = Some((id, board));
+        app.pointer.position = (target.x + 2., target.y + 2.);
+        app.click_at(metrics);
+        app.handle_left_mouse_up();
+    };
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let UiCommand::AgentBoard {
+        ticket,
+        request: Request::Board,
+        ..
+    } = w.command()
+    else {
+        panic!("opening board did not read its snapshot");
+    };
+    let board = Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+        }],
+        ..Default::default()
+    };
+    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+
+    click(&mut w.app, "Agents");
+    click(&mut w.app, "Refresh participants");
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request: Request::List,
+    } = w.command()
+    else {
+        panic!("refreshing participants did not list the board");
+    };
+    assert_eq!(workspace_id, id);
+    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+
+    click(&mut w.app, "Inbox");
+    click(&mut w.app, "Open inbox");
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request: Request::Inbox { name, after },
+    } = w.command()
+    else {
+        panic!("opening the participant inbox did not request its messages");
+    };
+    assert_eq!((workspace_id, name.as_str(), after), (id, "builder", 0));
+    w.app.receive_agent_detail(
+        id,
+        ticket,
+        Reply::Inbox {
+            tasks: vec![],
+            messages: EventPage {
+                events: vec![],
+                cursor: 12,
+                gap: true,
+            },
+        },
+    );
+    w.app.receive_agent_board(id, ticket, Ok(board));
+    click(&mut w.app, "Refresh inbox");
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentBoard { workspace_id, request: Request::Inbox { name, after: 12 }, .. }
+            if workspace_id == id && name == "builder"
+    ));
+}
+
+fn board_request(w: &Workbench, id: WorkspaceId, expected: Request) -> uuid::Uuid {
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request,
+    } = w.command()
+    else {
+        panic!("expected Agent Board request {expected:?}");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(request, expected);
+    ticket
+}
+
+fn board_reply(
+    w: &mut Workbench,
+    workspace_id: WorkspaceId,
+    ticket: uuid::Uuid,
+    result: Result<Board, String>,
+) {
+    w.app.handle_daemon_event(UiEvent::AgentBoard {
+        workspace_id,
+        ticket,
+        result: Box::new(result),
+    });
+}
+
+fn board_detail(
+    w: &mut Workbench,
+    workspace_id: WorkspaceId,
+    ticket: uuid::Uuid,
+    reply: daedalus_proto::agent_bus::Reply,
+) {
+    w.app.handle_daemon_event(UiEvent::AgentBoardDetail {
+        workspace_id,
+        ticket,
+        reply: Box::new(reply),
+    });
+}
+
+fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
+    use daedalus_ui::layout::Rect;
+    daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.)
+}
+
+fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let ticket = board_request(w, id, Request::Board);
+    board_reply(w, id, ticket, Ok(snapshot));
+}
+
+#[test]
+fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
+    use daedalus_proto::agent_bus::{Outcome, Participant};
+    use daedalus_ui::agent_board::{EditorKind, Field, Tab};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Finish review");
+    let id = ws.id;
+    let task = uuid::Uuid::new_v4();
+    let initial = Board {
+        tasks: vec![Task {
+            id: task,
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: "Check the release".into(),
+            done_when: "Result recorded".into(),
+            artifacts: Vec::new(),
+            claimed: true,
+        }],
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane: ws.panes[0].id,
+            online: true,
+        }],
+        ..Board::default()
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, initial.clone());
+    w.app.activate_agent_board(Action::Edit(EditorKind::Finish {
+        name: "builder".into(),
+        task,
+    }));
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    w.app.activate_agent_board(Action::Submit);
+    assert!(w.idle());
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("result")
+    );
+
+    w.app
+        .activate_agent_board(Action::SetOutcome(Outcome::Blocked));
+    w.app.commit_text("Waiting for credentials".into());
+    w.app.activate_agent_board(Action::Submit);
+    let finish = Request::Finish {
+        name: "builder".into(),
+        task,
+        outcome: Outcome::Blocked,
+        result: "Waiting for credentials".into(),
+    };
+    let mutation = board_request(&w, id, finish.clone());
+    assert!(w.app.agent_board_deadline().is_none());
+    w.app
+        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+    w.app.activate_agent_board(Action::Lead("builder".into()));
+    assert!(w.idle());
+    assert_eq!(
+        w.app.state.agent_board.deferred,
+        Some(Request::SetApprovalMode {
+            mode: ApprovalMode::AutoStart
+        })
+    );
+    assert!(
+        matches!(w.app.state.toast.as_ref(), Some((message, false, _)) if message.contains("Wait for the current"))
+    );
+
+    board_reply(
+        &mut w,
+        id,
+        mutation,
+        Err("The task changed while you were editing.".into()),
+    );
+    assert!(w.idle());
+    let panel = &w.app.state.agent_board;
+    assert!(panel.pending.is_none() && panel.deferred.is_none());
+    assert_eq!(panel.snapshot.as_ref(), Some(&initial));
+    assert_eq!(
+        panel.error.as_deref(),
+        Some("The task changed while you were editing.")
+    );
+    assert_eq!(panel.editor.as_ref().unwrap().session, editor);
+    assert_eq!(
+        panel.editor.as_ref().unwrap().value(Field::Result),
+        "Waiting for credentials"
+    );
+    assert!(
+        matches!(w.app.state.toast.as_ref(), Some((message, true, _)) if message.contains("was not sent"))
+    );
+
+    let rendered = rendered_board(&w);
+    assert!(
+        rendered
+            .items
+            .iter()
+            .any(|item| item.label == "The task changed while you were editing.")
+    );
+    assert!(
+        rendered
+            .items
+            .iter()
+            .any(|item| item.label == "Result · Waiting for credentials")
+    );
+
+    let due = w.app.agent_board_deadline().unwrap();
+    w.app.poll_agent_board(due);
+    let refresh = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, refresh, Ok(initial));
+    assert!(w.app.state.agent_board.error.is_none());
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        editor
+    );
+    w.app.activate_agent_board(Action::Submit);
+    let retry = board_request(&w, id, finish);
+    assert_ne!(retry, mutation);
+    board_reply(&mut w, id, retry, Ok(Board::default()));
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
+    );
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .tasks
+            .is_empty()
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
+    use daedalus_ui::agent_board::Tab;
+    use std::time::Duration;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Activity replay");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    let request = board_request(&w, id, Request::Timeline { after: 0 });
+    let page = |sequences: std::ops::RangeInclusive<u64>, gap| {
+        let cursor = *sequences.end();
+        Reply::Timeline {
+            page: EventPage {
+                cursor,
+                gap,
+                events: sequences
+                    .map(|sequence| Event {
+                        sequence,
+                        kind: EventKind::Message {
+                            from: "lead".into(),
+                            to: "builder".into(),
+                            text: format!("Activity {sequence}"),
+                        },
+                    })
+                    .collect(),
+            },
+        }
+    };
+    board_detail(&mut w, id, uuid::Uuid::new_v4(), page(45..=48, true));
+    assert!(w.app.state.agent_board.timeline.is_empty());
+    board_detail(&mut w, id, request, page(1..=64, false));
+    board_reply(&mut w, id, request, Ok(Board::default()));
+
+    let due = w.app.agent_board_deadline().unwrap();
+    w.app.poll_agent_board(due - Duration::from_millis(1));
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app.poll_agent_board(due);
+    assert!(w.app.agent_board_deadline().is_none());
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::Connected);
+    w.app.poll_agent_board(due);
+    let next = board_request(&w, id, Request::Timeline { after: 64 });
+    w.app.poll_agent_board(due + Duration::from_secs(10));
+    assert!(w.idle());
+    board_detail(&mut w, id, next, page(63..=122, false));
+    board_reply(&mut w, id, next, Ok(Board::default()));
+    let timeline = &w.app.state.agent_board.timeline;
+    assert_eq!(
+        timeline
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        (3..=122).collect::<Vec<_>>()
+    );
+
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let gap = board_request(&w, id, Request::Timeline { after: 122 });
+    board_detail(&mut w, id, gap, page(200..=201, true));
+    board_reply(&mut w, id, gap, Ok(Board::default()));
+    let panel = &w.app.state.agent_board;
+    assert!(panel.timeline_gap);
+    assert_eq!(panel.timeline_cursor, 201);
+    assert_eq!(
+        panel
+            .timeline
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        [200, 201]
+    );
+    let rendered = rendered_board(&w);
+    let visible_activity: Vec<_> = rendered
+        .items
+        .iter()
+        .filter_map(|item| item.label.strip_prefix("Activity "))
+        .collect();
+    assert_eq!(visible_activity, ["201", "200"]);
+    w.app.activate_agent_board(Action::Toggle);
+    assert!(w.app.agent_board_deadline().is_none());
+    w.app.poll_agent_board(due + Duration::from_secs(10));
+    assert!(w.idle());
+}
+
+#[test]
+fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("First board");
+    let other = workspace("Second board");
+    let (id, other_id) = (ws.id, other.id);
+    let mut reviewer = ws.panes[0].clone();
+    reviewer.id = PaneId::new();
+    let participants = [("builder", ws.panes[0].id), ("reviewer", reviewer.id)]
+        .into_iter()
+        .map(|(name, pane)| daedalus_proto::agent_bus::Participant {
+            name: name.into(),
+            pane,
+            online: true,
+        })
+        .collect();
+    ws.panes.push(reviewer);
+    w.app.state.set_workspaces(vec![ws, other]);
+    let snapshot = Board {
+        participants,
+        ..Board::default()
+    };
+    show_board(&mut w, id, snapshot.clone());
+    w.app.activate_agent_board(Action::Inbox("builder".into()));
+    let first = board_request(
+        &w,
+        id,
+        Request::Inbox {
+            name: "builder".into(),
+            after: 0,
+        },
+    );
+    let message = |name: &str, cursor, gap| Reply::Inbox {
+        tasks: vec![],
+        messages: EventPage {
+            events: vec![Event {
+                sequence: cursor,
+                kind: EventKind::Message {
+                    from: "lead".into(),
+                    to: name.into(),
+                    text: format!("For {name}"),
+                },
+            }],
+            cursor,
+            gap,
+        },
+    };
+    w.app.activate_agent_board(Action::Inbox("reviewer".into()));
+    assert!(w.idle());
+    board_detail(&mut w, id, first, message("builder", 15, true));
+    assert!(w.app.state.agent_board.inbox_events.is_empty());
+    assert!(!w.app.state.agent_board.inbox_gap);
+    board_reply(&mut w, id, first, Ok(snapshot.clone()));
+    let reviewer = board_request(
+        &w,
+        id,
+        Request::Inbox {
+            name: "reviewer".into(),
+            after: 0,
+        },
+    );
+    board_detail(&mut w, id, reviewer, message("reviewer", 17, true));
+    board_reply(&mut w, id, reviewer, Ok(snapshot));
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.inbox_member.as_deref(), Some("reviewer"));
+    assert_eq!(panel.inbox_cursor, 17);
+    assert!(panel.inbox_gap);
+    assert!(
+        matches!(&panel.inbox_events[0].kind, EventKind::Message { to, text, .. } if to == "reviewer" && text == "For reviewer")
+    );
+
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let delay = board_request(
+        &w,
+        id,
+        Request::Inbox {
+            name: "reviewer".into(),
+            after: 17,
+        },
+    );
+    w.app.state.select_workspace(other_id);
+    board_reply(
+        &mut w,
+        id,
+        delay,
+        Err("Workspace changed during the request".into()),
+    );
+    assert_eq!(w.app.state.agent_board.pending, Some(delay));
+    assert!(w.app.state.agent_board.error.is_none());
+    w.app.poll_agent_board(Instant::now());
+    assert!(w.idle());
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let second = board_request(&w, other_id, Request::Board);
+    board_detail(&mut w, id, delay, message("reviewer", 20, false));
+    board_reply(
+        &mut w,
+        id,
+        delay,
+        Err("Previous workspace is offline".into()),
+    );
+    assert_eq!(w.app.state.agent_board.pending, Some(second));
+    assert!(w.app.state.agent_board.inbox_events.is_empty());
+    assert!(w.app.state.agent_board.error.is_none());
+    board_reply(&mut w, other_id, second, Ok(Board::default()));
+
+    w.app.state.select_workspace(id);
+    w.app.poll_agent_board(Instant::now());
+    let restored = board_request(&w, id, Request::Board);
+    assert_eq!(w.app.state.agent_board.tab, Tab::Inbox);
+    assert!(w.app.state.agent_board.inbox_member.is_none());
+    assert!(w.app.state.agent_board.inbox_events.is_empty());
+    board_reply(&mut w, id, restored, Ok(Board::default()));
+}
+
+#[test]
+fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field, Tab, is_visible};
+    use winit::keyboard::{KeyCode, ModifiersState};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Keyboard registration");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    let shortcut = Key::Character("G".into());
+    w.app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
+    w.app
+        .key_pressed(KeyCode::KeyG.into(), &shortcut, None, false);
+    assert!(is_visible(&w.app.state));
+    w.app
+        .key_pressed(KeyCode::KeyG.into(), &shortcut, None, true);
+    assert!(is_visible(&w.app.state));
+    w.app.modifiers = ModifiersState::empty();
+    w.app.poll_agent_board(Instant::now());
+    let opened = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, opened, Ok(Board::default()));
+
+    w.app.activate_agent_board(Action::Tab(Tab::Agents));
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
+    let initial_session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    w.app.commit_text("ignored old draft".into());
+    w.app.key_pressed(
+        KeyCode::Escape.into(),
+        &Key::Named(NamedKey::Escape),
+        None,
+        false,
+    );
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Agents))
+    );
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
+    w.app.activate_agent_board(Action::SetField(
+        Field::Name,
+        initial_session,
+        "stale draft".into(),
+    ));
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Name)
+            .is_empty()
+    );
+    w.app.commit_text("replaced name".into());
+    w.app.modifiers = ModifiersState::CONTROL;
+    w.app.key_pressed(
+        KeyCode::KeyA.into(),
+        &Key::Character("a".into()),
+        Some("a"),
+        false,
+    );
+    w.app.modifiers = ModifiersState::empty();
+    w.app.commit_text("review\n".into());
+    w.app.key_pressed(
+        KeyCode::KeyP.into(),
+        &Key::Character("p".into()),
+        Some("p"),
+        false,
+    );
+    w.app.key_pressed(
+        KeyCode::Backspace.into(),
+        &Key::Named(NamedKey::Backspace),
+        None,
+        false,
+    );
+    w.app.key_pressed(
+        KeyCode::KeyE.into(),
+        &Key::Character("e".into()),
+        None,
+        false,
+    );
+    w.app.key_pressed(
+        KeyCode::KeyR.into(),
+        &Key::Character("r".into()),
+        None,
+        false,
+    );
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Name),
+        "reviewer"
+    );
+    w.app.key_pressed(
+        KeyCode::Enter.into(),
+        &Key::Named(NamedKey::Enter),
+        None,
+        true,
+    );
+    assert!(w.idle());
+    w.app.key_pressed(
+        KeyCode::Enter.into(),
+        &Key::Named(NamedKey::Enter),
+        None,
+        false,
+    );
+    let joined = board_request(
+        &w,
+        id,
+        Request::Join {
+            name: "reviewer".into(),
+            pane,
+        },
+    );
+    board_reply(
+        &mut w,
+        id,
+        joined,
+        Ok(Board {
+            participants: vec![Participant {
+                name: "reviewer".into(),
+                pane,
+                online: true,
+            }],
+            ..Board::default()
+        }),
+    );
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Agents))
+    );
+    w.app.key_pressed(
+        KeyCode::Escape.into(),
+        &Key::Named(NamedKey::Escape),
+        None,
+        false,
+    );
+    assert!(w.app.state.agent_board.focused.is_none());
+    w.app.key_pressed(
+        KeyCode::KeyX.into(),
+        &Key::Character("x".into()),
+        Some("x"),
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == pane && data == b"x")
+    );
+}
+
+#[test]
+fn stale_painted_agent_board_controls_cannot_apply_to_a_new_draft_or_removed_proposal() {
+    use daedalus_ui::agent_board::{EditorKind, Field};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Snapshot safety");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review stale input".into(),
+        done_when: "Review recorded".into(),
+        artifacts: Vec::new(),
+        claimed: false,
+    };
+    let metrics = ViewportMetrics {
+        size: (1450, 840).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![proposal.clone()],
+            ..Board::default()
+        },
+    );
+    let paint = |w: &mut Workbench, action: Action| {
+        let board = w.app.layout_for(metrics).agent_board.unwrap();
+        let button = board
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+            .unwrap()
+            .rect;
+        w.app.pointer.position = (button.x + 2., button.y + 2.);
+        w.app.pointer.painted_agent_board = Some((id, board));
+        assert_eq!(w.app.agent_board_action_at(metrics), Some(action));
+    };
+    paint(&mut w, Action::Reject(proposal.id));
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let refresh = board_request(&w, id, Request::Board);
+    let replacement = Task {
+        id: uuid::Uuid::new_v4(),
+        goal: "Review the new proposal".into(),
+        ..proposal
+    };
+    board_reply(
+        &mut w,
+        id,
+        refresh,
+        Ok(Board {
+            proposals: vec![replacement.clone()],
+            ..Board::default()
+        }),
+    );
+    assert_eq!(w.app.agent_board_action_at(metrics), None);
+    paint(&mut w, Action::Reject(replacement.id));
+    w.app.click_at(metrics);
+    w.app.handle_left_mouse_up();
+    let reject = board_request(
+        &w,
+        id,
+        Request::Reject {
+            task: replacement.id,
+        },
+    );
+    board_reply(&mut w, id, reject, Ok(Board::default()));
+
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    paint(&mut w, Action::Field(Field::Name, session));
+    w.app.activate_agent_board(Action::CancelEdit);
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
+    assert_eq!(w.app.agent_board_action_at(metrics), None);
+    assert!(w.idle());
+}
+
+#[test]
+fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions() {
+    use daedalus_proto::agent_bus::Reply;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board reconnect");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+
+    let bridge = w.app.bridge.take();
+    w.app.poll_agent_board(Instant::now());
+    assert!(w.app.state.agent_board.pending.is_none());
+    assert!(w.app.state.agent_board.active_request.is_none());
+    assert!(w.idle());
+    w.app.bridge = bridge;
+
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let bootstrap = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, bootstrap, Ok(Board::default()));
+    let claim = Request::Claim {
+        name: "builder".into(),
+    };
+    w.app.activate_agent_board(Action::Request(claim.clone()));
+    let pending = board_request(&w, id, claim);
+    board_detail(&mut w, id, pending, Reply::Claimed { task: None });
+    assert!(
+        matches!(w.app.state.toast.as_ref(), Some((message, false, _)) if message == "No task is ready to claim.")
+    );
+    w.app
+        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    let panel = &w.app.state.agent_board;
+    assert!(panel.pending.is_none() && panel.deferred.is_none());
+    assert!(panel.snapshot.is_none());
+    assert!(panel.error.as_deref().unwrap().contains("Reconnect"));
+    board_reply(&mut w, id, pending, Ok(Board::default()));
+    w.app
+        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+    assert!(w.idle());
+
+    w.app.handle_daemon_event(UiEvent::Connected);
+    w.app.poll_agent_board(Instant::now());
+    let recovered = board_request(&w, id, Request::Board);
+    assert_ne!(recovered, pending);
+    board_reply(&mut w, id, recovered, Ok(Board::default()));
+    assert!(w.app.state.agent_board.error.is_none());
+    assert!(w.idle());
+}

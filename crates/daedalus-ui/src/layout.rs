@@ -476,6 +476,28 @@ impl WorkspaceLayout {
         }
     }
 
+    pub fn terminal_search_bar(&self, state: &crate::state::AppState, scale: f32) -> Option<Rect> {
+        let pane_id = state.search.as_ref()?.pane_id;
+        let pane = self
+            .panes
+            .iter()
+            .find(|pane| state.pane_id_for_role(pane.role) == Some(pane_id))?;
+        Some(overlays::search_bar_rect(pane, scale))
+    }
+
+    pub fn command_palette_button(&self, scale: f32) -> Option<Rect> {
+        let header = self.workspace_header?;
+        let agents = crate::agent_board::header_button(header, scale, self.agent_board.is_some());
+        let width = (104. * scale).min(header.width * 0.30);
+        let bounds = Rect::new(
+            agents.rect.x - width - 6. * scale,
+            agents.rect.y,
+            width,
+            agents.rect.height,
+        );
+        (bounds.x >= header.x && width >= 52. * scale).then_some(bounds)
+    }
+
     pub fn pane(&self, role: PaneRole) -> Option<&PaneRect> {
         self.panes.iter().find(|p| p.role == role)
     }
@@ -554,6 +576,7 @@ pub enum HitTarget {
     SidebarNewWorktree,
     RunTests,
     OpenSessions,
+    OpenCommands,
     Widget(PaneRole),
     CustomWidget(Option<usize>),
     WidgetElementAction { widget: usize, element: usize },
@@ -664,12 +687,117 @@ pub fn compute_layout(input: &LayoutInput) -> WorkspaceLayout {
     compute_split_layout(input, &PaneSplits::default())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Divider {
     Column,
     RightRow,
     UpperRow,
     LowerRow,
+}
+
+impl Divider {
+    pub fn is_column(self) -> bool {
+        self == Self::Column
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DividerChange {
+    Decrease,
+    Increase,
+    Minimum,
+    Maximum,
+    Percent(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DividerGeometry {
+    pub divider: Divider,
+    pub bounds: Rect,
+    pub origin: f32,
+    pub extent: f32,
+    pub center: f32,
+}
+
+impl DividerGeometry {
+    pub fn grip(self, scale: f32) -> Rect {
+        let bounds = self.bounds;
+        let length = 24. * scale;
+        let thickness = 2. * scale;
+        if self.divider.is_column() {
+            let length = length.min(bounds.height);
+            Rect::new(
+                self.center - thickness / 2.,
+                bounds.y + (bounds.height - length) / 2.,
+                thickness,
+                length,
+            )
+        } else {
+            let length = length.min(bounds.width);
+            Rect::new(
+                bounds.x + (bounds.width - length) / 2.,
+                self.center - thickness / 2.,
+                length,
+                thickness,
+            )
+        }
+    }
+}
+
+impl WorkspaceLayout {
+    /// Shared divider hit regions and visible grips, based on the final pane geometry.
+    pub fn dividers(&self, scale: f32) -> Vec<DividerGeometry> {
+        let [agent, service, runner] = self.panes.as_slice() else {
+            return Vec::new();
+        };
+        let (agent, service, runner) = (agent.outer, service.outer, runner.outer);
+        let reach = 5. * scale;
+        let row = |divider, center: f32, from: Rect, origin, end| DividerGeometry {
+            divider,
+            bounds: Rect::new(from.x, center - reach, from.width, 2. * reach),
+            origin,
+            extent: end - origin,
+            center,
+        };
+        if self.stacked {
+            vec![
+                row(
+                    Divider::UpperRow,
+                    service.y,
+                    service,
+                    agent.y,
+                    runner.bottom(),
+                ),
+                row(
+                    Divider::LowerRow,
+                    runner.y,
+                    runner,
+                    agent.y,
+                    runner.bottom(),
+                ),
+            ]
+        } else {
+            let gutter = (service.x - agent.right()) / 2.;
+            let origin = agent.x - gutter;
+            let center = agent.right() + gutter;
+            vec![
+                DividerGeometry {
+                    divider: Divider::Column,
+                    bounds: Rect::new(center - reach, agent.y, 2. * reach, agent.height),
+                    origin,
+                    extent: service.right() + gutter - origin,
+                    center,
+                },
+                row(
+                    Divider::RightRow,
+                    service.bottom() + gutter,
+                    service,
+                    service.y - gutter,
+                    runner.bottom() + gutter,
+                ),
+            ]
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -727,12 +855,44 @@ impl PaneSplits {
         splits.move_divider(Divider::UpperRow, get("upper").unwrap_or(splits.upper));
         splits
     }
-    pub fn move_divider(&mut self, divider: Divider, fraction: f32) {
+    pub fn fraction(self, divider: Divider) -> f32 {
         match divider {
-            Divider::Column => self.column = fraction.clamp(0.15, 0.85),
-            Divider::RightRow => self.right_row = fraction.clamp(0.15, 0.85),
-            Divider::UpperRow => self.upper = fraction.clamp(0.1, self.lower - 0.1),
-            Divider::LowerRow => self.lower = fraction.clamp(self.upper + 0.1, 0.9),
+            Divider::Column => self.column,
+            Divider::RightRow => self.right_row,
+            Divider::UpperRow => self.upper,
+            Divider::LowerRow => self.lower,
+        }
+    }
+
+    pub fn limits(self, divider: Divider) -> (f32, f32) {
+        match divider {
+            Divider::Column | Divider::RightRow => (0.15, 0.85),
+            Divider::UpperRow => (0.1, self.lower - 0.1),
+            Divider::LowerRow => (self.upper + 0.1, 0.9),
+        }
+    }
+
+    pub fn adjust_divider(&mut self, divider: Divider, change: DividerChange) {
+        let fraction = self.fraction(divider);
+        let (min, max) = self.limits(divider);
+        let value = match change {
+            DividerChange::Decrease => fraction - 0.025,
+            DividerChange::Increase => fraction + 0.025,
+            DividerChange::Minimum => min,
+            DividerChange::Maximum => max,
+            DividerChange::Percent(percent) => f32::from(percent) / 100.,
+        };
+        self.move_divider(divider, value);
+    }
+
+    pub fn move_divider(&mut self, divider: Divider, fraction: f32) {
+        let (min, max) = self.limits(divider);
+        let fraction = fraction.clamp(min, max);
+        match divider {
+            Divider::Column => self.column = fraction,
+            Divider::RightRow => self.right_row = fraction,
+            Divider::UpperRow => self.upper = fraction,
+            Divider::LowerRow => self.lower = fraction,
         }
     }
 }
@@ -760,13 +920,7 @@ fn resolve_workbench_canvas(input: &LayoutInput, metrics: &LayoutMetrics) -> Wor
     let (sidebar, sidebar_w) = if show_sidebar {
         let mut w = metrics.sidebar_width.min(window_w);
         if input.zoomed && input.sidebar_override.is_none() {
-            let banner = if input.has_top_banner {
-                metrics.banner_height
-            } else {
-                0.0
-            };
             let terminal_h = (window_h
-                - banner
                 - FOCUSED_HEADER_LOGICAL_HEIGHT * metrics.scale_factor
                 - 2.0 * metrics.viewport_pad)
                 .max(1.0);
@@ -803,14 +957,7 @@ fn resolve_workbench_canvas(input: &LayoutInput, metrics: &LayoutMetrics) -> Wor
         0.0
     };
 
-    let (banner, banner_h) = if input.has_top_banner {
-        let h = metrics.banner_height.min(window_h - canvas_top);
-        (Some(Rect::new(canvas_x, canvas_top, canvas_w, h)), h)
-    } else {
-        (None, 0.0)
-    };
-
-    let canvas_y = canvas_top + banner_h;
+    let canvas_y = canvas_top;
     let mut canvas_h = (window_h - canvas_y).max(0.0);
     let compact_recap =
         if input.zoomed && sidebar.is_none() && input.sidebar_override != Some(false) {
@@ -824,6 +971,17 @@ fn resolve_workbench_canvas(input: &LayoutInput, metrics: &LayoutMetrics) -> Wor
         } else {
             None
         };
+    let banner = input.has_top_banner.then(|| {
+        let margin = 8. * metrics.scale_factor;
+        let width = (canvas_w - 2. * margin).clamp(0., 520. * metrics.scale_factor);
+        let height = metrics.banner_height.min((canvas_h - margin).max(0.));
+        Rect::new(
+            canvas_x + (canvas_w - width - margin).max(0.),
+            canvas_y + (canvas_h - height - margin).max(0.),
+            width,
+            height,
+        )
+    });
 
     WorkbenchCanvas {
         bounds: Rect::new(canvas_x, canvas_y, canvas_w, canvas_h),
@@ -1091,6 +1249,12 @@ pub fn hit_test(
     let point = (x, y);
     if let Some(target) = footer_target(layout, scale_factor, point) {
         return target;
+    }
+    if layout
+        .command_palette_button(scale_factor)
+        .is_some_and(|rect| rect.contains(x, y))
+    {
+        return HitTarget::OpenCommands;
     }
     let fallback = layout
         .sidebar
@@ -1622,7 +1786,30 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_toggle_and_top_banner_adjust_canvas() {
+    fn feedback_does_not_change_terminal_geometry() {
+        for (width, height) in [(320., 480.), (960., 640.), (1440., 900.)] {
+            for zoomed in [false, true] {
+                let mut input = LayoutInput {
+                    window_w: width,
+                    window_h: height,
+                    zoomed,
+                    ..default_input()
+                };
+                let idle = compute_layout(&input);
+                input.has_top_banner = true;
+                let feedback = compute_layout(&input);
+                assert!(feedback.banner.is_some());
+                assert_eq!(
+                    idle.panes, feedback.panes,
+                    "{width}×{height}, zoomed={zoomed}"
+                );
+                assert_eq!(idle.sidebar, feedback.sidebar);
+            }
+        }
+    }
+
+    #[test]
+    fn collapsed_navigation_and_feedback_stay_inside_the_workbench() {
         let mut input = default_input();
         input.sidebar_override = Some(false);
         input.has_top_banner = true;
@@ -1632,14 +1819,14 @@ mod tests {
         let layout = compute_layout(&input);
         assert!(layout.sidebar.is_none());
         let banner = layout.banner.expect("banner should exist");
-        // The collapsed disclosure stays above the banner at desktop widths.
         let toggle = layout.sidebar_toggle.unwrap();
         assert_eq!(toggle, Rect::new(0.0, 0.0, 2480.0, 64.0));
-        assert_eq!(banner, Rect::new(0.0, toggle.bottom(), 2480.0, 48.0));
+        assert_eq!(banner.right(), input.window_w - 16.);
+        assert_eq!(banner.bottom(), input.window_h - 16.);
 
         let agent = layout.pane(PaneRole::Agent).unwrap();
         assert_eq!(agent.outer.x, 8.0);
-        assert_eq!(agent.outer.y, banner.bottom() + 8.0);
+        assert_eq!(agent.outer.y, toggle.bottom() + 8.0);
         assert_eq!(agent.outer.bottom(), input.window_h - 8.0);
     }
 
@@ -1764,7 +1951,7 @@ mod tests {
                 ),
                 HitTarget::ToggleSidebar
             );
-            let mut top = layout.banner.unwrap().bottom();
+            let mut top = layout.sidebar_toggle.unwrap().bottom();
             for pane in &layout.panes {
                 assert_eq!(pane.outer.y, top);
                 assert_eq!(pane.outer.width, input.window_w);

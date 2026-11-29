@@ -113,9 +113,10 @@ impl Drop for ActiveRun {
 }
 
 impl ActiveRun {
-    async fn execute(mut self, workspace: &WorkspaceInfo) -> SourceFields {
+    async fn execute(mut self, workspace: &WorkspaceInfo) -> (SourceFields, bool) {
         let mut queued = None;
         let mut fields = SourceFields::new();
+        let mut changed = false;
         loop {
             let (workspace, specification) = queued
                 .as_ref()
@@ -134,6 +135,7 @@ impl ActiveRun {
             let mut state = self.entry.lock().unwrap();
             if admitted && state.is_current(specification) {
                 state.remember(&mut fields);
+                changed = true;
             }
             // Consume the queued trigger or release the slot under the same
             // lock. A concurrent runner cannot enqueue after the final check.
@@ -141,7 +143,7 @@ impl ActiveRun {
             if queued.is_none() {
                 state.active = false;
                 self.owns_entry = false;
-                return fields;
+                return (fields, changed);
             }
         }
     }
@@ -258,6 +260,7 @@ impl WidgetCommands {
         }
     }
 
+    #[cfg(all(test, unix))]
     pub async fn fields(
         &self,
         revision: u64,
@@ -266,8 +269,21 @@ impl WidgetCommands {
         source: &NamedSource,
         trigger: Trigger,
     ) -> SourceFields {
+        self.fields_tracked(revision, workspace, widget, source, trigger)
+            .await
+            .0
+    }
+
+    pub async fn fields_tracked(
+        &self,
+        revision: u64,
+        workspace: &WorkspaceInfo,
+        widget: &str,
+        source: &NamedSource,
+        trigger: Trigger,
+    ) -> (SourceFields, bool) {
         match self.refresh(revision, workspace, widget, source, trigger) {
-            Refresh::Cached(fields) => fields,
+            Refresh::Cached(fields) => (fields, false),
             Refresh::Run(run) => run.execute(workspace).await,
         }
     }
@@ -392,7 +408,9 @@ mod tests {
             repo_baseline: None,
         };
         commands.reconcile(&removed);
-        assert!(run.execute(&workspace).await.is_empty());
+        let (fields, changed) = run.execute(&workspace).await;
+        assert!(fields.is_empty());
+        assert!(!changed);
         assert!(
             commands
                 .fields(0, &workspace, "test", &source, Trigger::Runner)

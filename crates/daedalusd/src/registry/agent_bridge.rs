@@ -8,6 +8,16 @@ impl Registry {
         id: WorkspaceId,
         request: Request,
     ) -> Result<Reply, ProtoError> {
+        self.agent_bus_tracked(id, request)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    pub(crate) async fn agent_bus_tracked(
+        &self,
+        id: WorkspaceId,
+        request: Request,
+    ) -> Result<(Reply, bool), ProtoError> {
         let lifecycle = self.lock_workspace_lifecycle(id).await?;
         let handles = {
             let workspaces = self.workspaces.read().await;

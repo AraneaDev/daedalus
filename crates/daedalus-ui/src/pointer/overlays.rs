@@ -38,7 +38,17 @@ fn handle_overlay_click(
         })
     };
     let overlay = state.active_overlay();
-    let effect = if overlay == Some(ActiveOverlay::FailureRecipients)
+    let effect = if overlay == Some(ActiveOverlay::LocalAction) {
+        let (_, [decline, approve]) =
+            daedalus_ui::layout::overlays::local_action_rects(width, height, scale);
+        if approve.contains(x, y) {
+            OverlayClick::Action(UiAction::DecideLocalAction(true))
+        } else if decline.contains(x, y) {
+            OverlayClick::Action(UiAction::DecideLocalAction(false))
+        } else {
+            OverlayClick::Consumed
+        }
+    } else if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = &mut state.failure_recipients
     {
         let (modal, visible) =
@@ -89,6 +99,27 @@ fn handle_overlay_click(
         }
     } else if overlay == Some(ActiveOverlay::Worktree) {
         let modal = worktree_modal_rect(width, height, scale);
+        if state.worktree_discovery_supported
+            && state.connection == daedalus_ui::state::ConnectionState::Connected
+        {
+            let [previous, item, next] =
+                daedalus_ui::layout::overlays::worktree_discovery_rects(modal, scale);
+            let worktree = &state.worktree_modal;
+            let action = if item.contains(x, y) && worktree.selected_worktree().is_some() {
+                Some(UiAction::WorktreeOpenExisting)
+            } else if item.contains(x, y) && worktree.discovery_error.is_some() {
+                Some(UiAction::WorktreeRefresh)
+            } else if worktree.worktrees.len() > 1 && previous.contains(x, y) {
+                Some(UiAction::WorktreeCycle(-1))
+            } else if worktree.worktrees.len() > 1 && next.contains(x, y) {
+                Some(UiAction::WorktreeCycle(1))
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                return Some(OverlayClick::Action(action));
+            }
+        }
         OverlayClick::Action(worktree_modal_click(
             modal,
             scale,

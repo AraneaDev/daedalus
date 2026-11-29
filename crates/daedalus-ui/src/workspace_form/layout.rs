@@ -71,8 +71,9 @@ impl WorkspaceForm {
         let fields = CONTROLS.into_iter().zip([
             (0.04, 0.21, 0.92, 0.18),
             (0.04, 0.40, 0.92, 0.18),
-            (0.04, 0.77, 0.44, 0.17),
-            (0.52, 0.77, 0.44, 0.17),
+            (0.04, 0.77, 0.18, 0.17),
+            (0.25, 0.77, 0.27, 0.17),
+            (0.55, 0.77, 0.41, 0.17),
         ]);
         rows.chain(fields.map(|(control, (x, y, w, h))| (control, region(form, x, y, w, h))))
             .collect()

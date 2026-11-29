@@ -1,10 +1,12 @@
 use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
+use crate::input::UiAction;
 use daedalus_proto::{Assignment, PaneId, WorkspaceId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
     Launch { assignment: Assignment, saved: bool },
     Stop(PaneId, String),
+    ViewFailure(PaneId, String),
 }
 
 impl SessionAction {
@@ -14,6 +16,66 @@ impl SessionAction {
                 format!("Launch {} · {}", assignment.name, assignment.role)
             }
             Self::Stop(_, name) => format!("Stop {name}"),
+            Self::ViewFailure(_, name) => format!("View failure · {name}"),
+        }
+    }
+}
+
+/// Actions available from the global command palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalCommand {
+    NewWorkspace,
+    NewWorktree,
+    WorkspaceSettings,
+    WorkspaceSessions,
+    NextWorkspace,
+    PreviousWorkspace,
+    ToggleWorkspaceSidebar,
+    ToggleTerminalLayout,
+    ResizeTerminalSplits,
+    TakeTerminalResizeOwnership,
+    SearchTerminal,
+    CloseTerminal,
+    RunTests,
+    ForwardControlK,
+}
+
+impl GlobalCommand {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewWorkspace => "New workspace",
+            Self::NewWorktree => "New Git worktree",
+            Self::WorkspaceSettings => "Workspace settings",
+            Self::WorkspaceSessions => "Launch or stop sessions",
+            Self::NextWorkspace => "Next workspace",
+            Self::PreviousWorkspace => "Previous workspace",
+            Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
+            Self::ToggleTerminalLayout => "Toggle terminal layout",
+            Self::ResizeTerminalSplits => "Resize terminal splits (F6)",
+            Self::TakeTerminalResizeOwnership => "Take terminal resize ownership",
+            Self::SearchTerminal => "Search terminal",
+            Self::CloseTerminal => "Close terminal",
+            Self::RunTests => "Run saved tests",
+            Self::ForwardControlK => "Send Ctrl+K to terminal",
+        }
+    }
+
+    pub fn ui_action(self) -> UiAction {
+        match self {
+            Self::NewWorkspace => UiAction::NewWorkspace,
+            Self::NewWorktree => UiAction::ToggleWorktreeModal,
+            Self::WorkspaceSettings => UiAction::WorkspaceSettings,
+            Self::WorkspaceSessions => UiAction::OpenSessions,
+            Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
+            Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
+            Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,
+            Self::ToggleTerminalLayout => UiAction::ToggleZoom,
+            Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,
+            Self::TakeTerminalResizeOwnership => UiAction::TakeResizeOwnership,
+            Self::SearchTerminal => UiAction::ToggleSearch,
+            Self::CloseTerminal => UiAction::CloseTerminal,
+            Self::RunTests => UiAction::RunTests,
+            Self::ForwardControlK => UiAction::SendBytes(vec![0x0b]),
         }
     }
 }
@@ -23,6 +85,10 @@ pub struct ActionPaletteState {
     pub open: bool,
     pub selected_index: usize,
     pub session_actions: Option<Vec<SessionAction>>,
+    pub global: bool,
+    pub query: String,
+    pub commands: Vec<GlobalCommand>,
+    pub context: (Option<WorkspaceId>, Option<PaneId>),
     session: u64,
 }
 
@@ -32,6 +98,10 @@ impl ActionPaletteState {
         self.open = true;
         self.selected_index = 0;
         self.session_actions = None;
+        self.global = false;
+        self.query.clear();
+        self.commands.clear();
+        self.context = (None, None);
     }
 
     pub fn session(&self) -> u64 {
@@ -41,6 +111,28 @@ impl ActionPaletteState {
     pub fn close(&mut self) {
         self.open = false;
         self.session_actions = None;
+        self.global = false;
+        self.query.clear();
+        self.commands.clear();
+        self.context = (None, None);
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        self.query = query.chars().take(240).collect();
+        self.selected_index = 0;
+    }
+
+    pub fn edit_query(&mut self, append: Option<&str>) {
+        match append {
+            Some(text) => self.query.extend(
+                text.chars()
+                    .take(240_usize.saturating_sub(self.query.chars().count())),
+            ),
+            None => {
+                remove_last_grapheme(&mut self.query);
+            }
+        }
+        self.selected_index = 0;
     }
 
     pub fn move_up(&mut self, len: usize) {
@@ -123,6 +215,10 @@ pub struct WorktreeModalState {
     pub open: bool,
     pub branch_input: String,
     show_missing_branch: bool,
+    pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
+    pub discovery_pending: bool,
+    pub discovery_error: Option<String>,
+    pub worktree_index: usize,
 }
 
 impl WorktreeModalState {
@@ -135,6 +231,42 @@ impl WorktreeModalState {
         self.open = true;
         self.branch_input.clear();
         self.show_missing_branch = false;
+        self.worktrees.clear();
+        self.discovery_pending = false;
+        self.discovery_error = None;
+        self.worktree_index = 0;
+    }
+
+    pub fn selected_worktree(&self) -> Option<&daedalus_proto::GitWorktreeInfo> {
+        self.worktrees.get(self.worktree_index)
+    }
+
+    pub fn worktree_status(&self) -> String {
+        if self.discovery_pending {
+            "Finding worktrees…".into()
+        } else if self.discovery_error.is_some() {
+            "Could not load worktrees · F5 to retry".into()
+        } else if let Some(tree) = self.selected_worktree() {
+            let branch = tree.branch.as_deref().unwrap_or("Detached HEAD");
+            format!(
+                "Open {branch} ({}/{})",
+                self.worktree_index + 1,
+                self.worktrees.len()
+            )
+        } else {
+            "No other worktrees".into()
+        }
+    }
+
+    pub fn advance_worktree(&mut self, direction: i8) {
+        let len = self.worktrees.len();
+        if len > 1 {
+            self.worktree_index = if direction < 0 {
+                (self.worktree_index + len - 1) % len
+            } else {
+                (self.worktree_index + 1) % len
+            };
+        }
     }
 
     pub fn close(&mut self) {

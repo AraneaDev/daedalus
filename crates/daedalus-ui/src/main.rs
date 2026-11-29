@@ -3,8 +3,11 @@
 mod accessibility;
 mod agent_coordination;
 mod daemon_events;
+mod diagnostics;
 mod dialog_actions;
+mod local_actions;
 mod pointer;
+mod preferences;
 mod setup;
 mod terminal_commands;
 mod terminal_search;
@@ -142,6 +145,11 @@ struct DaedalusApp {
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
+    action_feed: daedalus_ui::action_feed::ActionFeed,
+    preferences: daedalus_ui::view_preferences::ViewPreferences,
+    diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
+    runner_failure_ticket: Option<(WorkspaceId, PaneId, uuid::Uuid)>,
+    diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
     focused: bool,
     occluded: bool,
     proxy: Option<EventLoopProxy<AppEvent>>,
@@ -192,10 +200,15 @@ fn play_notification_ping() {
 impl DaedalusApp {
     fn new(
         config: BridgeConfig,
-        ui_config: UiConfig,
+        mut ui_config: UiConfig,
         proxy: Option<EventLoopProxy<AppEvent>>,
         profile: &std::path::Path,
     ) -> Self {
+        let preferences =
+            daedalus_ui::view_preferences::ViewPreferences::new(profile, &config.socket_path);
+        if let Some(theme) = preferences.theme() {
+            ui_config.theme = theme;
+        }
         let mut state = AppState::new();
         state.reduced_motion = ui_config.reduced_motion;
         let widget_directory = profile.with_extension("widgets");
@@ -214,6 +227,11 @@ impl DaedalusApp {
                 profile,
                 &config.socket_path,
             ),
+            action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
+            preferences,
+            diagnostic_ticket: None,
+            runner_failure_ticket: None,
+            diagnostic_report: None,
             focused: false,
             occluded: false,
             config,
@@ -273,21 +291,13 @@ impl DaedalusApp {
             .as_ref()
             .is_some_and(|(_, _, created_at)| now.duration_since(*created_at) >= TOAST_TTL);
         if expired {
-            let had_banner = self.has_top_banner();
             self.state.toast = None;
-            if had_banner != self.has_top_banner() {
-                self.schedule_resize_flush();
-            }
             self.request_redraw();
         }
     }
 
     fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
-        let had_banner = self.has_top_banner();
         self.state.show_toast(message, is_error);
-        if !had_banner {
-            self.schedule_resize_flush();
-        }
         self.request_redraw();
     }
 
@@ -372,6 +382,7 @@ impl DaedalusApp {
     }
 
     fn activate_workspace(&mut self, id: WorkspaceId) {
+        self.state.focused_divider = None;
         if self.state.active_workspace_id == Some(id)
             || !self
                 .state
@@ -466,8 +477,14 @@ impl DaedalusApp {
 
     fn handle_ui_action(&mut self, action: UiAction) {
         match action {
+            UiAction::DecideLocalAction(approved) => {
+                if let Some(prompt) = &self.state.local_prompt {
+                    self.decide_local_action(prompt.approval_id, approved);
+                }
+            }
             UiAction::FocusRole(role) => {
                 self.state.focus_role_shortcut(role);
+                self.claim_focused_terminal_size();
                 if self.state.zoomed {
                     self.schedule_resize_flush();
                 }
@@ -478,11 +495,25 @@ impl DaedalusApp {
                     .compute_current_layout()
                     .is_some_and(|layout| layout.stacked);
                 self.state.focus_direction(dir, stacked);
+                self.claim_focused_terminal_size();
                 if self.state.zoomed {
                     self.schedule_resize_flush();
                 }
                 self.request_redraw();
             }
+            UiAction::FocusDivider(divider) => self.focus_divider(Some(divider)),
+            UiAction::FocusFirstDivider => {
+                if let Some(metrics) = self.viewport_metrics()
+                    && let Some(handle) = self
+                        .layout_for(metrics)
+                        .dividers(metrics.scale_factor)
+                        .first()
+                {
+                    self.focus_divider(Some(handle.divider));
+                }
+            }
+            UiAction::TakeResizeOwnership => self.claim_focused_terminal_size(),
+            UiAction::ResizeDivider { divider, change } => self.resize_divider(divider, change),
             UiAction::ToggleZoom => {
                 self.prepare_active_workbench_layout();
                 self.state.zoomed = !self.state.zoomed;
@@ -492,7 +523,9 @@ impl DaedalusApp {
             }
             UiAction::ToggleSidebar => {
                 if let Some(layout) = self.compute_current_layout() {
-                    self.state.sidebar_override = Some(layout.sidebar.is_none());
+                    let visible = layout.sidebar.is_none();
+                    self.state.sidebar_override = Some(visible);
+                    self.save_workspace_view(|view| view.sidebar = Some(visible));
                     self.reveal_active_workspace();
                 }
                 self.schedule_resize_flush();
@@ -523,6 +556,10 @@ impl DaedalusApp {
             UiAction::FontZoomOut => self.apply_font_size_delta(-1.0),
             UiAction::FontZoomReset => self.set_font_size(self.ui_config.font_size),
             UiAction::ToggleActionPalette
+            | UiAction::ToggleCommandPalette
+            | UiAction::CommandPaletteText(_)
+            | UiAction::CommandPaletteBackspace
+            | UiAction::CommandPaletteSetQuery(_)
             | UiAction::ActionPaletteUp
             | UiAction::ActionPaletteDown
             | UiAction::ActionPaletteConfirm
@@ -540,6 +577,9 @@ impl DaedalusApp {
             | UiAction::WorktreeModalBackspace
             | UiAction::WorktreeModalConfirm
             | UiAction::WorktreeModalCancel
+            | UiAction::WorktreeCycle(_)
+            | UiAction::WorktreeOpenExisting
+            | UiAction::WorktreeRefresh
             | UiAction::CloseModalToggleCompose
             | UiAction::CloseModalToggleWorktree
             | UiAction::CloseModalToggleForce
@@ -547,8 +587,12 @@ impl DaedalusApp {
             | UiAction::CloseModalCancel => self.handle_dialog_action(action),
             UiAction::ToggleSearch
             | UiAction::PasteSearchQuery
+            | UiAction::SearchSetQuery(_)
             | UiAction::SearchText(_)
             | UiAction::SearchBackspace
+            | UiAction::SearchDelete
+            | UiAction::SearchMove(..)
+            | UiAction::SearchSelectAll
             | UiAction::SearchToggleCase
             | UiAction::SearchNext
             | UiAction::SearchPrev
@@ -570,6 +614,22 @@ impl DaedalusApp {
         repeat: bool,
     ) {
         let overlay = self.state.active_overlay();
+        if overlay.is_none() && self.handle_divider_key(physical_key, logical_key, repeat) {
+            return;
+        }
+        if matches!(overlay, None | Some(ActiveOverlay::ActionPalette))
+            && daedalus_ui::input::is_command_palette_shortcut(
+                logical_key,
+                self.modifiers,
+                cfg!(target_os = "macos"),
+            )
+        {
+            let action =
+                self.key_repeats
+                    .press(physical_key, repeat, UiAction::ToggleCommandPalette);
+            self.handle_ui_action(action);
+            return;
+        }
         if overlay == Some(ActiveOverlay::FailureRecipients)
             && let Some(choices) = &mut self.state.failure_recipients
         {
@@ -610,7 +670,7 @@ impl DaedalusApp {
             return;
         }
         if overlay.is_none()
-            && (self.agent_board_key(logical_key, repeat)
+            && (self.agent_board_key(logical_key, text, repeat)
                 || self.handle_recap_key(logical_key, repeat))
         {
             self.key_repeats.suppress(physical_key);
@@ -635,6 +695,9 @@ impl DaedalusApp {
     }
 
     fn commit_text(&mut self, text: String) {
+        if self.state.active_overlay().is_none() && self.agent_board_text(&text) {
+            return;
+        }
         match self.state.active_overlay() {
             Some(ActiveOverlay::SetupReview) => {
                 self.state.setup_review.insert_text(&text);
@@ -658,18 +721,31 @@ impl DaedalusApp {
                     self.handle_ui_action(UiAction::SearchText(cleaned));
                 }
             }
+            Some(ActiveOverlay::ActionPalette) => {
+                if let Some(cleaned) = filter_modal_text(&text, true) {
+                    self.handle_ui_action(UiAction::CommandPaletteText(cleaned));
+                }
+            }
             Some(
                 ActiveOverlay::FailureRecipients
                 | ActiveOverlay::AgentPicker
-                | ActiveOverlay::ActionPalette
-                | ActiveOverlay::CloseWorkspace,
+                | ActiveOverlay::CloseWorkspace
+                | ActiveOverlay::LocalAction,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()
                 && self.state.agent_board.focused.is_none()
+                && self.state.focused_divider.is_none()
                 && !text.is_empty()
                 && !text.chars().all(char::is_control) =>
             {
-                self.handle_ui_action(UiAction::SendBytes(text.into_bytes()));
+                if text.chars().any(char::is_control) {
+                    self.handle_terminal_action(UiAction::SendBytes(text.into_bytes()));
+                } else {
+                    self.send_focused_terminal_input(|pane_id| UiCommand::SendTerminalText {
+                        pane_id,
+                        text,
+                    });
+                }
             }
             None => {}
         }
@@ -768,6 +844,7 @@ impl DaedalusApp {
                 if let Some(pane) = self.state.panes.get(&id) {
                     self.state
                         .select_session(pane.summary.workspace_id, pane.summary.role, id);
+                    self.claim_focused_terminal_size();
                     self.schedule_resize_flush();
                     self.request_redraw();
                 }
@@ -927,7 +1004,10 @@ impl DaedalusApp {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info"))
+                // A native dialog backend can include a selected file URI in a diagnostic.
+                .add_directive("rfd=off".parse().expect("static tracing directive")),
         )
         .init();
 

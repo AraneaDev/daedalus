@@ -12,6 +12,7 @@ pub enum WorkspaceFormAction {
     None,
     Cancel,
     Save { name: String, folder: PathBuf },
+    CreateOnly { name: String, folder: PathBuf },
     Reopen(RecentProject),
 }
 
@@ -22,13 +23,15 @@ pub enum Control {
     Name,
     Folder,
     Cancel,
+    CreateOnly,
     Save,
 }
 
-const CONTROLS: [Control; 4] = [
+const CONTROLS: [Control; 5] = [
     Control::Name,
     Control::Folder,
     Control::Cancel,
+    Control::CreateOnly,
     Control::Save,
 ];
 
@@ -235,24 +238,27 @@ impl WorkspaceForm {
         self.select_all = self.value(self.focus).is_some() && self.cursor > 0;
     }
 
-    fn submit(&mut self) -> WorkspaceFormAction {
+    fn submit(&mut self, create_only: bool) -> WorkspaceFormAction {
         if self.folder.trim().is_empty() {
             self.set_focus(Control::Folder);
             self.error = Some("Enter the workspace folder.".into());
         } else {
-            return WorkspaceFormAction::Save {
-                name: if self.name.trim().is_empty() {
-                    self.folder
-                        .trim_end_matches(['/', '\\'])
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .filter(|name| !name.is_empty() && *name != ".")
-                        .unwrap_or("Workspace")
-                        .into()
-                } else {
-                    self.name.trim().into()
-                },
-                folder: PathBuf::from(&self.folder),
+            let name = if self.name.trim().is_empty() {
+                self.folder
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty() && *name != ".")
+                    .unwrap_or("Workspace")
+                    .into()
+            } else {
+                self.name.trim().into()
+            };
+            let folder = PathBuf::from(&self.folder);
+            return if create_only {
+                WorkspaceFormAction::CreateOnly { name, folder }
+            } else {
+                WorkspaceFormAction::Save { name, folder }
             };
         }
         WorkspaceFormAction::None
@@ -276,7 +282,8 @@ impl WorkspaceForm {
         self.set_focus(control);
         match control {
             Control::Cancel => WorkspaceFormAction::Cancel,
-            Control::Save => self.submit(),
+            Control::Save => self.submit(false),
+            Control::CreateOnly => self.submit(true),
             Control::Recent(i) => WorkspaceFormAction::Reopen(self.recent[i].clone()),
             _ => WorkspaceFormAction::None,
         }
@@ -296,14 +303,17 @@ impl WorkspaceForm {
             Key::Named(NamedKey::Enter) if self.focus == Control::Cancel => {
                 return WorkspaceFormAction::Cancel;
             }
-            Key::Named(NamedKey::Enter) if matches!(self.focus, Control::Recent(_)) => {
+            Key::Named(NamedKey::Enter)
+                if matches!(self.focus, Control::Recent(_) | Control::CreateOnly) =>
+            {
                 return self.activate(self.focus);
             }
-            Key::Named(NamedKey::Enter) => return self.submit(),
+            Key::Named(NamedKey::Enter) => return self.submit(false),
             Key::Named(NamedKey::Space) => match self.focus {
                 Control::Cancel => return WorkspaceFormAction::Cancel,
-                Control::Save => return self.submit(),
-                Control::Recent(_) => return self.activate(self.focus),
+                Control::Save | Control::CreateOnly | Control::Recent(_) => {
+                    return self.activate(self.focus);
+                }
                 Control::Name | Control::Folder => self.insert_text(" "),
             },
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
@@ -340,6 +350,7 @@ impl WorkspaceForm {
             Control::Cancel if self.submitting => return "Dismiss".into(),
             Control::Cancel => return "Cancel".into(),
             Control::Save => return "Review environment".into(),
+            Control::CreateOnly => return "Create only".into(),
             Control::Recent(i) => return self.recent_label(i, columns, unix_now()),
         };
         if control == self.focus {
@@ -532,6 +543,7 @@ mod tests {
                 Control::Name,
                 Control::Folder,
                 Control::Cancel,
+                Control::CreateOnly,
                 Control::Save
             ]
         );
@@ -644,7 +656,7 @@ mod tests {
         let modal = form.modal_rect(800.0, 600.0, 1.0);
         assert_eq!(modal, Rect::new(140.0, 182.0, 520.0, 236.0));
         let controls = form.controls(modal);
-        assert_eq!(controls.len(), 4);
+        assert_eq!(controls.len(), 5);
         let (control, name) = controls[0];
         assert_eq!(control, Control::Name);
         for (got, want) in [
@@ -720,6 +732,9 @@ mod tests {
                     assert_eq!(form.focus, Control::Folder)
                 }
                 Control::Save => assert!(matches!(action, WorkspaceFormAction::Save { .. })),
+                Control::CreateOnly => {
+                    assert!(matches!(action, WorkspaceFormAction::CreateOnly { .. }))
+                }
                 Control::Cancel => assert_eq!(action, WorkspaceFormAction::Cancel),
                 Control::Recent(_) => unreachable!("no recent projects in this form"),
             }

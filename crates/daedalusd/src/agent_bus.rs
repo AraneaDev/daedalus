@@ -32,12 +32,12 @@ impl Store {
         request: Request,
         online: HashSet<PaneId>,
         lifecycle: OwnedMutexGuard<()>,
-    ) -> Result<Reply, ProtoError> {
+    ) -> Result<(Reply, bool), ProtoError> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             // The RPC can be cancelled while its blocking transaction is still running.
             let _lifecycle = lifecycle;
-            store.apply(id, request, &online)
+            store.apply_tracked(id, request, &online)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
@@ -69,12 +69,23 @@ impl Store {
             .map(|directory| directory.join(format!("{id}.json")))
     }
 
+    #[cfg(test)]
     fn apply(
         &self,
         id: WorkspaceId,
         request: Request,
         online: &HashSet<PaneId>,
     ) -> Result<Reply, ProtoError> {
+        self.apply_tracked(id, request, online)
+            .map(|(reply, _)| reply)
+    }
+
+    fn apply_tracked(
+        &self,
+        id: WorkspaceId,
+        request: Request,
+        online: &HashSet<PaneId>,
+    ) -> Result<(Reply, bool), ProtoError> {
         let entry = self
             .states
             .lock()
@@ -91,17 +102,18 @@ impl Store {
             None => slot.insert(load_state(path.as_deref())?),
         };
         if let Some(reply) = state.read(&request, online) {
-            return reply;
+            return reply.map(|reply| (reply, false));
         }
         let mut next = state.clone();
         let reply = next.write(request, online)?;
-        if next.sequence != state.sequence {
+        let changed = next.sequence != state.sequence;
+        if changed {
             if let Some(path) = &path {
                 write_json_atomic(path, &next).map_err(io_error)?;
             }
             *state = next;
         }
-        Ok(reply)
+        Ok((reply, changed))
     }
 }
 

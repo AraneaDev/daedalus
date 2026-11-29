@@ -163,7 +163,6 @@ impl TextRenderer {
         self.build_sidebar_toggle_text(state, layout, theme, cards);
         self.build_sidebar_text(state, layout, theme, cards);
         self.build_compact_recap_text(state, layout, theme);
-        self.build_banner_text(state, layout, theme);
         self.build_footer_text(state, layout, theme);
         let s = self.scale_factor;
         for &(role, rect) in &layout.insight_rows {
@@ -252,7 +251,9 @@ impl TextRenderer {
             }
             let inset = (toggle.width * 0.12).clamp(3.0 * s, 10.0 * s);
             let max_w = (toggle.width - 2.0 * inset).max(1.0);
-            let workspace = state.active_workspace();
+            let workspace = state
+                .active_workspace()
+                .filter(|_| layout.workspace_header.is_none());
             let labels = workspace_disclosure_labels(
                 layout.sidebar.is_some(),
                 workspace.map(|ws| ws.name.as_str()),
@@ -538,7 +539,12 @@ impl TextRenderer {
         }
     }
 
-    fn build_banner_text(&mut self, state: &AppState, layout: &WorkspaceLayout, theme: &Theme) {
+    pub(super) fn build_banner_text(
+        &mut self,
+        state: &AppState,
+        layout: &WorkspaceLayout,
+        theme: &Theme,
+    ) {
         let s = self.scale_factor;
 
         if let Some(banner) = layout.banner
@@ -561,7 +567,7 @@ impl TextRenderer {
                 && state.persistence_warning().is_some()
             {
                 let indicator_width = (84.0 * s).min(line.max_w * 0.4);
-                self.push_chrome_line(ChromeLineSpec {
+                self.push_modal_line(ChromeLineSpec {
                     text: "Temporary",
                     max_w: indicator_width,
                     color: theme.status_busy,
@@ -571,7 +577,7 @@ impl TextRenderer {
                 line.left += offset;
                 line.max_w -= offset;
             }
-            self.push_chrome_line(line);
+            self.push_modal_line(line);
         }
     }
 
@@ -791,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_draws_recap_banner_and_empty_pane_text_in_order_at_both_widths() {
+    fn chrome_and_feedback_use_separate_text_passes_at_both_widths() {
         use crate::layout::{LayoutInput, compute_layout};
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(
@@ -843,8 +849,14 @@ mod tests {
                     .unwrap_or_else(|| panic!("Missing {label} at {width}px in {labels:?}"))
             };
             assert_eq!(labels.contains(&"+ Workspace"), width > 500.);
-            assert!(index("Since you left") < index("Workspace refreshed"));
-            assert!(index("Workspace refreshed") < index("No runner terminal open"));
+            assert!(index("Since you left") < index("No runner terminal open"));
+            assert!(!labels.contains(&"Workspace refreshed"));
+            renderer.modal_items.clear();
+            renderer.build_banner_text(&state, &layout, &theme);
+            assert_eq!(
+                renderer.modal_items[0].buffer.lines[0].text(),
+                "Workspace refreshed"
+            );
             assert!(renderer.recap_drawn);
         }
     }
@@ -880,7 +892,7 @@ mod tests {
             runner_has_failure: false,
         });
         renderer.build_banner_text(&state, &layout, &theme);
-        let items = &renderer.chrome_items;
+        let items = &renderer.modal_items;
         assert_eq!(items.len(), 2);
         for (item, label, color) in [
             (&items[0], "Temporary", theme.status_busy),

@@ -4,6 +4,8 @@ use crate::{
     unexpected_response,
 };
 use daedalus_proto::ResponsePayload;
+use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions, ProvisionState};
+use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
 use daedalus_proto::{ClientMessage, WorkspaceId};
 use std::io::Write;
 
@@ -34,10 +36,51 @@ pub(crate) async fn execute(
         WorkspaceAction::Import(args) => args.run(client).await?,
         WorkspaceAction::Export(args) => args.run(client).await?,
         WorkspaceAction::Update(args) => args.run(client).await?,
-        WorkspaceAction::Create { name, dir, env } => {
+        WorkspaceAction::Create {
+            name,
+            dir,
+            env,
+            provision,
+        } => {
             let root_dir = resolve_dir(Some(dir))?;
             let env_map = parse_env_pairs(&env)?;
             let warning = persistence_warning(client).await?;
+            if provision {
+                let request = ActionRequest::CreateWorkspace {
+                    name,
+                    root_dir,
+                    env: Some(env_map),
+                    options: PaneProvisionOptions {
+                        agent: DefaultAgent::Shell,
+                        cols: 80,
+                        rows: 24,
+                        launch_project_commands: true,
+                    },
+                };
+                if !super::rpc_actions::supports_v2(client, Some(request.id())).await? {
+                    return Err("Update the daemon to use workspace create --provision.".into());
+                }
+                let reply = client
+                    .request(ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                        request_id: Some(uuid::Uuid::new_v4()),
+                        session_id: None,
+                        request,
+                    })))
+                    .await?;
+                if let ResponsePayload::ActionV2(reply) = reply
+                    && let ActionValue::Provisioned(workspace) = reply.result
+                {
+                    println!("{}", workspace.workspace_id);
+                    print_persistence_warning(warning);
+                    for outcome in workspace.outcomes {
+                        if outcome.state == ProvisionState::Failed {
+                            eprintln!("{} terminal still needs provisioning.", outcome.role);
+                        }
+                    }
+                    return Ok(());
+                }
+                return Err("Unexpected daemon reply while provisioning the workspace.".into());
+            }
             match client
                 .request(ClientMessage::CreateWorkspace {
                     name,

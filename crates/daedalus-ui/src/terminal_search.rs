@@ -1,19 +1,13 @@
 use super::DaedalusApp;
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::input::{UiAction, filter_modal_text};
-use daedalus_ui::layout::{Rect, overlays::search_bar_rect};
+use daedalus_ui::layout::Rect;
 
 impl DaedalusApp {
     pub(super) fn search_bar_bounds(&self) -> Option<Rect> {
-        let pane = self.state.search.as_ref()?.pane_id;
         let metrics = self.viewport_metrics()?;
-        let layout = self.layout_for(metrics);
-        let pane_rect = layout
-            .panes
-            .iter()
-            .find(|rect| self.state.pane_id_for_role(rect.role) == Some(pane))
-            .or_else(|| layout.pane(self.state.focused_role))?;
-        Some(search_bar_rect(pane_rect, metrics.scale_factor))
+        self.layout_for(metrics)
+            .terminal_search_bar(&self.state, metrics.scale_factor)
     }
 
     pub(super) fn run_pane_search(&self) {
@@ -71,6 +65,11 @@ impl DaedalusApp {
             UiAction::ToggleSearch => {
                 if let Some(pane_id) = self.state.focused_pane_id() {
                     self.state.toggle_search(pane_id);
+                    if let Some(id) = self.state.active_workspace_id
+                        && let Some(search) = &mut self.state.search
+                    {
+                        search.case_sensitive = self.preferences.workspace(id).search_case;
+                    }
                     self.request_redraw();
                 }
             }
@@ -82,9 +81,37 @@ impl DaedalusApp {
                     self.handle_ui_action(UiAction::SearchText(text));
                 }
             }
+            UiAction::SearchSetQuery(query) => {
+                if let Some(search) = self.state.search.as_mut()
+                    && search.set_query(query)
+                {
+                    self.run_pane_search();
+                    self.request_redraw();
+                }
+            }
             UiAction::SearchText(text) => {
                 if let Some(ref mut search) = self.state.search {
                     search.push_text(&text);
+                    self.run_pane_search();
+                    self.request_redraw();
+                }
+            }
+            UiAction::SearchSelectAll => {
+                if let Some(search) = self.state.search.as_mut() {
+                    search.select_all();
+                    self.request_redraw();
+                }
+            }
+            UiAction::SearchMove(movement, select) => {
+                if let Some(search) = self.state.search.as_mut() {
+                    search.move_cursor(movement, select);
+                    self.request_redraw();
+                }
+            }
+            UiAction::SearchDelete => {
+                if let Some(search) = self.state.search.as_mut()
+                    && search.delete_char()
+                {
                     self.run_pane_search();
                     self.request_redraw();
                 }
@@ -100,9 +127,24 @@ impl DaedalusApp {
             UiAction::SearchToggleCase => {
                 if let Some(ref mut search) = self.state.search {
                     search.toggle_case();
+                    let case_sensitive = search.case_sensitive;
+                    self.save_workspace_view(|view| view.search_case = case_sensitive);
                     self.run_pane_search();
                     self.request_redraw();
                 }
+            }
+            UiAction::SearchNext
+                if self
+                    .state
+                    .search
+                    .as_ref()
+                    .is_some_and(|search| search.error.is_some()) =>
+            {
+                if let Some(search) = self.state.search.as_mut() {
+                    search.error = None;
+                }
+                self.run_pane_search();
+                self.request_redraw();
             }
             UiAction::SearchNext => {
                 if let Some(ref mut search) = self.state.search {

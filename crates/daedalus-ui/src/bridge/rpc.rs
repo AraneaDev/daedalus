@@ -1,16 +1,18 @@
 use super::{UiEvent, UiEventSink};
+use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerEvent, ServerMessage, read_frame,
     write_frame,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle as TokioJoinHandle;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 #[derive(Debug)]
 pub(super) enum RpcError {
@@ -26,6 +28,8 @@ type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<ResponsePayload,
 
 pub(super) struct RpcConnection {
     pub(super) capabilities: daedalus_proto::PongInfo,
+    pub(super) session_id: Uuid,
+    pub(super) resize_claims: Arc<Mutex<HashSet<daedalus_proto::PaneId>>>,
     membership: Arc<Notify>,
     write_tx: mpsc::UnboundedSender<Request>,
     pending: PendingMap,
@@ -123,7 +127,7 @@ impl RpcConnection {
                         break;
                     }
                     Err(err) => {
-                        warn!(error = %err, "daedalusd read_frame failed");
+                        warn!(kind = ?std::mem::discriminant(&err), "daedalusd read_frame failed");
                         break;
                     }
                 }
@@ -138,6 +142,8 @@ impl RpcConnection {
 
         Self {
             capabilities: Default::default(),
+            session_id: Uuid::new_v4(),
+            resize_claims: Default::default(),
             membership,
             write_tx,
             pending,
@@ -154,12 +160,79 @@ impl RpcConnection {
     }
 
     pub(super) async fn call(&self, payload: ClientMessage) -> Result<ResponsePayload, RpcError> {
-        let timeout = match payload {
+        if let Some(action) = super::typed_actions::action_for(&payload)
+            && self.supports(action.id())
+        {
+            return super::typed_actions::rpc_value(self.action(action).await?);
+        }
+        let timeout = match &payload {
             ClientMessage::CreateWorktreeWorkspace { .. }
-            | ClientMessage::CloseWorkspace { .. } => WORKTREE_RPC_TIMEOUT,
+            | ClientMessage::CloseWorkspace { .. }
+            | ClientMessage::ExecuteActionFrom {
+                request: daedalus_proto::actions::ActionRequest::CreateWorkspace { .. },
+                ..
+            } => WORKTREE_RPC_TIMEOUT,
             _ => RPC_TIMEOUT,
         };
         self.call_with_timeout(payload, timeout).await
+    }
+
+    pub(super) fn supports(&self, action_id: &str) -> bool {
+        self.capabilities
+            .action_v2_ids
+            .iter()
+            .any(|id| id == action_id)
+    }
+
+    pub(super) fn prepare_background(&self, legacy: ClientMessage) -> ClientMessage {
+        match super::typed_actions::action_for(&legacy) {
+            Some(action) if self.supports(action.id()) => self.action_message(action),
+            _ => legacy,
+        }
+    }
+
+    pub(super) fn action_message(&self, request: ActionRequest) -> ClientMessage {
+        self.action_message_with_id(request, None)
+    }
+
+    pub(super) fn action_message_with_id(
+        &self,
+        request: ActionRequest,
+        request_id: Option<Uuid>,
+    ) -> ClientMessage {
+        ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+            request_id: request
+                .mutates()
+                .then(|| request_id.unwrap_or_else(Uuid::new_v4)),
+            session_id: Some(self.session_id),
+            request,
+        }))
+    }
+
+    pub(super) async fn action(&self, request: ActionRequest) -> Result<ActionValue, RpcError> {
+        self.action_with_id(request, None).await
+    }
+
+    pub(super) async fn action_with_id(
+        &self,
+        request: ActionRequest,
+        request_id: Option<Uuid>,
+    ) -> Result<ActionValue, RpcError> {
+        let timeout = match request {
+            ActionRequest::CreateWorkspace { .. }
+            | ActionRequest::CreateWorktree { .. }
+            | ActionRequest::CloseWorkspace { .. }
+            | ActionRequest::ProvisionWorkspace { .. } => WORKTREE_RPC_TIMEOUT,
+            _ => RPC_TIMEOUT,
+        };
+        let action = request.id();
+        match self
+            .call_with_timeout(self.action_message_with_id(request, request_id), timeout)
+            .await?
+        {
+            ResponsePayload::ActionV2(reply) => Ok(reply.result),
+            _ => Err(super::typed_actions::unexpected(action)),
+        }
     }
 
     async fn call_with_timeout(
@@ -232,6 +305,54 @@ impl RpcConnection {
 mod tests {
     use super::super::test_support::{NoopSink, ipc_pair};
     use super::*;
+
+    #[tokio::test]
+    async fn advertised_actions_send_one_typed_request_with_a_session_and_mutation_id() {
+        use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+        let (stream, mut peer) = ipc_pair().await;
+        let mut conn = RpcConnection::new(stream, Arc::new(NoopSink));
+        conn.capabilities.action_v2_ids = vec!["terminal.send_bytes".into()];
+        let pane_id = daedalus_proto::PaneId::new();
+        let (response, ()) = tokio::join!(
+            conn.call(ClientMessage::SendInput {
+                pane_id,
+                data: vec![0x0b]
+            }),
+            async {
+                let req: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                let ClientMessage::ExecuteActionV2(call) = req.payload else {
+                    panic!("expected advertised action, received {:?}", req.payload);
+                };
+                assert_eq!(
+                    call.request,
+                    ActionRequest::TerminalBytes {
+                        pane_id,
+                        data: vec![0x0b]
+                    }
+                );
+                assert!(call.session_id.is_some());
+                assert!(call.request_id.is_some());
+                write_frame(
+                    &mut peer,
+                    &ServerMessage::Response {
+                        id: req.id,
+                        result: Ok(ResponsePayload::ActionV2(Box::new(ActionReply {
+                            result: ResponsePayload::Ok.into(),
+                            cursor: EventCursor {
+                                epoch: uuid::Uuid::new_v4(),
+                                sequence: 1,
+                            },
+                        }))),
+                    },
+                )
+                .await
+                .unwrap();
+            },
+        );
+        assert_eq!(response.unwrap(), ResponsePayload::Ok);
+        conn.close().await;
+    }
+
     #[tokio::test]
     async fn a_peer_that_stays_open_without_reply_invalidates_the_connection() {
         let (client_stream, mut peer) = ipc_pair().await;

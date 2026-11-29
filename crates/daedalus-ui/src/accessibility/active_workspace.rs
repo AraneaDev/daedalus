@@ -1,6 +1,10 @@
-use super::{OPEN_SESSIONS, OPEN_SETTINGS, TOGGLE_LAYOUT, TerminalControls, WORKSPACE, named};
+use super::{
+    OPEN_COMMANDS, OPEN_SESSIONS, OPEN_SETTINGS, TOGGLE_LAYOUT, TerminalControls, WORKSPACE,
+    WORKSPACE_TITLE, bounds, named,
+};
 use accesskit::{Action, Node, NodeId, Role};
 use daedalus_proto::{AgentState, PaneRole, PaneStatus};
+use daedalus_ui::layout::WorkspaceLayout;
 use daedalus_ui::state::{AppState, ConnectionState, WorkspaceView};
 
 pub(super) fn append_active_workspace(
@@ -8,6 +12,8 @@ pub(super) fn append_active_workspace(
     ws: &WorkspaceView,
     controls: &mut TerminalControls,
     nodes: &mut Vec<(NodeId, Node)>,
+    layout: Option<&WorkspaceLayout>,
+    scale: f32,
 ) -> NodeId {
     let mut workspace = named(Role::Group, format!("Workspace {}", ws.name));
     let mut description = Vec::new();
@@ -24,8 +30,52 @@ pub(super) fn append_active_workspace(
     }
     description.extend(state.recap_rows(ws).into_iter().map(|row| row.label));
     workspace.set_description(description.join(". "));
+    if let Some(layout) = layout
+        && let Some(header) = layout.workspace_header
+    {
+        let command = layout.command_palette_button(scale);
+        let agents =
+            daedalus_ui::agent_board::header_button(header, scale, layout.agent_board.is_some());
+        let edge = command.map_or(agents.rect.x, |rect| rect.x);
+        let title_bounds = daedalus_ui::layout::Rect::new(
+            header.x,
+            header.y,
+            (edge - header.x).max(0.),
+            header.height,
+        );
+        let mut title = named(Role::Heading, &ws.name);
+        title.set_bounds(bounds(title_bounds));
+        if let Some(branch) = &ws.git_branch {
+            title.set_description(format!("Git branch {branch}"));
+        }
+        workspace.push_child(WORKSPACE_TITLE);
+        nodes.push((WORKSPACE_TITLE, title));
+        if let Some(rect) = command {
+            let mut open = named(Role::Button, "Search commands");
+            open.set_keyboard_shortcut(if cfg!(target_os = "macos") {
+                "Cmd+K"
+            } else {
+                "Ctrl+K"
+            });
+            open.set_bounds(bounds(rect));
+            open.add_action(Action::Click);
+            workspace.push_child(OPEN_COMMANDS);
+            nodes.push((OPEN_COMMANDS, open));
+        }
+    }
     let mut open_settings = named(Role::Button, "Workspace settings");
     open_settings.add_action(Action::Click);
+    if let Some(layout) = layout
+        && let Some(toggle) = layout.sidebar_toggle
+    {
+        let arrows = layout
+            .sidebar_content
+            .as_ref()
+            .and_then(|content| content.arrows);
+        open_settings.set_bounds(bounds(daedalus_ui::layout::settings_button(
+            toggle, arrows, scale,
+        )));
+    }
     let mut toggle_layout = named(
         Role::Button,
         if state.zoomed {
@@ -35,19 +85,25 @@ pub(super) fn append_active_workspace(
         },
     );
     toggle_layout.add_action(Action::Click);
+    if let Some(rect) = layout.and_then(|layout| layout.layout_button) {
+        toggle_layout.set_bounds(bounds(rect));
+    }
     workspace.push_child(TOGGLE_LAYOUT);
     nodes.push((TOGGLE_LAYOUT, toggle_layout));
     controls.append_cargo(state, &mut workspace, nodes);
     if state.connection == ConnectionState::Connected {
         let mut launch = named(Role::Button, "Launch or stop a session");
         launch.add_action(Action::Click);
+        if let Some(rect) = layout.and_then(|layout| layout.launch_button) {
+            launch.set_bounds(bounds(rect));
+        }
         workspace.push_child(OPEN_SESSIONS);
         nodes.push((OPEN_SESSIONS, launch));
     }
     workspace.push_child(OPEN_SETTINGS);
     nodes.push((OPEN_SETTINGS, open_settings));
     let mut focus = OPEN_SETTINGS;
-    if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, nodes)
+    if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, nodes, layout)
         && let Some(pane) = state.pane_for_role(state.focused_role)
     {
         let label = match state.focused_role {
@@ -82,6 +138,9 @@ pub(super) fn append_active_workspace(
             None => status,
         };
         terminal.set_description(description);
+        if let Some(pane) = layout.and_then(|layout| layout.pane(state.focused_role)) {
+            terminal.set_bounds(bounds(pane.viewport));
+        }
         workspace.push_child(id);
         nodes.push((id, terminal));
         focus = id;

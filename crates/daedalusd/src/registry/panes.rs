@@ -1,6 +1,8 @@
 use super::Registry;
 use crate::pane_actor::PaneHandle;
-use daedalus_proto::{Assignment, PaneId, PaneRole, PaneSummary, ProtoError, WorkspaceId};
+use daedalus_proto::{
+    Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
+};
 use std::collections::{HashMap, HashSet};
 
 const DEFAULT_ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
@@ -96,19 +98,60 @@ impl Registry {
                 "The saved runner changed. Reopen Settings to review it before launching.".into(),
             ));
         }
+        self.install_assignment(workspace_id, assignment, cols, rows)
+            .await
+    }
+
+    /// The caller holds the workspace lifecycle lock and has checked the review.
+    pub(super) async fn install_assignment(
+        &self,
+        workspace_id: WorkspaceId,
+        assignment: Assignment,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PaneSummary, ProtoError> {
+        let command = (!assignment.uses_default_shell()).then(|| assignment.argv.clone());
         self.install_pane(
             workspace_id,
-            PaneRole::Runner,
-            Some(assignment.argv),
+            assignment.role,
+            command,
             None,
             cols,
             rows,
             HashMap::new(),
             None,
             false,
-            Some(assignment.id),
+            Some(assignment),
         )
         .await
+    }
+
+    pub(super) async fn previously_launched_assignment(
+        &self,
+        workspace_id: WorkspaceId,
+        assignment: &Assignment,
+    ) -> Result<Option<PaneSummary>, ProtoError> {
+        let handles = {
+            let workspaces = self.workspaces.read().await;
+            let workspace = workspaces
+                .get(&workspace_id)
+                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
+            let panes = self.panes.read().await;
+            workspace
+                .pane_ids
+                .iter()
+                .filter_map(|id| panes.get(id))
+                .filter(|pane| pane.assignment() == Some(assignment))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for handle in handles {
+            let pane = handle.summary().await?;
+            if !matches!(pane.status, PaneStatus::Exited { .. }) {
+                return Ok(Some(pane));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn ensure_default_pane(
@@ -119,6 +162,26 @@ impl Registry {
         cols: u16,
         rows: u16,
     ) -> Result<daedalus_proto::ResponsePayload, ProtoError> {
+        self.ensure_default_pane_with_project_commands(
+            workspace_id,
+            role,
+            command,
+            cols,
+            rows,
+            true,
+        )
+        .await
+    }
+
+    pub(super) async fn ensure_default_pane_with_project_commands(
+        &self,
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+        launch_project_commands: bool,
+    ) -> Result<daedalus_proto::ResponsePayload, ProtoError> {
         use daedalus_proto::ResponsePayload;
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let workspaces = self.workspaces.read().await;
@@ -127,25 +190,25 @@ impl Registry {
             .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
         if matches!(&ws.default_panes, DefaultPanes::Pending(done) if !done.contains(&role)) {
             drop(workspaces);
-            let workbench = self.workbench(workspace_id).await?;
-            let saved = (workbench.revision > 0)
-                .then(|| {
+            let saved = if launch_project_commands {
+                let workbench = self.workbench(workspace_id).await?;
+                if workbench.revision > 0 {
                     workbench
                         .document
                         .assignments
                         .into_iter()
                         .find(|entry| entry.role == role)
-                })
-                .flatten();
-            let assignment_id = saved
-                .as_ref()
-                .filter(|_| role == PaneRole::Runner)
-                .map(|entry| entry.id.clone());
-            let command = if let Some(saved) = saved {
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let command = if let Some(saved) = &saved {
                 if saved.uses_default_shell() {
                     None
                 } else {
-                    Some(saved.argv)
+                    Some(saved.argv.clone())
                 }
             } else {
                 command
@@ -162,7 +225,7 @@ impl Registry {
                     HashMap::new(),
                     None,
                     true,
-                    assignment_id,
+                    saved,
                 )
                 .await;
             return match spawned {
@@ -270,7 +333,7 @@ impl Registry {
         pane_env: HashMap<String, String>,
         old_pane_id: Option<PaneId>,
         is_default: bool,
-        assignment_id: Option<String>,
+        assignment: Option<Assignment>,
     ) -> Result<PaneSummary, ProtoError> {
         let (root_dir, mut merged_env, journal, manifest_preset) = {
             let ws_map = self.workspaces.read().await;
@@ -317,6 +380,9 @@ impl Registry {
             spawned.launch_preset = manifest_preset.map(str::to_owned);
         }
 
+        let runner_launch = command
+            .filter(|_| role == PaneRole::Runner)
+            .map(|argv| (argv, root_dir));
         let handle = PaneHandle::spawn_journaled(
             workspace_id,
             pane_id,
@@ -326,8 +392,9 @@ impl Registry {
             spawned,
             self.event_tx.clone(),
             journal,
+            runner_launch,
         )
-        .with_assignment_id(assignment_id);
+        .with_assignment(assignment);
 
         let summary = match handle.summary().await {
             Ok(s) => s,

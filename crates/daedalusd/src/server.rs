@@ -1,7 +1,12 @@
+mod action_auth;
+mod actions;
+mod legacy_actions;
 mod subscription;
 mod task_exit;
+mod web;
 mod workbench;
 
+use action_auth::Credentials;
 use subscription::{SubscriberExit, Subscription, forward_subscriber_events};
 use task_exit::{join_worker, report_task_exit};
 
@@ -11,6 +16,7 @@ use crate::registry::Registry;
 use crate::runtime_monitor;
 use crate::shell_integration::ShellIntegration;
 use crate::supervisor::Supervisor;
+use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
 use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, default_events_socket_path,
@@ -30,7 +36,8 @@ pub struct DaemonServer {
     listener: IpcListener,
     registry: Arc<Registry>,
     external_hook: Option<ExternalHookServer>,
-    auth_token: Option<String>,
+    web_listener: Option<web::WebListener>,
+    credentials: Arc<Credentials>,
 }
 
 impl DaemonServer {
@@ -145,8 +152,37 @@ impl DaemonServer {
             listener,
             registry,
             external_hook,
-            auth_token,
+            web_listener: None,
+            credentials: Arc::new(Credentials::shared(auth_token)),
         })
+    }
+
+    /// Configures distinct credentials for attributed human and automation requests.
+    pub fn configure_action_credentials(
+        &mut self,
+        human: Option<String>,
+        automation: Option<String>,
+    ) -> std::io::Result<()> {
+        Arc::get_mut(&mut self.credentials)
+            .ok_or_else(|| {
+                std::io::Error::other(
+                    "Configure action credentials before enabling the web workbench.",
+                )
+            })?
+            .configure_roles(human, automation)
+    }
+
+    /// Enables the loopback workbench and returns its per-process launch URL.
+    pub async fn enable_web_workbench(&mut self, port: u16) -> std::io::Result<String> {
+        let listener = web::WebListener::bind(
+            port,
+            Arc::clone(&self.registry),
+            Arc::clone(&self.credentials),
+        )
+        .await?;
+        let url = listener.launch_url();
+        self.web_listener = Some(listener);
+        Ok(url)
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -185,16 +221,27 @@ impl DaemonServer {
             })
         });
 
+        let mut web_handle = self.web_listener.take().map(|listener| {
+            let shutdown = shutdown_rx.clone();
+            tokio::spawn(async move {
+                if let Err(error) = listener.serve(shutdown).await {
+                    error!(%error, "web workbench listener failed");
+                }
+            })
+        });
+
         tokio::pin!(shutdown);
         let mut client_tasks = JoinSet::new();
+        let mut local_expiry = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
+                _ = local_expiry.tick() => self.registry.client_local.sweep(),
                 accept_res = self.listener.accept() => {
                     match accept_res {
                         Ok(stream) => {
                             let reg = Arc::clone(&self.registry);
-                            let auth_token = self.auth_token.clone();
-                            client_tasks.spawn(handle_client(stream, reg, auth_token));
+                            let credentials = Arc::clone(&self.credentials);
+                            client_tasks.spawn(handle_client(stream, reg, credentials));
                         }
                         Err(e) => {
                             error!(error = %e, "accept failed");
@@ -213,6 +260,9 @@ impl DaemonServer {
                 result = join_worker(&mut hook_handle) => {
                     report_task_exit("external_status_hook", true, false, result);
                 }
+                result = join_worker(&mut web_handle) => {
+                    report_task_exit("web_workbench", true, false, result);
+                }
                 _ = &mut shutdown => {
                     info!("shutting down daedalusd");
                     break;
@@ -229,6 +279,7 @@ impl DaemonServer {
             ("runtime_monitor", monitor_handle),
             ("widget_scheduler", widgets),
             ("external_status_hook", hook_handle),
+            ("web_workbench", web_handle),
         ] {
             if let Some(handle) = handle {
                 report_task_exit(name, true, true, handle.await);
@@ -259,7 +310,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: Option<String>) {
+async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: Arc<Credentials>) {
     let (mut reader, mut writer) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(CLIENT_OUTBOUND_CAPACITY);
     let filter = Arc::new(Subscription::default());
@@ -299,7 +350,9 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: O
     };
 
     let reader_fut = async move {
-        let mut authenticated = auth_token.is_none();
+        let mut origin = credentials.default_ipc_origin();
+        let mut local_registration: Option<crate::registry::client_local::DesktopRegistration> =
+            None;
         loop {
             // Finish an in-flight mutation before closing. Only cancel idle reads.
             let frame = tokio::select! {
@@ -310,22 +363,51 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: O
             match frame {
                 Ok(Some(req)) => {
                     let result = match req.payload {
-                        ClientMessage::Authenticate { token } => match &auth_token {
-                            None => Ok(ResponsePayload::Ok),
-                            Some(expected)
-                                if constant_time_eq(token.as_bytes(), expected.as_bytes()) =>
+                        ClientMessage::Authenticate { token } => {
+                            match credentials
+                                .authenticate(token.as_bytes())
+                                .or_else(|| credentials.default_ipc_origin())
                             {
-                                authenticated = true;
-                                Ok(ResponsePayload::Ok)
+                                Some(authenticated) => {
+                                    origin = Some(authenticated);
+                                    Ok(ResponsePayload::Ok)
+                                }
+                                None => Err(ProtoError::Unauthorized(
+                                    "invalid authentication token".into(),
+                                )),
                             }
-                            Some(_) => Err(ProtoError::Unauthorized(
-                                "invalid authentication token".to_string(),
-                            )),
+                        }
+                        ClientMessage::RegisterDesktopClient { session_id } if origin.is_some() => {
+                            if local_registration.is_some() {
+                                Err(ProtoError::InvalidRequest(
+                                    "This connection already owns a client session.".into(),
+                                ))
+                            } else {
+                                registry.client_local.register_desktop(session_id).map(
+                                    |registration| {
+                                        local_registration = Some(registration);
+                                        ResponsePayload::Ok
+                                    },
+                                )
+                            }
+                        }
+                        ClientMessage::LocalClient(command) if origin.is_some() => {
+                            match &local_registration {
+                                Some(registration) => registry
+                                    .client_local_command(registration.owner, false, command)
+                                    .await
+                                    .map(ResponsePayload::LocalClient),
+                                None => Err(ProtoError::Unauthorized(
+                                    "Register this desktop connection first.".into(),
+                                )),
+                            }
+                        }
+                        other => match origin {
+                            Some(origin) => {
+                                dispatch_request(&registry, &filter, other, origin).await
+                            }
+                            None => Err(ProtoError::Unauthorized("authentication required".into())),
                         },
-                        _ if !authenticated => Err(ProtoError::Unauthorized(
-                            "authentication required".to_string(),
-                        )),
-                        other => dispatch_request(&registry, &filter, other).await,
                     };
                     let resp = ServerMessage::Response { id: req.id, result };
                     if out_tx.send(resp).await.is_err() {
@@ -334,7 +416,7 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, auth_token: O
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    warn!(error = %e, "client protocol error; disconnecting");
+                    warn!(kind = ?std::mem::discriminant(&e), "client protocol error; disconnecting");
                     break;
                 }
             }
@@ -351,14 +433,63 @@ async fn dispatch_request(
     registry: &Registry,
     filter: &Subscription,
     msg: ClientMessage,
+    origin: ActionOrigin,
+) -> Result<ResponsePayload, ProtoError> {
+    let mutation = legacy_actions::LegacyMutation::identify(registry, &msg).await;
+    let response = dispatch(registry, filter, msg, origin).await?;
+    if let Some(mutation) = mutation {
+        mutation.record(registry, &response, origin).await;
+    }
+    Ok(response)
+}
+
+async fn dispatch(
+    registry: &Registry,
+    filter: &Subscription,
+    msg: ClientMessage,
+    origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::RegisterDesktopClient { .. } | ClientMessage::LocalClient(_) => Err(
+            ProtoError::Unauthorized("A live registered desktop connection is required.".into()),
+        ),
+        ClientMessage::ExecuteActionV2(call) => Ok(ResponsePayload::ActionV2(Box::new(
+            actions::execute(registry, *call, origin).await?,
+        ))),
+        ClientMessage::ReadActionEventsV2 { after } => Ok(ResponsePayload::ActionEventsV2(
+            registry.action_events_v2(after).await,
+        )),
+        ClientMessage::ExecuteAction(request) => Ok(ResponsePayload::Action(
+            registry.execute_action_from(request, origin).await?,
+        )),
+        ClientMessage::ExecuteActionFrom { request, source } => Ok(ResponsePayload::Action(
+            registry
+                .execute_action_from(
+                    request,
+                    if origin.is_authenticated_role() {
+                        origin
+                    } else {
+                        source.into()
+                    },
+                )
+                .await?,
+        )),
+        ClientMessage::ReadActionEvents { after } => Ok(ResponsePayload::ActionEvents(
+            registry.action_events(after).await,
+        )),
         ClientMessage::AgentBus {
             workspace_id,
             request,
-        } => Ok(ResponsePayload::AgentBus(
-            registry.agent_bus(workspace_id, request).await?,
-        )),
+        } => {
+            let action = legacy_actions::bus_mutation_id(&request);
+            let (reply, committed) = registry.agent_bus_tracked(workspace_id, request).await?;
+            if committed && let Some(action) = action {
+                registry
+                    .record_action(Some(workspace_id), action, origin)
+                    .await;
+            }
+            Ok(ResponsePayload::AgentBus(reply))
+        }
         ClientMessage::Ping => {
             let vt_backend = create_vt_engine(VtConfig::default())
                 .backend_name()
@@ -381,6 +512,11 @@ async fn dispatch_request(
                 agent_launch_metadata_supported: true,
                 default_pane_fallback_supported: true,
                 agent_board_supported: true,
+                action_api_version: Some(daedalus_proto::actions::VERSION),
+                action_v2_ids: daedalus_proto::actions_v2::action_ids()
+                    .iter()
+                    .map(|id| (*id).to_owned())
+                    .collect(),
                 persistence_health: Some(registry.persistence_health().await),
                 home_dir: std::env::home_dir(),
             }))
@@ -403,15 +539,9 @@ async fn dispatch_request(
         ClientMessage::InspectSetup {
             root_dir,
             executables,
-        } => {
-            let inspection =
-                tokio::task::spawn_blocking(move || crate::setup::inspect(&root_dir, executables))
-                    .await
-                    .map_err(|e| {
-                        ProtoError::Internal(format!("setup inspection task failed: {e}"))
-                    })??;
-            Ok(ResponsePayload::SetupInspection(inspection))
-        }
+        } => Ok(ResponsePayload::SetupInspection(
+            Registry::inspect_project_setup(root_dir, executables).await?,
+        )),
         ClientMessage::ResolveWorkspaceDirectory { root_dir } => Ok(
             ResponsePayload::WorkspaceResolved(registry.workspace_for_directory(root_dir).await?),
         ),
@@ -434,9 +564,15 @@ async fn dispatch_request(
             remove_worktree,
             force_remove_worktree,
         } => {
-            registry
-                .close_workspace(id, compose_down, remove_worktree, force_remove_worktree)
-                .await?;
+            actions::close_workspace(
+                registry,
+                id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree,
+                origin,
+            )
+            .await?;
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::SetAgentState {
@@ -445,9 +581,14 @@ async fn dispatch_request(
             root_dir,
             state,
         } => {
-            registry
-                .set_agent_state(pane_id, workspace_id, root_dir, state)
+            let (id, committed) = registry
+                .set_agent_state_tracked(pane_id, workspace_id, root_dir, state)
                 .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), "status.set_agent", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::ClearExternalStatus {
@@ -455,9 +596,14 @@ async fn dispatch_request(
             root_dir,
             source,
         } => {
-            registry
-                .clear_external_status(workspace_id, root_dir, source)
+            let (id, committed) = registry
+                .clear_external_status_tracked(workspace_id, root_dir, Some(source))
                 .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), "status.clear", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::DiscoverWorktrees { repo_dir } => Ok(ResponsePayload::Worktrees(
@@ -481,9 +627,21 @@ async fn dispatch_request(
             label,
             detail,
         } => {
-            registry
-                .publish_external_status(workspace_id, root_dir, source, level, label, detail)
+            let (_, id, committed) = registry
+                .publish_external_status_tracked(
+                    workspace_id,
+                    root_dir,
+                    source,
+                    level,
+                    label,
+                    detail,
+                )
                 .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), "status.publish", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::SpawnPane {
@@ -555,7 +713,12 @@ async fn dispatch_request(
             cols,
             rows,
         } => {
-            registry.get_pane(pane_id).await?.resize(cols, rows).await?;
+            let pane = registry.get_pane(pane_id).await?;
+            if pane.resize_for(None, cols, rows).await? {
+                registry
+                    .record_action(Some(pane.workspace_id()), "terminal.resize", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::GetSnapshot { pane_id } => Ok(ResponsePayload::Snapshot(
@@ -613,10 +776,17 @@ async fn dispatch_request(
             workspace_id,
             assignments,
             expected,
-        } => Ok(registry
-            .try_set_project_setup(workspace_id, assignments, expected)
-            .await?
-            .map_or(ResponsePayload::Ok, ResponsePayload::ProjectSetupConflict)),
+        } => {
+            let (conflict, committed) = registry
+                .try_set_project_setup_tracked(workspace_id, assignments, expected)
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(workspace_id), "setup.save_and_launch", origin)
+                    .await;
+            }
+            Ok(conflict.map_or(ResponsePayload::Ok, ResponsePayload::ProjectSetupConflict))
+        }
         ClientMessage::Unsubscribe => {
             filter.unsubscribe().await;
             Ok(ResponsePayload::Ok)
@@ -649,7 +819,7 @@ async fn dispatch_request(
         | ClientMessage::GetWidgetResults { .. }
         | ClientMessage::InvokeWidgetAction { .. }
         | ClientMessage::ActivateWidget { .. }) => {
-            workbench::dispatch(registry, filter, request).await
+            workbench::dispatch(registry, filter, request, origin).await
         }
     }
 }
@@ -683,7 +853,11 @@ mod tests {
             events.clone(),
             None,
         ));
-        let mut connection = std::pin::pin!(handle_client(stream.unwrap(), registry, None));
+        let mut connection = std::pin::pin!(handle_client(
+            stream.unwrap(),
+            registry,
+            Arc::new(Credentials::default())
+        ));
 
         let subscribe = async {
             write_frame(

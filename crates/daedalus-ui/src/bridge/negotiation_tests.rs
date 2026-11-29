@@ -650,3 +650,208 @@ async fn saved_shell_preset_uses_default_shell_while_literal_command_keeps_argv(
     }
     task.abort();
 }
+
+#[tokio::test]
+async fn native_create_only_sends_the_typed_workspace_payload() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let (client, mut peer) = ipc_pair().await;
+    let sink = Arc::new(super::test_support::NoopSink);
+    let mut conn = RpcConnection::new(client, sink);
+    conn.capabilities
+        .action_v2_ids
+        .push("workspace.create".into());
+    let name = "Unprovisioned project".to_owned();
+    let root_dir = PathBuf::from("/projects/unprovisioned");
+    let env = Default::default();
+    let request = ClientMessage::CreateWorkspace {
+        name: name.clone(),
+        root_dir: root_dir.clone(),
+        env,
+    };
+    tokio::time::timeout(WAIT, async {
+        tokio::join!(conn.call(request), async {
+            let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                panic!("expected workspace.create, got {:?}", frame.payload);
+            };
+            assert!(call.session_id.is_some());
+            assert!(call.request_id.is_some());
+            assert_eq!(
+                call.request,
+                ActionRequest::CreateWorkspaceOnly {
+                    name,
+                    root_dir,
+                    env: Default::default(),
+                }
+            );
+            super::test_support::action_reply(&mut peer, frame.id, ResponsePayload::Ok.into())
+                .await;
+        })
+        .0
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    conn.close().await;
+}
+
+#[tokio::test]
+async fn native_failure_details_read_the_selected_runner_with_a_typed_request() {
+    use daedalus_proto::FailureTrace;
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let (client, mut peer) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+    conn.capabilities
+        .action_v2_ids
+        .push("terminal.failure_trace".into());
+    let pane_id = PaneId::new();
+    let ticket = uuid::Uuid::new_v4();
+    let trace = FailureTrace {
+        pane_id,
+        command: Some("npm test".into()),
+        exit_code: 9,
+        cwd: None,
+        output: "test failure details".into(),
+        captured_at_ms: 7,
+        git_branch: None,
+        git_diff_stat: None,
+    };
+
+    tokio::time::timeout(WAIT, async {
+        let (result, ()) = tokio::join!(
+            handle_command(
+                &conn,
+                &sink,
+                UiCommand::InspectFailureTrace { pane_id, ticket }
+            ),
+            async {
+                let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                    panic!("expected terminal.failure_trace, got {:?}", frame.payload);
+                };
+                assert!(call.request_id.is_none());
+                assert_eq!(call.request, ActionRequest::FailureTrace { pane_id });
+                super::test_support::action_reply(
+                    &mut peer,
+                    frame.id,
+                    ResponsePayload::FailureTrace(Some(trace.clone())).into(),
+                )
+                .await;
+            },
+        );
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        UiEvent::RunnerFailureTrace { pane_id: target, ticket: received, result }
+            if target == pane_id && received == ticket && *result == Ok(Some(trace))
+    ));
+    conn.close().await;
+}
+
+#[tokio::test]
+async fn ime_commits_use_typed_terminal_input_and_preserve_byte_fallbacks() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let pane_id = PaneId::new();
+    let text = "日本語".to_owned();
+    let oversized = "é".repeat(4097);
+    let encoding = vec![0x1b, b'[', b'A'];
+    let modern = vec!["terminal.input".into(), "terminal.send_bytes".into()];
+    for (capabilities, command, typed, legacy) in [
+        (
+            modern.clone(),
+            UiCommand::SendTerminalText {
+                pane_id,
+                text: text.clone(),
+            },
+            Some(ActionRequest::TerminalInput {
+                pane_id,
+                text: text.clone(),
+                submit: false,
+            }),
+            None,
+        ),
+        (
+            vec![],
+            UiCommand::SendTerminalText {
+                pane_id,
+                text: text.clone(),
+            },
+            None,
+            Some(ClientMessage::SendInput {
+                pane_id,
+                data: text.into_bytes(),
+            }),
+        ),
+        (
+            modern.clone(),
+            UiCommand::SendTerminalText {
+                pane_id,
+                text: oversized.clone(),
+            },
+            Some(ActionRequest::TerminalBytes {
+                pane_id,
+                data: oversized.into_bytes(),
+            }),
+            None,
+        ),
+        (
+            modern,
+            UiCommand::SendInput {
+                pane_id,
+                data: encoding.clone(),
+            },
+            Some(ActionRequest::TerminalBytes {
+                pane_id,
+                data: encoding,
+            }),
+            None,
+        ),
+    ] {
+        let (client, mut peer) = ipc_pair().await;
+        let sink: Arc<dyn UiEventSink> = Arc::new(super::test_support::NoopSink);
+        let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+        conn.capabilities.action_v2_ids = capabilities;
+        tokio::time::timeout(WAIT, async {
+            let (result, ()) = tokio::join!(handle_command(&conn, &sink, command), async {
+                let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                if let Some(expected) = typed {
+                    let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                        panic!("expected a typed terminal request, got {:?}", frame.payload);
+                    };
+                    assert!(call.request_id.is_some());
+                    assert_eq!(call.request, expected);
+                    super::test_support::action_reply(
+                        &mut peer,
+                        frame.id,
+                        ResponsePayload::Ok.into(),
+                    )
+                    .await;
+                } else {
+                    assert_eq!(Some(frame.payload), legacy);
+                    write_frame(
+                        &mut peer,
+                        &ServerMessage::Response {
+                            id: frame.id,
+                            result: Ok(ResponsePayload::Ok),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            },);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        conn.close().await;
+    }
+}
