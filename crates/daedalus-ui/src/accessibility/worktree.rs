@@ -1,4 +1,6 @@
-use super::{BRANCH_TEXT, VALIDATION, bounds, named, text_run, worktree_controls};
+use super::{
+    BRANCH_TEXT, TerminalControls, VALIDATION, bounds, named, text_run, worktree_controls,
+};
 use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSelection};
 use daedalus_ui::layout::overlays::{
     worktree_button_rects, worktree_discovery_rects, worktree_input_rect, worktree_modal_rect,
@@ -9,9 +11,8 @@ pub(super) fn append_fields(
     state: &AppState,
     node: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
-    width: f32,
-    height: f32,
-    scale: f32,
+    (width, height, scale): (f32, f32, f32),
+    controls: &mut TerminalControls,
 ) -> NodeId {
     let (branch, cancel, create) = worktree_controls(state);
     let modal = worktree_modal_rect(width, height, scale);
@@ -80,7 +81,13 @@ pub(super) fn append_fields(
                     control.set_description(error);
                 }
             }
-            let id = NodeId(branch.0 + 3 + index as u64);
+            let id = if index == 1
+                && let Some(tree) = worktree.selected_worktree()
+            {
+                controls.register_worktree(worktree.session(), &tree.path)
+            } else {
+                NodeId(branch.0 + 3 + index as u64)
+            };
             node.push_child(id);
             nodes.push((id, control));
         }

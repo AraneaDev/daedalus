@@ -35,7 +35,9 @@ pub(super) fn append(
             nodes,
             state.workspace_form.modal_rect(width, height, scale),
         ),
-        WORKTREE => worktree::append_fields(state, &mut node, nodes, width, height, scale),
+        WORKTREE => {
+            worktree::append_fields(state, &mut node, nodes, (width, height, scale), controls)
+        }
         CLOSE => {
             close_workspace::append_fields(state, &mut node, nodes, width, height, scale, controls)
         }

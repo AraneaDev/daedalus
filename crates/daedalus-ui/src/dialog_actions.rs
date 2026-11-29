@@ -30,8 +30,13 @@ impl DaedalusApp {
         }
         let repo_dir = self.worktree_repo_dir();
         let session = self.state.worktree_modal.session();
-        self.state.worktree_modal.discovery_pending =
-            self.send_command(UiCommand::DiscoverWorktrees { session, repo_dir });
+        if self.send_command(UiCommand::DiscoverWorktrees { session, repo_dir }) {
+            let modal = &mut self.state.worktree_modal;
+            modal.discovery_pending = true;
+            modal.discovery_error = None;
+            modal.worktrees.clear();
+            modal.worktree_index = 0;
+        }
     }
 
     fn worktree_repo_dir(&self) -> std::path::PathBuf {

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use super::choice_dialogs::ChoiceControls;
 use super::{bounds, named, overlay, workspace_controls::WorkspaceControls};
@@ -28,6 +29,7 @@ pub(crate) struct TerminalControls {
     close_modal: Option<(u64, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, NodeId)>,
+    worktree_open: Option<(u64, PathBuf, NodeId)>,
     sidebar: WorkspaceControls,
     panes: HashMap<PaneId, u64>,
     widgets: HashMap<(WorkspaceId, String), NodeId>,
@@ -149,6 +151,20 @@ impl TerminalControls {
         self.dividers
             .filter(|(owner, _)| *owner == workspace)
             .map(|(_, base)| base)
+    }
+
+    pub(super) fn register_worktree(&mut self, session: u64, path: &Path) -> NodeId {
+        if let Some(id) = self.worktree_open_id(session, path) {
+            return id;
+        }
+        let id = next_control_group(&mut self.serial);
+        self.worktree_open = Some((session, path.to_owned(), id));
+        id
+    }
+
+    pub(super) fn worktree_open_id(&self, session: u64, path: &Path) -> Option<NodeId> {
+        let (current, selected, id) = self.worktree_open.as_ref()?;
+        (*current == session && selected == path).then_some(*id)
     }
 
     pub(super) fn register_search(&mut self, session: u64) -> NodeId {

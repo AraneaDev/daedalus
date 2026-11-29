@@ -127,11 +127,13 @@ pub(super) fn action(
         && state.connection == ConnectionState::Connected
     {
         let modal = &state.worktree_modal;
+        if let Some(tree) = modal.selected_worktree()
+            && controls.worktree_open_id(modal.session(), &tree.path) == Some(request.target_node)
+        {
+            return Some(UiAction::WorktreeOpenExisting);
+        }
         match request.target_node.0.checked_sub(branch.0) {
             Some(3) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(-1)),
-            Some(4) if modal.selected_worktree().is_some() => {
-                return Some(UiAction::WorktreeOpenExisting);
-            }
             Some(4) if modal.discovery_error.is_some() => return Some(UiAction::WorktreeRefresh),
             Some(5) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(1)),
             _ => {}
@@ -474,6 +476,57 @@ mod tests {
 
     fn tree(state: &AppState) -> TreeUpdate {
         super::tree(state, 1200.0, 800.0, 1.0)
+    }
+
+    #[test]
+    fn worktree_open_action_does_not_retarget_after_browsing() {
+        use daedalus_proto::GitWorktreeInfo;
+        let mut state = agent_workspace();
+        state.connection = ConnectionState::Connected;
+        state.worktree_discovery_supported = true;
+        state.worktree_modal.open();
+        state.worktree_modal.worktrees = ["feature-one", "feature-two"]
+            .into_iter()
+            .map(|branch| GitWorktreeInfo {
+                path: format!("/tmp/{branch}").into(),
+                branch: Some(branch.into()),
+                head: "revision".into(),
+                is_primary: false,
+                is_detached: false,
+            })
+            .collect();
+        let mut controls = TerminalControls::default();
+        let worktree_action = |state: &AppState, controls: &mut TerminalControls| {
+            let tree = workbench_tree(state, 800., 600., 1., controls);
+            let target = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        .is_some_and(|label| label.starts_with("Open feature-"))
+                })
+                .unwrap()
+                .0;
+            ActionRequest {
+                target_tree: TreeId::ROOT,
+                target_node: target,
+                action: Action::Click,
+                data: None,
+            }
+        };
+        let before = worktree_action(&state, &mut controls);
+        assert_eq!(
+            super::action(&state, &before, &controls),
+            Some(UiAction::WorktreeOpenExisting)
+        );
+        state.worktree_modal.advance_worktree(1);
+        let after = worktree_action(&state, &mut controls);
+        assert_ne!(before.target_node, after.target_node);
+        assert_eq!(super::action(&state, &before, &controls), None);
+        assert_eq!(
+            super::action(&state, &after, &controls),
+            Some(UiAction::WorktreeOpenExisting)
+        );
     }
 
     #[test]
@@ -821,7 +874,13 @@ mod tests {
         state.toggle_search(daedalus_proto::PaneId::new());
         for expected in ["Match case off", "Match case on"] {
             let update = tree(&state);
-            assert_eq!(update.focus, SEARCH);
+            let focused = &update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .unwrap()
+                .1;
+            assert_eq!(focused.label(), Some("Search query"));
             let search = &update
                 .nodes
                 .iter()
