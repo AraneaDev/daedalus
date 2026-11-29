@@ -23,7 +23,9 @@ def passing_tests(output: str) -> set[str]:
     }
 
 
-def check(catalog: dict, rows: list[dict[str, str]], executed: set[str]) -> list[str]:
+def check(
+    catalog: dict, rows: list[dict[str, str]], executed: dict[str, set[str]]
+) -> list[str]:
     expected = {entry["id"] for entry in catalog["actions"]}
     counts = Counter(row["action"] for row in rows)
     failures = [
@@ -47,7 +49,7 @@ def check(catalog: dict, rows: list[dict[str, str]], executed: set[str]) -> list
             test = row.get(f"{surface}_test")
             if test in (None, "", "pending"):
                 failures.append(f"{action} has no {surface} scenario")
-            elif test not in executed:
+            elif test not in executed.get(surface, set()):
                 failures.append(f"{action} {surface} scenario did not pass: {test}")
     return failures
 
@@ -56,14 +58,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("catalog", type=Path)
     parser.add_argument("matrix", type=Path)
-    parser.add_argument("logs", type=Path, nargs="+")
+    for surface in SURFACES:
+        parser.add_argument(f"--{surface}", type=Path, nargs="+", required=True)
     args = parser.parse_args()
     catalog = json.loads(args.catalog.read_text(encoding="utf8"))
     with args.matrix.open(newline="", encoding="utf8") as matrix:
         rows = list(csv.DictReader(matrix, delimiter="\t"))
-    executed = set()
-    for log in args.logs:
-        executed.update(passing_tests(log.read_text(encoding="utf8")))
+    executed = {
+        surface: set().union(
+            *(passing_tests(log.read_text(encoding="utf8")) for log in vars(args)[surface])
+        )
+        for surface in SURFACES
+    }
     failures = check(catalog, rows, executed)
     for failure in failures:
         print(failure, file=sys.stderr)

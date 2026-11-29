@@ -260,7 +260,7 @@ impl WidgetCommands {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn fields(
         &self,
         revision: u64,

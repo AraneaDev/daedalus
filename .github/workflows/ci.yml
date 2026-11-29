@@ -100,7 +100,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/parity"
-          cargo test --workspace --locked -- --format pretty | tee "$RUNNER_TEMP/parity/rust.log"
+          cargo test --workspace --exclude daedalus-ui --locked -- --format pretty | tee "$RUNNER_TEMP/parity/typed.log"
+          cargo test --locked -p daedalus-ui -- --format pretty | tee "$RUNNER_TEMP/parity/native.log"
           cargo test --locked -p daedalus-ui --test linux_desktop -- --ignored --format pretty | tee "$RUNNER_TEMP/parity/desktop.log"
           cargo build --locked -p daedalusd -p daedalus-ctl
       - name: Run browser scenarios
@@ -112,7 +113,9 @@ jobs:
         run: |
           target/debug/daedalus-ctl rpc list --version 2 > "$RUNNER_TEMP/parity/actions.json"
           python3 scripts/generate_action_reference.py --check docs/workbench/actions.md < "$RUNNER_TEMP/parity/actions.json"
-          python3 scripts/check_workbench_parity.py "$RUNNER_TEMP/parity/actions.json" docs/workbench/action-inventory.tsv "$RUNNER_TEMP/parity/"*.log
+          python3 scripts/check_workbench_parity.py "$RUNNER_TEMP/parity/actions.json" docs/workbench/action-inventory.tsv \
+            --native "$RUNNER_TEMP/parity/native.log" "$RUNNER_TEMP/parity/desktop.log" \
+            --browser "$RUNNER_TEMP/parity/browser.log" --typed "$RUNNER_TEMP/parity/typed.log"
 
   source-quality:
     runs-on: ubuntu-latest
