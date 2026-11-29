@@ -441,65 +441,62 @@ printf '{"source":"cassandra","root_dir":"%s","level":"error","label":"retry 3/5
 
 ### Typed workbench actions
 
-Run `daedalus-ctl rpc list` to inspect versioned action IDs and their JSON input and result
-schemas. Run `daedalus-ctl rpc run --file request.json` to execute an action. The default file
-is `-` for standard input. Version 1 currently covers:
-
-| Action ID | Input fields | Result |
-| --- | --- | --- |
-| `workspace.state` | `workspace_id` | Workspace identity, directory, current pane IDs and provisioning status |
-| `workspace.create_and_provision` | `name`, `root_dir`, `options` | New workspace ID and startup outcome for each default terminal |
-| `workspace.provision` | `workspace_id`, `options` | Outcome for each default terminal, including existing panes |
-| `terminal.snapshot` | `pane_id` | Visible terminal text as rows |
-| `terminal.input` | `pane_id`, `text`, `submit` | ID of the terminal that accepted the input |
-| `terminal.search` | `pane_id`, `query`, `case_sensitive` | Matching row and column ranges and total scrollback |
-| `terminal.close` | `pane_id` | ID of the closed terminal |
-
-Include the ID as the `action` field in the request. For example:
+Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON schemas.
+`daedalus-ctl rpc run --file request.json` accepts a v2 envelope from a file or standard
+input. For example, inspect a workspace and its settings revision:
 
 ```sh
-printf '{"action":"workspace.state","workspace_id":"%s"}\n' "$WORKSPACE_ID" |
+printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}
+' "$WORKSPACE_ID" |
   daedalus-ctl rpc run
 ```
 
-Success prints a JSON object with a `result` field. Action failures print an `error` object
-with a stable `code` and exit with a nonzero status. The desktop uses the same versioned
-requests for workspace creation with default terminals, terminal search and terminal close
-when its daemon advertises support. A failed default launch leaves the workspace available.
-Use `workspace.provision` to retry pending roles without duplicating existing terminals.
-The provisioning options specify `agent`, `cols`, `rows`, and `launch_project_commands`.
-Browser creation starts the selected preset and default shells. It runs project-configured
-commands only when the launch option is selected.
+For a mutation, include a UUID in `request_id`. The daemon remembers accepted IDs until it
+restarts. If the connection ends before it acknowledges a change, read the workspace and
+resume the event feed. Use the same request ID and payload if you need to submit it again
+in the same daemon epoch. The reply includes the result and an epoch and sequence cursor.
+
+Use `daedalus-ctl workspace create NAME --dir PATH --provision` to start the default
+terminals as part of workspace creation. The form without `--provision` leaves terminal
+startup pending. Use `workspace.provision` to start pending roles in an existing workspace,
+or `setup.launch_reviewed` to retry assignments from a saved setup baseline. The v1 catalog
+is still available with `daedalus-ctl rpc list`, and plain v1 action objects remain accepted.
 
 ### Local browser workbench
 
 Start the daemon with `daedalusd --web-port 0` to enable the optional browser workbench on
-`127.0.0.1`. Use the URL printed on startup. The launch link includes a per-process access
-token that authorizes workspace inspection and terminal operations. Keep the link private.
+`127.0.0.1`. Open the launch URL printed on startup. The launch credential grants access to
+its workspace and terminal operations. Workspace directories and commands resolve on the
+daemon host. Clipboard access and file selection use the browser's permissions.
 
-In the browser, create a workspace with default terminals or select an existing one. Inspect
-terminal output, submit a line of input, search history, or close a terminal. The view polls for changes while visible.
-Use **Commands** or **Ctrl/Cmd+K** to search commands. The theme choice persists in the browser,
-and the selected workspace is reflected in the URL.
-
-The browser uses the same versioned actions available to CLI clients. Its HTTP routes are:
+Open an existing or recent workspace, start a reviewed setup, or choose a new or existing
+worktree branch. The workbench shows individual launch outcomes so you can retry pending
+assignments. Use **Find** to search terminal output and scrollback. **Take size control**
+lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
+Use **Commands** or **Ctrl/Cmd+K** to search for actions.
 
 | Method and route | Purpose |
 | --- | --- |
-| `GET /api/v1/actions` | Action catalog and JSON schemas |
-| `GET /api/v1/events?after={cursor}` | Recent typed action events, cursor and history gap |
-| `GET /api/v1/workspaces` | Workspace IDs and names |
-| `GET /api/v1/workspaces/{workspace_id}/state` | Workspace identity and pane membership |
-| `POST /api/v1/actions/{action_id}` | Execute a typed JSON action |
+| `GET /api/v2/actions` | Catalog and schemas. Pass `workspace_id`, `pane_id`, or `session_id` to include availability. |
+| `GET /api/v2/events?epoch={epoch}&after={sequence}` | Resume the bounded action feed. Refresh state when the response reports a gap. |
+| `GET /api/v2/workspaces` | Workspace summaries with injected environment values removed. |
+| `GET /api/v2/workspaces/{workspace_id}/state` | Workspace identity, pane membership, and setup. |
+| `POST /api/v2/actions/{action_id}` | Execute a v2 JSON envelope. Its `request.action` matches the route ID. |
 
-Use the launch token as a bearer credential for API requests. Send
-`Content-Type: application/json` for POST requests and include the matching `action` field
-in the JSON body.
+Send `Authorization: Bearer TOKEN` with API requests and `Content-Type: application/json`
+on POST requests. Pass `session_id` for session-scoped operations such as terminal size control.
+Existing `/api/v1` routes and IPC clients still work.
 
-Run `daedalus-ctl rpc events --after 0` to read the same recent actions. The browser shows
-their transport and source labels alongside workspace state. Desktop and CLI labels are
-client declarations. The event feed records typed action completions and omits terminal input
-and command arguments.
+Set separate `DAEDALUS_HUMAN_TOKEN` and `DAEDALUS_AUTOMATION_TOKEN` credentials on the daemon
+to attribute requests to their configured roles. Use the corresponding bearer credential
+over HTTP or `--auth-token` over IPC. A shared token identifies only the connection and
+a client-declared label remains a declaration. The event feed includes action IDs and workspace
+IDs. Terminal text, arguments, paths, and credentials stay out of feed metadata.
+
+Run `daedalus-ctl rpc events --v2` for the server's current epoch and sequence. Resume with
+`daedalus-ctl rpc events --epoch EPOCH --after SEQUENCE`. To open the remote browser workbench,
+start it on a fixed loopback port on the daemon host and use SSH local forwarding with the
+same port on both ends.
 
 ## Sidebar status widgets
 

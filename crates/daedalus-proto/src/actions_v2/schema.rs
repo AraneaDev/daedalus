@@ -23,12 +23,14 @@ fn fields(properties: Value) -> Value {
 macro_rules! shape {
     ($ty:ty, $value:expr) => {
         impl Shape for $ty {
-            fn shape() -> Value {
+            fn shape() -> serde_json::Value {
                 $value
             }
         }
     };
 }
+
+mod workspace;
 
 shape!(bool, json!({"type": "boolean"}));
 shape!(String, json!({"type": "string"}));
@@ -174,8 +176,9 @@ fn rpc(kind: &str, value: Value) -> Value {
 }
 
 fn output(id: &str) -> Value {
-    let record = || json!({"type":"object"});
-    let records = || json!({"type":"array", "items": record()});
+    use crate::types::{
+        FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, WorkspaceInfo,
+    };
     let provision = || {
         fields(json!({
             "workspace_id": WorkspaceId::shape(),
@@ -187,14 +190,16 @@ fn output(id: &str) -> Value {
         }))
     };
     match id {
-        "workspace.list" => rpc("Workspaces", records()),
-        "workspace.recent" => rpc("RecentProjects", records()),
-        "workspace.state" => rpc("WorkspaceResolved", record()),
-        "workspace.create" | "workspace.create_manual" => rpc("WorkspaceCreated", record()),
+        "workspace.list" => rpc("Workspaces", Vec::<WorkspaceInfo>::shape()),
+        "workspace.recent" => rpc("RecentProjects", Vec::<crate::RecentProject>::shape()),
+        "workspace.state" => rpc("WorkspaceResolved", WorkspaceInfo::shape()),
+        "workspace.create" | "workspace.create_manual" => {
+            rpc("WorkspaceCreated", WorkspaceInfo::shape())
+        }
         "workspace.inspect" => result(
             "workspace",
             fields(json!({
-                "workspace": record(), "workbench_revision": u64::shape(),
+                "workspace": WorkspaceInfo::shape(), "workbench_revision": u64::shape(),
                 "board": fields(json!({
                     "orchestrator": Option::<String>::shape(),
                     "approval_mode": {"enum": ["require_approval", "auto_start"]},
@@ -212,23 +217,23 @@ fn output(id: &str) -> Value {
         "workspace.create_and_provision" | "workspace.provision" | "worktree.create" => {
             result("provisioned", provision())
         }
-        "worktree.list" => rpc("Worktrees", records()),
-        "setup.inspect" => rpc("SetupInspection", record()),
+        "worktree.list" => rpc("Worktrees", Vec::<GitWorktreeInfo>::shape()),
+        "setup.inspect" => rpc("SetupInspection", crate::SetupInspection::shape()),
         "setup.save_and_launch" | "setup.launch_reviewed" => result(
             "setup",
             fields(json!({
                 "committed": bool::shape(), "baseline": ProjectSetupBaseline::shape(),
                 "outcomes": {"type":"array", "items": fields(json!({
                     "assignment_id": String::shape(), "role": PaneRole::shape(),
-                    "pane": {"type": ["object", "null"]}, "error_code": Option::<String>::shape()
+                    "pane": Option::<PaneSummary>::shape(), "error_code": Option::<String>::shape()
                 }))}
             })),
         ),
-        "terminal.snapshot" => rpc("Snapshot", record()),
+        "terminal.snapshot" => rpc("Snapshot", GridSnapshot::shape()),
         "terminal.updates" => result(
             "terminal",
             fields(json!({
-                "snapshot": {"type": ["object", "null"]}, "deltas": records(), "resize_owner": Option::<Uuid>::shape()
+                "snapshot": Option::<GridSnapshot>::shape(), "deltas": Vec::<GridDelta>::shape(), "resize_owner": Option::<Uuid>::shape()
             })),
         ),
         "terminal.take_resize_ownership" => result(
@@ -238,7 +243,7 @@ fn output(id: &str) -> Value {
         "terminal.scrollback" => rpc(
             "ScrollbackRows",
             fields(json!({
-                "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": records()
+                "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": Vec::<GridRow>::shape()
             })),
         ),
         "terminal.search" => rpc(
@@ -250,7 +255,7 @@ fn output(id: &str) -> Value {
                 }))}
             })),
         ),
-        "terminal.failure_trace" => rpc("FailureTrace", json!({"type": ["object", "null"]})),
+        "terminal.failure_trace" => rpc("FailureTrace", Option::<FailureTrace>::shape()),
         "terminal.forward_failure" => {
             result("forwarded", fields(json!({"exit_code": i32::shape()})))
         }
@@ -261,8 +266,55 @@ fn output(id: &str) -> Value {
             })),
         ),
         "setup.install" | "setup.launch_runner" | "terminal.spawn" | "terminal.replace_agent" => {
-            rpc("PaneSpawned", record())
+            rpc("PaneSpawned", PaneSummary::shape())
         }
         _ => result("rpc", json!({"const": "Ok"})),
+    }
+}
+
+/// Serde checks request types and required fields. This preserves the strict
+/// boundaries inside reused legacy structs whose decoders allow extra keys.
+pub(super) fn accepts(shape: &Value, value: &Value) -> bool {
+    if let Some(alternatives) = shape["anyOf"].as_array() {
+        return alternatives
+            .iter()
+            .any(|alternative| accepts(alternative, value));
+    }
+    if let Some(expected) = shape.get("const") {
+        return expected == value;
+    }
+    if let Some(values) = shape["enum"].as_array() {
+        return values.contains(value);
+    }
+    match shape["type"].as_str() {
+        Some("object") => value.as_object().is_some_and(|fields| {
+            shape["required"].as_array().is_none_or(|required| {
+                required.iter().all(|field| {
+                    field
+                        .as_str()
+                        .is_some_and(|field| fields.contains_key(field))
+                })
+            }) && fields
+                .iter()
+                .all(|(key, field)| match shape["properties"].get(key) {
+                    Some(property) => accepts(property, field),
+                    None => match &shape["additionalProperties"] {
+                        Value::Bool(false) => false,
+                        property => accepts(property, field),
+                    },
+                })
+        }),
+        Some("array") => value.as_array().is_some_and(|items| {
+            items.iter().enumerate().all(|(index, item)| {
+                let item_shape = shape["prefixItems"].get(index).unwrap_or(&shape["items"]);
+                accepts(item_shape, item)
+            })
+        }),
+        Some("null") => value.is_null(),
+        Some("boolean") => value.is_boolean(),
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        _ => true,
     }
 }

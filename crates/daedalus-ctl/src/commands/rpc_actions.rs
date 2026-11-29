@@ -100,7 +100,7 @@ pub(crate) async fn run(client: &mut DaemonClient, file: PathBuf) -> Result<bool
     // An envelope carries the v2 request under `request`. A plain action remains v1.
     let result = match serde_json::from_str::<Value>(&input) {
         Ok(value) if value.get("request").is_some() => {
-            match serde_json::from_str::<ActionCall>(&input) {
+            match ActionCall::from_json(input.as_bytes()) {
                 Ok(call) => execute_v2(client, call).await?,
                 Err(_) => error(
                     "invalid_request",

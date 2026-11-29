@@ -41,3 +41,23 @@ fn v2_does_not_remove_v1_actions_and_rejects_unknown_fields() {
         .is_err()
     );
 }
+
+#[test]
+fn v2_json_rejects_extra_fields_inside_reviewed_setup() {
+    let baseline = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {
+            "action": "setup.save_and_launch",
+            "workspace_id": Uuid::new_v4(),
+            "expected": {"assignments": null},
+            "assignments": [{"id": "runner", "name": "Tests", "role": "runner", "argv": ["cargo", "test"]}],
+            "launch": [],
+            "cols": 80,
+            "rows": 24
+        }
+    });
+    assert!(ActionCall::from_json(baseline.to_string().as_bytes()).is_ok());
+    let mut typo = baseline;
+    typo["request"]["assignments"][0]["arguments"] = json!(["wrong"]);
+    assert!(ActionCall::from_json(typo.to_string().as_bytes()).is_err());
+}

@@ -23,6 +23,24 @@ pub struct ActionCall {
     pub request: ActionRequest,
 }
 
+impl ActionCall {
+    /// Decode JSON with the published schema's strict nested object boundaries.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let call: Self = serde_json::from_slice(bytes)?;
+        let value = serde_json::from_slice(bytes)?;
+        let definition = definitions()
+            .iter()
+            .find(|entry| entry.id == call.request.id());
+        if definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value)) {
+            Ok(call)
+        } else {
+            Err(serde::de::Error::custom(
+                "Input does not match the v2 action schema.",
+            ))
+        }
+    }
+}
+
 /// Keep the serialized discriminant, advertised ID and mutation classification together.
 macro_rules! define_actions {
     ($( $variant:ident $({ $( $field:ident : $field_type:ty ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
@@ -37,7 +55,12 @@ macro_rules! define_actions {
         }
 
         pub fn catalog() -> Vec<crate::actions::ActionDefinition> {
-            vec![$({
+            definitions().to_vec()
+        }
+
+        fn definitions() -> &'static [crate::actions::ActionDefinition] {
+            static DEFINITIONS: std::sync::OnceLock<Vec<crate::actions::ActionDefinition>> = std::sync::OnceLock::new();
+            DEFINITIONS.get_or_init(|| vec![$({
                 let mut properties = serde_json::Map::new();
                 properties.insert("action".into(), json!({"const": $id}));
                 let required = [
@@ -46,7 +69,7 @@ macro_rules! define_actions {
                 ].into_iter().flatten().collect();
                 $($(properties.insert(stringify!($field).into(), <$field_type>::shape());)*)?
                 schema::definition($id, $mutates, schema::object(properties.into(), required))
-            }),*]
+            }),*])
         }
 
         impl ActionRequest {

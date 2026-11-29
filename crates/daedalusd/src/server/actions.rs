@@ -11,6 +11,11 @@ pub(super) async fn execute(
     call: ActionCall,
     origin: ActionOrigin,
 ) -> Result<ActionReply, ProtoError> {
+    if call.session_id.is_some_and(|id| id.is_nil()) {
+        return Err(ProtoError::InvalidRequest(
+            "The UI session_id must be non-nil.".into(),
+        ));
+    }
     let id = call.request.id();
     let mutates = call.request.mutates();
     registry

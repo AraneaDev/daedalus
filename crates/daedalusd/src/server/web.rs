@@ -20,7 +20,8 @@ use uuid::Uuid;
 
 const MAX_CONNECTIONS: usize = 32;
 const MAX_ACTIONS: u32 = 8;
-const MAX_ACTION_BYTES: usize = 32 * 1024;
+const MAX_V1_ACTION_BYTES: usize = 32 * 1024;
+const MAX_V2_ACTION_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) struct WebListener {
     listener: TcpListener,
@@ -236,18 +237,27 @@ impl Routes {
                         "Send application/json.",
                     );
                 }
-                let read_body = Limited::new(request.into_body(), MAX_ACTION_BYTES).collect();
+                let body_limit = if v2 {
+                    MAX_V2_ACTION_BYTES
+                } else {
+                    MAX_V1_ACTION_BYTES
+                };
+                let read_body = Limited::new(request.into_body(), body_limit).collect();
                 let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(5), read_body).await
                 else {
                     return error(
                         StatusCode::BAD_REQUEST,
                         "invalid_body",
-                        "Send a complete JSON body of at most 32 KiB.",
+                        if v2 {
+                            "Send a complete JSON body of at most 2 MiB."
+                        } else {
+                            "Send a complete JSON body of at most 32 KiB."
+                        },
                     );
                 };
                 let body = body.to_bytes();
                 if v2 {
-                    return match serde_json::from_slice::<ActionCall>(&body) {
+                    return match ActionCall::from_json(&body) {
                         Ok(call) if call.request.id() == action_id => {
                             self.execute_v2(call, origin).await
                         }
