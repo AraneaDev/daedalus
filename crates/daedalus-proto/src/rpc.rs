@@ -50,6 +50,14 @@ pub struct SetupInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    ExecuteAction(crate::actions::ActionRequest),
+    ExecuteActionFrom {
+        request: crate::actions::ActionRequest,
+        source: crate::actions::ClientActionSource,
+    },
+    ReadActionEvents {
+        after: u64,
+    },
     AgentBus {
         workspace_id: WorkspaceId,
         request: crate::agent_bus::Request,
@@ -359,11 +367,15 @@ pub struct PongInfo {
     pub persistence_health: Option<PersistenceHealth>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_board_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_api_version: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
+    Action(crate::actions::ActionResult),
+    ActionEvents(crate::actions::ActionEventPage),
     AgentBus(crate::agent_bus::Reply),
     Pong(PongInfo),
     ImagePreview(ImagePreview),

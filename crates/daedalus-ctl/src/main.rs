@@ -51,6 +51,11 @@ fn accepts_workspace_update_and_widget_creation() {
 #[derive(Debug, Subcommand)]
 enum Commands {
     Ping,
+    /// Discover or run typed workbench actions.
+    Rpc {
+        #[command(subcommand)]
+        action: commands::rpc_actions::Command,
+    },
     Workspace {
         #[command(subcommand)]
         action: WorkspaceAction,
@@ -426,9 +431,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    if let Commands::Rpc {
+        action: commands::rpc_actions::Command::List,
+    } = cli.command
+    {
+        return commands::rpc_actions::print_catalog();
+    }
+
     let mut client = DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?;
 
     match cli.command {
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::Run { file },
+        } => {
+            if !commands::rpc_actions::run(&mut client, file).await? {
+                return Err("action failed".into());
+            }
+        }
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::Events { after },
+        } => {
+            commands::rpc_actions::events(&mut client, after).await?;
+        }
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::List,
+        } => {
+            unreachable!("catalog listing exits before daemon connect")
+        }
         Commands::Ping => match client.request(ClientMessage::Ping).await? {
             ResponsePayload::Pong(daedalus_proto::PongInfo {
                 version,

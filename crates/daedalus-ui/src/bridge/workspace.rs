@@ -1,6 +1,10 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::{UiEvent, UiEventSink};
 use crate::state::AgentPreset;
+use daedalus_proto::actions::{
+    ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
+    ProvisionState, VERSION,
+};
 use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, ProtoError, ResponsePayload, WorkspaceId, WorkspaceInfo,
     WorkspaceManifest,
@@ -147,6 +151,75 @@ pub(super) async fn create_and_populate_workspace(
     cols: u16,
     rows: u16,
 ) -> Result<(), RpcError> {
+    if conn.capabilities.action_api_version == Some(VERSION) {
+        let agent = match requested_agent {
+            AgentPreset::Agy => DefaultAgent::Agy,
+            AgentPreset::Claude => DefaultAgent::Claude,
+            AgentPreset::Codex => DefaultAgent::Codex,
+            AgentPreset::Shell => DefaultAgent::Shell,
+        };
+        let response = conn
+            .call(ClientMessage::ExecuteActionFrom {
+                request: ActionRequest::CreateWorkspace {
+                    name,
+                    root_dir,
+                    options: PaneProvisionOptions {
+                        agent,
+                        cols,
+                        rows,
+                        launch_project_commands: true,
+                    },
+                },
+                source: ClientActionSource::Desktop,
+            })
+            .await?;
+        let ResponsePayload::Action(ActionResult::WorkspaceCreated {
+            workspace_id,
+            outcomes,
+        }) = response
+        else {
+            return Err(RpcError::Proto(ProtoError::Internal(
+                "Unexpected workspace creation reply. Check the workspace list.".into(),
+            )));
+        };
+        let workspace = load_workspace(conn, workspace_id).await?;
+        sink.emit(UiEvent::WorkspaceCreated(workspace.clone()));
+        let mut complete = true;
+        for outcome in outcomes {
+            if outcome.state == ProvisionState::Failed {
+                complete = false;
+                sink.emit(UiEvent::Toast {
+                    message: format!(
+                        "Could not start the {} terminal. Reopen the workspace to retry.",
+                        outcome.role
+                    ),
+                    is_error: true,
+                });
+            } else if outcome.state == ProvisionState::StartedFallbackShell {
+                sink.emit(UiEvent::Toast {
+                    message: format!("Failed to start {} command. Started a shell.", outcome.role),
+                    is_error: true,
+                });
+            }
+            if let Some(pane) = workspace
+                .panes
+                .iter()
+                .find(|pane| Some(pane.id) == outcome.pane_id)
+            {
+                let select_tab = outcome.role == PaneRole::Agent
+                    && matches!(
+                        outcome.state,
+                        ProvisionState::Started | ProvisionState::StartedFallbackShell
+                    );
+                publish_pane(conn, sink, pane.clone(), None, select_tab).await?;
+            }
+        }
+        sink.emit(UiEvent::WorkspacePanesEnsured {
+            workspace_id,
+            complete,
+        });
+        return Ok(());
+    }
     let ws = match conn
         .call(ClientMessage::CreateWorkspace {
             name,
@@ -227,6 +300,22 @@ async fn populate_workspace_panes(
     result
 }
 
+async fn load_workspace(
+    conn: &RpcConnection,
+    workspace_id: WorkspaceId,
+) -> Result<WorkspaceInfo, RpcError> {
+    let ResponsePayload::Workspaces(workspaces) = conn.call(ClientMessage::ListWorkspaces).await?
+    else {
+        return Err(RpcError::Proto(ProtoError::Internal(
+            "unexpected ListWorkspaces response".into(),
+        )));
+    };
+    workspaces
+        .into_iter()
+        .find(|workspace| workspace.id == workspace_id)
+        .ok_or(RpcError::Proto(ProtoError::WorkspaceNotFound(workspace_id)))
+}
+
 pub(super) async fn ensure_workspace_panes(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
@@ -237,17 +326,7 @@ pub(super) async fn ensure_workspace_panes(
     rows: u16,
 ) -> Result<(), RpcError> {
     let result = async {
-        let ResponsePayload::Workspaces(workspaces) =
-            conn.call(ClientMessage::ListWorkspaces).await?
-        else {
-            return Err(RpcError::Proto(ProtoError::Internal(
-                "unexpected ListWorkspaces response".into(),
-            )));
-        };
-        let mut ws = workspaces
-            .into_iter()
-            .find(|ws| ws.id == workspace_id)
-            .ok_or(RpcError::Proto(ProtoError::WorkspaceNotFound(workspace_id)))?;
+        let mut ws = load_workspace(conn, workspace_id).await?;
         ws.manifest = ws.manifest.or(manifest);
         spawn_workspace_panes(conn, sink, &ws, default_agent, cols, rows).await
     }

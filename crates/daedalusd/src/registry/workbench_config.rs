@@ -11,6 +11,13 @@ impl Registry {
         self.workbench_for_registration(id, registration).await
     }
 
+    pub(super) async fn configured_workbench(&self, id: WorkspaceId) -> Option<WorkbenchState> {
+        self.workbench(id)
+            .await
+            .ok()
+            .filter(|state| state.revision > 0)
+    }
+
     pub(super) async fn workbench_for_registration(
         &self,
         id: WorkspaceId,

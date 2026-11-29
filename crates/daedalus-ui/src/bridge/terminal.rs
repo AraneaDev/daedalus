@@ -1,6 +1,9 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::{UiEvent, UiEventSink};
-use daedalus_proto::{ClientMessage, FailureTrace, PaneId, ResponsePayload, wrap_bracketed_paste};
+use daedalus_proto::actions::{ActionRequest, ActionResult, ClientActionSource, VERSION};
+use daedalus_proto::{
+    ClientMessage, FailureTrace, PaneId, ProtoError, ResponsePayload, wrap_bracketed_paste,
+};
 use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::warn;
@@ -56,31 +59,68 @@ pub(super) async fn search(
     case_sensitive: bool,
     generation: u64,
 ) -> Result<(), RpcError> {
-    match conn
-        .call(ClientMessage::SearchPane {
+    let request = if conn.capabilities.action_api_version == Some(VERSION) {
+        ClientMessage::ExecuteActionFrom {
+            request: ActionRequest::SearchPane {
+                pane_id,
+                query,
+                case_sensitive,
+            },
+            source: ClientActionSource::Desktop,
+        }
+    } else {
+        ClientMessage::SearchPane {
             pane_id,
             query,
             case_sensitive,
-        })
-        .await?
-    {
+        }
+    };
+    match conn.call(request).await? {
         ResponsePayload::SearchMatches {
             pane_id,
             total_scrollback,
             matches,
-        } => {
+        }
+        | ResponsePayload::Action(ActionResult::SearchMatches {
+            pane_id,
+            total_scrollback,
+            matches,
+        }) => {
             sink.emit(UiEvent::SearchResults {
                 pane_id,
                 generation,
                 total_scrollback,
                 matches,
             });
+            Ok(())
         }
-        other => {
-            warn!(response = ?other, "unexpected response to SearchPane");
-        }
+        _ => Err(RpcError::Proto(ProtoError::Internal(
+            "Terminal search returned an unexpected reply. Retry the search.".into(),
+        ))),
     }
-    Ok(())
+}
+
+pub(super) async fn close(conn: &RpcConnection, pane_id: PaneId) -> Result<(), RpcError> {
+    let use_actions = conn.capabilities.action_api_version == Some(VERSION);
+    let request = if use_actions {
+        ClientMessage::ExecuteActionFrom {
+            request: ActionRequest::ClosePane { pane_id },
+            source: ClientActionSource::Desktop,
+        }
+    } else {
+        ClientMessage::ClosePane { pane_id }
+    };
+    match conn.call(request).await? {
+        ResponsePayload::Action(ActionResult::PaneClosed { pane_id: closed })
+            if use_actions && closed == pane_id =>
+        {
+            Ok(())
+        }
+        ResponsePayload::Ok if !use_actions => Ok(()),
+        _ => Err(RpcError::Proto(ProtoError::Internal(
+            "The daemon did not confirm terminal closure. Check the terminal list.".into(),
+        ))),
+    }
 }
 
 pub(super) async fn forward_failure(

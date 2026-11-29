@@ -523,6 +523,10 @@ impl DaedalusApp {
             UiAction::FontZoomOut => self.apply_font_size_delta(-1.0),
             UiAction::FontZoomReset => self.set_font_size(self.ui_config.font_size),
             UiAction::ToggleActionPalette
+            | UiAction::ToggleCommandPalette
+            | UiAction::CommandPaletteText(_)
+            | UiAction::CommandPaletteBackspace
+            | UiAction::CommandPaletteSetQuery(_)
             | UiAction::ActionPaletteUp
             | UiAction::ActionPaletteDown
             | UiAction::ActionPaletteConfirm
@@ -570,6 +574,19 @@ impl DaedalusApp {
         repeat: bool,
     ) {
         let overlay = self.state.active_overlay();
+        if matches!(overlay, None | Some(ActiveOverlay::ActionPalette))
+            && daedalus_ui::input::is_command_palette_shortcut(
+                logical_key,
+                self.modifiers,
+                cfg!(target_os = "macos"),
+            )
+        {
+            let action =
+                self.key_repeats
+                    .press(physical_key, repeat, UiAction::ToggleCommandPalette);
+            self.handle_ui_action(action);
+            return;
+        }
         if overlay == Some(ActiveOverlay::FailureRecipients)
             && let Some(choices) = &mut self.state.failure_recipients
         {
@@ -658,10 +675,14 @@ impl DaedalusApp {
                     self.handle_ui_action(UiAction::SearchText(cleaned));
                 }
             }
+            Some(ActiveOverlay::ActionPalette) => {
+                if let Some(cleaned) = filter_modal_text(&text, true) {
+                    self.handle_ui_action(UiAction::CommandPaletteText(cleaned));
+                }
+            }
             Some(
                 ActiveOverlay::FailureRecipients
                 | ActiveOverlay::AgentPicker
-                | ActiveOverlay::ActionPalette
                 | ActiveOverlay::CloseWorkspace,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()

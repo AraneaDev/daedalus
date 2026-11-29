@@ -16,7 +16,8 @@ mod search;
 mod widgets;
 
 pub use dialogs::{
-    ActionPaletteState, CloseWorkspaceModalState, PickerState, SessionAction, WorktreeModalState,
+    ActionPaletteState, CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction,
+    WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;
@@ -591,7 +592,38 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn global_palette_commands(&self) -> Vec<GlobalCommand> {
+        use GlobalCommand::*;
+
+        let workspace = self.active_workspace().is_some();
+        let connected = self.connection == ConnectionState::Connected;
+        let terminal = self.focused_pane_id().is_some();
+        let query = self.action_palette.query.trim().to_lowercase();
+        [
+            (NewWorkspace, true),
+            (NewWorktree, connected && workspace),
+            (WorkspaceSettings, workspace),
+            (WorkspaceSessions, connected && workspace),
+            (NextWorkspace, self.workspaces.len() > 1),
+            (PreviousWorkspace, self.workspaces.len() > 1),
+            (ToggleWorkspaceSidebar, true),
+            (ToggleTerminalLayout, workspace),
+            (SearchTerminal, connected && terminal),
+            (CloseTerminal, connected && terminal),
+            (RunTests, self.active_test_workspace().is_some()),
+            (ForwardControlK, connected && terminal),
+        ]
+        .into_iter()
+        .filter_map(|(command, enabled)| {
+            (enabled && command.label().to_lowercase().contains(&query)).then_some(command)
+        })
+        .collect()
+    }
+
     pub fn palette_len(&self) -> usize {
+        if self.action_palette.global {
+            return self.action_palette.commands.len();
+        }
         self.action_palette
             .session_actions
             .as_ref()

@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod activity;
 pub mod agent_bus;
 pub mod codec;

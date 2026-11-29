@@ -1,11 +1,11 @@
-use super::{PICKER, bounds, named, terminals::next_control_group};
-use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
+use super::{PICKER, bounds, named, terminals::next_control_group, text_run};
+use accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{CustomAction, PaneId, PaneRole, WorkspaceId};
-use daedalus_ui::input::UiAction;
+use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
     action_palette_layout, picker_item_rect, preset_picker_layout,
 };
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, SessionAction};
+use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, GlobalCommand, SessionAction};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -34,6 +34,7 @@ enum Choice {
     Preset(AgentPreset),
     Action(CustomAction),
     Session(SessionAction),
+    Global(GlobalCommand),
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ pub(super) struct ChoiceControls {
     scope: Option<Scope>,
     rows: Vec<(NodeId, Choice)>,
     list: Option<NodeId>,
+    query: Option<(NodeId, NodeId)>,
 }
 
 impl ChoiceControls {
@@ -57,16 +59,30 @@ impl ChoiceControls {
         let actions = state.active_actions();
         let sessions = state.action_palette.session_actions.as_deref();
         let is_picker = id == PICKER;
+        let global = !is_picker && state.action_palette.global;
+        let commands = &state.action_palette.commands;
+        if self.scope != scope {
+            self.query = None;
+        }
+        if global && self.query.is_none() {
+            self.query = Some((next_control_group(serial), next_control_group(serial)));
+        }
         let changed = self.scope != scope
             || (!is_picker
                 && (self.rows.len() != state.palette_len()
-                    || match sessions {
+                    || if global {
+                        self.rows.iter().zip(commands).any(|((_, choice), command)| {
+                            !matches!(choice, Choice::Global(stored) if stored == command)
+                        })
+                    } else {
+                        match sessions {
                         Some(sessions) => self.rows.iter().zip(sessions).any(|((_, choice), action)| {
                             !matches!(choice, Choice::Session(stored) if stored == action)
                         }),
                         None => self.rows.iter().zip(actions).any(|((_, choice), action)| {
                             !matches!(choice, Choice::Action(stored) if stored == action)
                         }),
+                    }
                     }));
         if self.list.is_none() || changed {
             self.scope = scope;
@@ -77,6 +93,13 @@ impl ChoiceControls {
                     AgentPreset::ALL
                         .into_iter()
                         .map(|preset| (next_control_group(serial), Choice::Preset(preset))),
+                );
+            } else if global {
+                self.rows.extend(
+                    commands
+                        .iter()
+                        .copied()
+                        .map(|command| (next_control_group(serial), Choice::Global(command))),
                 );
             } else if let Some(sessions) = sessions {
                 self.rows.extend(
@@ -103,8 +126,17 @@ impl ChoiceControls {
             action_palette_layout(width, height, scale, state.palette_len(), selected)
         };
         dialog.set_bounds(bounds(modal));
+        if global && let Some((query_id, text_id)) = self.query {
+            let mut input = named(Role::TextInput, "Search commands");
+            input.set_value(state.action_palette.query.as_str());
+            input.add_action(Action::SetValue);
+            input.push_child(text_id);
+            dialog.push_child(query_id);
+            nodes.push((query_id, input));
+            nodes.push((text_id, text_run(&state.action_palette.query)));
+        }
         if self.rows.is_empty() {
-            return id;
+            return self.query.map_or(id, |(query, _)| query);
         }
         let Some(list_id) = self.list else {
             return id;
@@ -113,6 +145,8 @@ impl ChoiceControls {
             Role::Group,
             if is_picker {
                 "Agent presets"
+            } else if global {
+                "Commands"
             } else if sessions.is_some() {
                 "Workspace sessions"
             } else {
@@ -124,6 +158,7 @@ impl ChoiceControls {
                 Choice::Preset(preset) => preset.label().to_owned(),
                 Choice::Action(action) => action.label.clone(),
                 Choice::Session(action) => action.label(),
+                Choice::Global(command) => command.label().into(),
             };
             // A row executes an action when activated. An item-selection role would also
             // invoke its Click handler when a platform selection API just selects it.
@@ -152,10 +187,23 @@ impl ChoiceControls {
     }
 
     pub(super) fn action(&self, state: &mut AppState, request: &ActionRequest) -> Option<UiAction> {
-        if request.target_tree != TreeId::ROOT
-            || !matches!(request.action, Action::Focus | Action::Click)
-            || Scope::current(state)? != self.scope?
+        if request.target_tree != TreeId::ROOT || Scope::current(state)? != self.scope? {
+            return None;
+        }
+        if state.action_palette.global
+            && self
+                .query
+                .is_some_and(|(query, _)| query == request.target_node)
+            && request.action == Action::SetValue
         {
+            let Some(ActionData::Value(value)) = &request.data else {
+                return None;
+            };
+            return Some(UiAction::CommandPaletteSetQuery(
+                filter_modal_text(value, true).unwrap_or_default(),
+            ));
+        }
+        if !matches!(request.action, Action::Focus | Action::Click) {
             return None;
         }
         let (index, (_, choice)) = self
@@ -178,7 +226,19 @@ impl ChoiceControls {
                 state.action_palette.selected_index = index;
                 UiAction::ActionPaletteConfirm
             }
-            Choice::Action(cached) if state.action_palette.session_actions.is_none() => {
+            Choice::Global(cached) if state.action_palette.global => {
+                let index = state
+                    .action_palette
+                    .commands
+                    .iter()
+                    .position(|action| action == cached)?;
+                state.action_palette.selected_index = index;
+                UiAction::ActionPaletteConfirm
+            }
+            Choice::Action(cached)
+                if !state.action_palette.global
+                    && state.action_palette.session_actions.is_none() =>
+            {
                 // Actions can move when a daemon refresh replaces the workspace manifest.
                 let index = state
                     .active_actions()

@@ -1,5 +1,6 @@
 mod subscription;
 mod task_exit;
+mod web;
 mod workbench;
 
 use subscription::{SubscriberExit, Subscription, forward_subscriber_events};
@@ -30,6 +31,7 @@ pub struct DaemonServer {
     listener: IpcListener,
     registry: Arc<Registry>,
     external_hook: Option<ExternalHookServer>,
+    web_listener: Option<web::WebListener>,
     auth_token: Option<String>,
 }
 
@@ -145,8 +147,17 @@ impl DaemonServer {
             listener,
             registry,
             external_hook,
+            web_listener: None,
             auth_token,
         })
+    }
+
+    /// Enables the loopback workbench and returns its per-process launch URL.
+    pub async fn enable_web_workbench(&mut self, port: u16) -> std::io::Result<String> {
+        let listener = web::WebListener::bind(port, Arc::clone(&self.registry)).await?;
+        let url = listener.launch_url();
+        self.web_listener = Some(listener);
+        Ok(url)
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -185,6 +196,15 @@ impl DaemonServer {
             })
         });
 
+        let mut web_handle = self.web_listener.take().map(|listener| {
+            let shutdown = shutdown_rx.clone();
+            tokio::spawn(async move {
+                if let Err(error) = listener.serve(shutdown).await {
+                    error!(%error, "web workbench listener failed");
+                }
+            })
+        });
+
         tokio::pin!(shutdown);
         let mut client_tasks = JoinSet::new();
         loop {
@@ -213,6 +233,9 @@ impl DaemonServer {
                 result = join_worker(&mut hook_handle) => {
                     report_task_exit("external_status_hook", true, false, result);
                 }
+                result = join_worker(&mut web_handle) => {
+                    report_task_exit("web_workbench", true, false, result);
+                }
                 _ = &mut shutdown => {
                     info!("shutting down daedalusd");
                     break;
@@ -229,6 +252,7 @@ impl DaemonServer {
             ("runtime_monitor", monitor_handle),
             ("widget_scheduler", widgets),
             ("external_status_hook", hook_handle),
+            ("web_workbench", web_handle),
         ] {
             if let Some(handle) = handle {
                 report_task_exit(name, true, true, handle.await);
@@ -353,6 +377,17 @@ async fn dispatch_request(
     msg: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::ExecuteAction(request) => Ok(ResponsePayload::Action(
+            registry
+                .execute_action_from(request, daedalus_proto::actions::ActionOrigin::DaemonRpc)
+                .await?,
+        )),
+        ClientMessage::ExecuteActionFrom { request, source } => Ok(ResponsePayload::Action(
+            registry.execute_action_from(request, source.into()).await?,
+        )),
+        ClientMessage::ReadActionEvents { after } => Ok(ResponsePayload::ActionEvents(
+            registry.action_events(after).await,
+        )),
         ClientMessage::AgentBus {
             workspace_id,
             request,
@@ -381,6 +416,7 @@ async fn dispatch_request(
                 agent_launch_metadata_supported: true,
                 default_pane_fallback_supported: true,
                 agent_board_supported: true,
+                action_api_version: Some(daedalus_proto::actions::VERSION),
                 persistence_health: Some(registry.persistence_health().await),
                 home_dir: std::env::home_dir(),
             }))

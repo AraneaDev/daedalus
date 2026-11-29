@@ -217,6 +217,25 @@ impl DaedalusApp {
 
     pub(super) fn confirm_workspace_action(&mut self) {
         let selected = self.state.action_palette.selected_index;
+        if self.state.action_palette.global {
+            let action = self.state.action_palette.commands.get(selected).copied();
+            if let Some(action) = action {
+                let current = (self.state.active_workspace_id, self.state.focused_pane_id());
+                let available = self.state.action_palette.context == current
+                    && self.state.global_palette_commands().contains(&action);
+                self.state.action_palette.close();
+                if available {
+                    self.handle_ui_action(action.ui_action());
+                } else {
+                    self.show_toast(
+                        "The active workspace or terminal changed. Reopen Commands to retry.",
+                        true,
+                    );
+                }
+                self.request_redraw();
+            }
+            return;
+        }
         if let Some(actions) = self.state.action_palette.session_actions.take() {
             self.state.action_palette.close();
             if let Some(action) = actions.into_iter().nth(selected) {
@@ -249,6 +268,37 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            UiAction::ToggleCommandPalette => {
+                if self.state.action_palette.open && self.state.action_palette.global {
+                    self.state.action_palette.close();
+                } else {
+                    self.pointer.end_drag();
+                    self.state.open_action_palette();
+                    self.state.action_palette.global = true;
+                    self.state.action_palette.commands = self.state.global_palette_commands();
+                    self.state.action_palette.context =
+                        (self.state.active_workspace_id, self.state.focused_pane_id());
+                }
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteText(ref text) if self.state.action_palette.global => {
+                self.state.action_palette.edit_query(Some(text));
+                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteBackspace if self.state.action_palette.global => {
+                self.state.action_palette.edit_query(None);
+                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteSetQuery(query) if self.state.action_palette.global => {
+                self.state.action_palette.set_query(query);
+                self.state.action_palette.commands = self.state.global_palette_commands();
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteText(_)
+            | UiAction::CommandPaletteBackspace
+            | UiAction::CommandPaletteSetQuery(_) => {}
             UiAction::ActionPaletteUp | UiAction::ActionPaletteDown => {
                 let count = self.state.palette_len();
                 if action == UiAction::ActionPaletteUp {

@@ -10,6 +10,9 @@ ghostty-vt = ["daedalus-vt/ghostty-vt"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 bollard.workspace = true
 clap.workspace = true
 daedalus-proto = { path = "../daedalus-proto" }

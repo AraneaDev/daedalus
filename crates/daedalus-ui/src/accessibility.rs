@@ -191,7 +191,14 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             || "No actions configured for this workspace.".to_string(),
             |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
         );
-        if state.action_palette.session_actions.is_some() {
+        if state.action_palette.global {
+            (
+                ACTIONS,
+                "Command palette",
+                "Search commands, use Up and Down to choose, Enter to run, or Escape to close."
+                    .into(),
+            )
+        } else if state.action_palette.session_actions.is_some() {
             (
                 ACTIONS,
                 "Workspace sessions",

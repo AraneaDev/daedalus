@@ -119,6 +119,26 @@ impl Registry {
         cols: u16,
         rows: u16,
     ) -> Result<daedalus_proto::ResponsePayload, ProtoError> {
+        self.ensure_default_pane_with_project_commands(
+            workspace_id,
+            role,
+            command,
+            cols,
+            rows,
+            true,
+        )
+        .await
+    }
+
+    pub(super) async fn ensure_default_pane_with_project_commands(
+        &self,
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+        launch_project_commands: bool,
+    ) -> Result<daedalus_proto::ResponsePayload, ProtoError> {
         use daedalus_proto::ResponsePayload;
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let workspaces = self.workspaces.read().await;
@@ -127,16 +147,20 @@ impl Registry {
             .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
         if matches!(&ws.default_panes, DefaultPanes::Pending(done) if !done.contains(&role)) {
             drop(workspaces);
-            let workbench = self.workbench(workspace_id).await?;
-            let saved = (workbench.revision > 0)
-                .then(|| {
+            let saved = if launch_project_commands {
+                let workbench = self.workbench(workspace_id).await?;
+                if workbench.revision > 0 {
                     workbench
                         .document
                         .assignments
                         .into_iter()
                         .find(|entry| entry.role == role)
-                })
-                .flatten();
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let assignment_id = saved
                 .as_ref()
                 .filter(|_| role == PaneRole::Runner)

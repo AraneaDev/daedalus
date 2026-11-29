@@ -18,6 +18,7 @@ use crate::theme;
 enum PickerKind {
     Preset,
     Action,
+    Global,
     Sessions,
     Recipient,
 }
@@ -27,6 +28,7 @@ impl PickerKind {
         let (title, hint) = match self {
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
             Self::Action => ("Workspace actions", "↑↓ choose · Enter runs · Esc"),
+            Self::Global => ("Command palette", "Type to search · ↑↓ choose · Enter runs"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
         };
@@ -126,6 +128,8 @@ impl TextRenderer {
         let palette = state.action_palette.open;
         let sessions = state.action_palette.session_actions.as_deref();
         let actions = state.active_actions();
+        let global = state.action_palette.global;
+        let commands = &state.action_palette.commands;
         let (modal, visible) = if palette {
             action_palette_layout(
                 screen_w,
@@ -138,22 +142,36 @@ impl TextRenderer {
             preset_picker_layout(screen_w, screen_h, s, state.picker.selected_index)
         };
 
-        self.build_picker_header(
-            modal,
-            theme,
-            if sessions.is_some() {
-                PickerKind::Sessions
-            } else if palette {
-                PickerKind::Action
-            } else {
-                PickerKind::Preset
-            },
-        );
+        let kind = if global {
+            PickerKind::Global
+        } else if sessions.is_some() {
+            PickerKind::Sessions
+        } else if palette {
+            PickerKind::Action
+        } else {
+            PickerKind::Preset
+        };
+        let [title, hint] = kind.header(modal, theme, s);
+        let query = &state.action_palette.query;
+        let query_label = format!("Search: {query}");
+        let hint = if global && !query.is_empty() {
+            ChromeLineSpec {
+                text: &query_label,
+                color: theme.text_primary,
+                ..hint
+            }
+        } else {
+            hint
+        };
+        self.push_modal_line(title);
+        self.push_modal_line(hint);
 
         if visible.is_empty() {
             let row = picker_item_rect(modal, 0, s);
             self.push_modal_line(ChromeLineSpec {
-                text: if sessions.is_some() {
+                text: if global {
+                    "No matching commands. Change the search."
+                } else if sessions.is_some() {
                     "No sessions available. Check workspace setup."
                 } else {
                     "Add actions in .daedalus.toml"
@@ -170,7 +188,12 @@ impl TextRenderer {
         }
         for (row, idx) in visible.enumerate() {
             let item_rect = picker_item_rect(modal, row, s);
-            let (selected, label) = if let Some(sessions) = sessions {
+            let (selected, label) = if global {
+                (
+                    idx == state.action_palette.selected_index,
+                    commands[idx].label().into(),
+                )
+            } else if let Some(sessions) = sessions {
                 (
                     idx == state.action_palette.selected_index,
                     sessions[idx].label(),

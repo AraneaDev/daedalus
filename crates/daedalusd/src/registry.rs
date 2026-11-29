@@ -1,3 +1,5 @@
+mod action_log;
+mod actions;
 mod agent_bridge;
 mod panes;
 mod persistence;
@@ -214,6 +216,7 @@ fn build_workspace_record(
 
 pub struct Registry {
     journal_epoch: WorkspaceId,
+    action_log: Mutex<action_log::ActionLog>,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: broadcast::Sender<ServerEvent>,
@@ -251,6 +254,7 @@ impl Registry {
             crate::agent_bus::Store::new(state_directory.map(|parent| parent.join("agent-bus")));
         Self {
             journal_epoch: WorkspaceId::new(),
+            action_log: Mutex::default(),
             supervisor,
             shell_integration,
             event_tx,

@@ -1,0 +1,331 @@
+//! Versioned workbench actions shared by interactive and programmatic clients.
+
+use crate::{PaneId, PaneRole, ProtoError, SearchMatch, WorkspaceId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+pub const VERSION: u32 = 1;
+const WORKSPACE_STATE: &str = "workspace.state";
+const PROVISION_WORKSPACE: &str = "workspace.provision";
+const CREATE_WORKSPACE: &str = "workspace.create_and_provision";
+const CLOSE_PANE: &str = "terminal.close";
+const SEARCH_PANE: &str = "terminal.search";
+const SNAPSHOT: &str = "terminal.snapshot";
+const TERMINAL_INPUT: &str = "terminal.input";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", deny_unknown_fields)]
+pub enum ActionRequest {
+    #[serde(rename = "workspace.state")]
+    WorkspaceState { workspace_id: WorkspaceId },
+    #[serde(rename = "workspace.provision")]
+    ProvisionWorkspace {
+        workspace_id: WorkspaceId,
+        options: PaneProvisionOptions,
+    },
+    #[serde(rename = "workspace.create_and_provision")]
+    CreateWorkspace {
+        name: String,
+        root_dir: PathBuf,
+        options: PaneProvisionOptions,
+    },
+    #[serde(rename = "terminal.close")]
+    ClosePane { pane_id: PaneId },
+    #[serde(rename = "terminal.snapshot")]
+    TerminalSnapshot { pane_id: PaneId },
+    #[serde(rename = "terminal.input")]
+    TerminalInput {
+        pane_id: PaneId,
+        text: String,
+        submit: bool,
+    },
+    #[serde(rename = "terminal.search")]
+    SearchPane {
+        pane_id: PaneId,
+        query: String,
+        case_sensitive: bool,
+    },
+}
+
+impl ActionRequest {
+    pub fn mutates(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateWorkspace { .. }
+                | Self::ProvisionWorkspace { .. }
+                | Self::ClosePane { .. }
+                | Self::TerminalInput { .. }
+        )
+    }
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::WorkspaceState { .. } => WORKSPACE_STATE,
+            Self::ProvisionWorkspace { .. } => PROVISION_WORKSPACE,
+            Self::CreateWorkspace { .. } => CREATE_WORKSPACE,
+            Self::ClosePane { .. } => CLOSE_PANE,
+            Self::SearchPane { .. } => SEARCH_PANE,
+            Self::TerminalSnapshot { .. } => SNAPSHOT,
+            Self::TerminalInput { .. } => TERMINAL_INPUT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneProvisionOptions {
+    pub agent: DefaultAgent,
+    pub cols: u16,
+    pub rows: u16,
+    pub launch_project_commands: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultAgent {
+    Agy,
+    Claude,
+    Codex,
+    Shell,
+}
+
+impl DefaultAgent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agy => "agy",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Shell => "shell",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneProvisionOutcome {
+    pub role: PaneRole,
+    pub pane_id: Option<PaneId>,
+    pub state: ProvisionState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvisionState {
+    Started,
+    StartedFallbackShell,
+    Existing,
+    Skipped,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action")]
+pub enum ActionResult {
+    #[serde(rename = "workspace.state")]
+    WorkspaceState {
+        workspace_id: WorkspaceId,
+        name: String,
+        root_dir: PathBuf,
+        pane_ids: Vec<PaneId>,
+        provision_pending: bool,
+    },
+    #[serde(rename = "workspace.provision")]
+    WorkspaceProvisioned {
+        workspace_id: WorkspaceId,
+        outcomes: Vec<PaneProvisionOutcome>,
+    },
+    #[serde(rename = "workspace.create_and_provision")]
+    WorkspaceCreated {
+        workspace_id: WorkspaceId,
+        outcomes: Vec<PaneProvisionOutcome>,
+    },
+    #[serde(rename = "terminal.close")]
+    PaneClosed { pane_id: PaneId },
+    #[serde(rename = "terminal.snapshot")]
+    TerminalSnapshot { pane_id: PaneId, rows: Vec<String> },
+    #[serde(rename = "terminal.input")]
+    TerminalInputAccepted { pane_id: PaneId },
+    #[serde(rename = "terminal.search")]
+    SearchMatches {
+        pane_id: PaneId,
+        total_scrollback: usize,
+        matches: Vec<SearchMatch>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionDefinition {
+    pub id: String,
+    pub description: String,
+    pub mutates: bool,
+    pub input_schema: Value,
+    pub output_schema: Value,
+}
+
+/// Source labels describe the transport or a client's declared role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionOrigin {
+    DaemonRpc,
+    DesktopDeclared,
+    CliDeclared,
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionEvent {
+    pub cursor: u64,
+    pub workspace_id: WorkspaceId,
+    pub action: String,
+    pub origin: ActionOrigin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionEventPage {
+    pub cursor: u64,
+    pub gap: bool,
+    pub events: Vec<ActionEvent>,
+}
+
+/// Only these source labels can come from untrusted IPC clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientActionSource {
+    Desktop,
+    Cli,
+}
+
+impl From<ClientActionSource> for ActionOrigin {
+    fn from(source: ClientActionSource) -> Self {
+        match source {
+            ClientActionSource::Desktop => Self::DesktopDeclared,
+            ClientActionSource::Cli => Self::CliDeclared,
+        }
+    }
+}
+
+pub fn catalog() -> [ActionDefinition; 7] {
+    let id = json!({"type": "string", "format": "uuid"});
+    let provision_options = object_schema(json!({
+        "agent": {"enum": ["agy", "claude", "codex", "shell"]},
+        "cols": {"type": "integer", "minimum": 1, "maximum": 320},
+        "rows": {"type": "integer", "minimum": 1, "maximum": 120},
+        "launch_project_commands": {"type": "boolean"}
+    }));
+    let provision_result = json!({
+        "workspace_id": id,
+        "outcomes": {"type": "array", "items": object_schema(json!({
+            "role": {"enum": ["agent", "service", "runner"]},
+            "pane_id": {"anyOf": [id, {"type": "null"}]},
+            "state": {"enum": ["started", "started_fallback_shell", "existing", "skipped", "failed"]}
+        }))}
+    });
+    [
+        definition(
+            CREATE_WORKSPACE,
+            "Create a workspace and provision its default terminals",
+            true,
+            json!({"name": {"type": "string"}, "root_dir": {"type": "string"}, "options": provision_options}),
+            provision_result.clone(),
+        ),
+        definition(
+            PROVISION_WORKSPACE,
+            "Provision or retry the default terminals of an existing workspace",
+            true,
+            json!({"workspace_id": id, "options": provision_options}),
+            provision_result,
+        ),
+        definition(
+            WORKSPACE_STATE,
+            "Read workspace identity and current pane membership",
+            false,
+            json!({"workspace_id": id}),
+            json!({
+                "workspace_id": id,
+                "name": {"type": "string"},
+                "root_dir": {"type": "string"},
+                "pane_ids": {"type": "array", "items": id},
+                "provision_pending": {"type": "boolean"}
+            }),
+        ),
+        definition(
+            CLOSE_PANE,
+            "Close a terminal and stop its process",
+            true,
+            json!({"pane_id": id}),
+            json!({"pane_id": id}),
+        ),
+        definition(
+            SNAPSHOT,
+            "Read the visible terminal text as rows",
+            false,
+            json!({"pane_id": id}),
+            json!({"pane_id": id, "rows": {"type": "array", "items": {"type": "string"}}}),
+        ),
+        definition(
+            TERMINAL_INPUT,
+            "Send text to a terminal with optional Enter",
+            true,
+            json!({"pane_id": id, "text": {"type": "string", "maxLength": 4096}, "submit": {"type": "boolean"}}),
+            json!({"pane_id": id}),
+        ),
+        definition(
+            SEARCH_PANE,
+            "Find text in a terminal's viewport and scrollback",
+            false,
+            json!({
+                "pane_id": id,
+                "query": {"type": "string"},
+                "case_sensitive": {"type": "boolean"}
+            }),
+            json!({
+                "pane_id": id,
+                "total_scrollback": {"type": "integer", "minimum": 0},
+                "matches": {"type": "array", "items": object_schema(json!({
+                    "abs_row": {"type": "integer", "minimum": 0},
+                    "start_col": {"type": "integer", "minimum": 0, "maximum": 65535},
+                    "end_col": {"type": "integer", "minimum": 0, "maximum": 65535}
+                }))}
+            }),
+        ),
+    ]
+}
+
+fn definition(
+    id: &str,
+    description: &str,
+    mutates: bool,
+    mut input: Value,
+    mut output: Value,
+) -> ActionDefinition {
+    input["action"] = json!({"const": id});
+    output["action"] = json!({"const": id});
+    ActionDefinition {
+        id: id.into(),
+        description: description.into(),
+        mutates,
+        input_schema: object_schema(input),
+        output_schema: object_schema(output),
+    }
+}
+
+fn object_schema(properties: Value) -> Value {
+    let required: Vec<_> = properties.as_object().unwrap().keys().collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+pub fn error_code(error: &ProtoError) -> &'static str {
+    match error {
+        ProtoError::WorkspaceNotFound(_) => "workspace_not_found",
+        ProtoError::PaneNotFound(_) => "pane_not_found",
+        ProtoError::InvalidRequest(_) => "invalid_request",
+        ProtoError::Unauthorized(_) => "unauthorized",
+        ProtoError::SpawnFailed(_) => "spawn_failed",
+        ProtoError::IoError(_) => "io_error",
+        ProtoError::Internal(_) => "internal",
+    }
+}

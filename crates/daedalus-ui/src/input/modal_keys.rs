@@ -24,7 +24,25 @@ pub(super) fn translate(
         ActiveOverlay::Worktree => translate_worktree_modal_key(key, text, mods, is_macos),
         ActiveOverlay::CloseWorkspace => translate_close_modal_key(key, mods),
         ActiveOverlay::Search => translate_search_key(key, text, mods, is_macos),
-        ActiveOverlay::ActionPalette => translate_palette_key(key, mods, is_macos),
+        ActiveOverlay::ActionPalette => {
+            let command = translate_palette_key(key, mods, is_macos);
+            if command != UiAction::Ignore
+                || mods.control_key()
+                || mods.alt_key()
+                || mods.super_key()
+            {
+                return command;
+            }
+            match key {
+                Key::Named(NamedKey::Backspace) => UiAction::CommandPaletteBackspace,
+                Key::Named(NamedKey::Space) => UiAction::CommandPaletteText(" ".into()),
+                Key::Named(_) => UiAction::Ignore,
+                _ => text
+                    .or_else(|| key.to_text())
+                    .and_then(|text| filter_modal_text(text, true))
+                    .map_or(UiAction::Ignore, UiAction::CommandPaletteText),
+            }
+        }
         ActiveOverlay::FailureRecipients
         | ActiveOverlay::SetupReview
         | ActiveOverlay::WorkspaceForm

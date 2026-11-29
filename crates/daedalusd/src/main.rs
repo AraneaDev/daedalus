@@ -25,6 +25,9 @@ struct Args {
     /// Authentication token required for TCP RPC listeners.
     #[arg(long, env = "DAEDALUS_AUTH_TOKEN", hide_env_values = true)]
     auth_token: Option<String>,
+    /// Enable the browser workbench on loopback. Use 0 to choose a port.
+    #[arg(long)]
+    web_port: Option<u16>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -55,7 +58,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         .state_file
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(default_state_file_path);
-    let server = DaemonServer::bind_with_auth(
+    let mut server = DaemonServer::bind_with_auth(
         socket,
         runtime_dir,
         Some(events_socket),
@@ -64,6 +67,10 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         args.auth_token,
     )
     .await?;
+    if let Some(port) = args.web_port {
+        let launch_url = server.enable_web_workbench(port).await?;
+        eprintln!("Web workbench: {launch_url}");
+    }
     server
         .serve(async {
             let ctrl_c = tokio::signal::ctrl_c();

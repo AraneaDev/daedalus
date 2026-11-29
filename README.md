@@ -380,6 +380,7 @@ PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu
 | `Ctrl+Shift+P` | Open/close Agent preset picker (`agy`, `claude`, `codex`, `shell`) |
 | `Ctrl+Shift+X` | Close the focused terminal and stop its process. You can also click × on the selected terminal tab. |
 | `Ctrl+Shift+W` | Open/close New Git Worktree modal |
+| `Ctrl+K` (`Cmd+K` on macOS) | Search workbench commands. Type to filter, use ↑/↓ to choose, and press Enter to run. |
 | `Ctrl+Shift+A` | Open workspace action palette |
 | `Ctrl+Shift+N` | Open the new workspace form |
 | `Ctrl+Shift+T` | Launch the saved setup test command in the current workspace. |
@@ -399,7 +400,9 @@ PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu
 Click **Workspaces** to show or hide the sidebar at any window width. In narrow windows, the panes
 stack vertically. For long workspace lists, scroll over the sidebar or use its page arrows.
 
-On macOS, use Cmd for the workbench shortcuts shown with Ctrl+Shift.
+On macOS, use Cmd for the workbench shortcuts shown with Ctrl+Shift. On Linux and Windows,
+open the command palette and choose **Send Ctrl+K to terminal** when the focused shell or
+terminal program needs that key.
 
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
@@ -435,6 +438,68 @@ printf '{"source":"cassandra","root_dir":"%s","level":"error","label":"retry 3/5
 ```
 
 ---
+
+### Typed workbench actions
+
+Run `daedalus-ctl rpc list` to inspect versioned action IDs and their JSON input and result
+schemas. Run `daedalus-ctl rpc run --file request.json` to execute an action. The default file
+is `-` for standard input. Version 1 currently covers:
+
+| Action ID | Input fields | Result |
+| --- | --- | --- |
+| `workspace.state` | `workspace_id` | Workspace identity, directory, current pane IDs and provisioning status |
+| `workspace.create_and_provision` | `name`, `root_dir`, `options` | New workspace ID and startup outcome for each default terminal |
+| `workspace.provision` | `workspace_id`, `options` | Outcome for each default terminal, including existing panes |
+| `terminal.snapshot` | `pane_id` | Visible terminal text as rows |
+| `terminal.input` | `pane_id`, `text`, `submit` | ID of the terminal that accepted the input |
+| `terminal.search` | `pane_id`, `query`, `case_sensitive` | Matching row and column ranges and total scrollback |
+| `terminal.close` | `pane_id` | ID of the closed terminal |
+
+Include the ID as the `action` field in the request. For example:
+
+```sh
+printf '{"action":"workspace.state","workspace_id":"%s"}\n' "$WORKSPACE_ID" |
+  daedalus-ctl rpc run
+```
+
+Success prints a JSON object with a `result` field. Action failures print an `error` object
+with a stable `code` and exit with a nonzero status. The desktop uses the same versioned
+requests for workspace creation with default terminals, terminal search and terminal close
+when its daemon advertises support. A failed default launch leaves the workspace available.
+Use `workspace.provision` to retry pending roles without duplicating existing terminals.
+The provisioning options specify `agent`, `cols`, `rows`, and `launch_project_commands`.
+Browser creation starts the selected preset and default shells. It runs project-configured
+commands only when the launch option is selected.
+
+### Local browser workbench
+
+Start the daemon with `daedalusd --web-port 0` to enable the optional browser workbench on
+`127.0.0.1`. Use the URL printed on startup. The launch link includes a per-process access
+token that authorizes workspace inspection and terminal operations. Keep the link private.
+
+In the browser, create a workspace with default terminals or select an existing one. Inspect
+terminal output, submit a line of input, search history, or close a terminal. The view polls for changes while visible.
+Use **Commands** or **Ctrl/Cmd+K** to search commands. The theme choice persists in the browser,
+and the selected workspace is reflected in the URL.
+
+The browser uses the same versioned actions available to CLI clients. Its HTTP routes are:
+
+| Method and route | Purpose |
+| --- | --- |
+| `GET /api/v1/actions` | Action catalog and JSON schemas |
+| `GET /api/v1/events?after={cursor}` | Recent typed action events, cursor and history gap |
+| `GET /api/v1/workspaces` | Workspace IDs and names |
+| `GET /api/v1/workspaces/{workspace_id}/state` | Workspace identity and pane membership |
+| `POST /api/v1/actions/{action_id}` | Execute a typed JSON action |
+
+Use the launch token as a bearer credential for API requests. Send
+`Content-Type: application/json` for POST requests and include the matching `action` field
+in the JSON body.
+
+Run `daedalus-ctl rpc events --after 0` to read the same recent actions. The browser shows
+their transport and source labels alongside workspace state. Desktop and CLI labels are
+client declarations. The event feed records typed action completions and omits terminal input
+and command arguments.
 
 ## Sidebar status widgets
 
@@ -624,6 +689,12 @@ the individual Settings and agent views. Run `scripts/screenshots.sh` for the fi
 Linux walkthroughs.
 The scripts use Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, and a working Mesa software
 renderer on a private display. The showcase also uses xwininfo, curl, and jq.
+
+On Linux, run `node scripts/tests/workbench_browser.cjs` after building the debug binaries.
+The smoke test uses Playwright with Chromium and starts a temporary daemon. Set
+`DAEDALUS_TEST_BIN_DIR` for a custom Cargo target directory,
+`DAEDALUS_PLAYWRIGHT_MODULE` for a Playwright installation outside Node's search path, and
+`DAEDALUS_CHROMIUM` for an alternate Chromium executable.
 
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 

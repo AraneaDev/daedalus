@@ -20,6 +20,10 @@ pub enum UiAction {
     ToggleSidebar,
     ToggleAgentPicker,
     ToggleActionPalette,
+    ToggleCommandPalette,
+    CommandPaletteText(String),
+    CommandPaletteBackspace,
+    CommandPaletteSetQuery(String),
     OpenSessions,
     ActionPaletteUp,
     ActionPaletteDown,
@@ -92,6 +96,7 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleSidebar
                 | UiAction::ToggleAgentPicker
                 | UiAction::ToggleActionPalette
+                | UiAction::ToggleCommandPalette
                 | UiAction::OpenSessions
                 | UiAction::ActionPaletteConfirm
                 | UiAction::ActionPaletteCancel
@@ -215,6 +220,11 @@ pub fn translate_overlay_key(
     overlay: Option<ActiveOverlay>,
     is_macos: bool,
 ) -> UiAction {
+    if matches!(overlay, None | Some(ActiveOverlay::ActionPalette))
+        && is_command_palette_shortcut(key, mods, is_macos)
+    {
+        return UiAction::ToggleCommandPalette;
+    }
     if let Some(overlay) = overlay {
         return modal_keys::translate(overlay, key, text, mods, is_macos);
     }
@@ -354,6 +364,15 @@ fn translate_macos_cmd(key: &Key, shift: bool) -> UiAction {
         "3" => UiAction::FocusRole(PaneRole::Runner),
         _ => UiAction::Ignore,
     }
+}
+
+pub fn is_command_palette_shortcut(key: &Key, mods: ModifiersState, is_macos: bool) -> bool {
+    let primary = if is_macos {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    mods == primary && matches!(key, Key::Character(ch) if ch.eq_ignore_ascii_case("k"))
 }
 
 pub fn is_primary_shift_char(
@@ -1518,4 +1537,39 @@ mod tests {
             )
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn command_palette_shortcut_preserves_macos_terminal_control_k() {
+    use ActiveOverlay::ActionPalette;
+    let key = Key::Character("k".into());
+    assert_eq!(
+        translate_overlay_key(&key, Some("k"), ModifiersState::CONTROL, None, false),
+        UiAction::ToggleCommandPalette
+    );
+    assert_eq!(
+        translate_overlay_key(
+            &key,
+            Some("k"),
+            ModifiersState::SUPER,
+            Some(ActionPalette),
+            true
+        ),
+        UiAction::ToggleCommandPalette
+    );
+    assert_eq!(
+        translate_overlay_key(
+            &Key::Named(NamedKey::Space),
+            Some(" "),
+            ModifiersState::empty(),
+            Some(ActionPalette),
+            false,
+        ),
+        UiAction::CommandPaletteText(" ".into())
+    );
+    assert_eq!(
+        translate_overlay_key(&key, Some("k"), ModifiersState::CONTROL, None, true),
+        UiAction::SendBytes(vec![0x0b])
+    );
 }

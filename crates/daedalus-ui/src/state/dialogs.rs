@@ -1,4 +1,5 @@
 use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
+use crate::input::UiAction;
 use daedalus_proto::{Assignment, PaneId, WorkspaceId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,11 +19,68 @@ impl SessionAction {
     }
 }
 
+/// Actions available from the global command palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalCommand {
+    NewWorkspace,
+    NewWorktree,
+    WorkspaceSettings,
+    WorkspaceSessions,
+    NextWorkspace,
+    PreviousWorkspace,
+    ToggleWorkspaceSidebar,
+    ToggleTerminalLayout,
+    SearchTerminal,
+    CloseTerminal,
+    RunTests,
+    ForwardControlK,
+}
+
+impl GlobalCommand {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewWorkspace => "New workspace",
+            Self::NewWorktree => "New Git worktree",
+            Self::WorkspaceSettings => "Workspace settings",
+            Self::WorkspaceSessions => "Launch or stop sessions",
+            Self::NextWorkspace => "Next workspace",
+            Self::PreviousWorkspace => "Previous workspace",
+            Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
+            Self::ToggleTerminalLayout => "Toggle terminal layout",
+            Self::SearchTerminal => "Search terminal",
+            Self::CloseTerminal => "Close terminal",
+            Self::RunTests => "Run saved tests",
+            Self::ForwardControlK => "Send Ctrl+K to terminal",
+        }
+    }
+
+    pub fn ui_action(self) -> UiAction {
+        match self {
+            Self::NewWorkspace => UiAction::NewWorkspace,
+            Self::NewWorktree => UiAction::ToggleWorktreeModal,
+            Self::WorkspaceSettings => UiAction::WorkspaceSettings,
+            Self::WorkspaceSessions => UiAction::OpenSessions,
+            Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
+            Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
+            Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,
+            Self::ToggleTerminalLayout => UiAction::ToggleZoom,
+            Self::SearchTerminal => UiAction::ToggleSearch,
+            Self::CloseTerminal => UiAction::CloseTerminal,
+            Self::RunTests => UiAction::RunTests,
+            Self::ForwardControlK => UiAction::SendBytes(vec![0x0b]),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ActionPaletteState {
     pub open: bool,
     pub selected_index: usize,
     pub session_actions: Option<Vec<SessionAction>>,
+    pub global: bool,
+    pub query: String,
+    pub commands: Vec<GlobalCommand>,
+    pub context: (Option<WorkspaceId>, Option<PaneId>),
     session: u64,
 }
 
@@ -32,6 +90,10 @@ impl ActionPaletteState {
         self.open = true;
         self.selected_index = 0;
         self.session_actions = None;
+        self.global = false;
+        self.query.clear();
+        self.commands.clear();
+        self.context = (None, None);
     }
 
     pub fn session(&self) -> u64 {
@@ -41,6 +103,28 @@ impl ActionPaletteState {
     pub fn close(&mut self) {
         self.open = false;
         self.session_actions = None;
+        self.global = false;
+        self.query.clear();
+        self.commands.clear();
+        self.context = (None, None);
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        self.query = query.chars().take(240).collect();
+        self.selected_index = 0;
+    }
+
+    pub fn edit_query(&mut self, append: Option<&str>) {
+        match append {
+            Some(text) => self.query.extend(
+                text.chars()
+                    .take(240_usize.saturating_sub(self.query.chars().count())),
+            ),
+            None => {
+                remove_last_grapheme(&mut self.query);
+            }
+        }
+        self.selected_index = 0;
     }
 
     pub fn move_up(&mut self, len: usize) {

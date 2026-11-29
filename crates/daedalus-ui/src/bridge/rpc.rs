@@ -156,7 +156,11 @@ impl RpcConnection {
     pub(super) async fn call(&self, payload: ClientMessage) -> Result<ResponsePayload, RpcError> {
         let timeout = match payload {
             ClientMessage::CreateWorktreeWorkspace { .. }
-            | ClientMessage::CloseWorkspace { .. } => WORKTREE_RPC_TIMEOUT,
+            | ClientMessage::CloseWorkspace { .. }
+            | ClientMessage::ExecuteActionFrom {
+                request: daedalus_proto::actions::ActionRequest::CreateWorkspace { .. },
+                ..
+            } => WORKTREE_RPC_TIMEOUT,
             _ => RPC_TIMEOUT,
         };
         self.call_with_timeout(payload, timeout).await

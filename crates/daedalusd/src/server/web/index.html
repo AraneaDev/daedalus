@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Daedalus Workbench</title>
+  <link rel="stylesheet" href="/workbench.css">
+  <script defer src="/workbench.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workbench">Skip to workbench</a>
+  <header class="topbar">
+    <div class="brand">Daedalus</div>
+    <div class="header-actions">
+      <button type="button" id="open-commands" data-testid="open-commands">Commands <kbd>⌘/Ctrl K</kbd></button>
+      <button type="button" id="theme" data-testid="theme-toggle">Change theme</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav aria-label="Workspaces" class="rail">
+      <h2>Workspaces</h2>
+      <button type="button" id="new-workspace" data-agent-action="workspace.create_and_provision">New workspace</button>
+      <div id="workspaces" data-testid="workspace-list" aria-busy="true">
+        <div class="skeleton" aria-hidden="true"></div>
+      </div>
+    </nav>
+    <main id="workbench" tabindex="-1">
+      <header class="workspace-heading">
+        <div><h1 id="workspace-name">Workbench</h1><p id="workspace-path" class="mono"></p></div>
+        <div class="header-actions">
+          <button id="provision" type="button" data-agent-action="workspace.provision" hidden>Start default terminals</button>
+          <button id="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
+        </div>
+      </header>
+      <p id="status" role="status" aria-live="polite" data-testid="workbench-status">Connecting to the daemon…</p>
+      <section id="terminal-area" aria-labelledby="terminal-heading" hidden>
+        <header class="terminal-heading">
+          <div><h2 id="terminal-heading">Terminal</h2><code id="pane-id"></code></div>
+          <button id="close-pane" type="button" data-agent-action="terminal.close">Close terminal</button>
+        </header>
+        <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
+        <form id="search-form" data-agent-action="terminal.search">
+          <label for="search">Find terminal text</label>
+          <div class="search-controls">
+            <input id="search" type="search" required data-testid="terminal-search-query">
+            <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
+            <button type="submit" data-testid="terminal-search-submit">Find</button>
+          </div>
+          <p id="search-result" role="status" aria-live="polite"></p>
+        </form>
+        <pre id="screen" tabindex="0" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
+        <form id="terminal-input-form" data-agent-action="terminal.input">
+          <label for="terminal-input">Terminal input</label>
+          <div class="search-controls">
+            <input id="terminal-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" data-testid="terminal-input">
+            <button type="submit" id="submit-input" data-testid="send-terminal-input">Send with Enter</button>
+          </div>
+        </form>
+      </section>
+      <section id="activity" aria-labelledby="activity-heading" data-testid="action-activity" hidden>
+        <h2 id="activity-heading">Recent actions</h2>
+        <ol id="events"></ol>
+      </section>
+    </main>
+  </div>
+  <dialog id="commands" aria-labelledby="commands-heading" data-testid="command-palette">
+    <header><h2 id="commands-heading">Command palette</h2><button id="dismiss-commands" type="button">Close</button></header>
+    <label for="command-query">Search commands</label>
+    <input id="command-query" type="search" autofocus>
+    <div id="command-results" data-testid="command-results"></div>
+  </dialog>
+  <dialog id="create-workspace" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
+    <h2 id="create-heading">New workspace</h2>
+    <form id="workspace-form" data-testid="create-workspace-form">
+      <label for="new-name">Name</label>
+      <input id="new-name" type="text" required autofocus>
+      <label for="new-directory">Directory on daemon host</label>
+      <input id="new-directory" type="text" required>
+      <label for="new-agent">Default agent</label>
+      <select id="new-agent">
+        <option value="shell">Shell</option>
+        <option value="codex">Codex</option>
+        <option value="claude">Claude</option>
+        <option value="agy">Antigravity</option>
+      </select>
+      <label class="launch-option"><input id="launch-project-commands" type="checkbox"> Launch commands configured by this project</label>
+      <p id="create-status" role="status"></p>
+      <div class="dialog-actions">
+        <button id="cancel-create" type="button">Cancel</button>
+        <button id="submit-create" type="submit">Create and start terminals</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="confirm-close" aria-labelledby="confirm-heading" data-testid="close-terminal-dialog">
+    <h2 id="confirm-heading">Close terminal?</h2>
+    <p>The daemon will stop this terminal’s process.</p>
+    <div class="dialog-actions">
+      <button id="cancel-close" autofocus type="button">Cancel</button>
+      <button id="submit-close" class="danger" type="button" data-agent-action="terminal.close">Close terminal</button>
+    </div>
+  </dialog>
+</body>
+</html>

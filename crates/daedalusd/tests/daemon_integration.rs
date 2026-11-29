@@ -4448,3 +4448,91 @@ async fn rejected_snapshot_reports_temporary_workspace_changes() {
         task.await.unwrap().unwrap();
     }
 }
+
+#[tokio::test]
+async fn shared_terminal_close_matches_existing_rpc_and_updates_workspace_state() {
+    use daedalus_proto::actions::{ActionRequest, ActionResult, VERSION};
+
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("daedalusd.sock");
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        dir.path().join("runtime"),
+        None,
+        None,
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let server_task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut client = IpcStream::connect(&socket).await.unwrap();
+    assert!(matches!(
+        send_rpc(&mut client, 1, ClientMessage::Ping).await,
+        ResponsePayload::Pong(info) if info.action_api_version == Some(VERSION)
+    ));
+    let workspace_id = match send_rpc(
+        &mut client,
+        2,
+        ClientMessage::CreateWorkspace {
+            name: "Parity".into(),
+            root_dir: dir.path().to_path_buf(),
+            env: HashMap::from([("DAEDALUS_TEST_SECRET".into(), "opaque".into())]),
+        },
+    )
+    .await
+    {
+        ResponsePayload::WorkspaceCreated(workspace) => workspace.id,
+        other => panic!("unexpected create response: {other:?}"),
+    };
+    let state = ClientMessage::ExecuteAction(ActionRequest::WorkspaceState { workspace_id });
+    for (mode, use_shared) in [false, true].into_iter().enumerate() {
+        let id = 3 + mode as u64 * 4;
+        let pane = match send_rpc(
+            &mut client,
+            id,
+            ClientMessage::SpawnPane {
+                workspace_id,
+                role: PaneRole::Agent,
+                command: None,
+                shell: None,
+                cols: 80,
+                rows: 24,
+                env: HashMap::new(),
+            },
+        )
+        .await
+        {
+            ResponsePayload::PaneSpawned(pane) => pane.id,
+            other => panic!("unexpected spawn response: {other:?}"),
+        };
+        let response = send_rpc(&mut client, id + 1, state.clone()).await;
+        assert!(matches!(
+            &response,
+            ResponsePayload::Action(ActionResult::WorkspaceState { pane_ids, .. }) if pane_ids == &[pane]
+        ));
+        assert!(!serde_json::to_string(&response).unwrap().contains("opaque"));
+        let close = if use_shared {
+            ClientMessage::ExecuteAction(ActionRequest::ClosePane { pane_id: pane })
+        } else {
+            ClientMessage::ClosePane { pane_id: pane }
+        };
+        let response = send_rpc(&mut client, id + 2, close).await;
+        if use_shared {
+            assert_eq!(
+                response,
+                ResponsePayload::Action(ActionResult::PaneClosed { pane_id: pane })
+            );
+        } else {
+            assert_eq!(response, ResponsePayload::Ok);
+        }
+        assert!(matches!(
+            send_rpc(&mut client, id + 3, state.clone()).await,
+            ResponsePayload::Action(ActionResult::WorkspaceState { pane_ids, .. }) if pane_ids.is_empty()
+        ));
+    }
+    let _ = shutdown.send(());
+    server_task.await.unwrap().unwrap();
+}

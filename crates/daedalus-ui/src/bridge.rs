@@ -850,7 +850,7 @@ async fn handle_command(
             .await?;
         }
         UiCommand::ClosePane(pane_id) => {
-            conn.call(ClientMessage::ClosePane { pane_id }).await?;
+            terminal::close(conn, pane_id).await?;
             sink.emit(UiEvent::PaneClosed { pane_id });
         }
         UiCommand::CloseWorkspace {
