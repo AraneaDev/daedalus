@@ -256,6 +256,7 @@ function renderBoard(view) {
 
   fillSelect(byId("board-task-filter"), [["", "All participants"], ...participantOptions(state.participants)], view.filter);
   view.filter = valueOf("board-task-filter");
+  renderAttention(view);
   renderTasks(view);
   renderMembers(view);
   updateBoardOperationOptions(view);
@@ -265,6 +266,121 @@ on("board-task-filter", "change", () => {
   boardView.filter = valueOf("board-task-filter");
   renderTasks(boardView);
 });
+
+function attentionItems(view) {
+  const { workspace, state, plans, planError } = view;
+  const items = [];
+  const add = (kind, ids, label, reason, action, target = {}) => {
+    items.push({ kind, key: JSON.stringify([workspace, kind, ...ids]), label, reason, action, ...target });
+  };
+  for (const proposal of state?.proposals ?? []) {
+    add("task", [proposal.id], proposal.goal, "Awaiting approval · To " + proposal.to, "Review task", { taskId: proposal.id });
+  }
+  const active = !planError && plans?.active;
+  if (active?.status === "awaiting_approval") {
+    add("revision", [active.id, active.revision], active.goal, "Revision " + active.revision + " awaits approval.",
+      "Review revision", { planId: active.id });
+  }
+
+  const holds = planError ? [] : plans?.write_holds ?? [];
+  const currentWriterPanes = new Set();
+  if (active?.status === "running") {
+    for (const { spec, status, attempts } of active.tasks) {
+      const attempt = attempts.at(-1);
+      if (!attempt) continue;
+      const recovering = status === "blocked" || status === "interrupted";
+      const hold = spec.access === "write" && holds.find(({ pane }) => pane === attempt.pane);
+      if (hold && (recovering || status === "running")) currentWriterPanes.add(hold.pane);
+      if (!recovering) continue;
+      const reason = planTaskStatus[status] + " · " + active.goal +
+        (hold ? " · Previous write terminal must stop before recovery" : "");
+      add("recovery", [active.id, spec.id, attempt.id], spec.goal, reason,
+        "Review recovery", { planId: active.id, taskId: spec.id });
+    }
+  }
+
+  const assignments = new Map();
+  for (const { to } of state?.tasks ?? []) assignments.set(to, (assignments.get(to) ?? 0) + 1);
+  for (const { name, online } of boardParticipants(view)) {
+    const count = assignments.get(name);
+    if (!online && count) {
+      add("reconnect", [name], name, "Offline · " + count + " active assignment" + (count === 1 ? "" : "s"),
+        "Reconnect participant", { participant: name });
+    }
+  }
+
+  for (const { pane, can_confirm } of holds) {
+    if (currentWriterPanes.has(pane)) continue;
+    const terminal = paneSummary(pane);
+    const participant = plans.participants.find((entry) => entry.pane === pane);
+    const label = participant ? participant.name + " terminal" : "Terminal " + pane;
+    add("writer", [pane], label, "Previous write terminal holds new write work.",
+      can_confirm ? "Confirm terminal stopped" : "Open terminal", { pane, canConfirm: can_confirm, disabled: !can_confirm && !terminal });
+  }
+  return items;
+}
+
+function attentionOrigin(list, control) {
+  const key = control?.closest("[data-focus-group]")?.dataset.focusGroup;
+  const keys = [...list.children].map((row) => row.dataset.focusGroup);
+  const index = keys.indexOf(key);
+  if (index === -1) return null;
+  return { keys: [...keys.slice(index), ...keys.slice(0, index)] };
+}
+
+function focusAttention(view, origin) {
+  const rows = [...byId("board-attention-list").children];
+  const controls = new Map(rows.map((row) => [row.dataset.focusGroup, row.querySelector("button:enabled")]));
+  const control = origin.keys.map((key) => controls.get(key)).find(Boolean) ??
+    [...controls.values()].find(Boolean);
+  (control ?? boardDestination(view))?.focus();
+}
+
+function renderAttention(view) {
+  const list = byId("board-attention-list");
+  const active = document.activeElement;
+  const origin = list.contains(active) ? attentionOrigin(list, active) : null;
+  const items = attentionItems(view);
+  byId("board-attention").hidden = !items.length;
+  stableList(list, JSON.stringify(items), () => items.map((item, index) => {
+    const row = element("article");
+    row.dataset.focusGroup = item.key;
+    const title = element("h3", item.label);
+    title.id = "board-attention-label-" + index;
+    const reason = element("p", item.reason);
+    reason.className = "board-meta";
+    reason.id = "board-attention-reason-" + index;
+    const action = button(item.action, (event) => openAttention(view, item.key, attentionOrigin(list, event.currentTarget)));
+    action.dataset.focusKey = "attention";
+    action.setAttribute("aria-describedby", title.id + " " + reason.id);
+    action.disabled = Boolean(item.disabled);
+    row.append(title, reason, action);
+    return row;
+  }));
+  if (origin && !list.contains(document.activeElement.closest("button:enabled"))) {
+    focusAttention(view, origin);
+  }
+  if (view.attentionPlan && !items.some(({ key }) => key === view.attentionPlan.origin.keys[0])) {
+    closeAttentionPlan(view, byId("board-plan").contains(document.activeElement));
+  }
+}
+
+function openAttention(view, key, origin) {
+  if (!isCurrentBoard(view) || view.section !== "tasks" || !origin) return;
+  const target = attentionItems(view).find((item) => item.key === key);
+  if (!target || target.disabled) return;
+  if (target.kind === "task") {
+    showTaskDetails(view, target.taskId, origin);
+  } else if (target.kind === "revision" || target.kind === "recovery") {
+    openAttentionPlan(view, target, origin);
+  } else if (target.kind === "reconnect" || target.canConfirm) {
+    if (target.kind === "reconnect") openReconnect(view, member(view, target.participant));
+    else openStopConfirmation(view, target.pane);
+    view.operation.attentionOrigin = origin;
+  } else {
+    leaveAgentBoard(target.pane);
+  }
+}
 
 function renderTasks(view) {
   const { proposals, tasks } = view.state;
@@ -333,10 +449,11 @@ function boardBrief(task, includeGoal = false) {
 function updateBoardPanel() {
   byId("board-content").toggleAttribute("data-panel", !byId("board-detail").hidden || !byId("board-operation").hidden);
 }
-function showTaskDetails(view, id) {
+function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
   closeBoardOperation(view, false);
   view.details = id;
+  view.detailsAttentionOrigin = attentionOrigin;
   renderTasks(view);
   renderTaskDetails(view);
   byId("board-task-heading").focus();
@@ -344,11 +461,14 @@ function showTaskDetails(view, id) {
 function closeTaskDetails(view, focus = true) {
   if (!view.details) return;
   const id = view.details;
+  const origin = view.detailsAttentionOrigin;
   view.details = null;
+  view.detailsAttentionOrigin = null;
   byId("board-detail").hidden = true;
   updateBoardPanel();
   if (view.state) renderTasks(view);
-  if (focus) {
+  if (focus && origin) focusAttention(view, origin);
+  else if (focus) {
     const card = [...byId("board-task-list").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
     (card?.querySelector("button") ?? boardDestination(view))?.focus();
   }
@@ -509,7 +629,8 @@ function closeBoardOperation(view, focus = true) {
   byId("dispatch-task").hidden = false;
   if (view.state) renderTaskDetails(view);
   updateBoardPanel();
-  if (focus) {
+  if (focus && operation.attentionOrigin) focusAttention(view, operation.attentionOrigin);
+  else if (focus) {
     const origin = operation.origin;
     (origin?.isConnected && origin.getClientRects().length && !origin.disabled
       ? origin : boardDestination(view))?.focus();
@@ -810,6 +931,7 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
   if (view.operation) closeBoardOperation(view);
   else if (view.details) closeTaskDetails(view);
+  else if (view.attentionPlan && view.section === "tasks") closeAttentionPlan(view);
   else leaveAgentBoard();
 });
 document.addEventListener("workbench:events", ({ detail }) => {

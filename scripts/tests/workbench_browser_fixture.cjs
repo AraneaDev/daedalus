@@ -815,6 +815,161 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   assert.equal(calls.find(({ request }) => request.action === "agent.finish").request.name, "worker");
 });
 
+function setupAttentionFixture(state) {
+  const proposal = {
+    id: "10300000-0000-4000-8000-000000000001", from: "lead", to: "worker",
+    goal: "Inspect standalone patch", done_when: "Find the original patch", artifacts: [], claimed: false,
+  };
+  const plan = {
+    id: "10300000-0000-4000-8000-000000000002", lead: "lead", team: ["worker"],
+    goal: "Prepare release", status: "awaiting_approval", revision: 4,
+    approval: null, feedback: null, cancellation_reason: null,
+    tasks: [{
+      spec: { id: "build", assignee: "worker", goal: "Build release", access: "write",
+        done_when: "Release checks pass", dependencies: [], expected_outputs: [] },
+      status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+    }, {
+      spec: { id: "publish", assignee: "lead", goal: "Publish release", access: "read",
+        done_when: "Published", dependencies: ["build"], expected_outputs: [] },
+      status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+    }],
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "worker", pane: secondPane, online: false },
+  ];
+  state.board.proposals = [proposal];
+  state.board.tasks = [
+    { ...proposal, id: "10300000-0000-4000-8000-000000000003", goal: "Queue a patch" },
+    { ...proposal, id: "10300000-0000-4000-8000-000000000004", goal: "Apply a patch", claimed: true },
+  ];
+  state.plans.active = plan;
+  return { proposal, plan };
+}
+
+async function refreshAttentionFixture(page) {
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+}
+
+test("Agent Board routes Needs you items to existing reviews", async (t) => {
+  const { page, calls, state } = await start(t);
+  const { plan } = setupAttentionFixture(state);
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  const taskReview = attention.getByRole("button", { name: "Review task" });
+  const revisionReview = attention.getByRole("button", { name: "Review revision" });
+  const reconnect = attention.getByRole("button", { name: "Reconnect participant" });
+  await taskReview.click({ timeout: 3000 });
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByText("Find the original patch", { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Back to Tasks" }).click();
+  assert(await taskReview.evaluate((button) => button === document.activeElement));
+
+  await revisionReview.click();
+  const goalPlan = board.getByRole("region", { name: "Goal plan" });
+  await goalPlan.getByRole("button", { name: "Approve revision 4" }).waitFor();
+  await goalPlan.getByText("Release checks pass", { exact: true }).waitFor();
+  await goalPlan.getByRole("button", { name: "Hide plan details" }).click();
+  assert(await revisionReview.evaluate((button) => button === document.activeElement));
+
+  assert.equal(await reconnect.count(), 1);
+  await attention.getByText("2 active assignments", { exact: false }).waitFor();
+  await reconnect.click();
+  const reconnectForm = board.getByRole("region", { name: "Reconnect participant" });
+  await reconnectForm.getByText(/Connect worker/).waitFor();
+  state.board.tasks.pop();
+  await refreshAttentionFixture(page);
+  await page.locator("#board-attention-list").getByText("Offline · 1 active assignment", { exact: true }).waitFor({ state: "attached" });
+  await reconnectForm.getByRole("button", { name: "Back", exact: true }).click();
+  assert(await reconnect.evaluate((button) => button === document.activeElement));
+
+  plan.status = "running";
+  plan.tasks[0].status = "interrupted";
+  plan.tasks[0].attempts = [{ id: "10300000-0000-4000-8000-000000000005", assignee: "worker",
+    pane: secondPane, outcome: null, result: null }];
+  state.plans.write_holds = [{ pane: secondPane, can_confirm: true }, { pane: spawnedPane, can_confirm: true }];
+  await refreshAttentionFixture(page);
+  const recovery = attention.getByRole("button", { name: "Review recovery" });
+  await recovery.waitFor();
+  assert.equal(await recovery.count(), 1);
+  assert.equal(await attention.getByRole("button", { name: "Confirm terminal stopped" }).count(), 1);
+  assert.equal(await attention.getByText("Publish release", { exact: true }).count(), 0);
+  await recovery.click();
+  await goalPlan.getByText(/Confirm that it stopped before recovering this task/).waitFor();
+  await goalPlan.getByRole("button", { name: "Task details · Build release" }).click();
+  assert(await recovery.evaluate((button) => button === document.activeElement));
+
+  await recovery.click();
+  const publishDetails = goalPlan.getByRole("button", { name: "Task details · Publish release" });
+  await publishDetails.click();
+  await goalPlan.getByText("Published", { exact: true }).waitFor();
+  plan.tasks[0].status = "done";
+  state.plans.write_holds.shift();
+  await refreshAttentionFixture(page);
+  await recovery.waitFor({ state: "hidden" });
+  assert.equal(await publishDetails.getAttribute("aria-expanded"), "true");
+  assert(await publishDetails.evaluate((button) => button === document.activeElement));
+
+  await attention.getByRole("button", { name: "Confirm terminal stopped" }).click();
+  const confirm = board.getByRole("region", { name: "Confirm terminal stopped" });
+  await confirm.getByText("Confirm that the write process in terminal " + spawnedPane + " has stopped.").waitFor();
+  await confirm.getByRole("button", { name: "Back", exact: true }).click();
+  assert(await attention.getByRole("button", { name: "Confirm terminal stopped" })
+    .evaluate((button) => button === document.activeElement));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(!calls.some(({ request }) => request.action === "agent.plan.apply" || request.action === "agent.join"));
+
+  state.plans.write_holds[0] = { pane: fixture.pane, can_confirm: false };
+  await refreshAttentionFixture(page);
+  await attention.getByRole("button", { name: "Open terminal" }).click();
+  await board.waitFor({ state: "hidden" });
+  assert(await page.locator("#terminals-view").isVisible());
+});
+
+test("Agent Board keeps attention focus during live changes", async (t) => {
+  const { page, state } = await start(t);
+  const { proposal, plan } = setupAttentionFixture(state);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  const revision = attention.getByRole("button", { name: "Review revision" });
+  const taskReview = attention.getByRole("button", { name: "Review task" });
+  await revision.waitFor({ timeout: 3000 });
+  await board.getByLabel("Participant filter").selectOption("lead");
+  await taskReview.waitFor();
+
+  await revision.focus();
+  state.board.proposals = [{ ...proposal, goal: "Inspect updated standalone patch" }];
+  await refreshAttentionFixture(page);
+  await attention.getByText("Inspect updated standalone patch", { exact: true }).waitFor();
+  assert(await revision.evaluate((button) => button === document.activeElement));
+
+  plan.revision = 5;
+  await refreshAttentionFixture(page);
+  await attention.getByText(/Revision 5/).waitFor();
+  assert.equal(await revision.evaluate((button) => button === document.activeElement), false);
+  assert(await attention.getByRole("button", { name: "Reconnect participant" })
+    .evaluate((button) => button === document.activeElement));
+  await revision.click();
+  await board.getByRole("button", { name: "Approve revision 5" }).waitFor();
+  await board.getByRole("button", { name: "Hide plan details" }).click();
+  assert(await revision.evaluate((button) => button === document.activeElement));
+
+  await taskReview.click();
+  await board.getByRole("region", { name: "Task details" }).getByText("Find the original patch").waitFor();
+  state.board.proposals = [];
+  state.board.tasks = [];
+  state.plans.active = null;
+  await refreshAttentionFixture(page);
+  await attention.waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Back to Tasks" }).click();
+  assert(await board.getByRole("button", { name: "Tasks", exact: true })
+    .evaluate((button) => button === document.activeElement));
+});
+
 test("Agent Board keeps standalone coordination available when the daemon lacks goal plans", async (t) => {
   const { page, calls, state } = await start(t);
   state.planUnsupported = true;

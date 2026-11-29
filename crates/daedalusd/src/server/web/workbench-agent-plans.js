@@ -174,6 +174,35 @@ function planTaskDetails(view, plan, task, active) {
   return details;
 }
 
+function openAttentionPlan(view, target, origin) {
+  closeBoardOperation(view, false);
+  closeTaskDetails(view, false);
+  const taskKey = target.kind === "recovery" ? target.planId + "/" + target.taskId : null;
+  view.attentionPlan = { planId: target.planId, taskKey, origin };
+  view.planSelection.expandedPlan = target.planId;
+  view.planSelection.expandedTask = taskKey;
+  renderPlanBoard(view);
+  const key = taskKey ?? target.planId;
+  const card = [...byId("board-plan").querySelectorAll("[data-focus-group]")]
+    .find((node) => node.dataset.focusGroup === key);
+  card?.querySelector("button")?.focus();
+}
+
+function closeAttentionPlan(view, focus = true, hidePlan = false) {
+  const { origin, taskKey } = view.attentionPlan;
+  view.attentionPlan = null;
+  if (taskKey) view.planSelection.expandedTask = null;
+  if (!taskKey || hidePlan) view.planSelection.expandedPlan = null;
+  renderPlanBoard(view);
+  if (focus) focusAttention(view, origin);
+}
+
+function openStopConfirmation(view, pane) {
+  openPlanOperation(view, "Confirm terminal stopped", "Confirm stopped", (fields) => {
+    fields.append(element("p", "Confirm that the write process in terminal " + pane + " has stopped."));
+  }, () => ({ kind: "confirm_stopped", pane }), "Write hold released.");
+}
+
 function planTaskCard(view, plan, task, active, review = false) {
   const card = element("article");
   const key = plan.id + "/" + task.spec.id;
@@ -187,6 +216,8 @@ function planTaskCard(view, plan, task, active, review = false) {
   const open = view.planSelection.expandedTask === key;
   if (!review) {
     const toggle = button(open ? "Hide details" : "Task details", () => {
+      if (open && view.attentionPlan?.taskKey === key) return closeAttentionPlan(view);
+      view.attentionPlan = null;
       view.planSelection.expandedTask = open ? null : key;
       renderPlanBoard(view);
     });
@@ -242,6 +273,8 @@ function renderPlan(view, plan, active) {
     card.append(instruction);
   }
   const expand = button(open ? "Hide plan details" : reviewing ? "Review revision " + plan.revision : "View plan details", () => {
+    if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, true, true);
+    view.attentionPlan = null;
     view.planSelection.expandedPlan = open ? null : plan.id;
     renderPlanBoard(view);
   });
@@ -284,6 +317,7 @@ function renderPlan(view, plan, active) {
 }
 
 function renderPlanBoard(view) {
+  renderAttention(view);
   const { plans, planError } = view;
   const { expandedPlan, expandedTask, showPlanHistory } = view.planSelection;
   const online = planOnlineMembers(view);
@@ -306,11 +340,8 @@ function renderPlanBoard(view) {
       notice.append(element("p", hold.can_confirm
         ? "The previous write terminal’s status is uncertain. Confirm that it stopped to release new write tasks."
         : "A previous write terminal is still running. Stop it in the terminal controls to release new write tasks."));
-      if (hold.can_confirm) notice.append(button("Confirm terminal stopped", () => {
-        openPlanOperation(view, "Confirm terminal stopped", "Confirm stopped", (fields) => {
-          fields.append(element("p", "Confirm that the write process in terminal " + hold.pane + " has stopped."));
-        }, () => ({ kind: "confirm_stopped", pane: hold.pane }), "Write hold released.");
-      }, "agent.plan.apply"));
+      if (hold.can_confirm) notice.append(button("Confirm terminal stopped", () =>
+        openStopConfirmation(view, hold.pane), "agent.plan.apply"));
       nodes.push(notice);
     }
     if (plans.history.length) {

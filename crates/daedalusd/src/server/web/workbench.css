@@ -331,6 +331,9 @@ dialog input[type="number"], #preference-font { width: auto; }
 
 #client-local-target { overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
 
+#board-attention { margin-block-end: var(--space-4); }
+#board-attention h2 { margin: 0 0 var(--space-2); }
+
 .plan-board:not(:empty) { display: grid; gap: var(--space-2); margin-block-end: var(--space-4); }
 .plan-board > button { justify-self: start; }
 .plan-overview {
