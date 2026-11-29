@@ -64,7 +64,25 @@ def exercise(bin_dir, scratch, screen):
     project, env = fixture(scratch)
     zenity = shutil.which("zenity", path=os.environ["PATH"])
     assert zenity, "Install Zenity to exercise native file dialogs"
-    (scratch / "bin/zenity").symlink_to(zenity)
+    chooser = scratch / "bin/zenity"
+    # Start Open in the fixture at the known test file. The GTK picker still
+    # has to accept or cancel the selection through its own controls.
+    chooser.write_text(
+        """#!/bin/sh
+for argument do
+    if [ "$argument" = "--save" ]; then
+        exec "$NATIVE_ZENITY" "$@"
+    fi
+done
+exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
+"""
+    )
+    chooser.chmod(0o755)
+    env.update(
+        NATIVE_ZENITY=zenity,
+        NATIVE_OPEN_FILE=str(project / "saved.toml"),
+        GTK_A11Y="atspi",
+    )
     capture = scratch / "opener-args"
     opener = scratch / "bin/open-fixture"
     opener.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$OPENER_CAPTURE"\n')
@@ -174,7 +192,8 @@ def exercise(bin_dir, scratch, screen):
             opened = submit("file.pick_open", kind="workspace")
             description = review("Open Workspace TOML", opened)
             assert "returned to the requester" in description
-            choose(ui, "Workspace TOML", saved)
+            picker(ui, "Workspace TOML")
+            ui.key("Return")
             assert settled(opened) == {
                 "state": "completed",
                 "result": {

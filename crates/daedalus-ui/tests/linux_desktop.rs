@@ -3,31 +3,70 @@
 //! same way on every machine, whatever bus the developer's desktop happens to have.
 #![cfg(target_os = "linux")]
 
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 #[ignore = "run through scripts/check-test-quality.sh with the Linux desktop dependencies"]
 fn first_launch_install_and_reconnect() {
-    run_desktop_script("workbench.py");
+    run_desktop_script("workbench.py", None);
 }
 
 #[test]
 #[ignore = "requires the Linux desktop dependencies and Zenity"]
 fn native_client_local_approval_uses_clipboard_pickers_and_openers() {
-    run_desktop_script("workbench_local_actions.py");
+    // Use the same native GTK chooser whether this host runs a desktop portal
+    // or provides Zenity as the fallback. Keep AT-SPI available on the test bus.
+    let session = tempfile::tempdir().expect("create picker test bus directory");
+    fs::copy(
+        "/usr/share/dbus-1/services/org.a11y.Bus.service",
+        session.path().join("org.a11y.Bus.service"),
+    )
+    .expect("fixture requires the Linux AT-SPI service");
+    let config = session.path().join("bus.conf");
+    fs::write(
+        &config,
+        format!(
+            r#"<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>{}</servicedir>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>"#,
+            session.path().display(),
+        ),
+    )
+    .expect("write picker test bus configuration");
+    run_desktop_script("workbench_local_actions.py", Some(&config));
 }
 
-fn run_desktop_script(name: &str) {
+fn run_desktop_script(name: &str, bus_config: Option<&Path>) {
     let ui = Path::new(env!("CARGO_BIN_EXE_daedalus-ui"));
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/tests")
         .join(name);
     let python =
         std::env::var_os("DAEDALUS_TEST_PYTHON").unwrap_or_else(|| "/usr/bin/python3".into());
-    let status = Command::new("xvfb-run")
-        .args(["-a", "-s", "-screen 0 1440x900x24 -nolisten tcp"])
-        .args(["dbus-run-session", "--"])
+    let mut command = Command::new("xvfb-run");
+    command.args([
+        "-a",
+        "-s",
+        "-screen 0 1440x900x24 -nolisten tcp",
+        "dbus-run-session",
+    ]);
+    if let Some(config) = bus_config {
+        let mut argument = std::ffi::OsString::from("--config-file=");
+        argument.push(config);
+        command.arg(argument);
+    }
+    let status = command
+        .arg("--")
         .arg(python)
         .arg("-B")
         .arg(script)
