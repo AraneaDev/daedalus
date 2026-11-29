@@ -58,10 +58,15 @@ when it can take work.
 
 ## Run an approved plan
 
-Open the Agent Board and choose **New goal** from **Tasks** on desktop or **Participants** on
-the web. Select a lead and registered teammates who already have open agent panes. The lead reads
-the goal with `agent plan status` and submits a proposal from a JSON array. For example, save the
-following as `tasks.json`.
+Open the Agent Board and choose **New goal** from **Tasks**. Select a lead and teammates from
+the online participants, or choose **Add existing terminal** to register an open Agent terminal
+while you draft the goal. Select the new participant's role after registration. The participant
+stays registered if you close the draft.
+
+After creating the goal, use **Open lead terminal** to switch to the lead's Agent terminal or
+**Copy lead brief** to share the goal, its IDs, and the status command. The lead reads the goal
+with `agent plan status` and submits a proposal from a JSON array. For example, save the following
+as `tasks.json`.
 
 ```json
 [
@@ -94,7 +99,10 @@ daedalus-ctl agent plan status
 daedalus-ctl agent plan propose PLAN_ID BASE_REVISION lead --file tasks.json
 ```
 
-Approve the exact revision in the board or run `daedalus-ctl agent plan approve PLAN_ID REVISION`.
+Open **Needs you** in Tasks to review and approve the proposed revision, or run
+`daedalus-ctl agent plan approve PLAN_ID REVISION`. **Needs you** also links to standalone
+proposals, blocked or interrupted plan attempts, offline participants with assigned work, and
+write holds that need review.
 Workers can wait for an approved task, then report against the attempt ID in the claim reply.
 
 ```sh

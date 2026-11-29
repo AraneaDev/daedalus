@@ -18,6 +18,12 @@ snapshots change.
   condition, artifacts, sender and recipient before presenting approve, reject, cancel, or report
   actions. Wide views display details alongside tasks. Narrow views provide an in-board Back
   control.
+- **Needs you** appears at the top of Tasks when there is an outstanding decision or recovery.
+  It links to standalone proposals, the exact managed revision awaiting approval, blocked or
+  interrupted managed attempts, offline participants with pending or claimed standalone work, and
+  retained write holds. Group standalone work by offline participant and show one recovery entry
+  when a managed write attempt already accounts for a hold. Back restores focus to the originating
+  control if it remains available, or to another available Tasks control if it has disappeared.
 - Offer one **Claim next** per online recipient who has queued work and no active claim. Call
   `agent.claim` with the participant name and display the returned task, including when another
   client already claimed it or when the reply contains no task. Queue order is determined by the
@@ -41,6 +47,12 @@ snapshots change.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. The Tasks destination keeps plan
   review, history, and task recovery accessible alongside standalone work. Plans require approval
   of the reviewed revision under either standalone dispatch policy.
+- **New goal** sits beside the standalone action in Tasks. **Add existing terminal** registers an
+  open, unbound Agent terminal with `agent.join`. Confirmed registration persists independently of
+  the goal. Restore the same draft and let the operator select the new participant's role. Keep
+  the draft through roster changes, competing goals, and recoverable submission errors. A
+  confirmed goal offers **Open lead terminal** and **Copy lead brief** with its workspace ID,
+  plan ID, and workspace-scoped `agent plan status` command.
 
 ## Refresh and writes
 

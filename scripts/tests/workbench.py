@@ -672,7 +672,9 @@ def exercise_agent_board(ui, cli):
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_focus("Back to terminals")
-    ui.wait_control("Tasks")
+    ui.wait_control("New goal")
+    ui.key("Tab")
+    ui.wait_focus("New goal")
     ui.key("Tab")
     ui.wait_focus("Tasks")
     ui.key("Tab")
@@ -729,10 +731,13 @@ def exercise_agent_board(ui, cli):
     second = dispatch("Propose task", "verify terminal output")
     assert first["from"] == lead and first["to"] == worker["name"]
     assert first["done_when"] == "checks pass" and first["artifacts"] == ["report"]
-    ui.click_control(second["goal"])
+    ui.wait_control("Needs you")
+    attention = f"Review task · {second['goal']} · Awaiting approval"
+    ui.click_control(attention)
     ui.wait_control("Back")
     ui.key("Escape")
     ui.wait_absent("Back")
+    ui.wait_focus(attention)
     ui.wait_control("Back to terminals")
     for task in (second, first):
         ui.click_control(task["goal"])
@@ -853,6 +858,69 @@ def exercise_agent_board(ui, cli):
     ui.wait_focus(terminal)
     ui.shortcut("g")
     ui.wait_control("Task cancelled", prefix=True)
+    ui.click_control("Tasks")
+    ui.click_control("New goal")
+    edit("Goal", "review the workspace rollout")
+    ui.click_control(f"Lead · {lead}")
+    ui.click_control("Add existing terminal")
+    edit("Participant name", "reviewer")
+    ui.click_control("Submit")
+    until(
+        "goal draft registered the existing terminal",
+        lambda: any(
+            member["name"] == "reviewer" and member["pane"] == replacement
+            for member in agent("board")["participants"]
+        ),
+    )
+    ui.click_control("Teammate · reviewer")
+    # The draft may have opened before the plan roster reflected the earlier Leave.
+    offline_teammate = f"Remove offline teammate {worker['name']}"
+    if ui.find(offline_teammate):
+        ui.click_control(offline_teammate)
+    ui.click_control("Create goal")
+    goal = until(
+        "managed goal created", lambda: agent("plan", "status")["board"]["active"]
+    )
+    assert goal["goal"] == "review the workspace rollout"
+    assert goal["lead"] == lead and goal["team"] == ["reviewer"]
+    ui.wait_control("Open lead terminal")
+    ui.wait_control("Copy lead brief")
+    ui.key("Escape")
+    ui.wait_control("Workspace plans")
+    ui.key("Escape")
+    ui.wait_control("Tasks")
+
+    with TemporaryDirectory(prefix="dd-plan-") as directory:
+        proposal = Path(directory) / "tasks.json"
+        proposal.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "review",
+                        "assignee": "reviewer",
+                        "goal": "Inspect rollout checks",
+                        "done_when": "Record the verdict",
+                        "dependencies": [],
+                        "access": "read",
+                        "expected_outputs": ["Verdict"],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        agent("plan", "propose", goal["id"], "0", lead, "--file", proposal)
+    ui.click_control(
+        "Review revision 1 · review the workspace rollout · Awaiting approval"
+    )
+    ui.click_control("Approve revision 1")
+    approval = until(
+        "approved the reviewed revision",
+        lambda: agent("plan", "status")["board"]["active"]["approval"],
+    )
+    assert approval["revision"] == 1
+    ui.wait_focus("Back")
+    ui.key("Escape")
+    ui.wait_focus("Tasks")
     ui.key("Escape")
     ui.wait_focus(terminal)
 
