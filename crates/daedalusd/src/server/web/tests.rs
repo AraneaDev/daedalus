@@ -308,3 +308,643 @@ async fn v2_http_and_legacy_ipc_apply_the_same_settings_transition() {
     assert_eq!(events[0].workspace_id, Some(http_workspace));
     assert_eq!(events[1].workspace_id, Some(ipc_workspace));
 }
+
+struct LiveWorkbench {
+    directory: TempDir,
+    routes: Arc<Routes>,
+    address: std::net::SocketAddr,
+    bearer: String,
+    shutdown: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl LiveWorkbench {
+    async fn start() -> Self {
+        let directory = TempDir::new().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(if cfg!(windows) {
+                IsolationMode::WindowsProcessTree
+            } else {
+                IsolationMode::PgidFallback
+            }),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+            None,
+        ));
+        let mut credentials = Credentials::shared(Some("shared-key".into()));
+        credentials
+            .configure_roles(Some("human-key".into()), Some("automation-key".into()))
+            .unwrap();
+        let listener = WebListener::bind(0, registry, Arc::new(credentials))
+            .await
+            .unwrap();
+        let launch_url = listener.launch_url();
+        let (origin, token) = launch_url.split_once("/#").unwrap();
+        let address = origin.strip_prefix("http://").unwrap().parse().unwrap();
+        let bearer = format!("Bearer {token}");
+        let routes = Arc::clone(&listener.routes);
+        let (shutdown, done) = watch::channel(false);
+        let task = tokio::spawn(listener.serve(done));
+        Self {
+            directory,
+            routes,
+            address,
+            bearer,
+            shutdown,
+            task,
+        }
+    }
+
+    async fn stop(self) {
+        self.shutdown.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), self.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Response<String> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let mut stream = tokio::net::TcpStream::connect(self.address).await.unwrap();
+        let host = self.address.to_string();
+        let mut wire = format!(
+            "{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if !headers.iter().any(|(name, _)| *name == "Host") {
+            wire.push_str(&format!("Host: {host}\r\n"));
+        }
+        for (name, value) in headers {
+            wire.push_str(&format!("{name}: {value}\r\n"));
+        }
+        wire.push_str("\r\n");
+        stream.write_all(wire.as_bytes()).await.unwrap();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let status = line.split_whitespace().nth(1).unwrap();
+            let mut reply =
+                Response::builder().status(StatusCode::from_bytes(status.as_bytes()).unwrap());
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                reply = reply.header(name, value.trim());
+            }
+            let length = reply.headers_ref().unwrap()[header::CONTENT_LENGTH]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await.unwrap();
+            reply.body(String::from_utf8(body).unwrap()).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn get(&self, path: &str) -> Response<String> {
+        self.request("GET", path, &[("Authorization", &self.bearer)], "")
+            .await
+    }
+
+    async fn call(&self, call: &ActionCall, bearer: &str) -> Response<String> {
+        self.request(
+            "POST",
+            &format!("/api/v2/actions/{}", call.request.id()),
+            &[
+                ("Authorization", bearer),
+                ("Content-Type", "application/json"),
+            ],
+            &serde_json::to_string(call).unwrap(),
+        )
+        .await
+    }
+}
+
+fn json_ok<T: serde::de::DeserializeOwned>(reply: Response<String>) -> T {
+    assert_eq!(reply.status(), StatusCode::OK, "{}", reply.body());
+    assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/json");
+    serde_json::from_str(reply.body()).unwrap()
+}
+
+fn assert_http_error(reply: Response<String>, status: StatusCode, code: &str) {
+    assert_eq!(reply.status(), status, "{}", reply.body());
+    assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/json");
+    let body: Value = serde_json::from_str(reply.body()).unwrap();
+    assert_eq!(body["error"]["code"], code);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty())
+    );
+    assert!(body.get("result").is_none());
+}
+
+#[tokio::test]
+async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles() {
+    use daedalus_proto::actions_v2::{ActionReply, ActionValue, SessionInspection};
+
+    let web = LiveWorkbench::start().await;
+    for (path, kind, marker) in [
+        ("/", "text/html", "workbench.js"),
+        ("/workbench.css", "text/css", "--accent:"),
+        ("/workbench.js", "text/javascript", "terminal.updates"),
+        (
+            "/workbench-settings.js",
+            "text/javascript",
+            "widget.template.decode",
+        ),
+        (
+            "/workbench-coordination.js",
+            "text/javascript",
+            "agent.board",
+        ),
+    ] {
+        let reply = web.request("GET", path, &[], "").await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let headers = reply.headers();
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            format!("{kind}; charset=utf-8")
+        );
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        let policy = headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("connect-src 'self'") && policy.contains("frame-ancestors 'none'"));
+        assert!(reply.body().contains(marker), "{path}");
+        assert!(!reply.body().contains(&web.bearer));
+    }
+
+    for (headers, status, code) in [
+        (
+            vec![("Host", "localhost")],
+            StatusCode::MISDIRECTED_REQUEST,
+            "bad_host",
+        ),
+        (
+            vec![("Origin", "https://other.test")],
+            StatusCode::FORBIDDEN,
+            "bad_origin",
+        ),
+        (vec![], StatusCode::UNAUTHORIZED, "unauthorized"),
+        (
+            vec![("Authorization", "Basic human-key")],
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+        ),
+        (
+            vec![("Authorization", "Bearer wrong-key")],
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+        ),
+    ] {
+        assert_http_error(
+            web.request("GET", "/api/v2/actions", &headers, "").await,
+            status,
+            code,
+        );
+    }
+    let matching_origin = web
+        .request("GET", "/", &[("Origin", &web.routes.origin)], "")
+        .await;
+    assert_eq!(matching_origin.status(), StatusCode::OK);
+
+    let session_id = Uuid::new_v4();
+    let call = ActionCall {
+        request_id: None,
+        session_id: Some(session_id),
+        request: V2Request::InspectSession {},
+    };
+    for (bearer, origin) in [
+        (web.bearer.as_str(), ActionOrigin::Http),
+        ("Bearer human-key", ActionOrigin::HumanAuthenticated),
+        (
+            "Bearer automation-key",
+            ActionOrigin::AutomationAuthenticated,
+        ),
+        ("Bearer shared-key", ActionOrigin::DaemonRpc),
+    ] {
+        let reply: ActionReply = json_ok(web.call(&call, bearer).await);
+        assert_eq!(
+            reply.result,
+            ActionValue::Session(SessionInspection { session_id, origin })
+        );
+    }
+    for session_id in [None, Some(Uuid::nil())] {
+        let invalid = ActionCall {
+            session_id,
+            ..call.clone()
+        };
+        assert_http_error(
+            web.call(&invalid, &web.bearer).await,
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    }
+    web.stop().await;
+}
+
+#[tokio::test]
+async fn live_http_workspace_routes_share_state_and_event_cursors_across_versions() {
+    use daedalus_proto::ResponsePayload;
+    use daedalus_proto::actions::ActionEventPage as V1Events;
+    use daedalus_proto::actions_v2::{ActionReply, ActionValue, EventPage as V2Events};
+
+    let web = LiveWorkbench::start().await;
+    let empty: V1Events = json_ok(web.get("/api/v1/events").await);
+    assert!(empty.events.is_empty());
+    let start: V2Events = json_ok(web.get("/api/v2/events").await);
+    assert_eq!(start.cursor.sequence, empty.cursor);
+    let before: ActionReply = json_ok(web.get("/api/v2/workspaces").await);
+    assert_eq!(before.result, ResponsePayload::Workspaces(vec![]).into());
+    let call = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request: V2Request::CreateManualWorkspace {
+            name: "HTTP checkout".into(),
+            root_dir: web.directory.path().into(),
+        },
+    };
+    let reply: ActionReply = json_ok(web.call(&call, "Bearer human-key").await);
+    let ActionValue::Rpc(created) = reply.result else {
+        panic!("expected workspace creation")
+    };
+    let ResponsePayload::WorkspaceCreated(created) = *created else {
+        panic!("unexpected creation reply")
+    };
+    let id = created.id;
+
+    let legacy: Value = json_ok(web.get("/api/v1/workspaces").await);
+    assert_eq!(legacy["workspaces"], json!([[id, "HTTP checkout"]]));
+    let legacy: Value = json_ok(web.get(&format!("/api/v1/workspaces/{id}/state")).await);
+    assert_eq!(legacy["result"]["workspace_id"], json!(id));
+    assert_eq!(legacy["result"]["name"], "HTTP checkout");
+    let v2: ActionReply = json_ok(web.get(&format!("/api/v2/workspaces/{id}/state")).await);
+    let ActionValue::Rpc(resolved) = v2.result else {
+        panic!("expected workspace state")
+    };
+    let ResponsePayload::WorkspaceResolved(resolved) = *resolved else {
+        panic!("unexpected state reply")
+    };
+    assert_eq!(resolved.id, id);
+    assert_eq!(resolved.name, legacy["result"]["name"].as_str().unwrap());
+    assert_eq!(v2.cursor, reply.cursor);
+    let listed: ActionReply = json_ok(web.get("/api/v2/workspaces").await);
+    assert_eq!(
+        listed.result,
+        ResponsePayload::Workspaces(vec![resolved]).into()
+    );
+
+    let legacy: V1Events = json_ok(
+        web.get(&format!("/api/v1/events?after={}", empty.cursor))
+            .await,
+    );
+    let resumed: V2Events = json_ok(
+        web.get(&format!(
+            "/api/v2/events?epoch={}&after={}",
+            start.cursor.epoch, start.cursor.sequence
+        ))
+        .await,
+    );
+    assert!(!legacy.gap && !resumed.gap);
+    let [old] = legacy.events.as_slice() else {
+        panic!("expected one v1 write event")
+    };
+    let [new] = resumed.events.as_slice() else {
+        panic!("expected one v2 write event")
+    };
+    assert_eq!(old.workspace_id, id);
+    assert_eq!(new.workspace_id, Some(id));
+    assert_eq!(old.action, "workspace.create_manual");
+    assert_eq!(new.action, old.action);
+    assert_eq!(new.origin, ActionOrigin::HumanAuthenticated);
+    assert_eq!(old.origin, ActionOrigin::DaemonRpc);
+    assert_eq!(new.cursor, reply.cursor);
+    assert_eq!(new.cursor.sequence, old.cursor);
+    let resumed: V2Events = json_ok(
+        web.get(&format!(
+            "/api/v2/events?epoch={}&after={}",
+            new.cursor.epoch, new.cursor.sequence
+        ))
+        .await,
+    );
+    assert!(resumed.events.is_empty());
+    let stale_epoch: V2Events = json_ok(
+        web.get(&format!("/api/v2/events?epoch={}&after=0", Uuid::new_v4()))
+            .await,
+    );
+    assert!(stale_epoch.gap);
+    assert_eq!(stale_epoch.cursor, reply.cursor);
+
+    for (path, status, code) in [
+        (
+            "/api/v1/events?after=-1",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v1/events?cursor=0",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v2/events?after=0",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v2/events?epoch=bogus&after=0",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v2/events?epoch=00000000-0000-0000-0000-000000000000",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v2/events?after=0&after=1",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v2/events?after=bogus",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+        (
+            "/api/v1/workspaces/invalid/state",
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            "/api/v2/workspaces/invalid/state",
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            "/api/v2/workspaces/00000000-0000-0000-0000-000000000000/state",
+            StatusCode::NOT_FOUND,
+            "workspace_not_found",
+        ),
+    ] {
+        assert_http_error(web.get(path).await, status, code);
+    }
+    web.stop().await;
+}
+
+#[tokio::test]
+async fn live_http_catalog_explains_workspace_pane_and_session_eligibility() {
+    use daedalus_proto::PaneRole;
+
+    let web = LiveWorkbench::start().await;
+    let v1: Value = json_ok(web.get("/api/v1/actions").await);
+    assert_eq!(v1, json!({"version": VERSION, "actions": catalog()}));
+    let v2: Value = json_ok(web.get("/api/v2/actions").await);
+    assert_eq!(v2["version"], daedalus_proto::actions_v2::VERSION);
+    assert!(catalog_entry(&v2, "agent.join").get("available").is_none());
+
+    let registry = &web.routes.registry;
+    let first = registry
+        .create_workspace(
+            "First".into(),
+            web.directory.path().into(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let second = registry
+        .create_workspace(
+            "Second".into(),
+            web.directory.path().into(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let pane = registry
+        .spawn_pane(
+            first.id,
+            PaneRole::Runner,
+            None,
+            None,
+            80,
+            24,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let scoped: Value = json_ok(
+        web.get(&format!("/api/v2/actions?pane_id={}", pane.id))
+            .await,
+    );
+    assert_unavailable(&scoped, "settings.get", "Select an available workspace.");
+    assert_unavailable(&scoped, "session.inspect", "Identify the UI session.");
+    let scoped: Value = json_ok(
+        web.get(&format!(
+            "/api/v2/actions?workspace_id={}&pane_id={}",
+            second.id, pane.id
+        ))
+        .await,
+    );
+    assert_unavailable(
+        &scoped,
+        "terminal.input",
+        "Select an available terminal in this workspace.",
+    );
+    assert_eq!(catalog_entry(&scoped, "settings.get")["available"], true);
+
+    let scoped: Value = json_ok(
+        web.get(&format!(
+            "/api/v2/actions?workspace_id={}&pane_id={}&session_id={}",
+            first.id,
+            pane.id,
+            Uuid::new_v4()
+        ))
+        .await,
+    );
+    for id in [
+        "settings.get",
+        "terminal.input",
+        "session.inspect",
+        "terminal.take_resize_ownership",
+    ] {
+        let action = catalog_entry(&scoped, id);
+        assert_eq!(action["available"], true, "{id}");
+        assert!(action["disabled_reason"].is_null());
+    }
+    assert_unavailable(
+        &scoped,
+        "agent.join",
+        "Choose an Agent terminal to join the board.",
+    );
+
+    for query in [
+        "workspace_id=invalid",
+        "pane_id=invalid",
+        "session_id=invalid",
+        "filter=unknown",
+        "pane_id=00000000-0000-0000-0000-000000000000&pane_id=00000000-0000-0000-0000-000000000000",
+    ] {
+        assert_http_error(
+            web.get(&format!("/api/v2/actions?{query}")).await,
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    }
+    registry.close_pane(pane.id).await.unwrap();
+    let scoped: Value = json_ok(
+        web.get(&format!(
+            "/api/v2/actions?workspace_id={}&pane_id={}",
+            first.id, pane.id
+        ))
+        .await,
+    );
+    assert_unavailable(
+        &scoped,
+        "terminal.input",
+        "Select an available terminal in this workspace.",
+    );
+    web.stop().await;
+}
+
+fn catalog_entry<'a>(catalog: &'a Value, id: &str) -> &'a Value {
+    catalog["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap()
+}
+
+fn assert_unavailable(catalog: &Value, id: &str, reason: &str) {
+    let entry = catalog_entry(catalog, id);
+    assert_eq!(entry["available"], false);
+    assert_eq!(entry["disabled_reason"], reason);
+}
+
+#[tokio::test]
+async fn live_http_rejects_mismatched_and_oversized_action_bodies_before_mutating() {
+    use daedalus_proto::actions_v2::{ActionReply, EventPage};
+
+    let web = LiveWorkbench::start().await;
+    let call = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request: V2Request::CreateManualWorkspace {
+            name: "One retry".into(),
+            root_dir: web.directory.path().into(),
+        },
+    };
+    let encoded = serde_json::to_string(&call).unwrap();
+    let auth = [("Authorization", web.bearer.as_str())];
+    let json_headers = [auth[0], ("Content-Type", "application/json")];
+    let typed = "/api/v2/actions/workspace.create_manual";
+    let legacy = "/api/v1/actions/workspace.state";
+    let initial: EventPage = json_ok(web.get("/api/v2/events").await);
+    assert_http_error(
+        web.request("POST", typed, &auth, &encoded).await,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "invalid_content_type",
+    );
+
+    for (path, body, code) in [
+        (typed, "{".to_owned(), "invalid_request"),
+        (
+            "/api/v2/actions/workspace.close",
+            encoded,
+            "invalid_request",
+        ),
+        (
+            legacy,
+            r#"{"action":"terminal.close","pane_id":"00000000-0000-0000-0000-000000000000"}"#
+                .to_owned(),
+            "invalid_request",
+        ),
+        (legacy, " ".repeat(MAX_V1_ACTION_BYTES + 1), "invalid_body"),
+        (typed, " ".repeat(MAX_V2_ACTION_BYTES + 1), "invalid_body"),
+    ] {
+        assert_http_error(
+            web.request("POST", path, &json_headers, &body).await,
+            StatusCode::BAD_REQUEST,
+            code,
+        );
+    }
+    assert_http_error(
+        web.request("DELETE", typed, &auth, "").await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    assert_http_error(
+        web.get("/missing.js").await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+
+    let permits = web.routes.actions.acquire_many(MAX_ACTIONS).await.unwrap();
+    assert_http_error(
+        web.call(&call, &web.bearer).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+    );
+    let after: EventPage = json_ok(web.get("/api/v2/events").await);
+    assert_eq!(after, initial);
+    assert!(web.routes.registry.list_workspaces().await.is_empty());
+    drop(permits);
+
+    let committed: ActionReply = json_ok(web.call(&call, &web.bearer).await);
+    let after: EventPage = json_ok(
+        web.get(&format!(
+            "/api/v2/events?epoch={}&after={}",
+            initial.cursor.epoch, initial.cursor.sequence
+        ))
+        .await,
+    );
+    assert_eq!(after.events.len(), 1);
+    assert_eq!(after.events[0].cursor, committed.cursor);
+    assert_eq!(after.events[0].origin, ActionOrigin::Http);
+    assert_eq!(web.routes.registry.list_workspaces().await.len(), 1);
+
+    let workspace_id = after.events[0].workspace_id.unwrap();
+    let missing_executable = web.directory.path().join("nonexistent-workbench-program");
+    let failing_launch = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request: V2Request::SpawnPane {
+            workspace_id,
+            role: daedalus_proto::PaneRole::Runner,
+            command: Some(vec![missing_executable.to_str().unwrap().into()]),
+            shell: None,
+            cols: 80,
+            rows: 24,
+            env: Default::default(),
+        },
+    };
+    let failure = web.call(&failing_launch, &web.bearer).await;
+    assert!(!failure.body().contains("nonexistent-workbench-program"));
+    assert_http_error(failure, StatusCode::INTERNAL_SERVER_ERROR, "spawn_failed");
+    let state = web
+        .routes
+        .registry
+        .workspace_state(workspace_id)
+        .await
+        .unwrap();
+    assert!(state.panes.is_empty());
+    assert_eq!(web.routes.registry.action_cursor().await, committed.cursor);
+    web.stop().await;
+}
