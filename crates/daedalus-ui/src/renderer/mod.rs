@@ -967,7 +967,8 @@ pub(crate) mod tests {
         let theme = Theme::dark();
         let banner_rect = layout.banner.expect("banner rect should exist");
 
-        let (quads, _) = collect_quads(&state, &layout, &theme, 1200.0, 800.0, 1.0, (8.0, 19.0));
+        let (quads, base) = collect_quads(&state, &layout, &theme, 1200.0, 800.0, 1.0, (8.0, 19.0));
+        let quads = &quads[base as usize..];
         let expected_err_bg = theme.bg_header.to_array();
         let banner_quad = quads
             .iter()
@@ -982,13 +983,8 @@ pub(crate) mod tests {
 
         let (bg, text_and_color) = banner_appearance(&state, &theme);
         assert_eq!(bg, theme.bg_header);
-        assert!(quads.iter().any(|quad| quad.rect
-            == [
-                banner_rect.x,
-                banner_rect.bottom() - 1.0,
-                banner_rect.width,
-                1.0
-            ]
+        assert!(quads.iter().any(|quad| quad.rect == banner_quad.rect
+            && quad.style[1] == 1.0
             && quad.color == theme.status_err.to_array()));
         assert_eq!(
             text_and_color,

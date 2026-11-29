@@ -13,25 +13,66 @@ impl TextRenderer {
             && let Some(workspace) = state.active_workspace()
         {
             let button = header_button(header, scale, layout.agent_board.is_some());
-            let title = if let Some(branch) = &workspace.git_branch {
-                format!("{}    /    {}", workspace.name, branch)
-            } else {
-                workspace.name.clone()
-            };
-            self.board_label(
-                &Item {
-                    rect: Rect::new(
-                        header.x,
-                        header.y,
-                        (button.rect.x - 6. * scale).max(0.),
-                        header.height,
-                    ),
-                    label: title,
-                    appearance: Appearance::Title,
-                    action: None,
+            let command = layout.command_palette_button(scale);
+            let left = command.map_or(button.rect.x, |rect| rect.x);
+            let subtitle = workspace
+                .git_branch
+                .as_deref()
+                .or(state.remote_host.as_deref());
+            let title_rect = Rect::new(
+                header.x,
+                header.y + if subtitle.is_some() { 1. * scale } else { 0. },
+                (left - header.x - 6. * scale).max(0.),
+                if subtitle.is_some() {
+                    header.height * 0.58
+                } else {
+                    header.height
                 },
-                theme,
             );
+            let title = Item {
+                rect: title_rect,
+                label: workspace.name.clone(),
+                appearance: Appearance::Section,
+                action: None,
+            };
+            self.board_label(&title, theme);
+            if let Some(subtitle) = subtitle {
+                self.board_label(
+                    &Item {
+                        rect: Rect::new(
+                            title_rect.x,
+                            title_rect.bottom() - 2. * scale,
+                            title_rect.width,
+                            header.height * 0.40,
+                        ),
+                        label: subtitle.into(),
+                        appearance: Appearance::Muted,
+                        action: None,
+                    },
+                    theme,
+                );
+            }
+            if let Some(command) = command {
+                self.push_chrome_button(ChromeLineSpec {
+                    text: if command.width >= 101. * scale {
+                        if cfg!(target_os = "macos") {
+                            "Commands ⌘K"
+                        } else {
+                            "Commands ^K"
+                        }
+                    } else {
+                        "Commands"
+                    },
+                    left: command.x + 5. * scale,
+                    top: command.y + (command.height - 16. * scale) / 2.,
+                    max_w: (command.width - 10. * scale).max(0.),
+                    bounds: command,
+                    font_size_logical: 11.,
+                    line_height_logical: 16.,
+                    color: theme.text_primary,
+                    bold: false,
+                });
+            }
             self.board_label(&button, theme);
         }
         if let Some(board) = &layout.agent_board {

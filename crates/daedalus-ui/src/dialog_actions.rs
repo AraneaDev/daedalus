@@ -17,6 +17,61 @@ impl DaedalusApp {
 
     pub(super) fn open_worktree_modal(&mut self) {
         self.state.open_worktree_modal();
+        self.discover_worktrees();
+        self.request_redraw();
+    }
+
+    fn discover_worktrees(&mut self) {
+        if !self.state.worktree_discovery_supported
+            || self.state.connection != ConnectionState::Connected
+            || self.state.worktree_modal.discovery_pending
+        {
+            return;
+        }
+        let repo_dir = self.worktree_repo_dir();
+        let session = self.state.worktree_modal.session();
+        self.state.worktree_modal.discovery_pending =
+            self.send_command(UiCommand::DiscoverWorktrees { session, repo_dir });
+    }
+
+    fn worktree_repo_dir(&self) -> std::path::PathBuf {
+        self.state
+            .active_workspace()
+            .map(|workspace| workspace.root_dir.clone())
+            .unwrap_or_else(|| self.folder_suggestion())
+    }
+
+    fn open_existing_worktree(&mut self) {
+        if self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        let Some(worktree) = self.state.worktree_modal.selected_worktree() else {
+            return;
+        };
+        if let Some(id) = self
+            .state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.root_dir == worktree.path)
+            .map(|workspace| workspace.id)
+        {
+            self.state.worktree_modal.close();
+            self.activate_workspace(id);
+        } else {
+            let root_dir = worktree.path.clone();
+            let name = root_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Git worktree")
+                .to_owned();
+            if self.send_command(UiCommand::CreateWorkspace {
+                root_dir,
+                name,
+                agent_preset: self.config.default_agent,
+            }) {
+                self.state.worktree_modal.close();
+            }
+        }
         self.request_redraw();
     }
 
@@ -62,11 +117,7 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         };
-        let repo_dir = self
-            .state
-            .active_workspace()
-            .map(|ws| ws.root_dir.clone())
-            .unwrap_or_else(|| self.folder_suggestion());
+        let repo_dir = self.worktree_repo_dir();
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
@@ -322,8 +373,12 @@ impl DaedalusApp {
                 }
             }
             UiAction::ToggleWorktreeModal => {
-                self.state.toggle_worktree_modal();
-                self.request_redraw();
+                if self.state.worktree_modal.open {
+                    self.state.worktree_modal.close();
+                    self.request_redraw();
+                } else {
+                    self.open_worktree_modal();
+                }
             }
             UiAction::OpenCloseWorkspaceModal => {
                 if let Some(ws_id) = self.state.active_workspace_id {
@@ -346,6 +401,15 @@ impl DaedalusApp {
             }
             UiAction::PickerCancel => {
                 self.state.picker.close();
+                self.request_redraw();
+            }
+            UiAction::WorktreeCycle(direction) => {
+                self.state.worktree_modal.advance_worktree(direction);
+                self.request_redraw();
+            }
+            UiAction::WorktreeOpenExisting => self.open_existing_worktree(),
+            UiAction::WorktreeRefresh => {
+                self.discover_worktrees();
                 self.request_redraw();
             }
             UiAction::WorktreeModalText(text) => {

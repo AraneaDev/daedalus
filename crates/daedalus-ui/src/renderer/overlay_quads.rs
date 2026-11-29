@@ -7,8 +7,8 @@ use crate::layout::overlays::{
     close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
     close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
     close_modal_worktree_rect, close_workspace_modal_rect, picker_item_rect, preset_picker_layout,
-    search_bar_rect, search_controls, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect, worktree_modal_rect,
+    search_controls, worktree_button_rects, worktree_content_scale, worktree_input_rect,
+    worktree_modal_rect,
 };
 use crate::state::{ActiveOverlay, AppState};
 
@@ -396,6 +396,25 @@ impl OverlayQuads<'_> {
             border_w,
             6.0 * s,
         );
+        if state.worktree_discovery_supported {
+            let worktree = &state.worktree_modal;
+            let browse = worktree.worktrees.len() > 1;
+            let page = worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
+            let [previous, item, next] =
+                crate::layout::overlays::worktree_discovery_rects(modal, s);
+            for (rect, visible) in [(previous, browse), (item, page), (next, browse)] {
+                if visible {
+                    push_control(
+                        quads,
+                        rect,
+                        theme.bg_header,
+                        theme.border_unfocused,
+                        border_w,
+                        5. * s,
+                    );
+                }
+            }
+        }
         let (cancel, create) = worktree_button_rects(modal, s);
         push_control(
             quads,
@@ -507,13 +526,8 @@ impl OverlayQuads<'_> {
         } = self;
         let (s, border_w) = (*s, *border_w);
         if let Some(ref search) = state.search
-            && let Some(pane_rect) = layout
-                .panes
-                .iter()
-                .find(|p| state.pane_id_for_role(p.role) == Some(search.pane_id))
-                .or_else(|| layout.pane(state.focused_role))
+            && let Some(bar) = layout.terminal_search_bar(state, s)
         {
-            let bar = search_bar_rect(pane_rect, s);
             quads.push(QuadInstance::new(bar, theme.picker_bg.with_alpha(1.0)));
             for (idx, rect) in search_controls(bar).into_iter().enumerate() {
                 let border = if idx == 2 && search.case_sensitive {

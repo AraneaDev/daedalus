@@ -613,7 +613,8 @@ impl TextRenderer {
             });
         let overlay = state.active_overlay();
         let modal_open = overlay.is_some() || preview.is_some();
-        self.has_modal_text = modal_open;
+        self.has_modal_text = modal_open || layout.banner.is_some();
+        self.build_banner_text(state, layout, theme);
         if modal_open {
             if overlay == Some(ActiveOverlay::FailureRecipients)
                 && let Some(choices) = &state.failure_recipients
@@ -649,6 +650,8 @@ impl TextRenderer {
                     bold: true,
                 });
             }
+        }
+        if self.has_modal_text {
             let modal_areas: Vec<TextArea<'_>> = self
                 .modal_items
                 .iter()

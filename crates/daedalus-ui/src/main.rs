@@ -273,21 +273,13 @@ impl DaedalusApp {
             .as_ref()
             .is_some_and(|(_, _, created_at)| now.duration_since(*created_at) >= TOAST_TTL);
         if expired {
-            let had_banner = self.has_top_banner();
             self.state.toast = None;
-            if had_banner != self.has_top_banner() {
-                self.schedule_resize_flush();
-            }
             self.request_redraw();
         }
     }
 
     fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
-        let had_banner = self.has_top_banner();
         self.state.show_toast(message, is_error);
-        if !had_banner {
-            self.schedule_resize_flush();
-        }
         self.request_redraw();
     }
 
@@ -372,6 +364,7 @@ impl DaedalusApp {
     }
 
     fn activate_workspace(&mut self, id: WorkspaceId) {
+        self.state.focused_divider = None;
         if self.state.active_workspace_id == Some(id)
             || !self
                 .state
@@ -468,6 +461,7 @@ impl DaedalusApp {
         match action {
             UiAction::FocusRole(role) => {
                 self.state.focus_role_shortcut(role);
+                self.claim_focused_terminal_size();
                 if self.state.zoomed {
                     self.schedule_resize_flush();
                 }
@@ -478,11 +472,25 @@ impl DaedalusApp {
                     .compute_current_layout()
                     .is_some_and(|layout| layout.stacked);
                 self.state.focus_direction(dir, stacked);
+                self.claim_focused_terminal_size();
                 if self.state.zoomed {
                     self.schedule_resize_flush();
                 }
                 self.request_redraw();
             }
+            UiAction::FocusDivider(divider) => self.focus_divider(Some(divider)),
+            UiAction::FocusFirstDivider => {
+                if let Some(metrics) = self.viewport_metrics()
+                    && let Some(handle) = self
+                        .layout_for(metrics)
+                        .dividers(metrics.scale_factor)
+                        .first()
+                {
+                    self.focus_divider(Some(handle.divider));
+                }
+            }
+            UiAction::TakeResizeOwnership => self.claim_focused_terminal_size(),
+            UiAction::ResizeDivider { divider, change } => self.resize_divider(divider, change),
             UiAction::ToggleZoom => {
                 self.prepare_active_workbench_layout();
                 self.state.zoomed = !self.state.zoomed;
@@ -544,6 +552,9 @@ impl DaedalusApp {
             | UiAction::WorktreeModalBackspace
             | UiAction::WorktreeModalConfirm
             | UiAction::WorktreeModalCancel
+            | UiAction::WorktreeCycle(_)
+            | UiAction::WorktreeOpenExisting
+            | UiAction::WorktreeRefresh
             | UiAction::CloseModalToggleCompose
             | UiAction::CloseModalToggleWorktree
             | UiAction::CloseModalToggleForce
@@ -551,8 +562,12 @@ impl DaedalusApp {
             | UiAction::CloseModalCancel => self.handle_dialog_action(action),
             UiAction::ToggleSearch
             | UiAction::PasteSearchQuery
+            | UiAction::SearchSetQuery(_)
             | UiAction::SearchText(_)
             | UiAction::SearchBackspace
+            | UiAction::SearchDelete
+            | UiAction::SearchMove(..)
+            | UiAction::SearchSelectAll
             | UiAction::SearchToggleCase
             | UiAction::SearchNext
             | UiAction::SearchPrev
@@ -574,6 +589,9 @@ impl DaedalusApp {
         repeat: bool,
     ) {
         let overlay = self.state.active_overlay();
+        if overlay.is_none() && self.handle_divider_key(physical_key, logical_key, repeat) {
+            return;
+        }
         if matches!(overlay, None | Some(ActiveOverlay::ActionPalette))
             && daedalus_ui::input::is_command_palette_shortcut(
                 logical_key,
@@ -687,6 +705,7 @@ impl DaedalusApp {
             ) => {}
             None if self.state.recap.keyboard_row.is_none()
                 && self.state.agent_board.focused.is_none()
+                && self.state.focused_divider.is_none()
                 && !text.is_empty()
                 && !text.chars().all(char::is_control) =>
             {
@@ -789,6 +808,7 @@ impl DaedalusApp {
                 if let Some(pane) = self.state.panes.get(&id) {
                     self.state
                         .select_session(pane.summary.workspace_id, pane.summary.role, id);
+                    self.claim_focused_terminal_size();
                     self.schedule_resize_flush();
                     self.request_redraw();
                 }

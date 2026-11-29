@@ -11,6 +11,7 @@ mod rpc;
 mod session_init;
 mod setup;
 pub(crate) mod terminal;
+mod typed_actions;
 mod widget_lane;
 mod workspace;
 
@@ -170,6 +171,10 @@ pub enum UiCommand {
         root_dir: PathBuf,
         agent_preset: AgentPreset,
     },
+    DiscoverWorktrees {
+        session: u64,
+        repo_dir: PathBuf,
+    },
     CreateWorktreeWorkspace {
         repo_dir: PathBuf,
         branch: String,
@@ -214,6 +219,7 @@ pub enum UiCommand {
         pane_id: PaneId,
         data: Vec<u8>,
     },
+    ClaimTerminalSize(PaneId),
     ResizePane {
         pane_id: PaneId,
         cols: u16,
@@ -284,6 +290,12 @@ pub enum UiEvent {
         message: String,
     },
     JournalCapability(bool),
+    TerminalResizeOwnershipCapability(bool),
+    WorktreeDiscoveryCapability(bool),
+    WorktreesDiscovered {
+        session: u64,
+        result: Result<Vec<daedalus_proto::GitWorktreeInfo>, String>,
+    },
     DaemonCapabilities {
         persistence_health: Option<daedalus_proto::PersistenceHealth>,
         home_dir: Option<PathBuf>,
@@ -349,6 +361,11 @@ pub enum UiEvent {
         generation: u64,
         total_scrollback: usize,
         rows: Vec<GridRow>,
+    },
+    SearchFailed {
+        pane_id: PaneId,
+        generation: u64,
+        message: String,
     },
     SearchResults {
         pane_id: PaneId,
@@ -456,6 +473,8 @@ async fn run_bridge(
     session: watch::Sender<Option<mpsc::UnboundedSender<UiCommand>>>,
 ) {
     let mut bootstrapped = false;
+    let session_id = uuid::Uuid::new_v4();
+    let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let mut backoff = INITIAL_BACKOFF;
     let mut spawn_attempted = false;
 
@@ -465,6 +484,8 @@ async fn run_bridge(
                 backoff = INITIAL_BACKOFF;
                 spawn_attempted = false;
                 let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+                conn.session_id = session_id;
+                conn.resize_claims = Arc::clone(&resize_claims);
 
                 // A queue belongs to exactly one connection. Dropping the connection
                 // also invalidates commands accepted just before its loss.
@@ -564,6 +585,14 @@ async fn reconcile_membership(
     if let ResponsePayload::Workspaces(workspaces) =
         conn.call(ClientMessage::ListWorkspaces).await?
     {
+        conn.resize_claims
+            .lock()
+            .expect("resize claims lock")
+            .retain(|pane_id| {
+                workspaces
+                    .iter()
+                    .any(|workspace| workspace.panes.iter().any(|pane| pane.id == *pane_id))
+            });
         sink.emit(UiEvent::WorkspaceMembershipLoaded(workspaces));
     }
     Ok(())
@@ -584,16 +613,29 @@ async fn session_loop(
     let mut recents = JoinSet::new();
     let mut images = JoinSet::new();
     let mut next_image: Option<image_requests::ImageRequest> = None;
-    let mut refresh_recents = conn.capabilities.recent_projects_supported;
+    let mut refresh_recents =
+        conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
     loop {
         if refresh_recents && recents.is_empty() {
-            recent_projects::request(&mut recents, endpoint, auth_token);
+            let request = conn.prepare_background(ClientMessage::ListRecentProjects);
+            recent_projects::request(&mut recents, endpoint, auth_token, request);
             refresh_recents = false;
         }
         if images.is_empty()
             && let Some(request) = next_image.take()
         {
-            request.start(&mut images, endpoint, auth_token);
+            let message = conn.prepare_background(ClientMessage::PreviewImage {
+                workspace_id: request.workspace_id,
+                path: request.path,
+            });
+            image_requests::start(
+                &mut images,
+                endpoint,
+                auth_token,
+                message,
+                request.pane_id,
+                request.token,
+            );
         }
         tokio::select! {
             biased;
@@ -630,11 +672,11 @@ async fn session_loop(
                     return;
                 }
                 if matches!(cmd, UiCommand::RefreshRecentProjects) {
-                    refresh_recents = conn.capabilities.recent_projects_supported;
+                    refresh_recents = conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
                     continue;
                 }
                 if let UiCommand::PreviewImage { workspace_id, pane_id, token, path } = cmd {
-                    if conn.capabilities.image_preview_supported {
+                    if conn.capabilities.image_preview_supported || conn.supports("terminal.preview_image") {
                         next_image = Some(image_requests::ImageRequest {
                             workspace_id, pane_id, token, path,
                         });
@@ -833,6 +875,18 @@ async fn handle_command(
             )
             .await?;
         }
+        UiCommand::DiscoverWorktrees { session, repo_dir } => {
+            let result = match conn
+                .call(ClientMessage::DiscoverWorktrees { repo_dir })
+                .await
+            {
+                Ok(ResponsePayload::Worktrees(worktrees)) => Ok(worktrees),
+                Ok(_) => Err("Unexpected reply when listing worktrees.".into()),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::WorktreesDiscovered { session, result });
+        }
         UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
@@ -915,18 +969,13 @@ async fn handle_command(
         UiCommand::Paste { pane_id, data } => {
             terminal::paste(conn, pane_id, data).await?;
         }
+        UiCommand::ClaimTerminalSize(pane_id) => terminal::claim_resize(conn, pane_id).await?,
         UiCommand::ResizePane {
             pane_id,
             cols,
             rows,
         } => {
-            let _ = conn
-                .call(ClientMessage::ResizePane {
-                    pane_id,
-                    cols: cols.max(1),
-                    rows: rows.max(1),
-                })
-                .await?;
+            terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await?;
         }
         UiCommand::RequestSnapshot { pane_id } => {
             terminal::snapshot(conn, sink, pane_id).await?;
@@ -984,6 +1033,34 @@ mod test_support {
     pub(super) struct NoopSink;
     impl UiEventSink for NoopSink {
         fn emit(&self, _event: UiEvent) {}
+    }
+
+    pub(super) async fn action_reply(
+        peer: &mut IpcStream,
+        id: u64,
+        value: daedalus_proto::actions_v2::ActionValue,
+    ) {
+        use daedalus_proto::{
+            ResponsePayload, ServerMessage,
+            actions_v2::{ActionReply, EventCursor},
+            write_frame,
+        };
+        let reply = ActionReply {
+            result: value,
+            cursor: EventCursor {
+                epoch: uuid::Uuid::new_v4(),
+                sequence: id,
+            },
+        };
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(ResponsePayload::ActionV2(Box::new(reply))),
+            },
+        )
+        .await
+        .unwrap();
     }
 
     pub(super) async fn ipc_pair() -> (IpcStream, IpcStream) {

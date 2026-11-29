@@ -1,9 +1,13 @@
 use super::rpc::{RpcConnection, RpcError};
+use super::typed_actions;
 use super::{UiEvent, UiEventSink};
 use crate::state::AgentPreset;
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
     ProvisionState, VERSION,
+};
+use daedalus_proto::actions_v2::{
+    ActionRequest as ActionV2, ActionValue, BranchIntent, ProvisionedWorkspace,
 };
 use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, ProtoError, ResponsePayload, WorkspaceId, WorkspaceInfo,
@@ -90,10 +94,12 @@ pub(super) async fn add_agent(
             rows,
         })
         .await?;
-    if let ResponsePayload::PaneSpawned(summary) = response {
-        publish_pane(conn, sink, summary, Some(preset), true).await?;
+    match response {
+        ResponsePayload::PaneSpawned(summary) => {
+            publish_pane(conn, sink, summary, Some(preset), true).await
+        }
+        _ => Err(typed_actions::unexpected("agent launch")),
     }
-    Ok(())
 }
 
 pub(super) async fn replace_agent_preset(
@@ -118,7 +124,7 @@ pub(super) async fn replace_agent_preset(
         ResponsePayload::PaneSpawned(summary) => summary,
         other => {
             warn!(response = ?other, "unexpected response to ReplaceAgentPane");
-            return Ok(());
+            return Err(typed_actions::unexpected("terminal replacement"));
         }
     };
 
@@ -151,24 +157,25 @@ pub(super) async fn create_and_populate_workspace(
     cols: u16,
     rows: u16,
 ) -> Result<(), RpcError> {
-    if conn.capabilities.action_api_version == Some(VERSION) {
-        let agent = match requested_agent {
-            AgentPreset::Agy => DefaultAgent::Agy,
-            AgentPreset::Claude => DefaultAgent::Claude,
-            AgentPreset::Codex => DefaultAgent::Codex,
-            AgentPreset::Shell => DefaultAgent::Shell,
+    let options = provision_options(requested_agent, cols, rows);
+    if conn.supports("workspace.create_and_provision") {
+        let action = ActionV2::CreateWorkspace {
+            name,
+            root_dir,
+            options,
         };
+        let provisioned = provision_result(conn, action).await?;
+        let workspace = load_workspace(conn, provisioned.workspace_id).await?;
+        sink.emit(UiEvent::WorkspaceCreated(workspace.clone()));
+        return publish_provisioned(conn, sink, workspace, provisioned.outcomes).await;
+    }
+    if conn.capabilities.action_api_version == Some(VERSION) {
         let response = conn
             .call(ClientMessage::ExecuteActionFrom {
                 request: ActionRequest::CreateWorkspace {
                     name,
                     root_dir,
-                    options: PaneProvisionOptions {
-                        agent,
-                        cols,
-                        rows,
-                        launch_project_commands: true,
-                    },
+                    options,
                 },
                 source: ClientActionSource::Desktop,
             })
@@ -178,47 +185,11 @@ pub(super) async fn create_and_populate_workspace(
             outcomes,
         }) = response
         else {
-            return Err(RpcError::Proto(ProtoError::Internal(
-                "Unexpected workspace creation reply. Check the workspace list.".into(),
-            )));
+            return Err(typed_actions::unexpected("workspace creation"));
         };
         let workspace = load_workspace(conn, workspace_id).await?;
         sink.emit(UiEvent::WorkspaceCreated(workspace.clone()));
-        let mut complete = true;
-        for outcome in outcomes {
-            if outcome.state == ProvisionState::Failed {
-                complete = false;
-                sink.emit(UiEvent::Toast {
-                    message: format!(
-                        "Could not start the {} terminal. Reopen the workspace to retry.",
-                        outcome.role
-                    ),
-                    is_error: true,
-                });
-            } else if outcome.state == ProvisionState::StartedFallbackShell {
-                sink.emit(UiEvent::Toast {
-                    message: format!("Failed to start {} command. Started a shell.", outcome.role),
-                    is_error: true,
-                });
-            }
-            if let Some(pane) = workspace
-                .panes
-                .iter()
-                .find(|pane| Some(pane.id) == outcome.pane_id)
-            {
-                let select_tab = outcome.role == PaneRole::Agent
-                    && matches!(
-                        outcome.state,
-                        ProvisionState::Started | ProvisionState::StartedFallbackShell
-                    );
-                publish_pane(conn, sink, pane.clone(), None, select_tab).await?;
-            }
-        }
-        sink.emit(UiEvent::WorkspacePanesEnsured {
-            workspace_id,
-            complete,
-        });
-        return Ok(());
+        return publish_provisioned(conn, sink, workspace, outcomes).await;
     }
     let ws = match conn
         .call(ClientMessage::CreateWorkspace {
@@ -238,6 +209,76 @@ pub(super) async fn create_and_populate_workspace(
     populate_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
 }
 
+fn provision_options(agent: AgentPreset, cols: u16, rows: u16) -> PaneProvisionOptions {
+    let agent = match agent {
+        AgentPreset::Agy => DefaultAgent::Agy,
+        AgentPreset::Claude => DefaultAgent::Claude,
+        AgentPreset::Codex => DefaultAgent::Codex,
+        AgentPreset::Shell => DefaultAgent::Shell,
+    };
+    PaneProvisionOptions {
+        agent,
+        cols,
+        rows,
+        launch_project_commands: true,
+    }
+}
+
+async fn provision_result(
+    conn: &RpcConnection,
+    action: ActionV2,
+) -> Result<ProvisionedWorkspace, RpcError> {
+    let id = action.id();
+    match conn.action(action).await? {
+        ActionValue::Provisioned(provisioned) => Ok(provisioned),
+        _ => Err(typed_actions::unexpected(id)),
+    }
+}
+
+async fn publish_provisioned(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace: WorkspaceInfo,
+    outcomes: Vec<daedalus_proto::actions::PaneProvisionOutcome>,
+) -> Result<(), RpcError> {
+    let workspace_id = workspace.id;
+    let mut complete = true;
+    for outcome in outcomes {
+        if outcome.state == ProvisionState::Failed {
+            complete = false;
+            sink.emit(UiEvent::Toast {
+                message: format!(
+                    "Could not start the {} terminal. Reopen the workspace to retry.",
+                    outcome.role
+                ),
+                is_error: true,
+            });
+        } else if outcome.state == ProvisionState::StartedFallbackShell {
+            sink.emit(UiEvent::Toast {
+                message: format!("Failed to start {} command. Started a shell.", outcome.role),
+                is_error: true,
+            });
+        }
+        if let Some(pane) = workspace
+            .panes
+            .iter()
+            .find(|pane| Some(pane.id) == outcome.pane_id)
+        {
+            let select_tab = outcome.role == PaneRole::Agent
+                && matches!(
+                    outcome.state,
+                    ProvisionState::Started | ProvisionState::StartedFallbackShell
+                );
+            publish_pane(conn, sink, pane.clone(), None, select_tab).await?;
+        }
+    }
+    sink.emit(UiEvent::WorkspacePanesEnsured {
+        workspace_id,
+        complete,
+    });
+    Ok(())
+}
+
 pub(super) async fn create_worktree_and_populate_workspace(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
@@ -247,6 +288,37 @@ pub(super) async fn create_worktree_and_populate_workspace(
     cols: u16,
     rows: u16,
 ) -> Result<(), RpcError> {
+    if conn.supports("worktree.create") {
+        let options = provision_options(requested_agent, cols, rows);
+        let result = provision_result(
+            conn,
+            ActionV2::CreateWorktree {
+                repo_dir: repo_dir.clone(),
+                branch: branch.clone(),
+                intent: BranchIntent::Create,
+                options: options.clone(),
+            },
+        )
+        .await;
+        let provisioned = match result {
+            Err(ref error) if branch_already_exists(error) => {
+                provision_result(
+                    conn,
+                    ActionV2::CreateWorktree {
+                        repo_dir,
+                        branch,
+                        intent: BranchIntent::Existing,
+                        options,
+                    },
+                )
+                .await?
+            }
+            result => result?,
+        };
+        let workspace = load_workspace(conn, provisioned.workspace_id).await?;
+        sink.emit(UiEvent::WorkspaceCreated(workspace.clone()));
+        return publish_provisioned(conn, sink, workspace, provisioned.outcomes).await;
+    }
     let first_attempt = conn
         .call(ClientMessage::CreateWorktreeWorkspace {
             repo_dir: repo_dir.clone(),
@@ -257,9 +329,7 @@ pub(super) async fn create_worktree_and_populate_workspace(
         .await;
 
     let response = match first_attempt {
-        Err(RpcError::Proto(ProtoError::InvalidRequest(ref msg)))
-            if msg.contains("git worktree add failed") && msg.contains("already exists") =>
-        {
+        Err(ref error) if branch_already_exists(error) => {
             conn.call(ClientMessage::CreateWorktreeWorkspace {
                 repo_dir,
                 branch,
@@ -282,6 +352,11 @@ pub(super) async fn create_worktree_and_populate_workspace(
     populate_workspace_panes(conn, sink, ws, requested_agent, cols, rows).await
 }
 
+fn branch_already_exists(error: &RpcError) -> bool {
+    matches!(error, RpcError::Proto(ProtoError::InvalidRequest(message))
+        if message.contains("git worktree add failed") && message.contains("already exists"))
+}
+
 async fn populate_workspace_panes(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
@@ -300,10 +375,22 @@ async fn populate_workspace_panes(
     result
 }
 
-async fn load_workspace(
+pub(super) async fn load_workspace(
     conn: &RpcConnection,
     workspace_id: WorkspaceId,
 ) -> Result<WorkspaceInfo, RpcError> {
+    if conn.supports("workspace.state") {
+        let response = typed_actions::rpc_value(
+            conn.action(ActionV2::WorkspaceState { workspace_id })
+                .await?,
+        )?;
+        return match response {
+            ResponsePayload::WorkspaceResolved(workspace) if workspace.id == workspace_id => {
+                Ok(workspace)
+            }
+            _ => Err(typed_actions::unexpected("workspace.state")),
+        };
+    }
     let ResponsePayload::Workspaces(workspaces) = conn.call(ClientMessage::ListWorkspaces).await?
     else {
         return Err(RpcError::Proto(ProtoError::Internal(
@@ -325,6 +412,25 @@ pub(super) async fn ensure_workspace_panes(
     cols: u16,
     rows: u16,
 ) -> Result<(), RpcError> {
+    if conn.supports("workspace.provision") {
+        let action = ActionV2::ProvisionWorkspace {
+            workspace_id,
+            options: provision_options(default_agent, cols, rows),
+        };
+        let result = async {
+            let provisioned = provision_result(conn, action).await?;
+            let workspace = load_workspace(conn, workspace_id).await?;
+            publish_provisioned(conn, sink, workspace, provisioned.outcomes).await
+        }
+        .await;
+        if result.is_err() {
+            sink.emit(UiEvent::WorkspacePanesEnsured {
+                workspace_id,
+                complete: false,
+            });
+        }
+        return result;
+    }
     let result = async {
         let mut ws = load_workspace(conn, workspace_id).await?;
         ws.manifest = ws.manifest.or(manifest);

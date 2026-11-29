@@ -116,7 +116,11 @@ fn translate_worktree_modal_key(
     }
 
     match key {
+        Key::Named(NamedKey::Enter) if mods.shift_key() => UiAction::WorktreeOpenExisting,
         Key::Named(NamedKey::Enter) => UiAction::WorktreeModalConfirm,
+        Key::Named(NamedKey::ArrowUp) => UiAction::WorktreeCycle(-1),
+        Key::Named(NamedKey::ArrowDown) => UiAction::WorktreeCycle(1),
+        Key::Named(NamedKey::F5) => UiAction::WorktreeRefresh,
         Key::Named(NamedKey::Escape) => UiAction::WorktreeModalCancel,
         Key::Named(NamedKey::Backspace) => UiAction::WorktreeModalBackspace,
         Key::Named(_) => UiAction::Ignore,
@@ -176,6 +180,10 @@ pub(super) fn translate_search_key(
         return UiAction::PasteSearchQuery;
     }
 
+    if mods == primary && matches!(key, Key::Character(ch) if ch.eq_ignore_ascii_case("a")) {
+        return UiAction::SearchSelectAll;
+    }
+
     if mods.control_key() || mods.alt_key() || mods.super_key() {
         return UiAction::Ignore;
     }
@@ -190,6 +198,17 @@ pub(super) fn translate_search_key(
                 UiAction::SearchNext
             }
         }
+        Key::Named(NamedKey::Delete) => UiAction::SearchDelete,
+        Key::Named(NamedKey::ArrowLeft) => {
+            UiAction::SearchMove(super::SearchMove::Left, mods.shift_key())
+        }
+        Key::Named(NamedKey::ArrowRight) => {
+            UiAction::SearchMove(super::SearchMove::Right, mods.shift_key())
+        }
+        Key::Named(NamedKey::Home) => {
+            UiAction::SearchMove(super::SearchMove::Home, mods.shift_key())
+        }
+        Key::Named(NamedKey::End) => UiAction::SearchMove(super::SearchMove::End, mods.shift_key()),
         Key::Named(NamedKey::Backspace) => UiAction::SearchBackspace,
         Key::Named(NamedKey::Space) => UiAction::SearchText(" ".to_string()),
         Key::Named(_) => UiAction::Ignore,

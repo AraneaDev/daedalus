@@ -47,6 +47,15 @@ impl DaedalusApp {
         );
         self.state.close_modal.submitting = false;
         self.state.last_sent_sizes.clear();
+        if self.state.worktree_modal.discovery_pending {
+            self.state.worktree_modal.discovery_pending = false;
+            self.state.worktree_modal.discovery_error = Some("Reconnect to list worktrees.".into());
+        }
+        if let Some(search) = self.state.search.as_mut()
+            && !search.query.is_empty()
+        {
+            search.error = Some("Reconnect to search this terminal.".into());
+        }
         self.state.spawning_workspaces.clear();
         self.schedule_resize_flush();
     }
@@ -94,6 +103,29 @@ impl DaedalusApp {
                 }
             }
             UiEvent::JournalCapability(supported) => self.history.connection(supported),
+            UiEvent::TerminalResizeOwnershipCapability(supported) => {
+                self.state.terminal_resize_ownership = supported;
+            }
+            UiEvent::WorktreeDiscoveryCapability(supported) => {
+                self.state.worktree_discovery_supported = supported;
+            }
+            UiEvent::WorktreesDiscovered { session, result } => {
+                let modal = &mut self.state.worktree_modal;
+                if modal.open && modal.session() == session {
+                    modal.discovery_pending = false;
+                    modal.worktree_index = 0;
+                    match result {
+                        Ok(worktrees) => {
+                            modal.worktrees = worktrees
+                                .into_iter()
+                                .filter(|tree| !tree.is_primary)
+                                .collect();
+                            modal.discovery_error = None;
+                        }
+                        Err(error) => modal.discovery_error = Some(error),
+                    }
+                }
+            }
             UiEvent::DaemonCapabilities {
                 persistence_health,
                 home_dir,
@@ -245,6 +277,18 @@ impl DaedalusApp {
                     pane.apply_scrollback(generation, total_scrollback, rows);
                 }
             }
+            UiEvent::SearchFailed {
+                pane_id,
+                generation,
+                message,
+            } => {
+                if let Some(search) = self.state.search.as_mut()
+                    && search.pane_id == pane_id
+                    && search.generation == generation
+                {
+                    search.error = Some(message);
+                }
+            }
             UiEvent::SearchResults {
                 pane_id,
                 generation,
@@ -288,11 +332,7 @@ impl DaedalusApp {
             }
             UiEvent::ServerEvent(server_event) => self.apply_terminal_event(server_event),
             UiEvent::Toast { message, is_error } => {
-                let had_banner = self.has_top_banner();
                 self.state.show_toast(message, is_error);
-                if !had_banner {
-                    self.schedule_resize_flush();
-                }
             }
         }
 
@@ -303,6 +343,7 @@ impl DaedalusApp {
         }
         self.state.recap.select(self.state.active_workspace_id);
         if previous_workspace != self.state.active_workspace_id {
+            self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
         self.flush_due_resizes(false);

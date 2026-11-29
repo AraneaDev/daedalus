@@ -7,7 +7,6 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
-use daedalus_ui::layout::overlays::search_bar_rect;
 use daedalus_ui::layout::{Divider, HitTarget, PaneSplits, Rect, WorkspaceLayout, hit_test};
 use daedalus_ui::selection::CellPos;
 use daedalus_ui::state::{ActiveOverlay, AppState};
@@ -207,27 +206,20 @@ impl DaedalusApp {
             }
             return true;
         }
-        if let Some(drag) = divider_at(layout, x, y, scale) {
-            self.pointer.divider_drag = Some(drag);
+        if let Some(bar) = layout.terminal_search_bar(&self.state, scale)
+            && let Some(action) = search_click(bar, x, y)
+        {
+            self.handle_ui_action(action);
             return true;
         }
-        if let Some(search) = self.state.search.as_ref()
-            && let Some(role) = self
-                .state
-                .active_workspace()
-                .and_then(|ws| {
-                    self.state
-                        .workspace_panes(ws)
-                        .find(|p| p.id == search.pane_id)
-                })
-                .map(|p| p.role)
-            && let Some(pane_rect) = layout.pane(role)
+        if self.state.active_overlay().is_none()
+            && self.state.active_workspace_id.is_some()
+            && let Some(drag) = divider_at(layout, x, y, scale)
         {
-            let bar = search_bar_rect(pane_rect, scale);
-            if let Some(action) = search_click(bar, x, y) {
-                self.handle_ui_action(action);
-                return true;
-            }
+            self.focus_divider(Some(drag.divider));
+            self.claim_visible_terminal_sizes();
+            self.pointer.divider_drag = Some(drag);
+            return true;
         }
         self.state.recap.keyboard_row = None;
         if let Some((_, row)) = self
@@ -283,6 +275,7 @@ impl DaedalusApp {
             HitTarget::RunCargo(preset) => self.handle_ui_action(UiAction::RunCargo(preset)),
             HitTarget::RunTests => self.handle_ui_action(UiAction::RunTests),
             HitTarget::OpenSessions => self.handle_ui_action(UiAction::OpenSessions),
+            HitTarget::OpenCommands => self.handle_ui_action(UiAction::ToggleCommandPalette),
             HitTarget::CustomWidget(index) => self.activate_widget(index),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
@@ -299,6 +292,7 @@ impl DaedalusApp {
             }
             HitTarget::PaneHeaderAction(role) | HitTarget::PaneHeader(role) => {
                 self.state.focus_clicked_pane(role);
+                self.claim_focused_terminal_size();
                 self.request_redraw();
             }
             HitTarget::PaneViewport { role, col, row } => {

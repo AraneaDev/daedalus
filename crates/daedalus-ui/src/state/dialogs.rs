@@ -30,6 +30,8 @@ pub enum GlobalCommand {
     PreviousWorkspace,
     ToggleWorkspaceSidebar,
     ToggleTerminalLayout,
+    ResizeTerminalSplits,
+    TakeTerminalResizeOwnership,
     SearchTerminal,
     CloseTerminal,
     RunTests,
@@ -47,6 +49,8 @@ impl GlobalCommand {
             Self::PreviousWorkspace => "Previous workspace",
             Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
             Self::ToggleTerminalLayout => "Toggle terminal layout",
+            Self::ResizeTerminalSplits => "Resize terminal splits (F6)",
+            Self::TakeTerminalResizeOwnership => "Take terminal resize ownership",
             Self::SearchTerminal => "Search terminal",
             Self::CloseTerminal => "Close terminal",
             Self::RunTests => "Run saved tests",
@@ -64,6 +68,8 @@ impl GlobalCommand {
             Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
             Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,
             Self::ToggleTerminalLayout => UiAction::ToggleZoom,
+            Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,
+            Self::TakeTerminalResizeOwnership => UiAction::TakeResizeOwnership,
             Self::SearchTerminal => UiAction::ToggleSearch,
             Self::CloseTerminal => UiAction::CloseTerminal,
             Self::RunTests => UiAction::RunTests,
@@ -207,6 +213,10 @@ pub struct WorktreeModalState {
     pub open: bool,
     pub branch_input: String,
     show_missing_branch: bool,
+    pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
+    pub discovery_pending: bool,
+    pub discovery_error: Option<String>,
+    pub worktree_index: usize,
 }
 
 impl WorktreeModalState {
@@ -219,6 +229,42 @@ impl WorktreeModalState {
         self.open = true;
         self.branch_input.clear();
         self.show_missing_branch = false;
+        self.worktrees.clear();
+        self.discovery_pending = false;
+        self.discovery_error = None;
+        self.worktree_index = 0;
+    }
+
+    pub fn selected_worktree(&self) -> Option<&daedalus_proto::GitWorktreeInfo> {
+        self.worktrees.get(self.worktree_index)
+    }
+
+    pub fn worktree_status(&self) -> String {
+        if self.discovery_pending {
+            "Finding worktrees…".into()
+        } else if self.discovery_error.is_some() {
+            "Could not load worktrees · F5 to retry".into()
+        } else if let Some(tree) = self.selected_worktree() {
+            let branch = tree.branch.as_deref().unwrap_or("Detached HEAD");
+            format!(
+                "Open {branch} ({}/{})",
+                self.worktree_index + 1,
+                self.worktrees.len()
+            )
+        } else {
+            "No other worktrees".into()
+        }
+    }
+
+    pub fn advance_worktree(&mut self, direction: i8) {
+        let len = self.worktrees.len();
+        if len > 1 {
+            self.worktree_index = if direction < 0 {
+                (self.worktree_index + len - 1) % len
+            } else {
+                (self.worktree_index + 1) % len
+            };
+        }
     }
 
     pub fn close(&mut self) {

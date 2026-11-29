@@ -130,6 +130,17 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                                 {
                                     self.activate_agent_board(action);
                                 } else if let Some(action) =
+                                    self.compute_current_layout().as_ref().and_then(|layout| {
+                                        accessibility::divider_action(
+                                            &self.state,
+                                            layout,
+                                            &request,
+                                            &self.terminal_controls,
+                                        )
+                                    })
+                                {
+                                    self.handle_ui_action(action);
+                                } else if let Some(action) =
                                     accessibility::setup_action(&mut self.state, &request)
                                 {
                                     self.handle_setup_action(action);

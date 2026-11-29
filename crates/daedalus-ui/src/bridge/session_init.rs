@@ -22,6 +22,12 @@ pub(super) async fn initialize_session(
     // the connection can drain its queue.
     session.send_replace(Some(cmd_tx));
     capabilities.emit(sink.as_ref());
+    sink.emit(UiEvent::TerminalResizeOwnershipCapability(
+        conn.supports("terminal.take_resize_ownership"),
+    ));
+    sink.emit(UiEvent::WorktreeDiscoveryCapability(
+        conn.supports("worktree.list"),
+    ));
     hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
     sink.emit(UiEvent::Connected);
     Ok(())

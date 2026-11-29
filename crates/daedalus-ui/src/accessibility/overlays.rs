@@ -42,10 +42,7 @@ pub(super) fn append(
         PICKER | ACTIONS => {
             controls.append_choices(state, id, &mut node, nodes, (width, height, scale))
         }
-        SEARCH => {
-            search::append(state, &mut node, nodes, search_bar, controls);
-            id
-        }
+        SEARCH => search::append(state, &mut node, nodes, search_bar, controls),
         _ => id,
     };
     nodes.push((id, node));

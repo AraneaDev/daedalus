@@ -11,11 +11,26 @@ use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 
 pub use crate::state::FocusDirection;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMove {
+    Left,
+    Right,
+    Home,
+    End,
+}
+
 /// High-level UI action produced by translating a `winit` keyboard event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiAction {
     FocusRole(PaneRole),
     FocusDir(FocusDirection),
+    FocusDivider(crate::layout::Divider),
+    FocusFirstDivider,
+    TakeResizeOwnership,
+    ResizeDivider {
+        divider: crate::layout::Divider,
+        change: crate::layout::DividerChange,
+    },
     ToggleZoom,
     ToggleSidebar,
     ToggleAgentPicker,
@@ -64,14 +79,21 @@ pub enum UiAction {
     WorktreeModalBackspace,
     WorktreeModalConfirm,
     WorktreeModalCancel,
+    WorktreeCycle(i8),
+    WorktreeOpenExisting,
+    WorktreeRefresh,
     CloseModalToggleCompose,
     CloseModalToggleWorktree,
     CloseModalToggleForce,
     CloseModalConfirm,
     CloseModalCancel,
     SearchText(String),
+    SearchSetQuery(String),
     PasteSearchQuery,
     SearchBackspace,
+    SearchDelete,
+    SearchMove(SearchMove, bool),
+    SearchSelectAll,
     SearchNext,
     SearchPrev,
     SearchToggleCase,
@@ -118,6 +140,8 @@ impl KeyRepeatGuard {
                 | UiAction::PickerCancel
                 | UiAction::WorktreeModalConfirm
                 | UiAction::WorktreeModalCancel
+                | UiAction::WorktreeOpenExisting
+                | UiAction::WorktreeRefresh
                 | UiAction::CloseModalToggleCompose
                 | UiAction::CloseModalToggleWorktree
                 | UiAction::CloseModalToggleForce

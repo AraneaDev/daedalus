@@ -1,7 +1,7 @@
 use super::{BRANCH_TEXT, VALIDATION, bounds, named, text_run, worktree_controls};
 use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSelection};
 use daedalus_ui::layout::overlays::{
-    worktree_button_rects, worktree_input_rect, worktree_modal_rect,
+    worktree_button_rects, worktree_discovery_rects, worktree_input_rect, worktree_modal_rect,
 };
 use daedalus_ui::state::AppState;
 
@@ -37,6 +37,54 @@ pub(super) fn append_fields(
     }
     node.push_child(branch);
     nodes.push((branch, field));
+    if state.worktree_discovery_supported {
+        let worktree = &state.worktree_modal;
+        let connected = state.connection == daedalus_ui::state::ConnectionState::Connected;
+        let browse = worktree.worktrees.len() > 1 && connected;
+        let open = worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
+        let labels = [
+            ("Previous worktree".into(), "Up", browse),
+            (
+                worktree.worktree_status(),
+                if worktree.discovery_error.is_some() {
+                    "F5"
+                } else {
+                    "Shift+Enter"
+                },
+                open && connected,
+            ),
+            ("Next worktree".into(), "Down", browse),
+        ];
+        for (index, ((label, shortcut, enabled), rect)) in labels
+            .into_iter()
+            .zip(worktree_discovery_rects(modal, scale))
+            .enumerate()
+        {
+            let status = index == 1 && !open;
+            let mut control = named(if status { Role::Status } else { Role::Button }, label);
+            control.set_bounds(bounds(rect));
+            if status {
+                control.set_live(Live::Polite);
+            } else {
+                control.set_keyboard_shortcut(shortcut);
+                if enabled {
+                    control.add_action(Action::Click);
+                } else {
+                    control.set_disabled();
+                }
+            }
+            if index == 1 {
+                if let Some(tree) = worktree.selected_worktree() {
+                    control.set_description(tree.path.display().to_string());
+                } else if let Some(error) = &worktree.discovery_error {
+                    control.set_description(error);
+                }
+            }
+            let id = NodeId(branch.0 + 3 + index as u64);
+            node.push_child(id);
+            nodes.push((id, control));
+        }
+    }
     let (cancel_rect, create_rect) = worktree_button_rects(modal, scale);
     for (button_id, name, enabled, rect) in [
         (cancel, "Cancel", true, cancel_rect),

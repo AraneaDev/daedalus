@@ -36,7 +36,18 @@ pub(super) async fn request(
     .await
     .map_err(|_| format!("The {connection} connection timed out."))??;
 
-    call(&mut stream, connection, 2, request).await
+    let typed = matches!(request, ClientMessage::ExecuteActionV2(_));
+    let reply = call(&mut stream, connection, 2, request).await?;
+    if typed {
+        if let ResponsePayload::ActionV2(reply) = reply {
+            return super::typed_actions::rpc_value(reply.result)
+                .map_err(|error| format!("{error:?}"));
+        }
+        return Err(format!(
+            "Unexpected typed reply on the {connection} connection."
+        ));
+    }
+    Ok(reply)
 }
 
 async fn call(

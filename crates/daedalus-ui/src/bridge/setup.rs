@@ -1,8 +1,10 @@
 use super::rpc::{RpcConnection, RpcError};
-use super::workspace::emit_spawned_pane;
+use super::typed_actions;
+use super::workspace::{emit_spawned_pane, load_workspace};
 use super::{AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, UiEvent, UiEventSink};
 use crate::assignments::{self, Assignment};
 use crate::state::AgentPreset;
+use daedalus_proto::actions_v2::{ActionRequest, ActionValue, SetupLaunch};
 use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, PaneSummary, ProjectSetupBaseline, ProtoError,
     ResponsePayload, WorkspaceId,
@@ -17,7 +19,7 @@ pub(super) async fn inspect(
     root_dir: PathBuf,
     executables: Vec<String>,
 ) -> Result<(), RpcError> {
-    let result = if !conn.capabilities.inspect_setup_supported {
+    let result = if !conn.capabilities.inspect_setup_supported && !conn.supports("setup.inspect") {
         Err("Update the daemon on the workspace host to use guided setup.".into())
     } else {
         match conn
@@ -240,6 +242,17 @@ pub(super) async fn apply(
     launch: Vec<String>,
     expected: ProjectSetupBaseline,
 ) -> Result<(), RpcError> {
+    if conn.supports("setup.save_and_launch") {
+        let action = ActionRequest::SaveAndLaunch {
+            workspace_id,
+            expected,
+            assignments: entries.clone(),
+            launch,
+            cols: DEFAULT_PANE_COLS,
+            rows: DEFAULT_PANE_ROWS,
+        };
+        return apply_action(conn, sink, workspace_id, entries, action).await;
+    }
     let stored = if conn.capabilities.project_setup_supported {
         store_on_daemon(conn, workspace_id, &entries, expected).await?
     } else {
@@ -279,27 +292,37 @@ pub(super) async fn launch_stored(
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
 ) -> Result<(), RpcError> {
-    // Settings may have changed after the workspace creation reply. Launch
-    // from a fresh read without persisting the creation-time snapshot.
-    let result = match conn.call(ClientMessage::ListWorkspaces).await {
-        Ok(ResponsePayload::Workspaces(workspaces)) => workspaces
-            .into_iter()
-            .find(|workspace| workspace.id == workspace_id)
-            .ok_or_else(|| ProtoError::WorkspaceNotFound(workspace_id).to_string())
-            .and_then(|workspace| {
-                let entries = workspace.setup.ok_or_else(|| {
-                    "This workspace has no saved pane setup. Open Settings to configure it."
-                        .to_owned()
-                })?;
-                // Legacy daemon state may have been written before validation.
+    // Read the reviewed baseline immediately before launch, in case settings changed.
+    let result = match load_workspace(conn, workspace_id).await {
+        Ok(workspace) => workspace
+            .setup
+            .ok_or_else(|| {
+                "This workspace has no saved pane setup. Open Settings to configure it.".to_owned()
+            })
+            .and_then(|entries| {
                 daedalus_proto::validate_assignments(&entries)?;
                 Ok(entries)
             }),
-        Ok(_) => Err("Unexpected reply while loading the saved setup.".into()),
         Err(RpcError::Proto(error)) => Err(error.to_string()),
         Err(error) => return Err(error),
     };
     match result {
+        Ok(entries) if conn.supports("setup.launch_reviewed") => {
+            let action = ActionRequest::LaunchReviewed {
+                workspace_id,
+                expected: ProjectSetupBaseline {
+                    assignments: Some(entries.clone()),
+                },
+                launch: entries
+                    .iter()
+                    .filter(|entry| entry.role == PaneRole::Agent)
+                    .map(|entry| entry.id.clone())
+                    .collect(),
+                cols: DEFAULT_PANE_COLS,
+                rows: DEFAULT_PANE_ROWS,
+            };
+            apply_action(conn, sink, workspace_id, entries, action).await
+        }
         Ok(entries) => {
             launch_entries(
                 conn,
@@ -319,6 +342,89 @@ pub(super) async fn launch_stored(
             Ok(())
         }
     }
+}
+
+async fn apply_action(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    entries: Vec<Assignment>,
+    action: ActionRequest,
+) -> Result<(), RpcError> {
+    let id = action.id();
+    let result = match conn.action(action).await {
+        Ok(ActionValue::Setup(result)) => result,
+        Ok(_) => {
+            sink.emit(UiEvent::SetupApplied {
+                workspace_id,
+                error: Some(format!(
+                    "Unexpected reply to {id}. Check the workspace before retrying."
+                )),
+            });
+            return Ok(());
+        }
+        Err(RpcError::Proto(error)) => {
+            sink.emit(UiEvent::SetupApplied {
+                workspace_id,
+                error: Some(error.to_string()),
+            });
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    publish_setup_result(conn, sink, workspace_id, entries, result).await
+}
+
+async fn publish_setup_result(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    entries: Vec<Assignment>,
+    result: SetupLaunch,
+) -> Result<(), RpcError> {
+    if !result.committed {
+        sink.emit(UiEvent::SetupApplied {
+            workspace_id,
+            error: Some("Pane setup changed on another client. Close the review and open Settings to review the saved setup.".into()),
+        });
+        return super::reconcile_membership(conn, sink).await;
+    }
+    let mut failures = Vec::new();
+    for outcome in result.outcomes {
+        let Some(assignment) = entries
+            .iter()
+            .find(|entry| entry.id == outcome.assignment_id)
+        else {
+            return Err(typed_actions::unexpected("setup assignment"));
+        };
+        match outcome.pane {
+            Some(summary) => {
+                let pane_id = summary.id;
+                emit_spawned_pane(conn, sink, summary, None, false);
+                sink.emit(UiEvent::AssignmentStarted {
+                    workspace_id,
+                    pane_id,
+                    assignment: assignment.clone(),
+                });
+                snapshot(conn, sink, pane_id).await?;
+            }
+            None => failures.push(assignment.name.clone()),
+        }
+    }
+    sink.emit(UiEvent::SetupApplied {
+        workspace_id,
+        error: None,
+    });
+    if !failures.is_empty() {
+        sink.emit(UiEvent::Toast {
+            message: format!(
+                "Could not start {}. Open Settings to edit or retry.",
+                failures.join(" · ")
+            ),
+            is_error: true,
+        });
+    }
+    Ok(())
 }
 
 async fn launch_entries(
@@ -380,16 +486,30 @@ pub(super) async fn install(
         });
         return Ok(());
     }
-    match spawn(
-        conn,
-        workspace_id,
-        PaneRole::Runner,
-        Some(argv),
-        DEFAULT_PANE_COLS,
-        DEFAULT_PANE_ROWS,
-    )
-    .await
-    {
+    let result = if conn.supports("setup.install") {
+        let action = ActionRequest::Install {
+            workspace_id,
+            argv,
+            cols: DEFAULT_PANE_COLS,
+            rows: DEFAULT_PANE_ROWS,
+        };
+        match conn.action(action).await.and_then(typed_actions::rpc_value) {
+            Ok(ResponsePayload::PaneSpawned(summary)) => Ok(summary),
+            Ok(_) => Err(typed_actions::unexpected("setup.install")),
+            Err(error) => Err(error),
+        }
+    } else {
+        spawn(
+            conn,
+            workspace_id,
+            PaneRole::Runner,
+            Some(argv),
+            DEFAULT_PANE_COLS,
+            DEFAULT_PANE_ROWS,
+        )
+        .await
+    };
+    match result {
         Ok(summary) => {
             let pane_id = summary.id;
             emit_spawned_pane(conn, sink, summary, None, false);
@@ -418,4 +538,82 @@ pub(super) async fn install(
         Err(err) => return Err(err),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{action_reply, ipc_pair};
+    use super::*;
+    use daedalus_proto::{Request, read_frame};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Events(Mutex<Vec<UiEvent>>);
+
+    impl UiEventSink for Events {
+        fn emit(&self, event: UiEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_setup_reply_keeps_review_open_and_reconciles_without_launching() {
+        let (stream, mut peer) = ipc_pair().await;
+        let events = Arc::new(Events::default());
+        let sink: Arc<dyn UiEventSink> = events.clone();
+        let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+        conn.capabilities.action_v2_ids =
+            vec!["setup.save_and_launch".into(), "workspace.list".into()];
+        let workspace_id = WorkspaceId::new();
+        let expected = ProjectSetupBaseline::default();
+        let send = apply(
+            &conn,
+            &sink,
+            workspace_id,
+            Vec::new(),
+            Vec::new(),
+            expected.clone(),
+        );
+        let check = async {
+            let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected v2");
+            };
+            assert!(
+                matches!(call.request, ActionRequest::SaveAndLaunch { workspace_id: id, expected: baseline, .. } if id == workspace_id && baseline == expected)
+            );
+            assert!(call.request_id.is_some());
+            action_reply(
+                &mut peer,
+                request.id,
+                ActionValue::Setup(SetupLaunch {
+                    committed: false,
+                    baseline: ProjectSetupBaseline {
+                        assignments: Some(Vec::new()),
+                    },
+                    outcomes: Vec::new(),
+                }),
+            )
+            .await;
+            let reconcile: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = reconcile.payload else {
+                panic!("expected v2");
+            };
+            assert_eq!(call.request.id(), "workspace.list");
+            assert!(call.request_id.is_none());
+            action_reply(
+                &mut peer,
+                reconcile.id,
+                ResponsePayload::Workspaces(Vec::new()).into(),
+            )
+            .await;
+        };
+        let (result, ()) = tokio::join!(send, check);
+        result.unwrap();
+        let events = events.0.lock().unwrap();
+        assert!(matches!(&events[..], [
+            UiEvent::SetupApplied { workspace_id: id, error: Some(message) },
+            UiEvent::WorkspaceMembershipLoaded(_)
+        ] if *id == workspace_id && message.contains("changed on another client")));
+    }
 }

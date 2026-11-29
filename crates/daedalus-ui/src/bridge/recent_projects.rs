@@ -8,6 +8,7 @@ pub(super) fn request(
     jobs: &mut JoinSet<Result<Vec<RecentProject>, String>>,
     endpoint: &Path,
     auth_token: Option<&str>,
+    request: ClientMessage,
 ) {
     let endpoint: PathBuf = endpoint.into();
     let auth_token = auth_token.map(str::to_owned);
@@ -16,12 +17,7 @@ pub(super) fn request(
         // probes on a separate stream so they cannot delay terminal commands.
         let response = tokio::time::timeout(
             Duration::from_secs(30),
-            background_rpc::request(
-                &endpoint,
-                auth_token.as_deref(),
-                "recent-projects",
-                ClientMessage::ListRecentProjects,
-            ),
+            background_rpc::request(&endpoint, auth_token.as_deref(), "recent-projects", request),
         )
         .await
         .map_err(|_| "Recent projects request timed out.".to_string())??;

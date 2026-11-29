@@ -6,6 +6,8 @@ pub(super) use setup_review::setup_action;
 mod active_workspace;
 mod choice_dialogs;
 mod close_workspace;
+mod dividers;
+pub(super) use dividers::action as divider_action;
 mod overlays;
 mod search;
 mod settings;
@@ -41,13 +43,15 @@ const SETTINGS: NodeId = NodeId(14);
 const OPEN_SETTINGS: NodeId = NodeId(17);
 const TOGGLE_LAYOUT: NodeId = NodeId(20);
 const OPEN_SESSIONS: NodeId = NodeId(21);
+const OPEN_COMMANDS: NodeId = NodeId(22);
+const WORKSPACE_TITLE: NodeId = NodeId(25);
 const NEW_WORKSPACE: NodeId = NodeId(15);
 const VALIDATION: NodeId = NodeId(12);
 const BRANCH_TEXT: NodeId = NodeId(13);
 
 fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
     // Queued platform actions from a prior dialog must not affect its successor.
-    let first = 100 + state.worktree_modal.session() * 3;
+    let first = 100 + state.worktree_modal.session() * 6;
     (NodeId(first), NodeId(first + 1), NodeId(first + 2))
 }
 
@@ -63,6 +67,9 @@ pub(super) fn action(
         match request.target_node {
             TOGGLE_LAYOUT if state.active_workspace().is_some() => {
                 return Some(UiAction::ToggleZoom);
+            }
+            OPEN_COMMANDS if state.active_workspace().is_some() => {
+                return Some(UiAction::ToggleCommandPalette);
             }
             OPEN_SESSIONS
                 if state.connection == ConnectionState::Connected
@@ -114,6 +121,21 @@ pub(super) fn action(
             filter_modal_text(value, false)?
         };
         return Some(UiAction::WorktreeModalSetText(text));
+    }
+    if request.action == Action::Click
+        && state.worktree_discovery_supported
+        && state.connection == ConnectionState::Connected
+    {
+        let modal = &state.worktree_modal;
+        match request.target_node.0.checked_sub(branch.0) {
+            Some(3) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(-1)),
+            Some(4) if modal.selected_worktree().is_some() => {
+                return Some(UiAction::WorktreeOpenExisting);
+            }
+            Some(4) if modal.discovery_error.is_some() => return Some(UiAction::WorktreeRefresh),
+            Some(5) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(1)),
+            _ => {}
+        }
     }
     if request.action != Action::Click {
         return None;
@@ -376,7 +398,12 @@ pub(super) fn workbench_tree_with_layout(
     let mut nodes = vec![(STATUS, status)];
     let current_overlay = overlay(state);
     if state.workspace_list_loaded && current_overlay.is_none() {
-        controls.append_sidebar(state, &mut root, &mut nodes);
+        controls.append_sidebar(
+            state,
+            &mut root,
+            &mut nodes,
+            layout.map(|layout| (layout, scale)),
+        );
         controls.append_run_tests(state, &mut root, &mut nodes);
         controls.append_widgets(state, &mut root, &mut nodes, layout);
         controls.append_failed_runs(state, &mut root, &mut nodes);
@@ -395,11 +422,20 @@ pub(super) fn workbench_tree_with_layout(
         )
     } else if let Some(ws) = state.active_workspace() {
         root.push_child(WORKSPACE);
-        active_workspace::append_active_workspace(state, ws, controls, &mut nodes)
+        active_workspace::append_active_workspace(state, ws, controls, &mut nodes, layout, scale)
     } else if state.workspace_list_loaded {
         OPEN_NEW_WORKSPACE
     } else {
         WINDOW
+    };
+    let focus = if state.active_overlay().is_none() {
+        layout
+            .and_then(|layout| {
+                dividers::append(state, layout, scale, controls, &mut root, &mut nodes)
+            })
+            .unwrap_or(focus)
+    } else {
+        focus
     };
     let focus = if state.active_overlay().is_none() {
         layout
@@ -438,6 +474,108 @@ mod tests {
 
     fn tree(state: &AppState) -> TreeUpdate {
         super::tree(state, 1200.0, 800.0, 1.0)
+    }
+
+    #[test]
+    fn command_button_shares_pointer_bounds_and_tree_ids_remain_unique() {
+        use daedalus_ui::layout::{HitTarget, LayoutInput, compute_layout, hit_test};
+        let state = agent_workspace();
+        let mut layout = compute_layout(&LayoutInput {
+            window_w: 900.,
+            window_h: 600.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 16.,
+            sidebar_override: None,
+            has_top_banner: false,
+            zoomed: true,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        });
+        layout.workspace_header = Some(Rect::new(0., 0., 900., 40.));
+        let mut controls = TerminalControls::default();
+        let tree =
+            workbench_tree_with_layout(&state, 900., 600., 1., &mut controls, None, Some(&layout));
+        let mut ids = std::collections::HashSet::new();
+        assert!(tree.nodes.iter().all(|(id, _)| ids.insert(*id)));
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Search commands"))
+            .unwrap();
+        let rect = layout.command_palette_button(1.).unwrap();
+        assert_eq!(node.bounds(), Some(bounds(rect)));
+        assert_eq!(
+            hit_test(&layout, 1, 1., 8., 16., rect.x + 2., rect.y + 2.),
+            HitTarget::OpenCommands
+        );
+        let click = ActionRequest {
+            action: Action::Click,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        };
+        assert_eq!(
+            super::action(&state, &click, &controls),
+            Some(UiAction::ToggleCommandPalette)
+        );
+    }
+
+    #[test]
+    fn keyboard_splitter_advertises_the_same_bounds_as_the_drag_target() {
+        use daedalus_ui::layout::{
+            Divider, DividerChange, LayoutInput, PaneSplits, compute_split_layout,
+        };
+        let mut state = agent_workspace();
+        state.zoomed = false;
+        let input = LayoutInput {
+            window_w: 1100.,
+            window_h: 760.,
+            scale_factor: 1.,
+            cell_w: 8.,
+            cell_h: 16.,
+            sidebar_override: Some(false),
+            has_top_banner: false,
+            zoomed: false,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        };
+        let mut splits = PaneSplits::default();
+        let layout = compute_split_layout(&input, &splits);
+        let first = layout.dividers(1.)[0];
+        state.focused_divider = Some(first.divider);
+        let mut controls = TerminalControls::default();
+        let rendered =
+            workbench_tree_with_layout(&state, 1100., 760., 1., &mut controls, None, Some(&layout));
+        let (id, node) = rendered
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Resize Agent and right terminals"))
+            .unwrap();
+        assert_eq!(node.role(), Role::Splitter);
+        assert_eq!(node.bounds(), Some(bounds(first.bounds)));
+        assert_eq!(rendered.focus, *id);
+        let increment = ActionRequest {
+            action: Action::Increment,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        };
+        assert_eq!(
+            divider_action(&state, &layout, &increment, &controls),
+            Some(UiAction::ResizeDivider {
+                divider: Divider::Column,
+                change: DividerChange::Increase
+            })
+        );
+        splits.adjust_divider(Divider::Column, DividerChange::Increase);
+        let resized = compute_split_layout(&input, &splits);
+        assert!(resized.dividers(1.)[0].center > first.center);
+        state.worktree_modal.open();
+        assert_eq!(
+            divider_action(&state, &resized, &increment, &controls),
+            None
+        );
     }
 
     #[test]
@@ -727,11 +865,31 @@ mod tests {
             .find(|entry| entry.0 == SEARCH)
             .unwrap()
             .1;
-        let [prev, next, case] = group.children() else {
-            panic!("expected two navigation buttons and a match-case toggle");
+        let [query, prev, next, case] = group.children() else {
+            panic!("expected a query, two navigation buttons and a match-case toggle");
         };
+        assert_eq!(first.focus, *query);
+        let query_node = &first.nodes.iter().find(|(id, _)| id == query).unwrap().1;
+        assert_eq!(
+            query_node.bounds(),
+            Some(bounds(daedalus_ui::layout::overlays::search_query_rect(
+                bar
+            )))
+        );
+        assert_eq!(query_node.role(), Role::TextInput);
+        assert!(query_node.supports_action(Action::SetValue));
+        let set_query = ActionRequest {
+            action: Action::SetValue,
+            target_node: *query,
+            target_tree: TreeId::ROOT,
+            data: Some(ActionData::Value("a match".into())),
+        };
+        assert_eq!(
+            super::action(&state, &set_query, &controls),
+            Some(UiAction::SearchSetQuery("a match".into()))
+        );
         let expected_rects = daedalus_ui::layout::overlays::search_controls(bar);
-        for (id, rect) in group.children().iter().zip(expected_rects) {
+        for (id, rect) in [prev, next, case].into_iter().zip(expected_rects) {
             let node = &first.nodes.iter().find(|entry| entry.0 == *id).unwrap().1;
             assert_eq!(node.bounds(), Some(bounds(rect)));
             assert_eq!(node.is_disabled(), id != case);

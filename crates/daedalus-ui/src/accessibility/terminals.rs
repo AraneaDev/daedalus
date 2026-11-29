@@ -27,6 +27,7 @@ pub(crate) struct TerminalControls {
     cargo: Option<(WorkspaceId, NodeId)>,
     close_modal: Option<(u64, NodeId)>,
     search: Option<(u64, NodeId)>,
+    dividers: Option<(WorkspaceId, NodeId)>,
     sidebar: WorkspaceControls,
     panes: HashMap<PaneId, u64>,
     widgets: HashMap<(WorkspaceId, String), NodeId>,
@@ -65,8 +66,10 @@ impl TerminalControls {
         state: &AppState,
         root: &mut Node,
         nodes: &mut Vec<(NodeId, Node)>,
+        geometry: Option<(&WorkspaceLayout, f32)>,
     ) {
-        self.sidebar.append(state, root, nodes, &mut self.serial);
+        self.sidebar
+            .append(state, root, nodes, &mut self.serial, geometry);
     }
 
     pub(super) fn sidebar_action(
@@ -130,6 +133,21 @@ impl TerminalControls {
     pub(super) fn close_modal_base(&self, session: u64) -> Option<NodeId> {
         self.close_modal
             .filter(|(opened, _)| *opened == session)
+            .map(|(_, base)| base)
+    }
+
+    pub(super) fn register_dividers(&mut self, workspace: WorkspaceId) -> NodeId {
+        if let Some(base) = self.divider_base(workspace) {
+            return base;
+        }
+        let base = next_control_group(&mut self.serial);
+        self.dividers = Some((workspace, base));
+        base
+    }
+
+    pub(super) fn divider_base(&self, workspace: WorkspaceId) -> Option<NodeId> {
+        self.dividers
+            .filter(|(owner, _)| *owner == workspace)
             .map(|(_, base)| base)
     }
 
@@ -347,6 +365,7 @@ impl TerminalControls {
         ws: &WorkspaceView,
         workspace: &mut Node,
         nodes: &mut Vec<(NodeId, Node)>,
+        layout: Option<&WorkspaceLayout>,
     ) -> Option<(NodeId, String)> {
         if ws.panes.is_empty() {
             return None;
@@ -394,6 +413,17 @@ impl TerminalControls {
                     .map_or_else(|| status.to_owned(), |text| format!("{text}. {status}"));
                 tab.set_description(description);
             }
+            if let Some(rect) = layout
+                .and_then(|layout| {
+                    layout
+                        .named_tabs
+                        .iter()
+                        .find(|tab| tab.kind.session() == Some(id))
+                })
+                .map(|tab| tab.rect)
+            {
+                tab.set_bounds(bounds(rect));
+            }
             tab.set_selected(selected);
             tab.add_action(Action::Click);
             tab.add_action(Action::Focus);
@@ -405,6 +435,11 @@ impl TerminalControls {
                     button.add_action(Action::Click);
                 } else {
                     button.set_disabled();
+                }
+                if let Some((target, rect)) = layout.and_then(|layout| layout.close_tab)
+                    && target == id
+                {
+                    button.set_bounds(bounds(rect));
                 }
                 close = Some((NodeId(base + 1), button));
                 terminal = Some((NodeId(base + 2), label));
