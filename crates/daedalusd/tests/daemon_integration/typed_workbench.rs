@@ -173,8 +173,55 @@ impl TypedFixture {
         drop(self.client);
         self.shutdown.send(()).unwrap();
         self.task.await.unwrap().unwrap();
+        #[cfg(windows)]
+        remove_fixture_directory(self.directory.path())
+            .await
+            .unwrap();
+        #[cfg(not(windows))]
         self.directory.close().unwrap();
     }
+}
+
+#[cfg(windows)]
+async fn remove_fixture_directory(path: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+    // Windows can retain a pane's working directory briefly after daemon shutdown.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => return result,
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn typed_fixture_cleanup_waits_for_windows_handles_to_release() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("held.txt");
+    std::fs::write(&path, "fixture").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(file);
+    });
+    remove_fixture_directory(directory.path()).await.unwrap();
+    release.await.unwrap();
+    assert!(!directory.path().exists());
 }
 
 fn spawned(reply: Reply) -> PaneSummary {
