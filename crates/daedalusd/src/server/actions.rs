@@ -51,12 +51,7 @@ async fn execute_domain(
         }
         ActionRequest::InspectWorkspace { workspace_id } => {
             use daedalus_proto::agent_bus::{Reply, Request};
-            let mut workspace = registry
-                .list_workspaces()
-                .await
-                .into_iter()
-                .find(|workspace| workspace.id == workspace_id)
-                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
+            let mut workspace = registry.workspace_state(workspace_id).await?;
             workspace.injected_env.clear();
             let workbench = registry.workbench(workspace_id).await?;
             let Reply::Board(board) = registry.agent_bus(workspace_id, Request::Board).await?
@@ -105,29 +100,6 @@ async fn execute_domain(
                 true,
             ))
         }
-        ActionRequest::WorkspaceList {} => {
-            let mut entries = registry.list_workspaces().await;
-            for workspace in &mut entries {
-                workspace.injected_env.clear();
-            }
-            Ok((ResponsePayload::Workspaces(entries).into(), None, false))
-        }
-        ActionRequest::WorkspaceState { workspace_id } => {
-            let mut workspace = registry
-                .list_workspaces()
-                .await
-                .into_iter()
-                .find(|workspace| workspace.id == workspace_id)
-                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
-            workspace.injected_env.clear();
-            Ok((
-                ResponsePayload::WorkspaceResolved(workspace).into(),
-                Some(workspace_id),
-                false,
-            ))
-        }
-        _ => Err(ProtoError::InvalidRequest(
-            "The v2 action is unavailable.".into(),
-        )),
+        request => registry.execute_workspace_action(request, session).await,
     }
 }

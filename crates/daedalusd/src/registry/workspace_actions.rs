@@ -22,7 +22,7 @@ impl Registry {
         use ResponsePayload as Reply;
 
         let result = match request {
-            WorkspaceList => {
+            WorkspaceList {} => {
                 let mut workspaces = self.list_workspaces().await;
                 for workspace in &mut workspaces {
                     workspace.injected_env.clear();
@@ -38,7 +38,7 @@ impl Registry {
                     false,
                 )
             }
-            RecentProjects => (
+            RecentProjects {} => (
                 Reply::RecentProjects(self.recent_projects().await).into(),
                 None,
                 false,
@@ -55,10 +55,11 @@ impl Registry {
                 name,
                 root_dir,
                 options,
+                env,
             } => {
                 validate_dimensions(options.cols, options.rows)?;
                 let workspace = self
-                    .create_workspace(name, root_dir, Default::default())
+                    .create_workspace(name, root_dir, env.unwrap_or_default())
                     .await?;
                 let outcomes = self.provision_panes(workspace.id, options).await?;
                 provisioned(workspace.id, outcomes, true)
@@ -365,11 +366,16 @@ impl Registry {
                 self.run_workspace_action(workspace_id, &action_id).await?;
                 (Reply::Ok.into(), Some(workspace_id), true)
             }
+            _ => {
+                return Err(ProtoError::InvalidRequest(
+                    "This action is not a workspace or terminal operation.".into(),
+                ));
+            }
         };
         Ok(result)
     }
 
-    async fn workspace_state(
+    pub(crate) async fn workspace_state(
         &self,
         workspace_id: WorkspaceId,
     ) -> Result<WorkspaceInfo, ProtoError> {

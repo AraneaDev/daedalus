@@ -118,7 +118,10 @@ pub(crate) async fn run(client: &mut DaemonClient, file: PathBuf) -> Result<bool
     Ok(result.get("error").is_none())
 }
 
-async fn supports_v2(client: &mut DaemonClient, action: Option<&str>) -> Result<bool, ClientError> {
+pub(super) async fn supports_v2(
+    client: &mut DaemonClient,
+    action: Option<&str>,
+) -> Result<bool, ClientError> {
     Ok(
         matches!(client.request(ClientMessage::Ping).await?, ResponsePayload::Pong(info)
         if !info.action_v2_ids.is_empty()

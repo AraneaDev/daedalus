@@ -71,7 +71,7 @@ define_actions! {
     InspectWorkspace { workspace_id: WorkspaceId } => "workspace.inspect", false;
     CreateWorkspaceOnly { name: String, root_dir: PathBuf, env: HashMap<String, String> } => "workspace.create", true;
     InspectSession {} => "session.inspect", false;
-    CreateWorkspace { name: String, root_dir: PathBuf, options: PaneProvisionOptions } => "workspace.create_and_provision", true;
+    CreateWorkspace { name: String, root_dir: PathBuf, options: PaneProvisionOptions, env: Option<HashMap<String, String>> } => "workspace.create_and_provision", true;
     CreateManualWorkspace { name: String, root_dir: PathBuf } => "workspace.create_manual", true;
     ProvisionWorkspace { workspace_id: WorkspaceId, options: PaneProvisionOptions } => "workspace.provision", true;
     RecentProjects {} => "workspace.recent", false;

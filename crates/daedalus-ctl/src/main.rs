@@ -141,6 +141,9 @@ enum WorkspaceAction {
         dir: PathBuf,
         #[arg(long = "env")]
         env: Vec<String>,
+        /// Start default terminals using the reviewed project manifest.
+        #[arg(long)]
+        provision: bool,
     },
     List {
         /// Print workspace identity and pane IDs as JSON.

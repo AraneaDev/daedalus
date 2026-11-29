@@ -474,7 +474,10 @@ async fn dispatch(
                 default_pane_fallback_supported: true,
                 agent_board_supported: true,
                 action_api_version: Some(daedalus_proto::actions::VERSION),
-                action_v2_ids: Vec::new(),
+                action_v2_ids: daedalus_proto::actions_v2::action_ids()
+                    .iter()
+                    .map(|id| (*id).to_owned())
+                    .collect(),
                 persistence_health: Some(registry.persistence_health().await),
                 home_dir: std::env::home_dir(),
             }))
@@ -497,15 +500,9 @@ async fn dispatch(
         ClientMessage::InspectSetup {
             root_dir,
             executables,
-        } => {
-            let inspection =
-                tokio::task::spawn_blocking(move || crate::setup::inspect(&root_dir, executables))
-                    .await
-                    .map_err(|e| {
-                        ProtoError::Internal(format!("setup inspection task failed: {e}"))
-                    })??;
-            Ok(ResponsePayload::SetupInspection(inspection))
-        }
+        } => Ok(ResponsePayload::SetupInspection(
+            Registry::inspect_project_setup(root_dir, executables).await?,
+        )),
         ClientMessage::ResolveWorkspaceDirectory { root_dir } => Ok(
             ResponsePayload::WorkspaceResolved(registry.workspace_for_directory(root_dir).await?),
         ),

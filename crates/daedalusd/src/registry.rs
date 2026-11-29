@@ -10,6 +10,7 @@ mod widget_actions;
 mod widget_runtime;
 mod workbench_config;
 mod workbench_import;
+mod workspace_actions;
 
 use self::panes::DefaultPanes;
 use self::persistence::WorkspaceChange;

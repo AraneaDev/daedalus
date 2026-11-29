@@ -4536,3 +4536,116 @@ async fn shared_terminal_close_matches_existing_rpc_and_updates_workspace_state(
     let _ = shutdown.send(());
     server_task.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn v2_reconnect_reconciles_the_workspace_before_retrying_an_accepted_request() {
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
+    use uuid::Uuid;
+
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("daedalusd.sock");
+    let mut server = DaemonServer::bind_with_options(
+        socket.clone(),
+        dir.path().join("runtime"),
+        None,
+        None,
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    server
+        .configure_action_credentials(None, Some("automation-fixture".into()))
+        .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let server_task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut first = IpcStream::connect(&socket).await.unwrap();
+    let auth = ClientMessage::Authenticate {
+        token: "automation-fixture".into(),
+    };
+    assert_eq!(
+        send_rpc(&mut first, 1, auth.clone()).await,
+        ResponsePayload::Ok
+    );
+    let start = match send_rpc(
+        &mut first,
+        2,
+        ClientMessage::ReadActionEventsV2 { after: None },
+    )
+    .await
+    {
+        ResponsePayload::ActionEventsV2(page) => page.cursor,
+        other => panic!("unexpected action event response: {other:?}"),
+    };
+    let mutation = ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request: ActionRequest::CreateWorkspaceOnly {
+            name: "Recovered".into(),
+            root_dir: dir.path().to_path_buf(),
+            env: HashMap::from([("FIXTURE_VALUE".into(), "private-value".into())]),
+        },
+    }));
+    write_frame(
+        &mut first,
+        &Request {
+            id: 3,
+            payload: mutation.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    drop(first);
+
+    let mut reconnect = IpcStream::connect(&socket).await.unwrap();
+    assert_eq!(send_rpc(&mut reconnect, 1, auth).await, ResponsePayload::Ok);
+    let mut next_id = 2;
+    let workspace_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = send_rpc(&mut reconnect, next_id, ClientMessage::ListWorkspaces).await;
+            next_id += 1;
+            if let ResponsePayload::Workspaces(items) = response
+                && let [created] = &items[..]
+            {
+                break created.id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("accepted mutation should complete after disconnect");
+
+    let retry = send_rpc(&mut reconnect, next_id, mutation).await;
+    assert!(matches!(&retry, ResponsePayload::ActionV2(reply)
+        if matches!(&reply.result, ActionValue::Rpc(value)
+            if matches!(value.as_ref(), ResponsePayload::WorkspaceCreated(info)
+                if info.id == workspace_id && info.injected_env.is_empty()))));
+    let events = send_rpc(
+        &mut reconnect,
+        next_id + 1,
+        ClientMessage::ReadActionEventsV2 { after: Some(start) },
+    )
+    .await;
+    let ResponsePayload::ActionEventsV2(events) = events else {
+        panic!("expected v2 events");
+    };
+    let created: Vec<_> = events
+        .events
+        .iter()
+        .filter(|event| event.action == "workspace.create")
+        .collect();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].workspace_id, Some(workspace_id));
+    assert_eq!(
+        created[0].origin,
+        daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
+    );
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("private-value")
+    );
+    shutdown.send(()).unwrap();
+    server_task.await.unwrap().unwrap();
+}
