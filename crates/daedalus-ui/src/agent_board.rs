@@ -1,8 +1,18 @@
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventKind, Outcome, Request, Task};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
-use std::time::Instant;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
+
 mod editor;
 pub use editor::{Editor, EditorKind, Field};
 
@@ -11,9 +21,10 @@ pub use editor::{Editor, EditorKind, Field};
 pub enum Tab {
     #[default]
     Tasks,
-    Agents,
-    Activity,
+    #[serde(rename = "agents", alias = "participants")]
+    Participants,
     Inbox,
+    Activity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +32,6 @@ pub enum Action {
     Toggle,
     Tab(Tab),
     Focus(PaneId),
-    Join(PaneId),
     Lead(String),
     Approve(Uuid),
     Reject(Uuid),
@@ -32,34 +42,108 @@ pub enum Action {
     Field(Field, Uuid),
     SetField(Field, Uuid, String),
     SetOutcome(Outcome),
+    SelectRecipient(String),
     Submit,
     CancelEdit,
     Inbox(String),
+    RefreshInbox(String),
+    RefreshActivity,
+    CheckBoard,
+    Filter(Option<String>),
+    TaskDetails(Uuid),
+    ResultDetails(u64),
+    CloseDetails,
+    ConfirmCancel { task: Uuid, redispatch: bool },
+    CancelTask { task: Uuid, redispatch: bool },
+    FollowUp(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Details {
+    Task(Uuid),
+    Result(u64),
+    Cancel {
+        task: Uuid,
+        redispatch: bool,
+        stage: Stage,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Proposal,
+    Queued,
+    Claimed,
+}
+
+pub fn stage(board: &Board, id: Uuid) -> Option<Stage> {
+    if board.proposals.iter().any(|proposal| proposal.id == id) {
+        Some(Stage::Proposal)
+    } else {
+        board.tasks.iter().find(|task| task.id == id).map(|task| {
+            if task.claimed {
+                Stage::Claimed
+            } else {
+                Stage::Queued
+            }
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Inbox {
+    pub tasks: Vec<Task>,
+    pub events: Vec<Event>,
+    pub cursor: u64,
+    pub gap: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct WorkspaceScope(Arc<AtomicBool>);
+
+impl WorkspaceScope {
+    pub fn retire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_current(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct AgentBoard {
+    pub scope: WorkspaceScope,
     pub supported: bool,
     pub workspace: Option<WorkspaceId>,
     pub visible: Option<bool>,
+    pub return_to: Option<PaneId>,
     pub tab: Tab,
     pub first: usize,
     pub focused: Option<Action>,
     pub snapshot: Option<Board>,
     pub pending: Option<Uuid>,
-    pub deferred: Option<daedalus_proto::agent_bus::Request>,
+    pub deferred: Option<Request>,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
+    pub notice: Option<String>,
     pub editor: Option<Editor>,
     pub inbox_member: Option<String>,
-    pub inbox_tasks: Vec<Task>,
-    pub inbox_events: Vec<Event>,
-    pub inbox_cursor: u64,
+    pub inbox_selections: HashMap<WorkspaceId, String>,
+    pub inboxes: HashMap<String, Inbox>,
     pub timeline: Vec<Event>,
     pub timeline_cursor: u64,
     pub timeline_gap: bool,
-    pub inbox_gap: bool,
     pub active_request: Option<Request>,
+    pub write_view: Option<(Tab, Option<Details>)>,
+    pub submitted_editor: Option<Uuid>,
+    pub redispatch: Option<Task>,
+    pub cancel_stage: Option<Stage>,
+    pub confirmed: bool,
+    pub needs_review: bool,
+    pub checking: bool,
+    pub details: Option<Details>,
+    pub filter: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,687 +190,933 @@ pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
 
 pub fn is_visible(state: &AppState) -> bool {
     state.active_workspace_id.is_some()
-        && state
-            .agent_board
-            .visible
-            .unwrap_or_else(|| state.agent_board.supported && agent_panes(state).nth(1).is_some())
+        && state.agent_board.workspace == state.active_workspace_id
+        && state.agent_board.scope.is_current()
+        && state.agent_board.visible == Some(true)
 }
 
-fn button(rect: Rect, label: impl Into<String>, action: Action, appearance: Appearance) -> Item {
+pub fn header_button(header: Rect, scale: f32, _: bool) -> Item {
+    let width = (120. * scale).min(header.width * 0.42);
     Item {
-        rect,
-        label: label.into(),
-        appearance,
-        action: Some(action),
-    }
-}
-
-pub fn header_button(header: Rect, scale: f32, open: bool) -> Item {
-    let width = (108. * scale).min(header.width * 0.42);
-    button(
-        Rect::new(
+        rect: Rect::new(
             header.right() - width - 10. * scale,
             header.y + 6. * scale,
             width,
             header.height - 12. * scale,
         ),
-        "Agents",
-        Action::Toggle,
-        if open {
-            Appearance::Selected
-        } else {
-            Appearance::Button
-        },
+        label: "Agent Board".into(),
+        appearance: Appearance::Button,
+        action: Some(Action::Toggle),
+    }
+}
+
+type Cell = (String, Appearance, Option<Action>);
+type Rows = Vec<Vec<Cell>>;
+
+fn label(text: impl Into<String>, appearance: Appearance) -> Cell {
+    (text.into(), appearance, None)
+}
+
+fn control(text: impl Into<String>, action: Action, appearance: Appearance) -> Cell {
+    (text.into(), appearance, Some(action))
+}
+
+fn button(text: impl Into<String>, action: Action) -> Cell {
+    control(text, action, Appearance::Button)
+}
+
+pub fn is_write(request: &Request) -> bool {
+    !matches!(
+        request,
+        Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. }
     )
 }
 
-struct Card {
-    label: String,
-    detail: String,
-    buttons: Vec<(String, Action, Appearance)>,
-}
-
-fn task_cards(board: &Board) -> Vec<Card> {
-    let mut cards = Vec::new();
-    let lead = board
-        .orchestrator
-        .as_ref()
-        .filter(|name| online(board, name));
-    for task in &board.proposals {
-        let mut buttons = vec![
-            (
-                "Approve".into(),
-                Action::Approve(task.id),
-                Appearance::Primary,
-            ),
-            ("Reject".into(), Action::Reject(task.id), Appearance::Button),
-        ];
-        if let Some(from) = lead {
-            buttons.push((
-                "Cancel task".into(),
-                Action::Request(Request::Cancel {
-                    from: from.clone(),
-                    task: task.id,
-                }),
-                Appearance::Button,
-            ));
-        }
-        cards.push(Card {
-            label: format!("Needs approval · {}", task.goal),
-            detail: format!("{} → {} · Done when {}", task.from, task.to, task.done_when),
-            buttons,
-        });
-    }
-    for task in board
-        .tasks
-        .iter()
-        .filter(|task| !task.claimed)
-        .chain(board.tasks.iter().filter(|task| task.claimed))
-    {
-        let phase = if task.claimed {
-            "In progress"
-        } else {
-            "Queued"
-        };
-        let mut buttons = board
-            .participants
-            .iter()
-            .find(|member| member.name == task.to && member.online)
-            .map(|member| {
-                vec![(
-                    "Open terminal".into(),
-                    Action::Focus(member.pane),
-                    Appearance::Button,
-                )]
-            })
-            .unwrap_or_default();
-        if board
-            .participants
-            .iter()
-            .any(|member| member.name == task.to && member.online)
-        {
-            if task.claimed {
-                buttons.push((
-                    "Finish".into(),
-                    Action::Edit(EditorKind::Finish {
-                        name: task.to.clone(),
-                        task: task.id,
-                    }),
-                    Appearance::Primary,
-                ));
-            } else {
-                buttons.push((
-                    "Claim next".into(),
-                    Action::Request(Request::Claim {
-                        name: task.to.clone(),
-                    }),
-                    Appearance::Primary,
-                ));
-            }
-        }
-        if let Some(from) = lead {
-            buttons.push((
-                "Cancel task".into(),
-                Action::Request(Request::Cancel {
-                    from: from.clone(),
-                    task: task.id,
-                }),
-                Appearance::Button,
-            ));
-        }
-        cards.push(Card {
-            label: format!("{phase} · {}", task.goal),
-            detail: format!("{} · Done when {}", task.to, task.done_when),
-            buttons,
-        });
-    }
-    for event in board
-        .recent
-        .iter()
-        .rev()
-        .filter(|event| {
-            matches!(
-                event.kind,
-                EventKind::TaskFinished {
-                    outcome: Outcome::Blocked,
-                    ..
-                }
-            )
-        })
-        .chain(board.recent.iter().rev().filter(|event| {
-            matches!(
-                event.kind,
-                EventKind::TaskFinished {
-                    outcome: Outcome::Completed,
-                    ..
-                }
-            )
-        }))
-    {
-        if let EventKind::TaskFinished {
-            name,
-            task,
-            outcome,
-            result,
-        } = &event.kind
-        {
-            let phase = match outcome {
-                Outcome::Completed => "Done",
-                Outcome::Blocked => "Blocked",
-            };
-            let title = board
-                .recent
-                .iter()
-                .find_map(|event| match &event.kind {
-                    EventKind::TaskDispatched { task: detail } if detail.id == *task => {
-                        Some(detail.goal.as_str())
-                    }
-                    _ => None,
-                })
-                .unwrap_or(name);
-            cards.push(Card {
-                label: format!("{phase} · {title}"),
-                detail: format!("{name} · {result}"),
-                buttons: Vec::new(),
-            });
-        }
-    }
-    cards
-}
-
-fn participant_cards(state: &AppState, board: &Board) -> Vec<Card> {
-    let mut cards = Vec::new();
-    for pane in agent_panes(state) {
-        let mut buttons = vec![(
-            "Open terminal".into(),
-            Action::Focus(pane),
-            Appearance::Button,
-        )];
-        let label;
-        let detail;
-        if let Some(member) = board.participants.iter().find(|member| member.pane == pane) {
-            label = member.name.clone();
-            if board.orchestrator.as_deref() == Some(member.name.as_str()) {
-                detail = "Orchestrator";
-            } else {
-                detail = "Participant · pane open";
-                buttons.push((
-                    "Set orchestrator".into(),
-                    Action::Lead(member.name.clone()),
-                    Appearance::Button,
-                ));
-            }
-            buttons.push((
-                "Inbox".into(),
-                Action::Inbox(member.name.clone()),
-                Appearance::Button,
-            ));
-            buttons.push((
-                "Leave".into(),
-                Action::Request(Request::Leave {
-                    name: member.name.clone(),
-                }),
-                Appearance::Button,
-            ));
-        } else {
-            label = format!("Agent · {}", &pane.0.simple().to_string()[..8]);
-            detail = "Open pane · registration available";
-            buttons.push(("Join board".into(), Action::Join(pane), Appearance::Primary));
-            buttons.push((
-                "Join as".into(),
-                Action::Edit(EditorKind::Join(pane)),
-                Appearance::Button,
-            ));
-        }
-        cards.push(Card {
-            label,
-            detail: detail.into(),
-            buttons,
-        });
-    }
-    cards.extend(
-        board
-            .participants
-            .iter()
-            .filter(|member| !member.online)
-            .map(|member| Card {
-                label: member.name.clone(),
-                detail: "Pane closed".into(),
-                buttons: vec![(
-                    "Leave".into(),
-                    Action::Request(Request::Leave {
-                        name: member.name.clone(),
-                    }),
-                    Appearance::Button,
-                )],
-            }),
-    );
-    cards
-}
-
-fn activity_cards(events: &[Event]) -> Vec<Card> {
-    events
-        .iter()
-        .rev()
-        .map(|event| {
-            let (label, detail) = match &event.kind {
-                EventKind::Message { from, to, text } => (format!("{from} → {to}"), text.clone()),
-                EventKind::TaskDispatched { task } => {
-                    (format!("Queued · {}", task.goal), task.to.clone())
-                }
-                EventKind::TaskFinished {
-                    name,
-                    outcome,
-                    result,
-                    ..
-                } => (
-                    format!(
-                        "{} · {name}",
-                        if *outcome == Outcome::Blocked {
-                            "Blocked"
-                        } else {
-                            "Done"
-                        }
-                    ),
-                    result.clone(),
-                ),
-                EventKind::TaskProposed { task } => {
-                    (format!("Proposed · {}", task.goal), task.to.clone())
-                }
-                EventKind::TaskRejected { to, .. } => ("Proposal rejected".into(), to.clone()),
-                EventKind::Joined { name, .. } => ("Participant joined".into(), name.clone()),
-                EventKind::ParticipantLeft { name } => ("Participant left".into(), name.clone()),
-                EventKind::OrchestratorSelected { name } => {
-                    ("Orchestrator selected".into(), name.clone())
-                }
-                EventKind::ApprovalModeChanged { mode } => {
-                    ("Approval mode changed".into(), format!("{mode:?}"))
-                }
-                EventKind::TaskClaimed { name, .. } => ("Task claimed".into(), name.clone()),
-                EventKind::TaskCancelled { by, to, .. } => {
-                    ("Task cancelled".into(), format!("{by} · {to}"))
-                }
-            };
-            Card {
-                label,
-                detail,
-                buttons: Vec::new(),
-            }
-        })
-        .collect()
-}
-
-pub fn layout(state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
-    let board = &state.agent_board;
-    let snapshot = board
-        .snapshot
-        .as_ref()
-        .filter(|_| board.workspace == state.active_workspace_id);
-    let mut items = Vec::new();
-    let pad = 14. * s;
-    let x = bounds.x + pad;
-    let w = (bounds.width - pad * 2.).max(0.);
-    let row = |y: f32, height: f32| Rect::new(x, bounds.y + y * s, w, height * s);
-    let text = |rect, label: String, appearance| Item {
-        rect,
-        label,
-        appearance,
-        action: None,
-    };
-    if let Some(editor) = &board.editor {
-        return editor_layout(editor, state, bounds, s);
-    }
-    items.push(text(
-        row(12., 29.),
-        "Agent coordination".into(),
-        Appearance::Title,
-    ));
-    let Some(snapshot) = snapshot else {
-        let message = if !board.supported {
-            "Update the daemon to use the agent board."
-        } else {
-            board
-                .error
-                .as_deref()
-                .unwrap_or("Loading workspace agents…")
-        };
-        items.push(text(row(47., 30.), message.into(), Appearance::Muted));
-        return BoardLayout {
-            bounds,
-            editor_session: None,
-            items,
-            max_first: 0,
-        };
-    };
-    let lead = snapshot
-        .orchestrator
-        .as_deref()
-        .unwrap_or("Choose an orchestrator in Agents");
-    items.push(text(
-        row(44., 25.),
-        format!("Orchestrator · {lead}"),
-        Appearance::Section,
-    ));
-
-    let modes = [
-        (ApprovalMode::RequireApproval, "Require approval"),
-        (ApprovalMode::AutoStart, "Auto-start"),
-    ];
-    items.push(text(
-        row(76., 19.),
-        "DISPATCH SETTINGS".into(),
-        Appearance::Muted,
-    ));
-    let mode_w = ((w - 6. * s) * 0.5).max(0.);
-    for (index, (mode, label)) in modes.into_iter().enumerate() {
-        items.push(button(
-            Rect::new(
-                x + index as f32 * (mode_w + 6. * s),
-                bounds.y + 99. * s,
-                mode_w,
-                28. * s,
-            ),
-            label,
-            Action::Mode(mode),
-            if snapshot.mode == mode {
-                Appearance::Selected
-            } else {
-                Appearance::Button
-            },
-        ));
-    }
-    let tab_w = ((w - 18. * s) / 4.).max(0.);
-    for (index, (tab, label)) in [
-        (Tab::Tasks, "Tasks"),
-        (Tab::Agents, "Agents"),
-        (Tab::Activity, "Timeline"),
-        (Tab::Inbox, "Inbox"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let label = if tab == Tab::Tasks && !snapshot.proposals.is_empty() {
-            format!("{label} · {}", snapshot.proposals.len())
-        } else {
-            label.into()
-        };
-        items.push(button(
-            Rect::new(
-                x + index as f32 * (tab_w + 6. * s),
-                bounds.y + 144. * s,
-                tab_w,
-                30. * s,
-            ),
-            label,
-            Action::Tab(tab),
-            if board.tab == tab {
-                Appearance::Selected
-            } else {
-                Appearance::Button
-            },
-        ));
-    }
-
-    let tools = match board.tab {
-        Tab::Tasks => {
-            let mut tools = Vec::new();
-            if snapshot
-                .orchestrator
-                .as_ref()
-                .is_some_and(|name| online(snapshot, name))
-                && snapshot
-                    .participants
-                    .iter()
-                    .filter(|member| member.online)
-                    .count()
-                    > 1
-            {
-                tools.push(("Dispatch task", Action::Edit(EditorKind::Dispatch)));
-            }
-            tools
-        }
-        Tab::Agents => vec![("Refresh participants", Action::Request(Request::List))],
-        Tab::Activity => vec![(
-            "Refresh timeline",
-            Action::Request(Request::Timeline {
-                after: board.timeline_cursor,
-            }),
-        )],
-        Tab::Inbox => board
-            .inbox_member
-            .as_ref()
-            .map(|name| {
-                vec![(
-                    "Refresh inbox",
-                    Action::Request(Request::Inbox {
-                        name: name.clone(),
-                        after: board.inbox_cursor,
-                    }),
-                )]
-            })
-            .unwrap_or_default(),
-    };
-    let mut tools = tools;
-    if matches!(board.tab, Tab::Tasks | Tab::Inbox)
-        && snapshot.participants.len() > 1
-        && snapshot.participants.iter().any(|member| member.online)
-    {
-        tools.push(("Send message", Action::Edit(EditorKind::Message)));
-    }
-    for (index, (label, action)) in tools.into_iter().enumerate() {
-        items.push(button(
-            Rect::new(
-                x + index as f32 * (mode_w + 6. * s),
-                bounds.y + 182. * s,
-                mode_w,
-                28. * s,
-            ),
-            label,
-            action,
-            Appearance::Button,
-        ));
-    }
-    let cards = match board.tab {
-        Tab::Tasks => task_cards(snapshot),
-        Tab::Agents => participant_cards(state, snapshot),
-        Tab::Activity => activity_cards(if board.timeline.is_empty() {
-            &snapshot.recent
-        } else {
-            &board.timeline
-        }),
-        Tab::Inbox if board.inbox_member.is_none() => snapshot
-            .participants
-            .iter()
-            .map(|member| Card {
-                label: member.name.clone(),
-                detail: String::new(),
-                buttons: vec![(
-                    "Open inbox".into(),
-                    Action::Inbox(member.name.clone()),
-                    Appearance::Button,
-                )],
-            })
-            .collect(),
-        Tab::Inbox => {
-            let mut cards = activity_cards(&board.inbox_events);
-            cards.extend(board.inbox_tasks.iter().map(|task| Card {
-                label: task.goal.clone(),
-                detail: format!("Done when {}", task.done_when),
-                buttons: Vec::new(),
-            }));
-            cards
-        }
-    };
-    if cards.is_empty() {
-        let empty = match board.tab {
-            Tab::Tasks => "No tasks yet. Send a goal to the orchestrator.",
-            Tab::Agents => "Open an agent pane to get started.",
-            Tab::Activity if board.timeline_gap => "Older timeline entries are unavailable.",
-            Tab::Activity => "Messages and task results will appear here.",
-            Tab::Inbox if board.inbox_gap => "Older inbox entries are unavailable.",
-            Tab::Inbox => "No messages or tasks in this inbox.",
-        };
-        items.push(text(row(224., 30.), empty.into(), Appearance::Muted));
-    }
-    let visible = ((bounds.height / s - 265.) / 92.).floor().max(1.) as usize;
-    let max_first = cards.len().saturating_sub(visible);
-    let first = board.first.min(max_first);
-    for (i, card) in cards.iter().skip(first).take(visible).enumerate() {
-        let y = 221. + 92. * i as f32;
-        if row(y, 83.).bottom() > bounds.bottom() {
-            break;
-        }
-        items.push(text(row(y, 83.), String::new(), Appearance::Card));
-        items.push(text(
-            row(y + 4., 23.),
-            card.label.clone(),
-            Appearance::Section,
-        ));
-        items.push(text(
-            row(y + 26., 20.),
-            card.detail.clone(),
-            Appearance::Muted,
-        ));
-        let count = card.buttons.len().max(2) as f32;
-        let bw = ((w - 12. * s) / count).max(0.);
-        for (i, (label, action, appearance)) in card.buttons.iter().enumerate() {
-            items.push(button(
-                Rect::new(
-                    x + 5. * s + i as f32 * (bw + 2. * s),
-                    bounds.y + (y + 49.) * s,
-                    bw,
-                    26. * s,
-                ),
-                label.clone(),
-                action.clone(),
-                *appearance,
-            ));
-        }
-    }
-    if cards.len() > visible && bounds.height >= 315. * s {
-        let y = bounds.bottom() - 42. * s;
-        if first > 0 {
-            items.push(button(
-                Rect::new(x, y, mode_w, 28. * s),
-                "Previous",
-                Action::Page(-(visible as isize)),
-                Appearance::Button,
-            ));
-        }
-        if first + visible < cards.len() {
-            items.push(button(
-                Rect::new(x + mode_w + 6. * s, y, mode_w, 28. * s),
-                "Next",
-                Action::Page(visible as isize),
-                Appearance::Button,
-            ));
-        }
-    }
-    if (board.tab == Tab::Activity && board.timeline_gap)
-        || (board.tab == Tab::Inbox && board.inbox_gap)
-    {
-        items.push(text(
-            row(77., 19.),
-            "Older events are unavailable".into(),
-            Appearance::Muted,
-        ));
-    }
-    if let Some(error) = &board.error {
-        items.push(text(row(12., 29.), error.clone(), Appearance::Title));
-        items[0].label.clear();
-    }
-    BoardLayout {
-        bounds,
-        editor_session: None,
-        items,
-        max_first,
-    }
-}
-
-fn online(board: &Board, name: &str) -> bool {
+pub fn online(board: &Board, name: &str) -> bool {
     board
         .participants
         .iter()
         .any(|member| member.name == name && member.online)
 }
 
-fn editor_layout(editor: &Editor, state: &AppState, bounds: Rect, s: f32) -> BoardLayout {
-    let mut items = Vec::new();
-    let pad = 14. * s;
-    let x = bounds.x + pad;
-    let w = (bounds.width - pad * 2.).max(0.);
-    let row = |y: f32, h: f32| Rect::new(x, bounds.y + y * s, w, h * s);
-    items.push(Item {
-        rect: row(12., 29.),
-        label: editor.kind.title().into(),
-        appearance: Appearance::Title,
-        action: None,
-    });
-    for (index, field) in editor.fields().iter().enumerate() {
-        let y = 47. + index as f32 * 44.;
-        let value = editor.value(*field);
-        let label = if value.is_empty() {
-            field.label().into()
-        } else {
-            format!("{} · {value}", field.label())
-        };
-        items.push(button(
-            row(y, 36.),
-            label,
-            Action::Field(*field, editor.session),
-            Appearance::Input,
-        ));
+pub fn task(board: &Board, id: Uuid) -> Option<&Task> {
+    board
+        .proposals
+        .iter()
+        .chain(&board.tasks)
+        .find(|task| task.id == id)
+}
+
+pub fn result_event(panel: &AgentBoard, sequence: u64) -> Option<&EventKind> {
+    panel
+        .timeline
+        .iter()
+        .chain(panel.snapshot.iter().flat_map(|board| &board.recent))
+        .find(|event| event.sequence == sequence)
+        .map(|event| &event.kind)
+}
+
+pub fn retained_brief(panel: &AgentBoard, id: Uuid) -> Option<&Task> {
+    panel
+        .timeline
+        .iter()
+        .chain(panel.snapshot.iter().flat_map(|board| &board.recent))
+        .rev()
+        .find_map(|event| match &event.kind {
+            EventKind::TaskProposed { task } | EventKind::TaskDispatched { task }
+                if task.id == id =>
+            {
+                Some(task)
+            }
+            _ => None,
+        })
+}
+
+fn policy_label(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::RequireApproval => "Require approval",
+        ApprovalMode::AutoStart => "Direct dispatch",
     }
-    let mut y = 56. + editor.fields().len() as f32 * 44.;
-    let left = row(y, 32.);
-    let w2 = ((w - 6. * s) / 2.).max(0.);
-    let pair =
-        |rect: Rect, index: f32| Rect::new(x + (w2 + 6. * s) * index, rect.y, w2, rect.height);
-    if matches!(editor.kind, EditorKind::Finish { .. }) {
-        for (index, (outcome, label)) in [
-            (Outcome::Completed, "Completed"),
-            (Outcome::Blocked, "Blocked"),
-        ]
-        .into_iter()
-        .enumerate()
+}
+
+fn submit_label(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::RequireApproval => "Propose task",
+        ApprovalMode::AutoStart => "Dispatch task",
+    }
+}
+
+fn append_wrapped(rows: &mut Rows, text: &str, width: usize) {
+    let mut line = String::new();
+    let mut columns = 0;
+    for part in text.graphemes(true) {
+        let part_width = part.width();
+        if part.contains('\n') || columns + part_width > width && !line.is_empty() {
+            rows.push(vec![label(std::mem::take(&mut line), Appearance::Muted)]);
+            columns = 0;
+        }
+        if !part.contains('\n') {
+            line.push_str(part);
+            columns += part_width;
+        }
+    }
+    if !line.is_empty() {
+        rows.push(vec![label(line, Appearance::Muted)]);
+    }
+}
+
+fn brief(rows: &mut Rows, task: &Task, width: usize) {
+    let artifacts = if task.artifacts.is_empty() {
+        "None".into()
+    } else {
+        task.artifacts.join(", ")
+    };
+    for text in [
+        format!("Goal · {}", task.goal),
+        format!("Done when · {}", task.done_when),
+        format!("Artifacts · {artifacts}"),
+        format!("From {} to {}", task.from, task.to),
+    ] {
+        append_wrapped(rows, &text, width);
+    }
+}
+
+fn task_groups(board: &Board, filter: Option<&str>) -> [Rows; 3] {
+    let matches_recipient = |task: &&Task| filter.is_none_or(|name| task.to == name);
+    let stages = [
+        (
+            "Needs approval",
+            board
+                .proposals
+                .iter()
+                .filter(matches_recipient)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "Queued",
+            board
+                .tasks
+                .iter()
+                .filter(|task| !task.claimed)
+                .filter(matches_recipient)
+                .collect(),
+        ),
+        (
+            "In progress",
+            board
+                .tasks
+                .iter()
+                .filter(|task| task.claimed)
+                .filter(matches_recipient)
+                .collect(),
+        ),
+    ];
+    stages.map(|(name, tasks)| {
+        let mut rows = vec![vec![label(
+            format!("{name} · {}", tasks.len()),
+            Appearance::Section,
+        )]];
+        rows.extend(tasks.into_iter().map(|task| {
+            vec![control(
+                task.goal.lines().next().unwrap_or(&task.goal),
+                Action::TaskDetails(task.id),
+                Appearance::Button,
+            )]
+        }));
+        rows
+    })
+}
+
+fn columns(lists: &[&Rows]) -> Rows {
+    let length = lists.iter().map(|list| list.len()).max().unwrap_or(0);
+    (0..length)
+        .map(|index| {
+            lists
+                .iter()
+                .flat_map(|list| {
+                    list.get(index)
+                        .cloned()
+                        .unwrap_or_else(|| vec![label("", Appearance::Muted)])
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
+    let mut rows = Vec::new();
+    if !board.participants.is_empty() {
+        rows.push(vec![label("Filter by participant", Appearance::Muted)]);
+        let filters = std::iter::once((None, "All participants")).chain(
+            board
+                .participants
+                .iter()
+                .map(|member| (Some(member.name.clone()), member.name.as_str())),
+        );
+        let filters: Vec<_> = filters
+            .map(|(name, text)| {
+                let appearance = if panel.filter == name {
+                    Appearance::Selected
+                } else {
+                    Appearance::Button
+                };
+                control(text, Action::Filter(name), appearance)
+            })
+            .collect();
+        rows.extend(
+            filters
+                .chunks(if wide { 4 } else { 2 })
+                .map(<[Cell]>::to_vec),
+        );
+    }
+    for member in &board.participants {
+        let queued = board
+            .tasks
+            .iter()
+            .any(|task| task.to == member.name && !task.claimed);
+        let occupied = board
+            .tasks
+            .iter()
+            .any(|task| task.to == member.name && task.claimed);
+        if member.online
+            && queued
+            && !occupied
+            && panel
+                .filter
+                .as_ref()
+                .is_none_or(|filter| *filter == member.name)
         {
-            items.push(button(
-                pair(left, index as f32),
-                label,
-                Action::SetOutcome(outcome),
-                if editor.outcome == outcome {
+            rows.push(vec![
+                label(&member.name, Appearance::Muted),
+                button(
+                    "Claim next",
+                    Action::Request(Request::Claim {
+                        name: member.name.clone(),
+                    }),
+                ),
+            ]);
+        }
+    }
+    let groups = task_groups(board, panel.filter.as_deref());
+    if wide {
+        rows.extend(columns(&[&groups[0], &groups[1], &groups[2]]));
+    } else {
+        rows.extend(groups.into_iter().flatten());
+    }
+    rows
+}
+
+fn eligible_panes<'a>(state: &'a AppState, board: &'a Board) -> impl Iterator<Item = PaneId> + 'a {
+    agent_panes(state).filter(|pane| {
+        !board
+            .participants
+            .iter()
+            .any(|member| member.online && member.pane == *pane)
+    })
+}
+
+pub fn pane_name(state: &AppState, pane: PaneId) -> String {
+    state
+        .active_workspace()
+        .and_then(|workspace| {
+            state
+                .terminal_tabs(workspace)
+                .into_iter()
+                .find(|(id, _)| *id == pane)
+        })
+        .map(|(_, label)| label)
+        .unwrap_or_else(|| pane.to_string())
+}
+
+fn participants_rows(state: &AppState, board: &Board) -> Rows {
+    let mut rows = vec![
+        vec![label("Approval policy", Appearance::Section)],
+        [ApprovalMode::RequireApproval, ApprovalMode::AutoStart]
+            .into_iter()
+            .map(|mode| {
+                control(
+                    policy_label(mode),
+                    Action::Mode(mode),
+                    if board.mode == mode {
+                        Appearance::Selected
+                    } else {
+                        Appearance::Button
+                    },
+                )
+            })
+            .collect(),
+        vec![button(
+            "Refresh participants",
+            Action::Request(Request::List),
+        )],
+    ];
+    for pane in eligible_panes(state, board) {
+        rows.push(vec![
+            label(pane_name(state, pane), Appearance::Section),
+            button("Register participant", Action::Edit(EditorKind::Join(pane))),
+        ]);
+    }
+    if board.participants.is_empty() {
+        rows.push(vec![label(
+            "Start an Agent terminal to register a participant.",
+            Appearance::Muted,
+        )]);
+    }
+    for member in &board.participants {
+        rows.push(vec![label(
+            format!(
+                "{} · {}",
+                member.name,
+                if member.online { "Online" } else { "Offline" }
+            ),
+            Appearance::Section,
+        )]);
+        let mut actions = vec![button("Open inbox", Action::Inbox(member.name.clone()))];
+        if member.online {
+            if board.orchestrator.as_ref() != Some(&member.name) {
+                actions.push(button(
+                    "Set orchestrator",
+                    Action::Lead(member.name.clone()),
+                ));
+            }
+            actions.push(button("Open terminal", Action::Focus(member.pane)));
+        } else {
+            actions.push(button(
+                "Reconnect participant",
+                Action::Edit(EditorKind::Reconnect(member.name.clone())),
+            ));
+        }
+        rows.push(actions);
+        if !board
+            .tasks
+            .iter()
+            .chain(&board.proposals)
+            .any(|task| task.to == member.name)
+        {
+            rows.push(vec![button(
+                "Leave participant",
+                Action::Request(Request::Leave {
+                    name: member.name.clone(),
+                }),
+            )]);
+        }
+    }
+    rows
+}
+
+pub fn outcome_label(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Completed => "Completed",
+        Outcome::Blocked => "Blocked",
+    }
+}
+
+fn event_rows(
+    rows: &mut Rows,
+    events: impl IntoIterator<Item = Event>,
+    width: usize,
+    show_results: bool,
+) {
+    for event in events {
+        match event.kind {
+            EventKind::TaskFinished {
+                name,
+                outcome,
+                result,
+                ..
+            } if show_results => {
+                rows.push(vec![button(
+                    format!("{} · {name}", outcome_label(outcome)),
+                    Action::ResultDetails(event.sequence),
+                )]);
+                if let Some(preview) = result.lines().next() {
+                    rows.push(vec![label(preview, Appearance::Muted)]);
+                }
+            }
+            EventKind::Message { from, to, text } => {
+                append_wrapped(rows, &format!("{from} → {to} · {text}"), width)
+            }
+            EventKind::TaskProposed { task } => rows.push(vec![label(
+                format!("Proposed · {}", task.goal),
+                Appearance::Muted,
+            )]),
+            EventKind::TaskDispatched { task } => rows.push(vec![label(
+                format!("Queued · {}", task.goal),
+                Appearance::Muted,
+            )]),
+            EventKind::TaskRejected { to, .. } => rows.push(vec![label(
+                format!("Proposal rejected · {to}"),
+                Appearance::Muted,
+            )]),
+            EventKind::TaskClaimed { name, .. } => rows.push(vec![label(
+                format!("Task claimed · {name}"),
+                Appearance::Muted,
+            )]),
+            EventKind::TaskCancelled { by, to, .. } => rows.push(vec![label(
+                format!("Task cancelled · {by} → {to}"),
+                Appearance::Muted,
+            )]),
+            EventKind::Joined { name, .. } => rows.push(vec![label(
+                format!("Participant joined · {name}"),
+                Appearance::Muted,
+            )]),
+            EventKind::ParticipantLeft { name } => rows.push(vec![label(
+                format!("Participant left · {name}"),
+                Appearance::Muted,
+            )]),
+            EventKind::OrchestratorSelected { name } => rows.push(vec![label(
+                format!("Orchestrator selected · {name}"),
+                Appearance::Muted,
+            )]),
+            EventKind::ApprovalModeChanged { mode } => {
+                rows.push(vec![label(policy_label(mode), Appearance::Muted)])
+            }
+            EventKind::TaskFinished {
+                name,
+                outcome,
+                result,
+                ..
+            } => {
+                append_wrapped(
+                    rows,
+                    &format!("{} · {name} · {result}", outcome_label(outcome)),
+                    width,
+                );
+            }
+        }
+    }
+}
+
+fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
+    let mut rows = Vec::new();
+    if board.participants.len() > 1 && board.participants.iter().any(|member| member.online) {
+        rows.push(vec![button(
+            "Send message",
+            Action::Edit(EditorKind::Message),
+        )]);
+    }
+    for member in &board.participants {
+        let selected = panel.inbox_member.as_ref() == Some(&member.name);
+        rows.push(vec![
+            label(&member.name, Appearance::Section),
+            control(
+                "Open inbox",
+                Action::Inbox(member.name.clone()),
+                if selected {
                     Appearance::Selected
                 } else {
                     Appearance::Button
                 },
+            ),
+        ]);
+    }
+    if let Some(name) = &panel.inbox_member {
+        rows.push(vec![
+            label(format!("Inbox for {name}"), Appearance::Section),
+            button("Refresh inbox", Action::RefreshInbox(name.clone())),
+        ]);
+        if let Some(inbox) = panel.inboxes.get(name) {
+            if inbox.gap {
+                rows.push(vec![label(
+                    "Older inbox entries are unavailable.",
+                    Appearance::Muted,
+                )]);
+            }
+            event_rows(&mut rows, inbox.events.iter().rev().cloned(), width, false);
+            rows.extend(
+                inbox
+                    .tasks
+                    .iter()
+                    .map(|task| vec![label(&task.goal, Appearance::Muted)]),
+            );
+            if inbox.events.is_empty() && inbox.tasks.is_empty() {
+                rows.push(vec![label(
+                    "No messages or tasks in this inbox.",
+                    Appearance::Muted,
+                )]);
+            }
+        } else {
+            rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
+        }
+    }
+    rows
+}
+
+fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
+    let mut rows = vec![vec![button("Refresh activity", Action::RefreshActivity)]];
+    if panel.timeline_gap {
+        rows.push(vec![label(
+            "Older timeline entries are unavailable.",
+            Appearance::Muted,
+        )]);
+    }
+    let mut events = panel.timeline.clone();
+    events.extend(
+        board
+            .recent
+            .iter()
+            .filter(|recent| {
+                !panel
+                    .timeline
+                    .iter()
+                    .any(|event| event.sequence == recent.sequence)
+            })
+            .cloned(),
+    );
+    events.sort_by_key(|event| std::cmp::Reverse(event.sequence));
+    if events.is_empty() {
+        rows.push(vec![label(
+            "Messages and task results will appear here.",
+            Appearance::Muted,
+        )]);
+    }
+    event_rows(&mut rows, events, width, true);
+    rows
+}
+
+fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usize) -> Rows {
+    let mut rows = vec![vec![button("Back", Action::CloseDetails)]];
+    match details {
+        Details::Result(sequence) => {
+            if let Some(EventKind::TaskFinished {
+                name,
+                task,
+                outcome,
+                result,
+            }) = result_event(panel, sequence)
+            {
+                rows.push(vec![label(
+                    format!("{} · {name}", outcome_label(*outcome)),
+                    Appearance::Section,
+                )]);
+                if let Some(task) = retained_brief(panel, *task) {
+                    brief(&mut rows, task, width);
+                } else {
+                    append_wrapped(&mut rows, &format!("Task {task}"), width);
+                }
+                append_wrapped(&mut rows, &format!("Result · {result}"), width);
+                rows.push(vec![button("Create follow-up", Action::FollowUp(sequence))]);
+            }
+        }
+        Details::Task(id) | Details::Cancel { task: id, .. } => {
+            if let Some(task) = task(board, id) {
+                brief(&mut rows, task, width);
+                if let Details::Cancel {
+                    redispatch,
+                    stage: expected,
+                    ..
+                } = details
+                {
+                    if stage(board, id) != Some(expected) {
+                        rows.push(vec![label(
+                            "The task changed. Return to review its current state.",
+                            Appearance::Muted,
+                        )]);
+                        return rows;
+                    }
+                    append_wrapped(
+                        &mut rows,
+                        "Cancel this assignment? The terminal process can continue after cancellation.",
+                        width,
+                    );
+                    if !panel.needs_review && panel.pending.is_none() {
+                        rows.push(vec![control(
+                            "Confirm cancellation",
+                            Action::CancelTask {
+                                task: id,
+                                redispatch,
+                            },
+                            Appearance::Primary,
+                        )]);
+                    }
+                } else if !panel.needs_review && panel.pending.is_none() {
+                    if board.proposals.iter().any(|proposal| proposal.id == id) {
+                        rows.push(vec![
+                            control("Approve", Action::Approve(id), Appearance::Primary),
+                            button("Reject", Action::Reject(id)),
+                        ]);
+                    } else if task.claimed && online(board, &task.to) {
+                        rows.push(vec![control(
+                            "Report result",
+                            Action::Edit(EditorKind::Finish {
+                                name: task.to.clone(),
+                                task: id,
+                            }),
+                            Appearance::Primary,
+                        )]);
+                    }
+                    if board
+                        .orchestrator
+                        .as_ref()
+                        .is_some_and(|name| online(board, name))
+                    {
+                        rows.push(vec![button(
+                            "Cancel task",
+                            Action::ConfirmCancel {
+                                task: id,
+                                redispatch: false,
+                            },
+                        )]);
+                        if !online(board, &task.to) {
+                            rows.push(vec![button(
+                                "Cancel and redispatch",
+                                Action::ConfirmCancel {
+                                    task: id,
+                                    redispatch: true,
+                                },
+                            )]);
+                        }
+                    }
+                }
+            } else {
+                rows.push(vec![label(
+                    "This task is no longer open.",
+                    Appearance::Muted,
+                )]);
+            }
+        }
+    }
+    rows
+}
+
+fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -> Rows {
+    let mut rows = vec![vec![label(
+        if editor.kind == EditorKind::Dispatch {
+            submit_label(board.mode)
+        } else {
+            editor.kind.title()
+        },
+        Appearance::Title,
+    )]];
+    if let Some(task) = &editor.brief {
+        brief(&mut rows, task, width);
+    }
+    if let Some(result) = &editor.context {
+        append_wrapped(&mut rows, &format!("Prior result · {result}"), width);
+    }
+    if editor.kind == EditorKind::Dispatch && board.mode == ApprovalMode::AutoStart {
+        append_wrapped(
+            &mut rows,
+            "Dispatch adds work to the queue. The recipient still claims it.",
+            width,
+        );
+    }
+    if let EditorKind::Reconnect(_) = &editor.kind {
+        for pane in eligible_panes(state, board) {
+            rows.push(vec![button(
+                pane_name(state, pane),
+                Action::Edit(editor.kind.rebind(pane)),
+            )]);
+        }
+        if rows.len() == 1 {
+            rows.push(vec![label(
+                "Start an unregistered Agent terminal to reconnect.",
+                Appearance::Muted,
+            )]);
+        }
+    }
+    if let EditorKind::Rebind { name, pane } = &editor.kind {
+        append_wrapped(
+            &mut rows,
+            &format!("Reconnect {name} using {}", pane_name(state, *pane)),
+            width,
+        );
+    }
+    if editor.kind == EditorKind::Dispatch {
+        append_wrapped(
+            &mut rows,
+            &format!("From · {}", editor.value(Field::From)),
+            width,
+        );
+        let recipients: Vec<_> = board
+            .participants
+            .iter()
+            .filter(|member| member.online)
+            .map(|member| {
+                control(
+                    format!("Recipient · {}", member.name),
+                    Action::SelectRecipient(member.name.clone()),
+                    if editor.value(Field::To) == member.name {
+                        Appearance::Selected
+                    } else {
+                        Appearance::Button
+                    },
+                )
+            })
+            .collect();
+        rows.extend(recipients.chunks(2).map(<[Cell]>::to_vec));
+    }
+    for field in editor.fields() {
+        let value = editor.value(*field);
+        let text = if value.is_empty() {
+            field.label().into()
+        } else {
+            format!("{} · {value}", field.label())
+        };
+        rows.push(vec![control(
+            text,
+            Action::Field(*field, editor.session),
+            Appearance::Input,
+        )]);
+    }
+    if matches!(editor.kind, EditorKind::Finish { .. }) {
+        rows.push(
+            [Outcome::Completed, Outcome::Blocked]
+                .into_iter()
+                .map(|outcome| {
+                    control(
+                        outcome_label(outcome),
+                        Action::SetOutcome(outcome),
+                        if editor.outcome == outcome {
+                            Appearance::Selected
+                        } else {
+                            Appearance::Button
+                        },
+                    )
+                })
+                .collect(),
+        );
+    }
+    let mut actions = vec![button("Cancel", Action::CancelEdit)];
+    if !matches!(editor.kind, EditorKind::Reconnect(_))
+        && !state.agent_board.needs_review
+        && state.agent_board.pending.is_none()
+    {
+        actions.push(control("Submit", Action::Submit, Appearance::Primary));
+    }
+    rows.push(actions);
+    if let Some(error) = &editor.error {
+        append_wrapped(&mut rows, error, width);
+    }
+    rows
+}
+
+pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
+    let panel = &state.agent_board;
+    let wide = bounds.width >= 860. * scale;
+    let pad = 8. * scale;
+    let x = bounds.x + pad;
+    let w = (bounds.width - pad * 2.).max(0.);
+    let width = (w / scale / 7.).max(9.) as usize;
+    let row_height = (32. * scale).min((bounds.height - pad * 2.) / 3.).max(1.);
+    let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
+    let mut items = Vec::new();
+    let mut push = |line: Vec<Cell>, row: usize, left: f32, span: f32| {
+        let cell_width = span / line.len().max(1) as f32;
+        for (index, (label, appearance, action)) in line.into_iter().enumerate() {
+            let rect = Rect::new(
+                left + index as f32 * cell_width,
+                bounds.y + pad + row as f32 * row_height,
+                (cell_width - 4. * scale).max(0.),
+                row_height - 3. * scale,
+            );
+            if !label.is_empty() && rect.bottom() <= bounds.bottom() && rect.width > 0. {
+                items.push(Item {
+                    rect,
+                    label,
+                    appearance,
+                    action,
+                });
+            }
+        }
+    };
+    push(
+        vec![
+            button("Back to terminals", Action::Toggle),
+            label("Agent Board", Appearance::Title),
+        ],
+        0,
+        x,
+        w,
+    );
+    let mut rows = Vec::new();
+    let mut details = None;
+    let mut top = 1;
+    if let Some(snapshot) = panel
+        .snapshot
+        .as_ref()
+        .filter(|_| panel.workspace == state.active_workspace_id)
+    {
+        let lead_name = snapshot.orchestrator.as_deref();
+        let lead_online = lead_name.is_some_and(|name| online(snapshot, name));
+        let lead = lead_name.map_or_else(
+            || "Choose an orchestrator in Participants".into(),
+            |name| {
+                format!(
+                    "Orchestrator · {name} · {}",
+                    if lead_online { "Online" } else { "Offline" }
+                )
+            },
+        );
+        let mut status = vec![
+            label(lead, Appearance::Section),
+            label(policy_label(snapshot.mode), Appearance::Muted),
+        ];
+        if lead_online {
+            status.push(control(
+                submit_label(snapshot.mode),
+                Action::Edit(EditorKind::Dispatch),
+                Appearance::Primary,
             ));
         }
-        y += 40.;
+        let navigation = [
+            (Tab::Tasks, "Tasks"),
+            (Tab::Participants, "Participants"),
+            (Tab::Inbox, "Inbox"),
+            (Tab::Activity, "Activity"),
+        ]
+        .into_iter()
+        .map(|(tab, text)| {
+            control(
+                text,
+                Action::Tab(tab),
+                if panel.tab == tab {
+                    Appearance::Selected
+                } else {
+                    Appearance::Button
+                },
+            )
+        })
+        .collect();
+        if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
+            push(status, top, x, w);
+            top += 1;
+            push(navigation, top, x, w);
+            top += 1;
+        } else if panel.editor.is_none() && panel.details.is_none() {
+            rows.push(navigation);
+            rows.push(status);
+        }
+        if let Some(error) = &panel.error {
+            append_wrapped(&mut rows, error, width);
+        }
+        if let Some(notice) = &panel.notice {
+            append_wrapped(&mut rows, notice, width);
+        }
+        if panel.needs_review {
+            rows.push(vec![if panel.pending.is_none() {
+                button("Refresh board", Action::CheckBoard)
+            } else {
+                label("Refreshing board…", Appearance::Muted)
+            }]);
+        }
+        if let Some(editor) = &panel.editor {
+            rows.extend(editor_rows(editor, state, snapshot, width));
+        } else {
+            if panel.details.is_none() || wide {
+                rows.extend(match panel.tab {
+                    Tab::Tasks => task_rows(panel, snapshot, wide && panel.details.is_none()),
+                    Tab::Participants => participants_rows(state, snapshot),
+                    Tab::Inbox => inbox_rows(panel, snapshot, width),
+                    Tab::Activity => activity_rows(
+                        panel,
+                        snapshot,
+                        if wide && panel.details.is_some() {
+                            width / 2
+                        } else {
+                            width
+                        },
+                    ),
+                });
+            }
+            if let Some(selection) = panel.details {
+                let detail_rows = details_rows(
+                    panel,
+                    snapshot,
+                    selection,
+                    if wide { width / 2 } else { width },
+                );
+                if wide {
+                    details = Some(detail_rows);
+                } else {
+                    rows.extend(detail_rows);
+                }
+            }
+        }
+    } else {
+        rows.push(vec![label(
+            panel.error.as_deref().unwrap_or(if panel.supported {
+                "Loading workspace participants…"
+            } else {
+                "Update the daemon to use the Agent Board."
+            }),
+            Appearance::Muted,
+        )]);
     }
-    items.push(button(
-        pair(row(y, 32.), 0.),
-        "Cancel",
-        Action::CancelEdit,
-        Appearance::Button,
-    ));
-    items.push(button(
-        pair(row(y, 32.), 1.),
-        "Submit",
-        Action::Submit,
-        Appearance::Primary,
-    ));
-    if let Some(error) = editor.error.as_ref().or(state.agent_board.error.as_ref()) {
-        items.push(Item {
-            rect: row(y + 39., 34.),
-            label: error.clone(),
-            appearance: Appearance::Muted,
-            action: None,
-        });
+    let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
+    let mut visible = capacity.saturating_sub(top).max(1);
+    let paging = len > visible && visible > 1;
+    if paging {
+        visible -= 1;
+    }
+    let max_first = len.saturating_sub(visible);
+    let first = panel.first.min(max_first);
+    let span = if details.is_some() { w / 2. } else { w };
+    for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
+        push(line, top + index, x, span);
+    }
+    if let Some(details) = details {
+        for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
+            push(line, top + index, x + span, span);
+        }
+    }
+    if paging {
+        let previous = if first > 0 {
+            button("Previous", Action::Page(-1))
+        } else {
+            label("", Appearance::Muted)
+        };
+        let next = if first < max_first {
+            button("Next", Action::Page(1))
+        } else {
+            label("", Appearance::Muted)
+        };
+        push(vec![previous, next], top + visible, x, w);
     }
     BoardLayout {
         bounds,
-        editor_session: Some(editor.session),
         items,
-        max_first: 0,
+        max_first,
+        editor_session: panel.editor.as_ref().map(|editor| editor.session),
     }
 }

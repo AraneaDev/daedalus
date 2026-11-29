@@ -137,6 +137,10 @@ impl Routes {
                     "text/javascript; charset=utf-8",
                     include_str!("web/workbench-coordination.js"),
                 )),
+                "/workbench-agent-board.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_str!("web/workbench-agent-board.js"),
+                )),
                 _ => None,
             };
             if let Some((kind, content)) = asset {

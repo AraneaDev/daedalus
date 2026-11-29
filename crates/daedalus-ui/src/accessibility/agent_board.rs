@@ -1,8 +1,8 @@
 use super::{bounds, editable_field, named};
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
-use daedalus_proto::WorkspaceId;
+use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
-    agent_board::{self, Action, Item},
+    agent_board::{self, Action, EditorKind, Item},
     layout::WorkspaceLayout,
     state::AppState,
 };
@@ -20,9 +20,10 @@ fn item_id(
     let mut hash = DefaultHasher::new();
     workspace.hash(&mut hash);
     editor_session.hash(&mut hash);
-    index.hash(&mut hash);
     if let Some(action) = &item.action {
         format!("{action:?}").hash(&mut hash);
+    } else {
+        index.hash(&mut hash);
     }
     NodeId(0x5a00_0000_0000_0000 | (hash.finish() & 0x00ff_ffff_ffff_ffff))
 }
@@ -34,22 +35,21 @@ pub(super) fn append(
     root: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> Option<NodeId> {
-    let header = layout.workspace_header?;
     let workspace = state.active_workspace_id?;
-    let toggle = agent_board::header_button(header, scale, layout.agent_board.is_some());
-    let mut button = named(Role::Button, "Agent board");
-    button.add_action(AccessAction::Click);
-    button.set_bounds(bounds(toggle.rect));
-    button.set_expanded(layout.agent_board.is_some());
-    root.push_child(TOGGLE);
-    nodes.push((TOGGLE, button));
-    let mut focus = (state.agent_board.focused.as_ref() == Some(&Action::Toggle)).then_some(TOGGLE);
+    if let Some(header) = layout.workspace_header {
+        let toggle = agent_board::header_button(header, scale, false);
+        let mut button = named(Role::Button, &toggle.label);
+        button.add_action(AccessAction::Click);
+        button.set_bounds(bounds(toggle.rect));
+        button.set_keyboard_shortcut("Ctrl+Shift+G");
+        root.push_child(TOGGLE);
+        nodes.push((TOGGLE, button));
+    }
+    let mut focus = None;
     if let Some(board) = &layout.agent_board {
-        let mut node = named(Role::Group, "Agent coordination");
+        let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
-        for (index, item) in board.items.iter().enumerate().filter(|(_, item)| {
-            !item.label.is_empty() && item.rect.bottom() <= board.bounds.bottom()
-        }) {
+        for (index, item) in board.items.iter().enumerate() {
             let id = item_id(workspace, board.editor_session, index, item);
             if let Some(Action::Field(field, session)) = &item.action
                 && let Some(editor) = state
@@ -77,14 +77,31 @@ pub(super) fn append(
             let mut child = named(
                 if item.action.is_some() {
                     Role::Button
+                } else if item.appearance == agent_board::Appearance::Title {
+                    Role::Heading
                 } else {
                     Role::Label
                 },
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.rect));
-            if item.action.is_some() {
+            if let Some(action) = &item.action {
                 child.add_action(AccessAction::Click);
+                child.add_action(AccessAction::Focus);
+                match action {
+                    Action::Lead(name)
+                    | Action::Inbox(name)
+                    | Action::Edit(EditorKind::Reconnect(name))
+                    | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
+                        child.set_description(name.clone());
+                    }
+                    Action::Focus(pane)
+                    | Action::Edit(EditorKind::Join(pane) | EditorKind::Rebind { pane, .. }) => {
+                        child.set_description(agent_board::pane_name(state, *pane));
+                    }
+                    _ => {}
+                }
+                child.set_selected(item.appearance == agent_board::Appearance::Selected);
                 if focus.is_none() && item.action == state.agent_board.focused {
                     focus = Some(id);
                 }
@@ -94,6 +111,14 @@ pub(super) fn append(
         }
         root.push_child(BOARD);
         nodes.push((BOARD, node));
+        if focus.is_none() {
+            focus = board
+                .items
+                .iter()
+                .enumerate()
+                .find(|(_, item)| item.action.is_some())
+                .map(|(index, item)| item_id(workspace, board.editor_session, index, item));
+        }
     }
     focus
 }
@@ -103,17 +128,19 @@ pub(super) fn action(
     layout: &WorkspaceLayout,
     request: &ActionRequest,
 ) -> Option<Action> {
-    if request.target_tree != TreeId::ROOT || layout.workspace_header.is_none() {
+    if request.target_tree != TreeId::ROOT {
         return None;
     }
-    if request.target_node == TOGGLE && request.action == AccessAction::Click {
+    if layout.workspace_header.is_some()
+        && request.target_node == TOGGLE
+        && request.action == AccessAction::Click
+    {
         return Some(Action::Toggle);
     }
     let board = layout.agent_board.as_ref()?;
     let workspace = state.active_workspace_id?;
     let item = board.items.iter().enumerate().find_map(|(index, item)| {
-        (item.rect.bottom() <= board.bounds.bottom()
-            && item_id(workspace, board.editor_session, index, item) == request.target_node)
+        (item_id(workspace, board.editor_session, index, item) == request.target_node)
             .then_some(item)
     })?;
     match (&item.action, request.action, request.data.as_ref()) {
@@ -125,10 +152,7 @@ pub(super) fn action(
             let text = daedalus_ui::input::filter_modal_text(text, true).unwrap_or_default();
             Some(Action::SetField(*field, *session, text))
         }
-        (Some(Action::Field(field, session)), AccessAction::Focus, _) => {
-            Some(Action::Field(*field, *session))
-        }
-        (action, AccessAction::Click, _) => action.clone(),
+        (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }
 }

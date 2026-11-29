@@ -20,12 +20,37 @@ impl DaedalusApp {
 
     fn on_daemon_disconnected(&mut self) {
         self.state.persistence_health = None;
-        self.state.agent_board.pending = None;
-        self.state.agent_board.active_request = None;
-        self.state.agent_board.deferred = None;
-        self.state.agent_board.snapshot = None;
-        self.state.agent_board.error = Some("Reconnect to review agent tasks.".into());
-        self.state.agent_board.refresh_at = None;
+        let board = &mut self.state.agent_board;
+        board.deferred = None;
+        if board.confirmed
+            && let (Some(workspace), Some(ticket)) = (board.workspace, board.pending)
+        {
+            self.receive_agent_board(
+                workspace,
+                ticket,
+                Err("Reconnect to refresh the board.".into()),
+            );
+        }
+        let board = &mut self.state.agent_board;
+        let interrupted_write = board
+            .active_request
+            .as_ref()
+            .is_some_and(daedalus_ui::agent_board::is_write);
+        board.pending = None;
+        board.active_request = None;
+        board.write_view = None;
+        board.checking = false;
+        board.snapshot = None;
+        board.submitted_editor = None;
+        board.redispatch = None;
+        board.cancel_stage = None;
+        if interrupted_write {
+            board.needs_review = true;
+            board.error = Some("The daemon did not confirm the operation. Reconnect and check the board before trying again.".into());
+        } else if !board.needs_review {
+            board.error = Some("Reconnect to review agent tasks.".into());
+        }
+        board.refresh_at = None;
         self.state.pending_image_preview = None;
         self.pause_layout_saves();
         self.seeding_workbench.clear();

@@ -199,9 +199,10 @@ class Workbench:
     def click_control(self, label, *, prefix=False, button=True, index=0):
         def target():
             nodes = self.a11y.find_all(self.tree, label, prefix=prefix)
-            for match, node in enumerate(nodes):
+            centers = (self.a11y.center(node, button=button) for node in nodes)
+            for match, center in enumerate(value for value in centers if value):
                 if match == index:
-                    return self.a11y.center(node, button=button)
+                    return center
             return None
 
         self.click(*until(f"enabled, visible {label}", target))
@@ -602,7 +603,6 @@ def exercise_keyboard(ui):
 
 def exercise_runner_failure(ui, project):
     (project / "fail-tests").touch()
-    ui.click_control("Agent board")
     ui.shortcut("t")
     ui.wait_control("Open failed run in orbit")
     ui.shortcut("u")
@@ -660,111 +660,201 @@ def exercise_agent_board(ui, cli):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    ui.shortcut("p")
-    ui.click_control("codex — OpenAI Codex CLI")
-    ui.wait_control("Agent coordination")
-    ui.click_control("Agents")
-    ui.click_control("Join board")
-    until("first board participant", lambda: len(agent("board")["participants"]) == 1)
-    ui.wait_control("Set orchestrator")
-    ui.click_control("Join board")
-    until("both board participants", lambda: len(agent("board")["participants"]) == 2)
-    ui.click_control("Set orchestrator")
-    lead = until("orchestrator selected", lambda: agent("board")["orchestrator"])
-    worker = next(
-        member["name"]
-        for member in agent("board")["participants"]
-        if member["name"] != lead
-    )
+    def spawn_agent():
+        result = cli(
+            "pane", "spawn", workspace, "--role", "agent", "--shell", "/bin/sh"
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
 
-    ui.click_control("Tasks")
+    spare = spawn_agent()
+    terminal = "Coding agent, Agent pane in orbit"
+    ui.wait_focus(terminal)
+    ui.shortcut("g")
+    ui.wait_focus("Back to terminals")
+    ui.wait_control("Tasks")
+    ui.key("Tab")
+    ui.wait_focus("Tasks")
+    ui.key("Tab")
+    ui.wait_focus("Participants")
+    ui.key("Return")
 
     def edit(label, value):
         ui.click_control(label, button=False)
+        ui.key("Control_L", "a")
         ui.type_text(value)
 
-    def dispatch(goal):
-        ui.click_control("Dispatch task")
+    for name in ("lead", "worker"):
+        ui.click_control("Register participant")
+        edit("Participant name", name)
+        ui.click_control("Submit")
+        until(
+            f"registered participant {name}",
+            lambda name=name: any(
+                member["name"] == name for member in agent("board")["participants"]
+            ),
+        )
+    participants = agent("board")["participants"]
+    lead_index = next(
+        i for i, member in enumerate(participants) if member["pane"] != spare
+    )
+    ui.click_control("Set orchestrator", index=lead_index)
+    lead = until("orchestrator selected", lambda: agent("board")["orchestrator"])
+    worker = next(
+        member for member in agent("board")["participants"] if member["name"] != lead
+    )
+    ui.click_control("Tasks")
+
+    def dispatch(action, goal):
+        ui.click_control(action)
+        ui.click_control(f"Recipient · {worker['name']}")
         edit("Goal", goal)
         edit("Done when", "checks pass")
+        edit("Artifacts (comma-separated)", "report")
         ui.click_control("Submit")
-
-    goal = "review workspace checks"
-    dispatch(goal)
-
-    def proposed():
-        proposals = agent("board")["proposals"]
-        return proposals[0] if proposals and proposals[0]["goal"] == goal else None
-
-    proposal = until("native dispatch proposes the reviewed goal", proposed)
-    assert proposal["from"] == lead
-    assert proposal["to"] == worker
-    assert proposal["done_when"] == "checks pass"
-    ui.click_control("Approve")
-    ui.wait_control("Claim next")
-    ui.click_control("Claim next")
-
-    def claimed():
-        tasks = agent("board")["tasks"]
-        return next(
-            (
-                task
-                for task in tasks
-                if task["id"] == proposal["id"] and task["claimed"]
+        return until(
+            f"recorded task {goal}",
+            lambda: next(
+                (
+                    task
+                    for group in ("proposals", "tasks")
+                    for task in agent("board")[group]
+                    if task["goal"] == goal
+                ),
+                None,
             ),
-            None,
         )
 
-    until("native claim updates the reviewed task", claimed)
-    ui.click_control("Finish")
-    edit("Result", "checks passed")
+    first = dispatch("Propose task", "review workspace checks")
+    second = dispatch("Propose task", "verify terminal output")
+    assert first["from"] == lead and first["to"] == worker["name"]
+    assert first["done_when"] == "checks pass" and first["artifacts"] == ["report"]
+    ui.click_control(second["goal"])
+    ui.wait_control("Back")
+    ui.key("Escape")
+    ui.wait_absent("Back")
+    ui.wait_control("Back to terminals")
+    for task in (second, first):
+        ui.click_control(task["goal"])
+        ui.wait_control("Done when · checks pass")
+        ui.wait_control("Artifacts · report")
+        ui.click_control("Approve")
+        until(
+            "approval adds the reviewed task to the queue",
+            lambda task=task: any(
+                entry["id"] == task["id"] for entry in agent("board")["tasks"]
+            ),
+        )
+        ui.wait_absent("Back")
+
+    def claim(task):
+        ui.click_control("Claim next")
+        until(
+            f"claimed task {task['goal']}",
+            lambda: any(
+                entry["id"] == task["id"] and entry["claimed"]
+                for entry in agent("board")["tasks"]
+            ),
+        )
+
+    def report(task, result, outcome, *, open_details=False):
+        if open_details:
+            ui.click_control(task["goal"])
+        ui.click_control("Report result")
+        edit("Result", result)
+        ui.click_control(outcome)
+        ui.click_control("Submit")
+        until(
+            f"reported outcome for {task['goal']}",
+            lambda: (
+                not any(entry["id"] == task["id"] for entry in agent("board")["tasks"])
+            ),
+        )
+
+    claim(second)
+    assert cli("pane", "close", worker["pane"]).returncode == 0
+    replacement = spawn_agent()
+    ui.click_control("Participants")
+    ui.click_control("Reconnect participant")
+    ui.click_control("Agent", prefix=True)
     ui.click_control("Submit")
-    until("native finish removes the task", lambda: not agent("board")["tasks"])
-    ui.click_control("Timeline")
-    ui.wait_control("checks passed")
+    until(
+        "offline participant reconnected to the replacement terminal",
+        lambda: any(
+            member["name"] == worker["name"]
+            and member["pane"] == replacement
+            and member["online"]
+            for member in agent("board")["participants"]
+        ),
+    )
+    assert agent("board")["tasks"][0]["id"] == second["id"]
+    assert agent("board")["tasks"][0]["claimed"]
+    ui.click_control("Tasks")
+    report(second, "output verified", "Completed", open_details=True)
+    claim(first)
+    report(first, "checks blocked", "Blocked")
+    ui.click_control("Activity")
+    ui.wait_control("checks blocked")
+    ui.click_control(f"Blocked · {worker['name']}")
+    ui.click_control("Create follow-up")
+    ui.wait_control("Goal")
+    ui.wait_control("Done when")
+    original_height = ui.window.get_geometry().height
+    ui.window.configure(height=300)
+    ui.screen.sync()
+    ui.wait_control("Next")
+    for _ in range(12):
+        if ui.find("Submit"):
+            break
+        ui.click_control("Next")
+    ui.wait_control("Submit")
+    ui.key("Escape")
+    ui.window.configure(height=original_height)
+    ui.screen.sync()
     ui.click_control("Tasks")
 
-    goal = "review rejected work"
-    dispatch(goal)
-    until("second proposal", proposed)
+    rejected = dispatch("Propose task", "review rejected work")
+    ui.click_control(rejected["goal"])
     ui.click_control("Reject")
-    until("native reject removes the proposal", lambda: not agent("board")["proposals"])
-    ui.click_control("Timeline")
-    ui.wait_control("Proposal rejected")
+    until("proposal removed after rejection", lambda: not agent("board")["proposals"])
+    ui.click_control("Activity")
+    ui.wait_control("Proposal rejected", prefix=True)
+    ui.click_control("Participants")
+    ui.click_control("Direct dispatch")
+    until("direct dispatch mode", lambda: agent("board")["mode"] == "auto_start")
     ui.click_control("Tasks")
-
-    ui.click_control("Auto-start")
-    until("Auto-start mode", lambda: agent("board")["mode"] == "auto_start")
-    goal = "review cancelled work"
-    dispatch(goal)
-    ui.wait_control(f"Queued · {goal}")
+    cancelled = dispatch("Dispatch task", "review cancelled work")
+    assert not cancelled["claimed"]
+    ui.click_control(cancelled["goal"])
     ui.click_control("Cancel task")
-    until("native cancel removes the queued task", lambda: not agent("board")["tasks"])
-    ui.click_control("Timeline")
-    ui.wait_control("Task cancelled")
-    ui.click_control("Tasks")
+    ui.click_control("Confirm cancellation")
+    until("queued task removed after cancellation", lambda: not agent("board")["tasks"])
+    ui.click_control("Activity")
+    ui.wait_control("Task cancelled", prefix=True)
 
+    ui.click_control("Inbox")
     ui.click_control("Send message")
     edit("Message", "check the release notes")
     ui.click_control("Submit")
-    ui.click_control("Timeline")
-    ui.wait_control(f"{lead} → {worker}")
-    ui.wait_control("check the release notes")
-
-    ui.click_control("Inbox")
-    members = [member["name"] for member in agent("board")["participants"]]
-    ui.click_control("Open inbox", index=members.index(worker))
-    ui.wait_control("Refresh inbox")
-    ui.wait_control("check the release notes")
-
-    ui.click_control("Agents")
+    ui.click_control("Open inbox", index=participants.index(worker))
+    ui.wait_control(f"Inbox for {worker['name']}")
+    ui.click_control("Refresh inbox")
+    ui.wait_control(f"{lead} → {worker['name']} · check the release notes")
+    ui.click_control("Participants")
     ui.click_control("Refresh participants")
-    ui.wait_control(worker)
-    ui.click_control("Leave")
+    ui.click_control("Leave participant", index=participants.index(worker))
     until(
-        "native leave removes a participant",
-        lambda: len(agent("board")["participants"]) == 1,
+        "participant left the board", lambda: len(agent("board")["participants"]) == 1
     )
+    ui.click_control("Activity")
+    ui.wait_control("Task cancelled", prefix=True)
+
+    ui.click_control("Back to terminals")
+    ui.wait_focus(terminal)
+    ui.shortcut("g")
+    ui.wait_control("Task cancelled", prefix=True)
+    ui.key("Escape")
+    ui.wait_focus(terminal)
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

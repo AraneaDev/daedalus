@@ -61,6 +61,7 @@ impl AppState {
             self.settings.open = false;
             self.failure_recipients = None;
             self.action_palette.close();
+            self.agent_board.scope.retire();
             self.active_workspace_id = None;
             self.focused_role = PaneRole::Agent;
             if let Some(ws) = self.workspaces.first() {

@@ -472,6 +472,11 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         (
             "/workbench-coordination.js",
             "text/javascript",
+            "sharing.preview_creation",
+        ),
+        (
+            "/workbench-agent-board.js",
+            "text/javascript",
             "agent.board",
         ),
     ] {

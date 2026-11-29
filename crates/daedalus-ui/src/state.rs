@@ -495,6 +495,7 @@ impl AppState {
             .get(&id)
             .copied()
             .unwrap_or(PaneRole::Agent);
+        self.agent_board.scope.retire();
         self.active_workspace_id = Some(id);
         self.focus_available_session();
         self.failure_recipients = None;

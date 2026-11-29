@@ -380,9 +380,8 @@ function currentDefinition(document, widget) {
   return widget.definition ?? document.templates.find(({ id }) => id === widget.template)?.definition;
 }
 
-function stableList(parent, signature, render) {
+function stableList(parent, signature, render, selector = "button, input, select, a[href]") {
   if (parent.dataset.signature === signature) return;
-  const selector = "button, input, select, a[href]";
   const active = document.activeElement;
   const focused = parent.contains(active) && active.matches(selector);
   const key = (control) => JSON.stringify([

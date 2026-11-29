@@ -293,14 +293,13 @@ daedalus-ctl pane spawn WORKSPACE_UUID --role service -- \
 
 ## Agent coordination
 
-The agent bridge gives already-open agent panes a shared task board, inbox, and timeline.
-The **Agents** button opens the native board, and a workspace with multiple open agent panes
-shows it automatically. In its **Agents** tab, register panes and pick an orchestrator. Use
-**Tasks** to approve or reject proposals. In **Dispatch settings**, choose approval or Auto-start.
-The **Activity** tab shows recent messages and results. Auto-start queues tasks for participating
-agents to claim when ready. You can reach these controls from **Settings → Agent dispatch**.
-
-![Agent board showing a selected orchestrator, a proposal awaiting approval, and active work](docs/images/agent-coordination.png)
+Open **Agent Board** in the web or desktop workbench. On desktop, **Ctrl+Shift+G**
+opens it from a terminal. In **Participants**, register an available Agent terminal
+and choose an online orchestrator. In **Tasks**, review proposals, queued work,
+and active claims. Direct dispatch queues work for the recipient to claim.
+**Inbox** shows messages and assignments per participant. **Activity** shows results
+and lets you create a follow-up from an earlier task. Use **Back to terminals** to
+return to the terminal you were using.
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
@@ -482,9 +481,9 @@ Use **Commands** or **Ctrl/Cmd+K** to search for actions.
 **Settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
 file or the daemon-host repository configuration before applying it. When a preview reports
 conflicts, choose which values to keep and review the result before saving. **Agent Board**
-shows participants, tasks, approvals, inboxes, and the timeline. Approval is required for
-dispatch by default. Workspace activity and connection diagnostics show attribution and
-state changes from the UI and command-line clients.
+opens a workspace view for participants, approvals, inboxes, and task results. Dispatch requires
+approval by default. Workspace activity and connection diagnostics show attribution and state
+changes from the UI and command-line clients.
 
 | Method and route | Purpose |
 | --- | --- |
@@ -703,6 +702,11 @@ The smoke test uses Playwright with Chromium and starts a temporary daemon. Set
 `DAEDALUS_TEST_BIN_DIR` for a custom Cargo target directory,
 `DAEDALUS_PLAYWRIGHT_MODULE` for a Playwright installation outside Node's search path, and
 `DAEDALUS_CHROMIUM` for an alternate Chromium executable.
+
+Run `scripts/check-workbench-parity.sh` on Linux to verify daemon, native, and browser workflows
+with the desktop and Playwright dependencies from CI. It builds into a temporary Cargo target
+and removes its scratch directory when it exits. Set `CARGO_TARGET_DIR` to reuse an existing
+build cache between runs.
 
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 

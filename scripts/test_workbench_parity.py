@@ -1,4 +1,9 @@
+import os
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from check_workbench_parity import check, passing_tests
 
@@ -79,6 +84,44 @@ class MatrixTest(unittest.TestCase):
                 "terminal.close typed scenario did not pass: typed_close",
             ],
         )
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
+class ParityCleanupTest(unittest.TestCase):
+    def test_removes_owned_scratch_and_build_directory_on_failure(self):
+        self.check_cleanup(retain_target=False)
+
+    def test_preserves_supplied_build_directory_on_failure(self):
+        self.check_cleanup(retain_target=True)
+
+    def check_cleanup(self, *, retain_target):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cargo = root / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\n"
+                'mkdir -p "$CARGO_TARGET_DIR"\n'
+                'touch "$CARGO_TARGET_DIR/build-output"\n'
+                'printf "%s\n" "$TMPDIR" "$CARGO_TARGET_DIR" > "$PARITY_TEST_PATHS"\n'
+                "exit 37\n"
+            )
+            cargo.chmod(0o755)
+            paths = root / "paths"
+            env = {
+                **os.environ,
+                "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                "TMPDIR": str(root),
+                "PARITY_TEST_PATHS": str(paths),
+            }
+            env.pop("CARGO_TARGET_DIR", None)
+            if retain_target:
+                env["CARGO_TARGET_DIR"] = str(root / "shared-target")
+            script = Path(__file__).with_name("check-workbench-parity.sh")
+            result = subprocess.run(["bash", script], env=env, capture_output=True)
+            self.assertEqual(result.returncode, 37, result.stderr.decode())
+            scratch, target = map(Path, paths.read_text().splitlines())
+            self.assertFalse(scratch.exists())
+            self.assertEqual((target / "build-output").exists(), retain_target)
 
 
 if __name__ == "__main__":

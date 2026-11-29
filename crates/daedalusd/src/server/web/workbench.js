@@ -95,7 +95,7 @@ async function request(path, payload, mutates = false) {
   return body;
 }
 
-async function execute(action, fields = {}) {
+async function execute(action, fields = {}, { replayUnconfirmed = true } = {}) {
   const mutates = !knownReads.has(action);
   const path = "/api/v2/actions/" + action;
   const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
@@ -104,7 +104,7 @@ async function execute(action, fields = {}) {
   try {
     reply = await request(path, payload, mutates);
   } catch (error) {
-    if (!error.unconfirmed || !epoch) throw error;
+    if (!replayUnconfirmed || !error.unconfirmed || !epoch) throw error;
     // Reconcile through read endpoints before replaying the same request ID.
     // A daemon restart loses the original deduplication record.
     try {

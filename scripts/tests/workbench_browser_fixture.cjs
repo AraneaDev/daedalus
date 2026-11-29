@@ -5,6 +5,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
 const fixture = require("./fixtures/workbench-actions-v2.json");
+const { agentBoardReply, emptyAgentBoard } = require("./fixtures/agent-board.cjs");
 
 const assets = join(__dirname, "../../crates/daedalusd/src/server/web");
 const token = "b".repeat(32);
@@ -19,6 +20,11 @@ const row = (text, num, abs = num) => ({
   row_index: num, abs_row: abs, wraps: false,
   cells: Array.from(text, (text) => ({ text, fg: "Default", bg: "Default", flags: "", width: 1 })),
 });
+const coloredRow = (index) => {
+  const line = row("Claude-style background", index, index + 12);
+  for (const cell of line.cells) cell.bg = { Rgb: [39, 51, 68] };
+  return line;
+};
 const userWorkspace = {
   id: fixture.workspace, root_dir: "/fixture/project", name: "Fixture project",
   slot_index: 0, injected_env: {}, port_offset: 0, compose_project_name: null,
@@ -33,7 +39,7 @@ const snapshot = {
   pane_id: fixture.pane, seq: 8, cols: 24, rows: 4, scrollback_len: 12, history_generation: 0,
   cursor: { visible: true, col: 1, row: 0 },
   terminal_modes: { mouse: "Drag", sgr_mouse: true, bracketed_paste: true },
-  rows_data: [row("Initial text", 0, 12), row("Rendered live row", 1, 13), row("", 2, 14), row("", 3, 15)],
+  rows_data: [row("Initial text", 0, 12), row("Rendered live row", 1, 13), coloredRow(2), coloredRow(3)],
 };
 const delta = {
   pane_id: snapshot.pane_id, seq: 9, cols: snapshot.cols, rows: snapshot.rows, cursor: snapshot.cursor,
@@ -56,7 +62,7 @@ async function start(t, workspace = userWorkspace) {
   const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
   const state = {
     settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
-    library: { revision: 2, templates: [] }, board: { mode: "require_approval", orchestrator: null, participants: [], proposals: [], tasks: [], recent: [] },
+    library: { revision: 2, templates: [] }, board: emptyAgentBoard(), agentBoards: new Map(),
     workspace, appliedCreation: null, statusChanges: 0, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
   const paneOutput = new Map([
     [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
@@ -73,6 +79,7 @@ async function start(t, workspace = userWorkspace) {
       "/workbench.js": ["workbench.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
+      "/workbench-agent-board.js": ["workbench-agent-board.js", "text/javascript"],
     }[path];
     if (asset) {
       response.writeHead(200, {
@@ -120,8 +127,41 @@ async function start(t, workspace = userWorkspace) {
     calls.push(call);
     const data = call.request;
     let result;
-    const agent = (kind, values = {}) => rpc("AgentBus", { kind, ...values });
-    const record = (kind, values) => state.board.recent.push({ sequence: state.board.recent.length + 1, kind, ...values });
+    if (data.action.startsWith("agent.")) {
+      const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);
+      const failure = await state.agentBeforeRequest?.(data);
+      if (failure) {
+        fail(failure);
+        return;
+      }
+      const workspace = (state.workspaces ?? [state.workspace]).find((entry) => entry?.id === data.workspace_id);
+      if (!workspace) {
+        fail("This workspace is unavailable");
+        return;
+      }
+      let board = data.workspace_id === fixture.workspace ? state.board : state.agentBoards.get(data.workspace_id);
+      if (!board) {
+        board = emptyAgentBoard();
+        state.agentBoards.set(data.workspace_id, board);
+      }
+      if (data.action === "agent.list" && board === state.board && state.agentList) {
+        board.participants = state.agentList;
+        state.agentList = null;
+      }
+      try {
+        // Capture replies before the delivery hook simulates a slow connection.
+        result = structuredClone(agentBoardReply(board, workspace, data));
+      } catch (error) {
+        fail(error.message);
+        return;
+      }
+      if (await state.agentAfterRequest?.(data, result) === false) {
+        response.destroy();
+        return;
+      }
+      send({ result, cursor: fixture.cursor });
+      return;
+    }
     switch (data.action) {
       case "settings.get": result = rpc("Workbench", state.settings); break;
       case "settings.update":
@@ -252,85 +292,10 @@ async function start(t, workspace = userWorkspace) {
           entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: { pane_id: fixture.pane, abs_row: 12, pane_seq: 1, history_generation: 0 } } }],
         });
         break;
-      case "agent.board": result = agent("board", state.board); break;
-      case "agent.list":
-        if (state.agentList) {
-          state.board.participants = state.agentList;
-          state.agentList = null;
-        }
-        result = agent("members", { participants: state.board.participants, orchestrator: state.board.orchestrator });
+      case "workspace.list": result = rpc("Workspaces", state.workspaces ?? (state.workspace ? [state.workspace] : [])); break;
+      case "workspace.state":
+        result = rpc("WorkspaceResolved", state.workspaces?.find(({ id }) => id === data.workspace_id) ?? state.workspace);
         break;
-      case "agent.join":
-        state.board.participants.push({ name: data.name, pane: data.pane, online: true });
-        record("joined", { name: data.name, pane: data.pane });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      case "agent.select_orchestrator":
-        state.board.orchestrator = data.name;
-        record("orchestrator_selected", { name: data.name });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      case "agent.set_approval_mode":
-        state.board.mode = data.mode;
-        record("approval_mode_changed", { mode: data.mode });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      case "agent.leave":
-        state.board.participants = state.board.participants.filter(({ name }) => name !== data.name);
-        record("participant_left", { name: data.name });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      case "agent.dispatch": {
-        const task = { id: "88888888-8888-4888-8888-888888888888", from: data.from, to: data.to, goal: data.goal, done_when: data.done_when, artifacts: data.artifacts, claimed: false };
-        const proposal = state.board.mode === "require_approval";
-        (proposal ? state.board.proposals : state.board.tasks).push(task);
-        record(proposal ? "task_proposed" : "task_dispatched", { task });
-        result = agent(proposal ? "proposed" : "dispatched", { task });
-        break;
-      }
-      case "agent.approve": {
-        const [task] = state.board.proposals.splice(0, 1);
-        state.board.tasks.push(task);
-        record("task_dispatched", { task });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      }
-      case "agent.reject":
-      case "agent.cancel": {
-        const task = [...state.board.proposals, ...state.board.tasks].find(({ id }) => id === data.task);
-        state.board.proposals = state.board.proposals.filter(({ id }) => id !== data.task);
-        state.board.tasks = state.board.tasks.filter(({ id }) => id !== data.task);
-        record(data.action === "agent.reject" ? "task_rejected" : "task_cancelled", { task: data.task, to: task.to, by: data.from });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      }
-      case "agent.claim": {
-        const task = state.board.tasks.find(({ to }) => to === data.name);
-        if (task) task.claimed = true;
-        if (task) record("task_claimed", { name: data.name, task: task.id });
-        result = agent("claimed", { task });
-        break;
-      }
-      case "agent.finish":
-        state.board.tasks = state.board.tasks.filter(({ id }) => id !== data.task);
-        record("task_finished", { name: data.name, task: data.task, outcome: data.outcome, result: data.result });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      case "agent.send":
-        record("message", { from: data.from, to: data.to, text: data.text });
-        result = agent("updated", { sequence: state.board.recent.length });
-        break;
-      case "agent.inbox":
-        result = agent("inbox", {
-          tasks: state.board.tasks.filter(({ to }) => to === data.name),
-          messages: { cursor: state.board.recent.length, gap: false, events: state.board.recent.filter((e) => e.kind === "message" && e.to === data.name && e.sequence > data.after) },
-        });
-        break;
-      case "agent.timeline":
-        result = agent("timeline", { page: { cursor: state.board.recent.length, gap: false, events: state.board.recent.filter((e) => e.sequence > data.after) } });
-        break;
-      case "workspace.list": result = rpc("Workspaces", state.workspace ? [state.workspace] : []); break;
-      case "workspace.state": result = rpc("WorkspaceResolved", state.workspace); break;
       case "session.inspect":
         result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated" } };
         break;
@@ -480,6 +445,43 @@ async function poll(fn) {
   for (let i = 0; i < 100 && !fn(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
   assert(fn());
 }
+
+test("the terminal fills the desktop work area and fits the PTY it controls", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 2400, height: 1000 });
+  const viewport = page.locator("#terminal-viewport");
+  await viewport.getByText("Initial text", { exact: false }).waitFor();
+  const box = await viewport.boundingBox();
+  assert(box.x + box.width > 2350, "the terminal reaches the right edge of the work area");
+  assert(box.y + box.height > 925, "the terminal reaches the bottom of the work area");
+
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  const sizes = () => calls.filter(({ request }) => request.action === "terminal.resize").map(({ request }) => request);
+  await poll(() => sizes().length === 1);
+  const initial = sizes()[0];
+  await page.setViewportSize({ width: 1440, height: 820 });
+  await poll(() => sizes().length === 2);
+  assert(sizes()[1].cols < initial.cols);
+  assert(sizes()[1].rows < initial.rows);
+});
+
+test("ANSI backgrounds paint to the boundary of neighboring terminal rows", async (t) => {
+  const { page } = await start(t);
+  const runs = page.getByText("Claude-style background", { exact: true });
+  await runs.last().waitFor();
+  const bounds = await runs.evaluateAll((nodes) => nodes.map((node) => {
+    const { top, bottom } = node.getBoundingClientRect();
+    const row = node.parentElement.getBoundingClientRect();
+    return { top, bottom, rowTop: row.top, rowBottom: row.bottom, color: getComputedStyle(node).backgroundColor };
+  }));
+  assert.equal(bounds.length, 2);
+  for (const run of bounds) {
+    assert.equal(run.color, "rgb(39, 51, 68)");
+    assert.equal(run.top, run.rowTop);
+    assert.equal(run.bottom, run.rowBottom);
+  }
+  assert.equal(bounds[0].bottom, bounds[1].top);
+});
 
 test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
   const { page, calls, state, errors } = await start(t);
@@ -704,24 +706,53 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   ];
   state.board.orchestrator = "lead";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const board = page.getByRole("dialog", { name: "Agent Board" });
-  await board.getByRole("button", { name: "Dispatch work" }).click();
-  const dispatch = page.getByRole("dialog", { name: "Dispatch work" });
-  await dispatch.getByLabel("Recipient").selectOption("worker");
-  await dispatch.getByLabel("Goal").fill("Run the fixture");
-  await dispatch.getByLabel("Done when").fill("Output is green");
-  await dispatch.getByRole("button", { name: "Dispatch task" }).click();
-  await board.getByRole("heading", { name: "Run the fixture" }).waitFor();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  for (const goal of ["First proposed", "Run the fixture"]) {
+    await board.getByRole("button", { name: "Propose task", exact: true }).click();
+    const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
+    await dispatch.getByLabel("Recipient").selectOption("worker");
+    await dispatch.getByLabel("Goal").fill(goal);
+    await dispatch.getByLabel("Done when").fill("Output is green");
+    await dispatch.getByLabel(/Artifact references/).fill("test-report.txt");
+    await dispatch.getByRole("button", { name: "Propose task", exact: true }).click();
+    await dispatch.waitFor({ state: "hidden" });
+  }
+  for (const goal of ["Run the fixture", "First proposed"]) {
+    await board.getByRole("button", { name: goal, exact: true }).click();
+    await details.getByText("Output is green", { exact: true }).waitFor();
+    await details.getByText("test-report.txt", { exact: true }).waitFor();
+    await details.getByRole("button", { name: "Approve task", exact: true }).click();
+    await details.waitFor({ state: "hidden" });
+  }
   assert(!calls.some(({ request }) => request.action === "agent.claim"));
-  await board.getByRole("button", { name: "Approve task · Run the fixture" }).click();
-  await board.getByRole("button", { name: "Claim next task · worker" }).click();
-  await board.getByRole("button", { name: "Finish task · Run the fixture" }).click();
-  const finish = page.getByRole("dialog", { name: "Finish task" });
+  await board.getByRole("button", { name: "Claim next · worker", exact: true }).click();
+  await board.getByText("Claimed Run the fixture.", { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Report result", exact: true }).click();
+  const finish = board.getByRole("region", { name: "Report result", exact: true });
+  await finish.getByText("Output is green", { exact: true }).waitFor();
   await finish.getByLabel("Result").fill("All green");
   await finish.getByRole("button", { name: "Save task outcome" }).click();
   await board.getByText("Task finished.").waitFor();
-  assert.deepEqual(calls.filter(({ request }) => ["agent.dispatch", "agent.approve", "agent.claim", "agent.finish"].includes(request.action))
-    .map(({ request }) => request.action), ["agent.dispatch", "agent.approve", "agent.claim", "agent.finish"]);
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  await board.getByText("All green", { exact: true }).waitFor();
+  const retained = board.locator("details").filter({ hasText: "test-report.txt" });
+  await retained.locator("summary").click();
+  assert(await retained.getByText("test-report.txt", { exact: true }).isVisible());
+  state.board.recent.push({
+    sequence: state.board.recent.at(-1).sequence + 1,
+    kind: "message", from: "lead", to: "worker", text: "New activity",
+  });
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await board.getByText(/New activity/).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Task brief");
+  assert(await retained.getByText("test-report.txt", { exact: true }).isVisible());
+  await board.getByRole("button", { name: "Create follow-up", exact: true }).click();
+  const followup = board.getByRole("region", { name: "Propose task", exact: true });
+  assert.equal(await followup.getByLabel("Goal").inputValue(), "Run the fixture");
+  assert.equal(await followup.getByLabel("Done when").inputValue(), "Output is green");
+  assert.equal(await followup.getByLabel(/Artifact references/).inputValue(), "test-report.txt");
+  await followup.getByText("All green", { exact: true }).waitFor();
   assert.equal(calls.find(({ request }) => request.action === "agent.finish").request.name, "worker");
 });
 
@@ -803,8 +834,8 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const board = page.getByRole("dialog", { name: "Agent Board" });
-  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByLabel("Participant name").fill("custom-lead");
   await board.getByRole("button", { name: "Register participant" }).click();
   await board.getByRole("heading", { name: "custom-lead" }).waitFor();
@@ -820,18 +851,24 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await board.getByRole("button", { name: "Inbox", exact: true }).click();
   await board.getByLabel("Inbox participant").selectOption("reviewer");
   await board.getByRole("button", { name: "Send a message" }).click();
-  const message = page.getByRole("dialog", { name: "Send a message" });
+  const message = board.getByRole("region", { name: "Send a message" });
   await message.getByLabel("Message", { exact: true }).fill("Review findings");
   await message.getByRole("button", { name: "Send message", exact: true }).click();
   await board.getByText("custom-lead → reviewer · Review findings").waitFor();
-  await board.getByRole("button", { name: "Timeline", exact: true }).click();
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
   await board.getByText("custom-lead became orchestrator").waitFor();
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();
   await poll(() => calls.filter(({ request }) => request.action === "agent.timeline").length >= 2);
   assert(calls.filter(({ request }) => request.action === "agent.timeline").at(-1).request.after > 0);
-  await board.getByRole("button", { name: "Close", exact: true }).click();
+  await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByText("custom-lead became orchestrator").waitFor();
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.getByRole("heading", { name: "reviewer" }).waitFor();
+  await board.getByRole("button", { name: "Back to terminals" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "terminal-capture");
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  await board.getByRole("heading", { name: "reviewer" }).waitFor();
 });
 
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
@@ -883,19 +920,24 @@ test("Agent Board lists participants and removes them after rejection or cancell
   state.board.tasks = [{ ...task, id: canceled, goal: "Collect notes" }];
 
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const board = page.getByRole("dialog", { name: "Agent Board" });
-  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
   const remove = board.getByRole("button", { name: "Remove participant worker" });
   await remove.waitFor();
   assert(await remove.isDisabled());
   await board.getByRole("button", { name: "Tasks", exact: true }).click();
-  await board.getByRole("button", { name: "Reject task · Review notes" }).click();
+  await board.getByRole("button", { name: "Review notes", exact: true }).click();
+  await board.getByRole("button", { name: "Reject task", exact: true }).click();
   await board.getByText("Task rejected.").waitFor();
   await board.getByRole("heading", { name: "Review notes" }).waitFor({ state: "hidden" });
-  await board.getByRole("button", { name: "Cancel task · Collect notes" }).click();
+  await board.getByRole("button", { name: "Collect notes", exact: true }).click();
+  await board.getByRole("button", { name: "Cancel task", exact: true }).click();
+  const cancel = board.getByRole("region", { name: "Cancel task", exact: true });
+  await cancel.getByText(/terminal process can continue/i).waitFor();
+  await cancel.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
   await board.getByText("Task canceled.").waitFor();
-  await board.getByText("There are no proposed or active tasks.").waitFor();
-  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await board.getByRole("button", { name: "Collect notes", exact: true }).waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
   await remove.click();
   await board.getByText("Participant removed.").waitFor();
   await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });
@@ -907,6 +949,263 @@ test("Agent Board lists participants and removes them after rejection or cancell
     { action: "agent.cancel", workspace_id: fixture.workspace, from: "lead", task: canceled },
     { action: "agent.leave", workspace_id: fixture.workspace, name: "worker" },
   ]);
+});
+
+test("Agent Board reconnects a claimed assignment and confirms cancellation before drafting a replacement", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  const task = {
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "worker",
+    goal: "Recover the old assignment", done_when: "Save the log",
+    artifacts: [" report.log ", "reports/line\r\nnotes.log"], claimed: true,
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "worker", pane: replacementPane, online: false },
+  ];
+  state.board.tasks = [task];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.getByRole("button", { name: "Reconnect participant · worker", exact: true }).click();
+  const reconnect = board.getByRole("region", { name: "Reconnect participant", exact: true });
+  await reconnect.getByLabel("Replacement Agent terminal").selectOption(secondPane);
+  await reconnect.getByRole("button", { name: "Reconnect participant", exact: true }).click();
+  await board.getByText("Participant reconnected.", { exact: true }).waitFor();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: task.goal, exact: true }).click();
+  await board.getByRole("button", { name: "Report result", exact: true }).click();
+  const report = board.getByRole("region", { name: "Report result", exact: true });
+  await report.getByLabel("Outcome").selectOption("blocked");
+  await report.getByLabel("Result").fill("Needs maintainer input");
+  await report.getByRole("button", { name: "Save task outcome" }).click();
+  await board.getByText("Task finished.", { exact: true }).waitFor();
+  assert(calls.some(({ request }) => request.action === "agent.finish" && request.task === task.id));
+
+  state.workspace = { ...workspace, panes: workspace.panes.filter(({ id }) => id !== secondPane) };
+  state.board.tasks = [{ ...task, id: "99999999-9999-4999-8999-999999999999", goal: "Redispatch offline" }];
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByRole("button", { name: "Redispatch offline", exact: true }).click();
+  await board.getByRole("button", { name: "Cancel task", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Cancel and redispatch", exact: true }).click();
+  const cancel = board.getByRole("region", { name: "Cancel and redispatch", exact: true });
+  await cancel.getByText(/terminal process can continue/i).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.cancel"));
+  let failNextBoard = false;
+  state.agentBeforeRequest = (request) => {
+    if (failNextBoard && request.action === "agent.board") {
+      failNextBoard = false;
+      return "Fixture refresh failure";
+    }
+  };
+  state.agentAfterRequest = (request) => {
+    if (request.action === "agent.cancel") failNextBoard = true;
+  };
+  await cancel.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+  await board.getByText(/Task canceled. The board could not refresh/).waitFor();
+  assert.equal(state.board.tasks.length, 0);
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  assert.equal(await draft.getByLabel("Goal").inputValue(), "Redispatch offline");
+  assert.equal(await draft.getByLabel("Done when").inputValue(), task.done_when);
+  assert.equal(await draft.getByLabel(/Artifact references/).inputValue(), " report.log \nreports/line\nnotes.log");
+  assert.equal(await draft.getByLabel("Recipient").inputValue(), "");
+  await draft.getByLabel("Recipient").selectOption("lead");
+  await draft.getByRole("button", { name: "Propose task", exact: true }).click();
+  await draft.getByText(/Refresh board and check the latest state/).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.dispatch"));
+
+  state.board.mode = "auto_start";
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  const direct = board.getByRole("region", { name: "Dispatch task", exact: true });
+  await direct.getByText(/queues work for the recipient to claim/).waitFor();
+  await direct.getByRole("button", { name: "Dispatch task", exact: true }).click();
+  await direct.getByText(/approval policy changed/).waitFor();
+  assert.equal(await direct.getByLabel("Goal").inputValue(), "Redispatch offline");
+  await direct.getByRole("button", { name: "Dispatch task", exact: true }).click();
+  await board.getByText(/Task dispatched. The recipient can now claim it/).waitFor();
+  assert.equal(calls.filter(({ request }) => request.action === "agent.cancel").length, 1);
+  assert.equal(state.board.tasks[0].claimed, false);
+  assert.deepEqual(state.board.tasks[0].artifacts, task.artifacts);
+});
+
+test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
+  const { page, calls, state } = await start(t);
+  const task = {
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "lead",
+    goal: "Pending remote decision", done_when: "Confirm the outcome", artifacts: [], claimed: false,
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.proposals = [task];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const inspect = board.getByRole("button", { name: task.goal, exact: true });
+  await inspect.focus();
+  state.board.proposals.push({ ...task, id: "99999999-9999-4999-8999-999999999999", goal: "A new proposal" });
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  await page.keyboard.press("Enter");
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByText("Confirm the outcome").waitFor();
+  state.board.participants[0].online = false;
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await details.getByText(/recipient is offline/).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  state.board.participants[0].online = true;
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await details.getByRole("button", { name: "Cancel task", exact: true }).waitFor();
+  assert(await inspect.isHidden());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 1440, height: 720 });
+  assert(await inspect.isVisible());
+  const [card, panel] = await Promise.all([inspect.boundingBox(), details.boundingBox()]);
+  assert(card.x < panel.x, "wide task details share the row with the list");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  await inspect.click();
+  state.agentBeforeRequest = (request) => {
+    if (request.action === "agent.approve") state.board.proposals = state.board.proposals.filter(({ id }) => id !== task.id);
+  };
+  await details.getByRole("button", { name: "Approve task", exact: true }).click();
+  await board.getByText(/no pending task proposal/i).waitFor();
+  await details.getByText("This task is no longer active.").waitFor();
+  await page.keyboard.press("Escape");
+  const other = board.getByRole("button", { name: "A new proposal", exact: true });
+  await other.click();
+  await details.getByRole("button", { name: "Cancel task", exact: true }).click();
+  state.board.proposals = [];
+  await board.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+  await board.getByText("The task changed. Review its current details before canceling.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.cancel"));
+});
+
+test("Agent Board scopes late Inbox and mutation replies across participants and workspaces", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  const nextWorkspace = { ...workspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+  state.workspaces = [workspace, nextWorkspace];
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "worker", pane: secondPane, online: true },
+  ];
+  state.board.recent = [
+    { sequence: 1, kind: "message", from: "worker", to: "lead", text: "Lead only" },
+    { sequence: 2, kind: "message", from: "lead", to: "worker", text: "Worker only" },
+  ];
+  state.agentBoards.set(nextWorkspace.id, { mode: "require_approval", orchestrator: null, participants: [], proposals: [], tasks: [], recent: [] });
+  let releaseInbox;
+  const inboxPending = new Promise((resolve) => { releaseInbox = resolve; });
+  let releaseWrite;
+  const writePending = new Promise((resolve) => { releaseWrite = resolve; });
+  t.after(() => { releaseInbox(); releaseWrite(); });
+  state.agentAfterRequest = async (request) => {
+    if (request.action === "agent.inbox" && request.name === "lead") await inboxPending;
+    if (request.action === "agent.dispatch") await writePending;
+  };
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).click();
+  await board.getByText(/Loading lead/).waitFor();
+  const recipient = board.getByLabel("Inbox participant");
+  await recipient.selectOption("worker");
+  await board.getByText(/Worker only/).waitFor();
+  const leadResponse = page.waitForResponse((response) => response.url().endsWith("/agent.inbox") &&
+    response.request().postDataJSON()?.request.name === "lead");
+  releaseInbox();
+  await leadResponse;
+  assert.equal(await recipient.inputValue(), "worker");
+  assert.equal(await board.getByText(/Lead only/).count(), 0);
+
+  await board.getByRole("button", { name: "Propose task", exact: true }).click();
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  await draft.getByLabel("Recipient").selectOption("worker");
+  await draft.getByLabel("Goal").fill("Pending from previous workspace");
+  await draft.getByLabel("Done when").fill("Confirm response");
+  await draft.getByRole("button", { name: "Propose task", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.dispatch"));
+  await page.getByRole("button", { name: "Other workspace", exact: true }).click();
+  await board.getByText("Other workspace", { exact: true }).waitFor();
+  assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).getAttribute("aria-current"), "true");
+  const writeResponse = page.waitForResponse((response) => response.url().endsWith("/agent.dispatch"));
+  releaseWrite();
+  await writeResponse;
+  assert.equal(await board.getByText("Task proposed for approval.", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: workspace.name, exact: true }).click();
+  await board.getByText(/Worker only/).waitFor();
+  assert.equal(await recipient.inputValue(), "worker");
+});
+
+test("Agent Board keeps a newer draft when an earlier cancellation or claim is confirmed", async (t) => {
+  const { page, calls, state } = await start(t);
+  const task = {
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "offline",
+    goal: "Cancel the offline assignment", done_when: "Preserve the report", artifacts: [], claimed: true,
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "offline", pane: replacementPane, online: false },
+  ];
+  state.board.tasks = [task, {
+    ...task, id: "99999999-9999-4999-8999-999999999999", goal: "Queued assignment", to: "lead", claimed: false,
+  }];
+  let releaseCancel;
+  let releaseClaim;
+  const canceled = new Promise((resolve) => { releaseCancel = resolve; });
+  const claimed = new Promise((resolve) => { releaseClaim = resolve; });
+  t.after(() => { releaseCancel(); releaseClaim(); });
+  state.agentAfterRequest = async ({ action }) => {
+    if (action === "agent.cancel") await canceled;
+    if (action === "agent.claim") await claimed;
+  };
+
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: task.goal, exact: true }).click();
+  await board.getByRole("button", { name: "Cancel and redispatch", exact: true }).click();
+  await board.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.cancel"));
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  await board.getByRole("button", { name: "Propose task", exact: true }).click();
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  const goal = draft.getByLabel("Goal");
+  await goal.fill("Keep my latest draft");
+  releaseCancel();
+  await board.getByText("Task canceled.", { exact: true }).waitFor();
+  assert.equal(await goal.inputValue(), "Keep my latest draft");
+  await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+
+  await draft.getByRole("button", { name: "Back", exact: true }).click();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "Claim next · lead", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.claim"));
+  await board.getByRole("button", { name: "Propose task", exact: true }).click();
+  await goal.fill("Keep the draft during claim");
+  releaseClaim();
+  await board.getByText("Claimed Queued assignment.", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+  assert.equal(await goal.inputValue(), "Keep the draft during claim");
+});
+
+test("Agent Board Activity retains a blocked result after the original brief expires", async (t) => {
+  const { page, state } = await start(t);
+  const id = "88888888-8888-4888-8888-888888888888";
+  state.board.recent = [{ sequence: 513, kind: "task_finished", name: "worker", task: id, outcome: "blocked", result: "Awaiting access" }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  await board.getByText(/Earlier events have expired/).waitFor();
+  await board.getByRole("heading", { name: "Blocked", exact: true }).waitFor();
+  await board.getByText("worker · Task " + id, { exact: true }).waitFor();
+  await board.getByRole("button", { name: "Create follow-up", exact: true }).click();
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  await draft.getByText("Awaiting access", { exact: true }).waitFor();
+  assert.equal(await draft.getByLabel("Goal").inputValue(), "");
+  await draft.getByLabel("Goal").fill("Restore access");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
 test("opening for later preserves host environment and the default terminals can start afterward", async (t) => {

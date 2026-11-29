@@ -128,9 +128,11 @@ impl DaedalusApp {
             return;
         }
         if let Some(action) = self.agent_board_action_at(metrics) {
-            self.state.agent_board.focused = Some(action.clone());
+            if !matches!(action, daedalus_ui::agent_board::Action::Field(..)) {
+                self.state.agent_board.focused = Some(action.clone());
+            }
             self.activate_agent_board(action);
-        } else {
+        } else if !daedalus_ui::agent_board::is_visible(&self.state) {
             self.state.agent_board.focused = None;
             self.handle_viewport_click(metrics);
         }

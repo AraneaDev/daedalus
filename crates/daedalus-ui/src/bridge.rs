@@ -1,3 +1,5 @@
+mod agent_board;
+pub use agent_board::AgentBoardCheck;
 mod background_rpc;
 mod image_requests;
 mod launch;
@@ -120,6 +122,8 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         request: daedalus_proto::agent_bus::Request,
+        check: AgentBoardCheck,
+        scope: crate::agent_board::WorkspaceScope,
     },
     Workbench {
         workspace_id: WorkspaceId,
@@ -705,8 +709,8 @@ async fn session_loop(
             }
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = repo_status.join_next(), if repo_status.has_job() => {}
-            Some(Ok(events)) = agent_board.join_next(), if !agent_board.is_empty() => {
-                for event in events { sink.emit(event); }
+            Some(Ok(event)) = agent_board.join_next(), if !agent_board.is_empty() => {
+                if let Some(event) = event { sink.emit(event); }
             },
             Some(Ok(event)) = action_feed.join_next(), if !action_feed.is_empty() => sink.emit(event),
             Some(result) = images.join_next(), if !images.is_empty() => {
@@ -768,10 +772,10 @@ async fn session_loop(
                     });
                     continue;
                 }
-                if let UiCommand::AgentBoard { workspace_id, ticket, request } = cmd {
-                    use daedalus_proto::agent_bus::{Request, Reply};
+                if let UiCommand::AgentBoard { workspace_id, ticket, request, check, scope } = cmd {
+                    use daedalus_proto::agent_bus::Request;
                     let action = (request != Request::Board).then(|| {
-                        let legacy = ClientMessage::AgentBus { workspace_id, request };
+                        let legacy = ClientMessage::AgentBus { workspace_id, request: request.clone() };
                         match typed_actions::action_for(&legacy) {
                             Some(action) if conn.supports(action.id()) => conn.action_message_with_id(action, Some(ticket)),
                             _ => legacy,
@@ -780,37 +784,19 @@ async fn session_loop(
                     let board = conn.prepare_background(
                         ClientMessage::AgentBus { workspace_id, request: Request::Board }
                     );
-                    let endpoint = endpoint.to_owned();
-                    let token = auth_token.map(str::to_owned);
-                    agent_board.spawn(async move {
-                        let operation = async {
-                            let detail = if let Some(action) = action {
-                                match background_rpc::request(&endpoint, token.as_deref(), "agent board", action).await? {
-                                    ResponsePayload::AgentBus(reply) => Some(reply),
-                                    _ => return Err("Unexpected agent action response.".into()),
-                                }
-                            } else {
-                                None
-                            };
-                            let result = match background_rpc::request(&endpoint, token.as_deref(), "agent board", board).await? {
-                                ResponsePayload::AgentBus(Reply::Board(board)) => board,
-                                _ => return Err("Unexpected agent board response.".into()),
-                            };
-                            Ok((result, detail))
-                        };
-                        let result = tokio::time::timeout(Duration::from_secs(5), operation)
-                            .await
-                            .unwrap_or_else(|_| Err("Agent board request timed out. Refresh to confirm its result.".into()));
-                        let mut events = Vec::with_capacity(2);
-                        let result = result.map(|(board, detail)| {
-                            if let Some(reply) = detail {
-                                events.push(UiEvent::AgentBoardDetail { workspace_id, ticket, reply: Box::new(reply) });
-                            }
-                            board
-                        });
-                        events.push(UiEvent::AgentBoard { workspace_id, ticket, result: Box::new(result) });
-                        events
-                    });
+                    let operation = agent_board::Operation {
+                        endpoint: endpoint.to_owned(),
+                        token: auth_token.map(str::to_owned),
+                        workspace_id,
+                        ticket,
+                        request,
+                        action,
+                        board,
+                        check,
+                        scope,
+                    };
+                    let sink = Arc::clone(sink);
+                    agent_board.spawn(operation.run(move |event| sink.emit(event)));
                     continue;
                 }
                 let prepare = |request| {

@@ -252,11 +252,7 @@ pub(super) fn collect_prepared_quads(
             board.bounds.height,
             theme.border_unfocused,
         ));
-        for item in board
-            .items
-            .iter()
-            .filter(|item| item.rect.bottom() <= board.bounds.bottom())
-        {
+        for item in &board.items {
             paint_board_item(&mut quads, item);
         }
     }
