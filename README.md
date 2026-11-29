@@ -446,8 +446,7 @@ Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON s
 input. For example, inspect a workspace and its settings revision:
 
 ```sh
-printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}
-' "$WORKSPACE_ID" |
+printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}\n' "$WORKSPACE_ID" |
   daedalus-ctl rpc run
 ```
 
