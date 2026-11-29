@@ -9,6 +9,11 @@ const fixture = require("./fixtures/workbench-actions-v2.json");
 const assets = join(__dirname, "../../crates/daedalusd/src/server/web");
 const token = "b".repeat(32);
 const secondPane = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const spawnedPane = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const replacementPane = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const installerPane = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const templateToml = 'version = 1\n[template]\nid = "review-health"\nname = "Imported health"\n[template.definition.display]\nelements = [{ kind = "label", text = "Checks" }]\n';
+const reviewedTemplateToml = templateToml.replace("Imported health", "Reviewed health");
 const rpc = (key, data) => ({ type: "rpc", value: { [key]: data } });
 const row = (text, num, abs = num) => ({
   row_index: num, abs_row: abs, wraps: false,
@@ -53,6 +58,14 @@ async function start(t, workspace = userWorkspace) {
     settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
     library: { revision: 2, templates: [] }, board: { mode: "require_approval", orchestrator: null, participants: [], proposals: [], tasks: [], recent: [] },
     workspace, appliedCreation: null, statusChanges: 0, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
+  const paneOutput = new Map([
+    [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
+  ]);
+  const addPane = (id, role, { cols, rows }) => {
+    const pane = { ...userWorkspace.panes[0], id, role, cols, rows, cwd: state.workspace.root_dir };
+    state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
+    return rpc("PaneSpawned", pane);
+  };
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
     const asset = {
@@ -136,6 +149,31 @@ async function start(t, workspace = userWorkspace) {
       case "widget.preview":
         result = rpc("WidgetResult", { label: "Checks passing", level: "ok", details: [["Branch", "main"]] });
         break;
+      case "widget.update":
+      case "widget.duplicate":
+      case "widget.move":
+      case "widget.remove": {
+        assert.equal(data.revision, state.settings.revision);
+        const widgets = [...state.settings.document.widgets];
+        const index = widgets.findIndex(({ id }) => id === (data.widget?.id ?? data.widget_id));
+        assert(index >= 0);
+        if (data.action === "widget.update") widgets[index] = data.widget;
+        if (data.action === "widget.duplicate") {
+          const { name } = widgets[index];
+          widgets.splice(index + 1, 0, { ...widgets[index], id: data.new_id, name: name + " copy" });
+        }
+        if (data.action === "widget.move") {
+          const [widget] = widgets.splice(index, 1);
+          widgets.splice(data.position - 1, 0, widget);
+        }
+        if (data.action === "widget.remove") widgets.splice(index, 1);
+        state.settings = { revision: data.revision + 1, document: { ...state.settings.document, widgets } };
+        result = rpc("Workbench", state.settings);
+        break;
+      }
+      case "widget.refresh":
+        result = rpc("WidgetResults", [{ id: data.widget, result: { label: "Checks just refreshed", level: "ok", details: [] } }]);
+        break;
       case "widget.results": result = rpc("WidgetResults", state.settings.document.widgets.map(({ id }) => ({ id, result: { label: "Healthy", level: "ok", details: [] } }))); break;
       case "widget.pin": {
         assert.equal(data.revision, state.settings.revision);
@@ -147,6 +185,12 @@ async function start(t, workspace = userWorkspace) {
       case "widget.activate": result = rpc("WidgetAction", { Output: { label: "Action performed", level: "ok", details: [] } }); break;
       case "widget.invoke": result = rpc("WidgetAction", { Output: { label: "Declared action performed", level: "ok", details: [] } }); break;
       case "widget.template.list": result = rpc("WidgetLibrary", state.library); break;
+      case "widget.template.decode":
+        result = rpc("WidgetTemplate", {
+          id: "review-health", name: "Imported health", definition: { display: { elements: [{ kind: "label", text: "Checks" }] } },
+        });
+        break;
+      case "widget.template.encode": result = rpc("WorkbenchToml", reviewedTemplateToml); break;
       case "widget.template.update":
         assert.equal(data.revision, state.library.revision);
         state.library = { revision: data.revision + 1, templates: data.templates };
@@ -209,7 +253,13 @@ async function start(t, workspace = userWorkspace) {
         });
         break;
       case "agent.board": result = agent("board", state.board); break;
-      case "agent.list": result = agent("members", { participants: state.board.participants, orchestrator: state.board.orchestrator }); break;
+      case "agent.list":
+        if (state.agentList) {
+          state.board.participants = state.agentList;
+          state.agentList = null;
+        }
+        result = agent("members", { participants: state.board.participants, orchestrator: state.board.orchestrator });
+        break;
       case "agent.join":
         state.board.participants.push({ name: data.name, pane: data.pane, online: true });
         record("joined", { name: data.name, pane: data.pane });
@@ -315,11 +365,20 @@ async function start(t, workspace = userWorkspace) {
       case "workspace.recent":
         result = rpc("RecentProjects", [{ name: userWorkspace.name, root_dir: userWorkspace.root_dir, last_used: 1, has_setup: false }]);
         break;
+      case "workspace.create":
       case "workspace.create_manual":
-        state.workspace = { ...userWorkspace, name: data.name, root_dir: data.root_dir, panes: [] };
+        state.workspace = {
+          ...userWorkspace, name: data.name, root_dir: data.root_dir, panes: [],
+          default_panes_pending: data.action === "workspace.create", injected_env: data.env ?? {},
+        };
         result = rpc("WorkspaceCreated", state.workspace);
         break;
-      case "setup.inspect": result = rpc("SetupInspection", inspection); break;
+      case "workspace.provision":
+        state.workspace = { ...state.workspace, default_panes_pending: false, panes: userWorkspace.panes };
+        result = { type: "provisioned", value: { workspace_id: state.workspace.id, outcomes: [] } };
+        break;
+      case "workspace.run_manifest_action": result = { type: "rpc", value: "Ok" }; break;
+      case "setup.inspect": result = rpc("SetupInspection", state.inspection ?? inspection); break;
       case "setup.save_and_launch":
       case "setup.launch_reviewed": {
         state.launches++;
@@ -340,13 +399,29 @@ async function start(t, workspace = userWorkspace) {
       }
       case "terminal.updates": {
         const value = { ...fixture.terminal.result.value, resize_owner: state.owner };
-        const activeSnapshot = { ...snapshot, pane_id: data.pane_id };
+        const output = paneOutput.get(data.pane_id);
+        const activeSnapshot = {
+          ...snapshot, pane_id: data.pane_id,
+          rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
+        };
         if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
-        else if (data.after == null) value.snapshot = activeSnapshot;
+        else if (data.after == null && !state.snapshotFallback) value.snapshot = activeSnapshot;
         else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [delta];
         result = { type: "terminal", value };
         break;
       }
+      case "terminal.snapshot":
+        state.snapshotFallback = false;
+        result = rpc("Snapshot", {
+          ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
+        });
+        break;
+      case "terminal.spawn": result = addPane(spawnedPane, data.role, data); break;
+      case "terminal.replace_agent":
+        state.workspace.panes = state.workspace.panes.filter(({ id }) => id !== data.old_pane_id);
+        result = addPane(replacementPane, "agent", data);
+        break;
+      case "terminal.preview_image": result = rpc("ImagePreview", { width: 1, height: 1, rgba: [17, 93, 185, 255] }); break;
       case "terminal.take_resize_ownership":
         state.owner = call.session_id;
         result = { type: "resize_owner", value: { owner: state.owner } };
@@ -370,7 +445,8 @@ async function start(t, workspace = userWorkspace) {
         });
         break;
       case "terminal.forward_failure": result = { type: "forwarded", value: { exit_code: 4 } }; break;
-      case "setup.launch_runner": result = rpc("PaneSpawned", userWorkspace.panes[1]); break;
+      case "setup.install": result = addPane(installerPane, "runner", data); break;
+      case "setup.launch_runner": result = addPane(secondPane, "runner", data); break;
       case "terminal.input":
         if (state.failResponse) {
           state.failResponse = false;
@@ -595,6 +671,9 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
   const sharing = page.getByRole("dialog", { name: "Sharing" });
+  await sharing.getByText("Repository configuration is available to review.").waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
+    { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';
   await sharing.getByLabel("Workspace TOML file").setInputFiles({
     name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from(contents),
@@ -789,4 +868,245 @@ test("template instantiation keeps the reference and separates displayed and oth
   assert.equal(calls.find(({ request }) => request.action === "widget.create").request.widget.template, "health");
   assert.equal(calls.find(({ request }) => request.action === "widget.invoke").request.revision, 5);
   assert.equal(calls.find(({ request }) => request.action === "widget.activate").request.action_id, "visible");
+});
+
+test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  const rejected = "88888888-8888-4888-8888-888888888888";
+  const canceled = "99999999-9999-4999-8999-999999999999";
+  const task = { from: "lead", to: "worker", done_when: "", artifacts: [], claimed: false };
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.agentList = [...state.board.participants, { name: "worker", pane: secondPane, online: true }];
+  state.board.proposals = [{ ...task, id: rejected, goal: "Review notes" }];
+  state.board.tasks = [{ ...task, id: canceled, goal: "Collect notes" }];
+
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  const remove = board.getByRole("button", { name: "Remove participant worker" });
+  await remove.waitFor();
+  assert(await remove.isDisabled());
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "Reject task · Review notes" }).click();
+  await board.getByText("Task rejected.").waitFor();
+  await board.getByRole("heading", { name: "Review notes" }).waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Cancel task · Collect notes" }).click();
+  await board.getByText("Task canceled.").waitFor();
+  await board.getByText("There are no proposed or active tasks.").waitFor();
+  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await remove.click();
+  await board.getByText("Participant removed.").waitFor();
+  await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });
+
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.list")[0].request,
+    { action: "agent.list", workspace_id: fixture.workspace });
+  assert.deepEqual(calls.filter(({ request }) => ["agent.reject", "agent.cancel", "agent.leave"].includes(request.action)).map(({ request }) => request), [
+    { action: "agent.reject", workspace_id: fixture.workspace, task: rejected },
+    { action: "agent.cancel", workspace_id: fixture.workspace, from: "lead", task: canceled },
+    { action: "agent.leave", workspace_id: fixture.workspace, name: "worker" },
+  ]);
+});
+
+test("opening for later preserves host environment and the default terminals can start afterward", async (t) => {
+  const { page, calls } = await start(t, null);
+  await page.getByRole("button", { name: "New workspace" }).click();
+  const create = page.getByRole("dialog", { name: "New workspace" });
+  await create.getByLabel("Name", { exact: true }).fill("Deferred setup");
+  await create.getByLabel("Directory on daemon host").fill("/fixture/deferred");
+  await create.getByText("Advanced workspace options").click();
+  await create.getByLabel("Environment on daemon host", { exact: false }).fill("MODE=review\nLABEL=one two");
+  await create.getByRole("button", { name: "Open and set up later" }).click();
+  await page.getByRole("heading", { name: "Deferred setup" }).waitFor();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Start default terminals" }).click();
+  await page.getByText("Default terminals ready.").waitFor();
+  await page.getByRole("button", { name: "Agent", exact: true }).waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.action === "workspace.create").request, {
+    action: "workspace.create", name: "Deferred setup", root_dir: "/fixture/deferred",
+    env: { MODE: "review", LABEL: "one two" },
+  });
+  assert.deepEqual(calls.find(({ request }) => request.action === "workspace.provision").request, {
+    action: "workspace.provision", workspace_id: fixture.workspace,
+    options: { agent: "shell", cols: 120, rows: 40, launch_project_commands: false },
+  });
+});
+
+test("review launches an installer and workspace actions launch a saved runner and send a manifest action", async (t) => {
+  const runner = { id: "tests", name: "Unit tests", role: "runner", argv: ["test", "--unit"] };
+  const workspace = {
+    ...userWorkspace, panes: userWorkspace.panes.slice(0, 1), setup: [runner],
+    manifest: { actions: [{ id: "format", label: "Format sources", target: "agent", command: "format" }] },
+  };
+  const { page, calls, state } = await start(t, workspace);
+  state.inspection = { ...inspection, dependency_install: ["sh", "-c", "install fixture"] };
+  const actions = page.getByRole("button", { name: "Workspace actions" });
+  await actions.click();
+  await page.getByRole("button", { name: "Run saved tests · Unit tests" }).click();
+  await page.getByText("Saved tests started.").waitFor();
+  await page.getByRole("button", { name: "Runner", exact: true }).waitFor();
+  await actions.click();
+  await page.getByRole("button", { name: "Format sources" }).click();
+  await page.getByText("Project action sent to its terminal.").waitFor();
+  await actions.click();
+  await page.getByRole("button", { name: "Review saved setup" }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByRole("button", { name: "Install project dependencies", exact: false }).click();
+  await review.getByText("Installer started in a terminal.", { exact: false }).waitFor();
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByTestId("terminal-output").getByText("Installer output", { exact: false }).waitFor();
+
+  const saved = calls.find(({ request }) => request.action === "setup.launch_runner").request;
+  assert.equal(saved.workspace_id, fixture.workspace);
+  assert.deepEqual(saved.expected, runner);
+  assert(Number.isInteger(saved.cols) && Number.isInteger(saved.rows));
+  assert.deepEqual(calls.find(({ request }) => request.action === "workspace.run_manifest_action").request, {
+    action: "workspace.run_manifest_action", workspace_id: fixture.workspace, action_id: "format",
+  });
+  assert.deepEqual(calls.find(({ request }) => request.action === "setup.install").request, {
+    action: "setup.install", workspace_id: fixture.workspace, argv: ["sh", "-c", "install fixture"], cols: 120, rows: 40,
+  });
+});
+
+test("terminal controls spawn and replace panes, load a snapshot and render workspace PNG pixels", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.snapshotFallback = true;
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Fallback snapshot", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Add terminal", exact: true }).click();
+  let terminal = page.getByRole("dialog", { name: "Add terminal" });
+  await terminal.getByLabel("Role").selectOption("runner");
+  await terminal.getByLabel("Launch preset").selectOption("custom");
+  await terminal.getByLabel("Executable").fill("test");
+  await terminal.getByLabel("Arguments, one per line").fill("--pattern\none two");
+  await terminal.getByText("Advanced launch options").click();
+  await terminal.getByLabel("Shell path on daemon host").fill("/bin/sh");
+  await terminal.getByLabel("Environment, NAME=value per line").fill("MODE=review");
+  await terminal.getByRole("button", { name: "Start terminal" }).click();
+  await page.getByText("Terminal started.").waitFor();
+  await output.getByText("Started runner output", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  const tools = page.getByRole("button", { name: "Terminal actions" });
+  await tools.click();
+  await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+  terminal = page.getByRole("dialog", { name: "Replace agent" });
+  await terminal.getByLabel("Launch preset").selectOption("claude");
+  await terminal.getByRole("button", { name: "Start terminal" }).click();
+  await page.getByText("Agent replaced.").waitFor();
+  await output.getByText("Replacement output", { exact: false }).waitFor();
+  await tools.click();
+  await page.getByRole("button", { name: "Preview workspace PNG" }).click();
+  const image = page.getByRole("dialog", { name: "Preview workspace PNG" });
+  await image.getByLabel("PNG path in the workspace").fill("reports/plot.png");
+  await image.getByRole("button", { name: "Load preview" }).click();
+  const canvas = image.getByRole("img", { name: "Image from the workspace" });
+  await canvas.waitFor();
+  assert.deepEqual(await canvas.evaluate((node) => Array.from(node.getContext("2d").getImageData(0, 0, 1, 1).data)),
+    [17, 93, 185, 255]);
+
+  for (const action of ["terminal.spawn", "terminal.replace_agent"]) {
+    const { workspace_id, cols, rows, ...fields } = calls.find(({ request }) => request.action === action).request;
+    assert.equal(workspace_id, fixture.workspace);
+    assert(Number.isInteger(cols) && Number.isInteger(rows));
+    assert.deepEqual(fields, action === "terminal.spawn" ? {
+      action, role: "runner", command: ["test", "--pattern", "one two"], shell: "/bin/sh", env: { MODE: "review" },
+    } : { action, old_pane_id: fixture.pane, command: ["claude"] });
+  }
+  assert.deepEqual(calls.find(({ request }) => request.action === "terminal.snapshot").request,
+    { action: "terminal.snapshot", pane_id: fixture.pane });
+  assert.deepEqual(calls.find(({ request }) => request.action === "terminal.preview_image").request,
+    { action: "terminal.preview_image", workspace_id: fixture.workspace, path: "reports/plot.png" });
+});
+
+test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
+  const { page, calls, state } = await start(t);
+  const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
+  state.settings.document.widgets = [
+    { id: "health", name: "Health", pinned: false, definition },
+    { id: "quality", name: "Quality", pinned: false, definition },
+  ];
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
+  const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+  await health.getByRole("button", { name: "Edit widget" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  await editor.getByLabel("Widget name").fill("Build health");
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByText("Widget saved.").waitFor();
+  const original = cards.filter({ has: page.getByRole("heading", { name: "Build health", exact: true }) });
+  await original.getByRole("button", { name: "Duplicate", exact: true }).click();
+  await settings.getByText("Widget duplicated.").waitFor();
+  const duplicate = cards.filter({ has: page.getByRole("heading", { name: "Build health copy", exact: true }) });
+  await duplicate.getByRole("button", { name: "Move earlier" }).click();
+  await settings.getByText("Widget moved.").waitFor();
+  assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Build health copy", "Build health", "Quality"]);
+
+  const resultCalls = calls.filter(({ request }) => request.action === "widget.results").length;
+  await settings.getByRole("button", { name: "Refresh widget list" }).click();
+  await settings.getByText("Widget results loaded.").waitFor();
+  await duplicate.getByText("Healthy", { exact: false }).waitFor();
+  assert(calls.filter(({ request }) => request.action === "widget.results").length > resultCalls);
+  assert.deepEqual(calls.findLast(({ request }) => request.action === "widget.results").request,
+    { action: "widget.results", workspace_id: fixture.workspace });
+  await duplicate.getByRole("button", { name: "Refresh result" }).click();
+  await duplicate.getByText("Checks just refreshed", { exact: false }).waitFor();
+  await duplicate.getByRole("button", { name: "Remove widget" }).click();
+  await settings.getByText("Widget removed.").waitFor();
+  await duplicate.waitFor({ state: "hidden" });
+
+  const action = (name) => calls.find(({ request }) => request.action === "widget." + name).request;
+  const update = action("update");
+  assert.equal(update.workspace_id, fixture.workspace);
+  assert.equal(update.revision, 3);
+  assert.equal(update.widget.id, "health");
+  assert.equal(update.widget.name, "Build health");
+  const { new_id } = action("duplicate");
+  assert.match(new_id, uuid);
+  assert.deepEqual(action("duplicate"), {
+    action: "widget.duplicate", workspace_id: fixture.workspace, revision: 4, widget_id: "health", new_id,
+  });
+  assert.deepEqual(action("move"), {
+    action: "widget.move", workspace_id: fixture.workspace, revision: 5, widget_id: new_id, position: 1,
+  });
+  assert.deepEqual(action("refresh"), { action: "widget.refresh", workspace_id: fixture.workspace, widget: new_id });
+  assert.deepEqual(action("remove"), {
+    action: "widget.remove", workspace_id: fixture.workspace, revision: 6, widget_id: new_id,
+  });
+});
+
+test("template controls decode a local file, commit the reviewed definition and export its TOML", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await settings.getByLabel("Template TOML file").setInputFiles({
+    name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from(templateToml),
+  });
+  await settings.getByRole("button", { name: "Review template file" }).click();
+  const editor = page.getByRole("dialog", { name: "New template" });
+  assert.equal(await editor.getByLabel("Widget ID").inputValue(), "review-health");
+  assert.equal(await editor.getByLabel("Widget name").inputValue(), "Imported health");
+  assert(!calls.some(({ request }) => request.action === "widget.template.update"));
+  await editor.getByLabel("Widget name").fill("Reviewed health");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await settings.getByText("Template saved.").waitFor();
+  await settings.getByRole("heading", { name: "Reviewed health" }).waitFor();
+  const pending = page.waitForEvent("download");
+  await settings.getByRole("button", { name: "Export template TOML" }).click();
+  const download = await pending;
+  assert.equal(download.suggestedFilename(), "daedalus-widget-template.toml");
+  assert.equal(readFileSync(await download.path(), "utf8"), reviewedTemplateToml);
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.template.decode").request,
+    { action: "widget.template.decode", text: templateToml });
+  const update = calls.find(({ request }) => request.action === "widget.template.update").request;
+  assert.equal(update.revision, 2);
+  assert.equal(update.templates.length, 1);
+  assert.equal(update.templates[0].id, "review-health");
+  assert.equal(update.templates[0].name, "Reviewed health");
+  assert.deepEqual(update.templates[0].definition.display.elements, [{ kind: "label", text: "Checks" }]);
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.template.encode").request,
+    { action: "widget.template.encode", template: update.templates[0] });
 });
