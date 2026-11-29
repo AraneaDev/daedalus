@@ -19,7 +19,7 @@
   --vp-c-brand-soft: #e4eef8;
   --vp-code-color: #123e69;
   --vp-code-bg: #e4eef8;
-  --vp-code-block-bg: #eef2f6;
+  --vp-code-block-bg: var(--vp-c-bg-elv);
   --vp-button-alt-bg: #eef2f6;
   --vp-button-alt-border: #a8b3bf;
   --vp-button-alt-hover-bg: #e4eef8;
@@ -64,7 +64,7 @@
 
 .VPNavBarTitle .title,
 .VPNavBarMenu,
-.VPNavBarSearchButton,
+.VPNavBarSearch .DocSearch-Button,
 .VPNavScreenMenu,
 .VPSidebar,
 .VPDocAsideOutline,
@@ -197,7 +197,7 @@
 .VPHome .VPHero.has-image .name {
   margin-bottom: 10px;
   color: var(--vp-c-brand-1);
-  -webkit-text-fill-color: var(--vp-c-brand-1);
+  -webkit-text-fill-color: currentColor;
   font: 700 14px/1.5 var(--vp-font-family-mono);
   letter-spacing: 0.16em;
   text-transform: uppercase;
