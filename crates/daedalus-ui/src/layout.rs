@@ -202,7 +202,7 @@ pub struct NamedTab {
 }
 
 /// Computed rectangles for the sidebar, optional top banner, and visible semantic panes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkspaceLayout {
     pub workspace_header: Option<Rect>,
     pub agent_board: Option<crate::agent_board::BoardLayout>,

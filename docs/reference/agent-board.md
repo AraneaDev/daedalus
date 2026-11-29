@@ -1,0 +1,73 @@
+# Agent Board interaction contract
+
+The board is a workspace destination with Tasks, Participants, Inbox, and Activity. Remember the
+last destination by workspace ID, default to Tasks, and restore terminal focus on exit. On desktop,
+`Ctrl+Shift+G` opens the board and Escape backs out of task details before leaving the board. Use
+task IDs and participant names scoped to the workspace to preserve the selection and focus as
+snapshots change.
+
+## Views and actions
+
+- The header shows the named orchestrator, their online status, and the current approval policy. The
+  primary action says **Propose task** for `require_approval` and **Dispatch task** for
+  `auto_start`. Direct dispatch queues work for the recipient to claim. Prompt the operator to
+  register an eligible, open, unbound Agent terminal and select an online orchestrator when setup is
+  incomplete.
+- Tasks uses `agent.board` proposals for Needs approval, unclaimed tasks for Queued, and claimed
+  tasks for In progress. A participant filter uses the recipient name. Details show goal, completion
+  condition, artifacts, sender and recipient before presenting approve, reject, cancel, or report
+  actions. Wide views display details alongside tasks. Narrow views provide an in-board Back
+  control.
+- Offer one **Claim next** per online recipient who has queued work and no active claim. Call
+  `agent.claim` with the participant name and display the returned task, including when another
+  client already claimed it or when the reply contains no task. Queue order is determined by the
+  daemon, including the order in which proposals are approved. Keep the full brief visible while
+  completing or blocking a claim, and send the result via `agent.finish`.
+- **Reconnect participant** sends `agent.join` with the original offline name and a currently
+  eligible replacement pane. The daemon retains the participant's assignments. **Cancel and
+  redispatch** confirms that the terminal process can continue, waits for a confirmed
+  `agent.cancel`, and opens a separate draft carrying the goal, completion condition, and artifacts
+  with no recipient selected. The new submission uses an online recipient and the current approval
+  policy.
+- Activity uses `agent.timeline`, paged by cursor, and can seed from the board's `recent` events.
+  Match `task_finished.task` to `task_dispatched.task.id` or `task_proposed.task.id` to recover the
+  brief and artifacts. Preserve and identify a result by task ID when those events have expired.
+  **Create follow-up** opens an editable draft seeded from the recovered brief if available and
+  shows the prior result as context.
+- Inbox keys its selected recipient, messages, cursor, and loading state by workspace and
+  participant. Ignore late replies from an older selection or workspace. Switching back should
+  preserve the current selection and recover current messages without leaking another participant's
+  inbox.
+- Managed goals use `agent.plan.get` and `agent.plan.apply`. The Tasks destination keeps plan
+  review, history, and task recovery accessible alongside standalone work. Plans require approval
+  of the reviewed revision under either standalone dispatch policy.
+
+## Refresh and writes
+
+Continue refresh while details or forms are open. Immediately before writing, check the workspace
+and a fresh board snapshot. Check the relevant task state, participant eligibility, orchestrator,
+and policy. If the approval policy changed during composition, show the updated policy and ask the
+operator to submit the saved draft again. A stale decision can be detected before writing, and races
+after the check can still be rejected by the daemon. Preserve editable fields on recoverable errors.
+
+A valid write reply confirms the operation even when the following read fails. Show that the
+operation succeeded and the board needs refresh, retire the submitted action, and retain the next
+draft if cancellation already opened one. When the write itself lacks confirmation, show the
+uncertainty and let the operator check the latest state before retrying. Apply an asynchronous
+reply only while its workspace, selection, or form still matches.
+
+## Shared scenarios
+
+- Register two Agent terminals, select an orchestrator, propose two tasks, approve them in reverse
+  order, and verify that claim returns the first approved one. A repeated daemon claim returns the
+  active claim. Complete or block it, then claim and report the second task.
+- Switch to direct dispatch, verify the new task is unclaimed, cancel it, and verify a fresh draft
+  uses the current policy. Reject a separate proposal. Race approval against rejection and
+  cancellation against cancellation, and verify one resulting transition per task.
+- Close a worker's terminal with an active claim, verify the participant and claim remain, then join
+  a replacement Agent terminal under the same name and report the old claim.
+- Check Activity results with the prior dispatch or proposal retained. Then expire earlier events
+  and verify the retained result renders with its task ID and an editable follow-up draft.
+- Switch Inbox recipients and workspaces while reads are delayed. Switch workspaces during an
+  outstanding write. Reopen the board with an unchanged snapshot. Complete a write followed by a
+  failed board refresh and verify recovery reads before any retry.

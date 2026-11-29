@@ -132,7 +132,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                                             )
                                         })
                                 {
-                                    self.activate_agent_board(action);
+                                    if request.action == accesskit::Action::Focus {
+                                        self.focus_agent_board(action);
+                                    } else {
+                                        self.activate_agent_board(action);
+                                    }
                                 } else if let Some(action) =
                                     self.compute_current_layout().as_ref().and_then(|layout| {
                                         accessibility::divider_action(

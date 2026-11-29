@@ -59,6 +59,12 @@ node --test scripts/tests/workbench_browser.cjs scripts/tests/workbench_browser_
 Each test starts a temporary daemon. Set `DAEDALUS_TEST_BIN_DIR` for a custom Cargo target
 directory or `DAEDALUS_CHROMIUM` for an alternate Chromium executable.
 
+Run `scripts/check-workbench-parity.sh` on Linux to verify daemon, native, and browser workflows
+with the desktop and Playwright dependencies from CI. It builds into a temporary Cargo target
+and removes its scratch directory when it exits. Set `CARGO_TARGET_DIR` to reuse an existing
+build cache between runs. See the [Agent Board interaction contract](agent-board.md) for shared
+coordination behaviors and fixture scenarios.
+
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 
 ```sh

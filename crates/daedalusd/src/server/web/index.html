@@ -11,6 +11,8 @@
   <script defer src="/workbench-settings.js"></script>
   <script defer src="/workbench-coordination.js"></script>
   <script defer src="/workbench-client-local.js"></script>
+  <script defer src="/workbench-agent-plans.js"></script>
+  <script defer src="/workbench-agent-board.js"></script>
 </head>
 <body>
   <a class="skip" href="#workbench">Skip to workbench</a>
@@ -64,51 +66,144 @@
       </details>
     </nav>
     <main id="workbench" aria-labelledby="workspace-name" tabindex="-1">
-      <p id="empty-state" role="status">Connecting to the daemon…</p>
-      <div id="terminal-layout" hidden>
-        <section id="terminal-area" aria-labelledby="terminal-heading">
-          <h2 id="terminal-heading" class="sr-only">Terminal</h2>
-          <header class="terminal-header">
-            <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
-            <div id="terminal-actions" class="terminal-bar controls">
-              <button id="toggle-search" type="button" aria-expanded="false" aria-controls="search-form">Find</button>
-              <button id="older-output" type="button" data-agent-action="terminal.scrollback">Older output</button>
-              <button id="live-output" type="button" hidden>Live output</button>
-              <button id="terminal-tools" type="button">Terminal actions</button>
-              <button id="take-size" type="button" data-agent-action="terminal.take_resize_ownership">Take control of size</button>
+      <div id="terminals-view">
+        <p id="empty-state" role="status">Connecting to the daemon…</p>
+        <div id="terminal-layout" hidden>
+          <section id="terminal-area" aria-labelledby="terminal-heading">
+            <h2 id="terminal-heading" class="sr-only">Terminal</h2>
+            <header class="terminal-header">
+              <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
+              <div id="terminal-actions" class="terminal-bar controls">
+                <button id="toggle-search" type="button" aria-expanded="false" aria-controls="search-form">Find</button>
+                <button id="older-output" type="button" data-agent-action="terminal.scrollback">Older output</button>
+                <button id="live-output" type="button" hidden>Live output</button>
+                <button id="terminal-tools" type="button">Terminal actions</button>
+                <button id="take-size" type="button" data-agent-action="terminal.take_resize_ownership">Take control of size</button>
+              </div>
+            </header>
+            <form id="search-form" data-agent-action="terminal.search" hidden>
+              <label for="search">Find terminal text</label>
+              <div class="controls">
+                <input id="search" type="search" required data-testid="terminal-search-query">
+                <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
+                <button type="submit" data-testid="terminal-search-submit">Search terminal</button>
+                <button id="previous-match" type="button" disabled>Previous match</button>
+                <button id="next-match" type="button" disabled>Next match</button>
+              </div>
+              <p id="search-result" role="status" aria-live="polite"></p>
+            </form>
+            <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
+              <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
+              <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
+                data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
+                spellcheck="false" wrap="off"></textarea>
+              <span id="terminal-measure" aria-hidden="true">M</span>
             </div>
-          </header>
-          <form id="search-form" data-agent-action="terminal.search" hidden>
-            <label for="search">Find terminal text</label>
-            <div class="controls">
-              <input id="search" type="search" required data-testid="terminal-search-query">
-              <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
-              <button type="submit" data-testid="terminal-search-submit">Search terminal</button>
-              <button id="previous-match" type="button" disabled>Previous match</button>
-              <button id="next-match" type="button" disabled>Next match</button>
-            </div>
-            <p id="search-result" role="status" aria-live="polite"></p>
-          </form>
-          <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
-            <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
-            <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
-              data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
-              spellcheck="false" wrap="off"></textarea>
-            <span id="terminal-measure" aria-hidden="true">M</span>
-          </div>
-          <p id="terminal-help" class="sr-only">Type to send input. Press Shift+Tab to leave the terminal. Use Shift with the mouse to select when mouse reporting is active.</p>
-          <footer class="terminal-footer">
-            <code id="pane-id" class="sr-only"></code>
-            <span id="terminal-meta" data-agent-action="terminal.updates"></span>
-          </footer>
-        </section>
-        <div id="terminal-divider" role="separator" aria-label="Terminal column width" aria-orientation="vertical"
-          aria-controls="terminal-area split-terminals" aria-valuemin="25" aria-valuemax="75" tabindex="0"
-          data-agent-action="settings.update" hidden></div>
-        <aside id="split-terminals" aria-label="Other terminals" hidden></aside>
+            <p id="terminal-help" class="sr-only">Type to send input. Press Shift+Tab to leave the terminal. Use Shift with the mouse to select when mouse reporting is active.</p>
+            <footer class="terminal-footer">
+              <code id="pane-id" class="sr-only"></code>
+              <span id="terminal-meta" data-agent-action="terminal.updates"></span>
+            </footer>
+          </section>
+          <div id="terminal-divider" role="separator" aria-label="Terminal column width" aria-orientation="vertical"
+            aria-controls="terminal-area split-terminals" aria-valuemin="25" aria-valuemax="75" tabindex="0"
+            data-agent-action="settings.update" hidden></div>
+          <aside id="split-terminals" aria-label="Other terminals" hidden></aside>
+        </div>
+        <div id="pane-widget-summary" class="controls" hidden></div>
+        <section id="pinned-widgets" aria-label="Pinned widgets" hidden></section>
       </div>
-      <div id="pane-widget-summary" class="controls" hidden></div>
-      <section id="pinned-widgets" aria-label="Pinned widgets" hidden></section>
+      <section id="agent-board" aria-labelledby="board-heading" hidden>
+        <header class="board-header">
+          <button id="back-to-terminals" type="button">Back to terminals</button>
+          <h1 id="board-heading" tabindex="-1">Agent Board</h1>
+          <p id="board-workspace"></p>
+          <p id="board-approval"></p>
+          <div class="controls">
+            <button id="dispatch-task" class="primary" type="button" data-agent-action="agent.dispatch">Propose task</button>
+            <button id="reload-board" type="button" data-agent-action="agent.board">Refresh board</button>
+          </div>
+          <p id="board-guidance" hidden>
+            <span id="board-guidance-text"></span>
+            <button id="board-setup" type="button">Go to Participants</button>
+          </p>
+        </header>
+        <nav id="board-sections" class="controls" aria-label="Agent Board destinations">
+          <button type="button" data-board-section="tasks">Tasks</button>
+          <button type="button" data-board-section="participants" data-agent-action="agent.list">Participants</button>
+          <button type="button" data-board-section="inbox" data-agent-action="agent.inbox">Inbox</button>
+          <button type="button" data-board-section="activity" data-agent-action="agent.timeline">Activity</button>
+        </nav>
+        <p id="board-status" role="status"></p>
+        <div id="board-content">
+          <div id="board-destinations">
+            <section id="board-tasks" aria-label="Tasks">
+              <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
+              <div class="controls">
+                <label for="board-task-filter">Participant filter</label>
+                <select id="board-task-filter"><option value="">All participants</option></select>
+              </div>
+              <div id="board-claim-controls" class="controls"></div>
+              <div id="board-task-list"></div>
+            </section>
+            <section id="board-participants" aria-label="Participants" hidden>
+              <div class="controls">
+                <button id="board-new-goal" type="button" data-agent-action="agent.plan.apply" disabled>New goal</button>
+                <span id="board-new-goal-status" class="plan-meta"></span>
+              </div>
+              <div class="controls">
+                <label for="board-approval-mode">Approval mode</label>
+                <select id="board-approval-mode">
+                  <option value="require_approval">Require approval</option>
+                  <option value="auto_start">Direct dispatch</option>
+                </select>
+                <button id="save-approval-mode" type="button" data-agent-action="agent.set_approval_mode">Save approval mode</button>
+              </div>
+              <div id="board-agent-list" class="product-list"></div>
+              <form id="agent-join-form" data-agent-action="agent.join">
+                <h2>Register participant</h2>
+                <p id="join-agent-hint"></p>
+                <label for="join-agent-name">Participant name</label>
+                <input id="join-agent-name" type="text" maxlength="64" required>
+                <label for="join-agent-pane">Agent terminal</label>
+                <select id="join-agent-pane" required></select>
+                <button id="join-agent" type="submit">Register participant</button>
+              </form>
+            </section>
+            <section id="board-inbox" aria-label="Inbox" hidden>
+              <div class="controls">
+                <label for="inbox-participant">Inbox participant</label>
+                <select id="inbox-participant"></select>
+                <button id="refresh-inbox" type="button" data-agent-action="agent.inbox">Check for new messages</button>
+                <button id="send-agent-message" type="button" data-agent-action="agent.send">Send a message</button>
+              </div>
+              <p id="inbox-status" role="status"></p>
+              <ul id="inbox-tasks"></ul>
+              <ol id="inbox-list"></ol>
+            </section>
+            <section id="board-activity" aria-label="Activity" hidden>
+              <button id="refresh-timeline" type="button" data-agent-action="agent.timeline">Check for new events</button>
+              <p id="timeline-status" role="status"></p>
+              <ol id="board-timeline-list"></ol>
+            </section>
+          </div>
+          <section id="board-detail" aria-label="Task details" class="board-panel" hidden>
+            <button id="board-detail-back" type="button">Back to Tasks</button>
+            <div id="board-detail-content"></div>
+          </section>
+          <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
+            <h2 id="board-operation-heading" tabindex="-1"></h2>
+            <form id="board-operation-form">
+              <div id="board-operation-fields"></div>
+              <p id="board-operation-status" role="status"></p>
+              <div class="controls">
+                <button id="board-operation-back" type="button">Back</button>
+                <button id="board-operation-submit" type="submit" class="primary"></button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </section>
     </main>
   </div>
   <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
@@ -467,71 +562,6 @@
         <button id="apply-sharing" type="button" class="primary" data-agent-action="sharing.apply_import">Apply reviewed import</button>
       </div>
     </section>
-  </dialog>
-
-  <dialog id="agent-board" aria-labelledby="board-heading">
-    <header><h2 id="board-heading">Agent Board</h2><button type="button" data-close>Close</button></header>
-    <nav id="board-sections" class="controls dialog-nav" aria-label="Agent Board sections">
-      <button type="button" data-board-section="tasks">Tasks</button>
-      <button type="button" data-board-section="agents" data-agent-action="agent.list">Agents</button>
-      <button type="button" data-board-section="inbox" data-agent-action="agent.inbox">Inbox</button>
-      <button type="button" data-board-section="timeline" data-agent-action="agent.timeline">Timeline</button>
-    </nav>
-    <p id="board-status" role="status"></p>
-    <section id="board-tasks" aria-label="Tasks">
-      <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
-      <div class="controls">
-        <button id="dispatch-task" type="button" data-agent-action="agent.dispatch">Dispatch work</button>
-        <button id="reload-board" type="button" data-agent-action="agent.board">Refresh board</button>
-      </div>
-      <p id="board-approval"></p>
-      <div id="board-task-list" class="product-list"></div>
-      <div id="board-claim-controls" class="controls"></div>
-    </section>
-    <section id="board-agents" aria-label="Agents" hidden>
-      <div class="controls">
-        <button id="board-new-goal" type="button" class="primary" data-agent-action="agent.plan.apply" disabled>New goal</button>
-        <span id="board-new-goal-status" class="plan-meta"></span>
-      </div>
-      <label for="board-approval-mode">Approval mode</label>
-      <div class="controls">
-        <select id="board-approval-mode"><option value="require_approval">Require approval</option><option value="auto_start">Auto-start</option></select>
-        <button id="save-approval-mode" type="button" data-agent-action="agent.set_approval_mode">Save approval mode</button>
-      </div>
-      <div id="board-agent-list" class="product-list"></div>
-      <form id="agent-join-form" data-agent-action="agent.join">
-        <label for="join-agent-name">Participant name</label><input id="join-agent-name" type="text" required>
-        <label for="join-agent-pane">Agent terminal</label><select id="join-agent-pane" required></select>
-        <button id="join-agent" type="submit">Register participant</button>
-      </form>
-    </section>
-    <section id="board-inbox" aria-label="Inbox" hidden>
-      <label for="inbox-participant">Inbox participant</label><select id="inbox-participant"></select>
-      <div class="controls">
-        <button id="refresh-inbox" type="button" data-agent-action="agent.inbox">Check for new messages</button>
-        <button id="send-agent-message" type="button" data-agent-action="agent.send">Send a message</button>
-      </div>
-      <p id="inbox-status" role="status"></p>
-      <ul id="inbox-tasks"></ul>
-      <ol id="inbox-list"></ol>
-    </section>
-    <section id="board-timeline" aria-label="Timeline" hidden>
-      <button id="refresh-timeline" type="button" data-agent-action="agent.timeline">Check for new events</button>
-      <p id="timeline-status" role="status"></p>
-      <ol id="board-timeline-list"></ol>
-    </section>
-  </dialog>
-
-  <dialog id="board-operation" aria-labelledby="board-operation-heading">
-    <h2 id="board-operation-heading"></h2>
-    <form id="board-operation-form">
-      <div id="board-operation-fields"></div>
-      <p id="board-operation-status" role="status"></p>
-      <div class="dialog-actions">
-        <button id="board-operation-back" type="button">Back to Agent Board</button>
-        <button id="board-operation-submit" type="submit" class="primary"></button>
-      </div>
-    </form>
   </dialog>
 
   <dialog id="status-editor" aria-labelledby="status-editor-heading">

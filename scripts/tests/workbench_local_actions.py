@@ -43,10 +43,12 @@ def choose(ui, title, path):
     ui.key("Control_L", "l")
     time.sleep(0.15)
     ui.key("Control_L", "a")
-    keys = {"/": "slash", ".": "period", "-": "minus"}
+    keys = {"/": "slash", ".": "period", "-": "minus", " ": "space"}
     for char in str(path):
         if char == "_":
             ui.key("Shift_L", "minus")
+        elif "A" <= char <= "Z":
+            ui.key("Shift_L", char.lower())
         else:
             ui.key(keys.get(char, char))
     close_picker(ui, window, "Return")
@@ -76,6 +78,7 @@ def close_picker(ui, window, key):
 
 def exercise(bin_dir, scratch, screen):
     project, env = fixture(scratch)
+    saved = project / "Saved workspace.toml"
     zenity = shutil.which("zenity", path=os.environ["PATH"])
     assert zenity, "Install Zenity to exercise native file dialogs"
     chooser = scratch / "bin/zenity"
@@ -94,7 +97,7 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
     chooser.chmod(0o755)
     env.update(
         NATIVE_ZENITY=zenity,
-        NATIVE_OPEN_FILE=str(project / "saved.toml"),
+        NATIVE_OPEN_FILE=str(saved),
         GTK_A11Y="atspi",
     )
     capture = scratch / "opener-args"
@@ -194,7 +197,6 @@ exec "$NATIVE_ZENITY" "$@" --filename "$NATIVE_OPEN_FILE"
                 "result": {"type": "clipboard_text", "text": text},
             }
 
-            saved = project / "saved.toml"
             save = submit(
                 "file.pick_save", kind="workspace", basename=saved.name, text=text
             )

@@ -91,7 +91,7 @@ impl DaedalusApp {
         let cargo = cargo_presets.contains(&true);
         let show_footer =
             (cargo || widget_document.is_some()) && size.height as f32 >= footer_height * 5.;
-        use daedalus_ui::{agent_board, layout::Rect};
+        use daedalus_ui::layout::Rect;
         let width = size.width as f32;
         let full_height = size.height as f32;
         let header =
@@ -100,19 +100,7 @@ impl DaedalusApp {
             } else {
                 0.
             };
-        let dock = if header > 0. && agent_board::is_visible(&self.state) {
-            if width >= 820. * scale_factor && agent_board::plans_expanded(&self.state) {
-                (width * 0.55).clamp(420. * scale_factor, 760. * scale_factor)
-            } else if width >= 820. * scale_factor {
-                (width * 0.35).clamp(324. * scale_factor, 520. * scale_factor)
-            } else {
-                width
-            }
-        } else {
-            0.
-        };
-        let terminal_width = (width - dock).max(1.);
-        let show_footer = show_footer && dock < width;
+        let terminal_width = width;
         let height = (full_height - header - if show_footer { footer_height } else { 0. }).max(1.);
         let mut layout = compute_split_layout(
             &LayoutInput {
@@ -152,15 +140,6 @@ impl DaedalusApp {
                 }
             }
         }
-        if dock > 0. {
-            let bounds = Rect::new(width - dock, header, dock, full_height - header);
-            layout.agent_board = Some(agent_board::layout(&self.state, bounds, scale_factor));
-            if dock == width {
-                layout.panes.clear();
-                layout.sidebar = None;
-                layout.sidebar_toggle = None;
-            }
-        }
         if show_footer {
             let bar = Rect::new(0., header + height, terminal_width, footer_height);
             if cargo {
@@ -176,6 +155,19 @@ impl DaedalusApp {
 
     pub(super) fn layout_for(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
         let scale_factor = metrics.scale_factor;
+        if daedalus_ui::agent_board::is_visible(&self.state) {
+            use daedalus_ui::{agent_board, layout::Rect};
+            let bounds = Rect::new(
+                0.,
+                0.,
+                metrics.size.width as f32,
+                metrics.size.height as f32,
+            );
+            return WorkspaceLayout {
+                agent_board: Some(agent_board::layout(&self.state, bounds, scale_factor)),
+                ..WorkspaceLayout::default()
+            };
+        }
         let mut layout = self.pane_geometry(metrics);
         if self.state.zoomed {
             let roles: Vec<_> = [PaneRole::Service, PaneRole::Runner]

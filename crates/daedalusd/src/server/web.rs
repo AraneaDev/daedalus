@@ -147,6 +147,14 @@ impl Routes {
                     "image/png",
                     include_bytes!("../../../../packaging/daedalus.png"),
                 )),
+                "/workbench-agent-board.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-agent-board.js"),
+                )),
+                "/workbench-agent-plans.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-agent-plans.js"),
+                )),
                 _ => None,
             };
             if let Some((kind, content)) = asset {

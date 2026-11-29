@@ -76,9 +76,7 @@ impl TextRenderer {
             self.board_label(&button, theme);
         }
         if let Some(board) = &layout.agent_board {
-            for item in board.items.iter().filter(|item| {
-                !item.label.is_empty() && item.rect.bottom() <= board.bounds.bottom()
-            }) {
+            for item in &board.items {
                 self.board_label(item, theme);
             }
         }

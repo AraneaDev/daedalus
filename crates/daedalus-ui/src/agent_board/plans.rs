@@ -1,5 +1,6 @@
-use super::{Action, AgentBoard, Appearance, BoardLayout, Editor, EditorKind, Item, button};
-use crate::layout::Rect;
+use super::{
+    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, button, control, label,
+};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::{Outcome, Participant};
@@ -122,7 +123,7 @@ fn access_label(access: TaskAccess) -> &'static str {
     }
 }
 
-pub(super) fn compact(panel: &AgentBoard, bounds: Rect, s: f32, items: &mut Vec<Item>) {
+pub(super) fn compact_rows(panel: &AgentBoard) -> Rows {
     let plans = &panel.plans;
     let summary = plans
         .board
@@ -145,42 +146,28 @@ pub(super) fn compact(panel: &AgentBoard, bounds: Rect, s: f32, items: &mut Vec<
                 )
             }
         });
-    let rect = |y, h| Rect::new(bounds.x, bounds.y + y * s, bounds.width, h * s);
-    items.push(Item {
-        rect: rect(0., 23.),
-        label: summary.unwrap_or_else(|| {
-            if plans.board.is_some() {
-                "Workspace plans".into()
-            } else {
-                plans
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "Loading workspace plans…".into())
-            }
-        }),
-        appearance: Appearance::Section,
-        action: None,
+    let summary = summary.unwrap_or_else(|| {
+        if plans.board.is_some() {
+            "Workspace plans".into()
+        } else {
+            plans
+                .error
+                .clone()
+                .unwrap_or_else(|| "Loading workspace plans…".into())
+        }
     });
-    let width = ((bounds.width - 6. * s) / 2.).max(0.);
-    items.push(button(
-        Rect::new(bounds.x, bounds.y + 26. * s, width, 28. * s),
+    let mut actions = vec![button(
         "Plans",
         Action::Plan(PlanAction::Open(PlanView::Overview)),
-        Appearance::Button,
-    ));
+    )];
     if can_create(plans) {
-        items.push(button(
-            Rect::new(
-                bounds.x + width + 6. * s,
-                bounds.y + 26. * s,
-                width,
-                28. * s,
-            ),
+        actions.push(control(
             "New goal",
             Action::Plan(PlanAction::NewGoal),
             Appearance::Primary,
         ));
     }
+    vec![vec![label(summary, Appearance::Section)], actions]
 }
 
 pub fn can_create(plans: &Plans) -> bool {
@@ -189,20 +176,25 @@ pub fn can_create(plans: &Plans) -> bool {
     })
 }
 
-pub(super) fn layout(panel: &AgentBoard, view: &PlanView, bounds: Rect, scale: f32) -> BoardLayout {
-    let mut list = List::new(bounds, scale);
+pub(super) fn view_rows(
+    panel: &AgentBoard,
+    view: &PlanView,
+    width: usize,
+    back_visible: bool,
+) -> (Vec<Cell>, Rows) {
+    let mut list = List::new(width);
     let back = match view {
         PlanView::Overview => PlanAction::Close,
         PlanView::Plan(_) => PlanAction::Open(PlanView::Overview),
         PlanView::Task(plan, _) => PlanAction::Open(PlanView::Plan(*plan)),
     };
-    let back = ("Back", Action::Plan(back));
+    let back = back_visible.then_some(Action::Plan(back));
     if let Some(error) = &panel.plans.error {
         list.text(error, Appearance::Muted);
     }
     let Some(board) = panel.plans.board.as_ref() else {
         list.text("Loading workspace plans…", Appearance::Muted);
-        return list.finish("Workspace plans", back, panel.first, None);
+        return list.finish("Workspace plans", back);
     };
     let title = match view {
         PlanView::Overview => {
@@ -228,7 +220,7 @@ pub(super) fn layout(panel: &AgentBoard, view: &PlanView, bounds: Rect, scale: f
             "Task details"
         }
     };
-    list.finish(title, back, panel.first, None)
+    list.finish(title, back)
 }
 
 fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
@@ -252,7 +244,7 @@ fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
         list.action("New goal", PlanAction::NewGoal, Appearance::Primary);
     } else {
         list.text(
-            "Register an open agent pane in Agents to start a goal.",
+            "Register an open Agent terminal in Participants to start a goal.",
             Appearance::Muted,
         );
     }
@@ -597,21 +589,11 @@ pub fn recovery_candidates<'a>(
         .filter(move |member| member.name == plan.lead || plan.team.contains(&member.name))
 }
 
-pub(super) fn editor_layout(
-    panel: &AgentBoard,
-    editor: &Editor,
-    bounds: Rect,
-    scale: f32,
-) -> BoardLayout {
-    let mut list = List::new(bounds, scale);
+pub(super) fn editor_rows(panel: &AgentBoard, editor: &Editor, width: usize) -> (Vec<Cell>, Rows) {
+    let mut list = List::new(width);
     if panel.plans.busy() {
         list.text("Saving plan changes…", Appearance::Muted);
-        return list.finish(
-            editor.kind.title(),
-            ("Back", Action::CancelEdit),
-            0,
-            Some(editor.session),
-        );
+        return list.finish(editor.kind.title(), Some(Action::CancelEdit));
     }
     let board = panel.plans.board.as_ref();
     if let Some(error) = editor.error.as_ref().or(panel.plans.error.as_ref()) {
@@ -752,12 +734,7 @@ pub(super) fn editor_layout(
     if let Some(label) = submit {
         list.control(label, Action::Submit, Appearance::Primary);
     }
-    list.finish(
-        editor.kind.title(),
-        ("Back", Action::CancelEdit),
-        panel.first,
-        Some(editor.session),
-    )
+    list.finish(editor.kind.title(), Some(Action::CancelEdit))
 }
 
 fn confirmation(list: &mut List, editor: &Editor) {
@@ -774,22 +751,20 @@ fn confirmation(list: &mut List, editor: &Editor) {
 }
 
 struct List {
-    bounds: Rect,
-    scale: f32,
-    rows: Vec<(String, Appearance, Option<Action>)>,
+    width: usize,
+    rows: Rows,
 }
 
 impl List {
-    fn new(bounds: Rect, scale: f32) -> Self {
+    fn new(width: usize) -> Self {
         Self {
-            bounds,
-            scale,
+            width,
             rows: Vec::new(),
         }
     }
 
     fn control(&mut self, label: &str, action: Action, appearance: Appearance) {
-        self.rows.push((label.to_owned(), appearance, Some(action)));
+        self.rows.push(vec![control(label, action, appearance)]);
     }
 
     fn action(&mut self, label: &str, action: PlanAction, appearance: Appearance) {
@@ -797,14 +772,14 @@ impl List {
     }
 
     fn text(&mut self, text: &str, appearance: Appearance) {
-        let capacity = ((self.bounds.width / self.scale - 50.) / 9.).max(1.) as usize;
+        let capacity = self.width;
         for paragraph in text.lines() {
             let mut line = String::new();
             let mut columns = 0;
             for word in paragraph.split_whitespace() {
                 if columns > 0 && columns + 1 + word.width() > capacity {
                     self.rows
-                        .push((std::mem::take(&mut line), appearance, None));
+                        .push(vec![label(std::mem::take(&mut line), appearance)]);
                     columns = 0;
                 }
                 if columns > 0 {
@@ -814,7 +789,7 @@ impl List {
                 for grapheme in word.graphemes(true) {
                     if columns > 0 && columns + grapheme.width() > capacity {
                         self.rows
-                            .push((std::mem::take(&mut line), appearance, None));
+                            .push(vec![label(std::mem::take(&mut line), appearance)]);
                         columns = 0;
                     }
                     line.push_str(grapheme);
@@ -822,90 +797,16 @@ impl List {
                 }
             }
             if !line.is_empty() {
-                self.rows.push((line, appearance, None));
+                self.rows.push(vec![label(line, appearance)]);
             }
         }
     }
 
-    fn finish(
-        self,
-        title: &str,
-        back: (&str, Action),
-        first: usize,
-        editor_session: Option<Uuid>,
-    ) -> BoardLayout {
-        let Self {
-            bounds,
-            scale: s,
-            rows,
-        } = self;
-        let x = bounds.x + 14. * s;
-        let w = (bounds.width - 28. * s).max(0.);
-        let row = |y, h| Rect::new(x, bounds.y + y * s, w, h * s);
-        let title_w = (w - 80. * s).max(0.);
-        let mut items = vec![
-            Item {
-                rect: Rect::new(x, bounds.y + 10. * s, title_w, 30. * s),
-                label: title.into(),
-                appearance: Appearance::Title,
-                action: None,
-            },
-            button(
-                Rect::new(
-                    x + title_w + 6. * s,
-                    bounds.y + 10. * s,
-                    (w - title_w - 6. * s).max(0.),
-                    30. * s,
-                ),
-                back.0,
-                back.1,
-                Appearance::Button,
-            ),
-        ];
-        let visible = ((bounds.height / s - 45.) / 30.).floor().max(0.) as usize;
-        let paginate = rows.len() > visible;
-        let visible = if paginate {
-            visible.saturating_sub(1)
-        } else {
-            visible
-        };
-        let max_first = rows.len().saturating_sub(visible);
-        let first = first.min(max_first);
-        for (index, (label, appearance, action)) in
-            rows.into_iter().skip(first).take(visible).enumerate()
-        {
-            items.push(Item {
-                rect: row(45. + 30. * index as f32, 28.),
-                label,
-                appearance,
-                action,
-            });
+    fn finish(self, title: &str, back: Option<Action>) -> (Vec<Cell>, Rows) {
+        let mut header = vec![label(title, Appearance::Title)];
+        if let Some(action) = back {
+            header.push(button("Back", action));
         }
-        if paginate && visible > 0 {
-            let y = 45. + 30. * visible as f32;
-            let width = ((w - 6. * s) / 2.).max(0.);
-            if first > 0 {
-                items.push(button(
-                    Rect::new(x, row(y, 28.).y, width, 28. * s),
-                    "Previous",
-                    Action::Page(-(visible as isize)),
-                    Appearance::Button,
-                ));
-            }
-            if first < max_first {
-                items.push(button(
-                    Rect::new(x + width + 6. * s, row(y, 28.).y, width, 28. * s),
-                    "Next",
-                    Action::Page(visible as isize),
-                    Appearance::Button,
-                ));
-            }
-        }
-        BoardLayout {
-            bounds,
-            editor_session,
-            items,
-            max_first,
-        }
+        (header, self.rows)
     }
 }

@@ -1,13 +1,13 @@
 # Agent coordination
 
-The agent bridge gives already-open agent panes a shared task board, inbox, and timeline.
-The **Agents** button opens the native board, and a workspace with multiple open agent panes
-shows it automatically. In its **Agents** tab, register panes and pick an orchestrator. Use
-**Tasks** to approve or reject proposals. In **Dispatch settings**, choose approval or Auto-start.
-The **Activity** tab shows recent messages and results. Auto-start queues tasks for participating
-agents to claim when ready. You can reach these controls from **Settings → Agent dispatch**.
+Open **Agent Board** in the web or desktop workbench. On desktop, **Ctrl+Shift+G** opens
+it from a terminal. In **Participants**, register an available Agent terminal and select an online
+orchestrator. In **Tasks**, review proposals, queued work, and active claims. Direct dispatch queues
+work for the recipient to claim.
 
-![Agent board showing a selected orchestrator, a proposal awaiting approval, and active work](../screenshots/agent-coordination.png)
+**Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
+create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you
+were using.
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
@@ -58,9 +58,10 @@ when it can take work.
 
 ## Run an approved plan
 
-Open the Agent Board and choose **New goal**. Select a lead and registered
-teammates who already have open agent panes. The lead reads the goal with `agent plan status`
-and submits a proposal from a JSON array. For example, save the following as `tasks.json`.
+Open the Agent Board and choose **New goal** from **Tasks** on desktop or **Participants** on
+the web. Select a lead and registered teammates who already have open agent panes. The lead reads
+the goal with `agent plan status` and submits a proposal from a JSON array. For example, save the
+following as `tasks.json`.
 
 ```json
 [

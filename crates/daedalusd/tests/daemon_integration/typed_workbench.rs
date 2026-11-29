@@ -1245,3 +1245,6 @@ async fn typed_terminal_replaces_the_agent_and_reads_scrollback_after_raw_input(
 
 #[path = "typed_workbench/guardrails.rs"]
 mod guardrails;
+
+#[path = "typed_workbench/coordination.rs"]
+mod coordination;

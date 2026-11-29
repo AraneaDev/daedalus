@@ -14,9 +14,9 @@ Use **Commands** or **Ctrl/Cmd+K** to search for actions.
 **Settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
 file or the daemon-host repository configuration before applying it. When a preview reports
 conflicts, choose which values to keep and review the result before saving. **Agent Board**
-shows participants, tasks, approvals, inboxes, and the timeline. Approval is required for
-dispatch by default. Workspace activity and connection diagnostics show attribution and
-state changes from the UI and command-line clients.
+opens a workspace view for participants, approvals, inboxes, and task results. Dispatch requires
+approval by default. Workspace activity and connection diagnostics show attribution and state
+changes from the UI and command-line clients.
 ![Browser workbench showing terminal output and the Find controls](../screenshots/browser-workbench.png)
 
 ## Connect through SSH

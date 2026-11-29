@@ -2,9 +2,7 @@ use super::{Action, DaedalusApp, Editor, Instant, Uuid};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_plan::{self, Command, PlanStatus};
-use daedalus_ui::agent_board::{
-    EditorKind, PlanAction, PlanView, is_visible, plans, plans_expanded,
-};
+use daedalus_ui::agent_board::{EditorKind, PlanAction, PlanView, is_visible, plans};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
 use std::time::Duration;
@@ -67,7 +65,6 @@ impl DaedalusApp {
         ticket: Uuid,
         result: Result<agent_plan::Board, String>,
     ) {
-        let expanded = plans_expanded(&self.state);
         let panel = &mut self.state.agent_board;
         if panel.workspace != Some(workspace)
             || self.state.active_workspace_id != Some(workspace)
@@ -129,9 +126,6 @@ impl DaedalusApp {
                 }
             }
         }
-        if expanded != plans_expanded(&self.state) {
-            self.schedule_resize_flush();
-        }
         self.request_redraw();
     }
 
@@ -153,13 +147,14 @@ impl DaedalusApp {
             panel.plans.view = Some(PlanView::Overview);
         }
         let editor = Editor::new_plan(kind, board);
+        panel.write_view = None;
+        panel.details = None;
         panel.first = 0;
         panel.focused = Some(editor.fields().first().map_or(Action::CancelEdit, |field| {
             Action::Field(*field, editor.session)
         }));
         panel.editor = Some(editor);
         panel.plans.error = None;
-        self.schedule_resize_flush();
     }
 
     pub(super) fn submit_plan_editor(&mut self) {
@@ -203,13 +198,11 @@ impl DaedalusApp {
         }
         match action {
             PlanAction::Open(view) => {
-                let unchanged = panel.plans.view.as_ref() == Some(&view);
+                panel.write_view = None;
+                panel.details = None;
                 panel.plans.view = Some(view);
                 panel.first = 0;
                 panel.focused = Some(back_action(panel.plans.view.as_ref()));
-                if !unchanged {
-                    self.schedule_resize_flush();
-                }
             }
             PlanAction::Close => {
                 panel.plans.view = None;
@@ -219,7 +212,6 @@ impl DaedalusApp {
                 } else {
                     Some(Action::Toggle)
                 };
-                self.schedule_resize_flush();
             }
             PlanAction::NewGoal => self.open_plan_editor(EditorKind::NewGoal),
             PlanAction::SelectLead(session, name) => {

@@ -19,13 +19,17 @@ const daemon = spawn(executable("daedalusd"), [
   "--events-socket", join(directory, "events.sock"), "--state-file", join(directory, "state.json"),
   "--web-port", "0",
 ], { stdio: ["ignore", "ignore", "pipe"] });
-const ended = new Promise((resolve) => daemon.once("exit", resolve));
+const ended = new Promise((resolve) => daemon.once("close", resolve));
 
 const url = new Promise((resolve, reject) => {
   let text = "";
   const timeout = setTimeout(() => reject(new Error("Daemon did not print a workbench URL")), 10000);
-  daemon.once("error", reject);
-  daemon.once("exit", (code) => reject(new Error("Daemon exited before binding, code " + code)));
+  function failed(error) {
+    clearTimeout(timeout);
+    reject(error);
+  }
+  daemon.once("error", failed);
+  daemon.once("exit", (code) => failed(new Error("Daemon exited before binding, code " + code)));
   daemon.stderr.on("data", (chunk) => {
     text += chunk.toString();
     const match = text.match(/Web workbench: (http:\/\/127\.0\.0\.1:\d+\/#\w+)/);
@@ -177,10 +181,18 @@ async function main() {
     assert.deepEqual(pageErrors, []);
     console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, standalone tasks, and Agent Board plans.");
   } finally {
-    if (browser) await browser.close();
-    daemon.kill("SIGTERM");
-    await ended;
-    rmSync(directory, { recursive: true, force: true });
+    try {
+      await browser?.close();
+    } finally {
+      daemon.kill("SIGTERM");
+      const deadline = setTimeout(() => daemon.kill("SIGKILL"), 5000);
+      try {
+        await ended;
+      } finally {
+        clearTimeout(deadline);
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }
   }
 }
 
@@ -235,47 +247,88 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   const lead = cli(["pane", "spawn", workspace, "--shell", shell]);
   const worker = cli(["pane", "spawn", workspace, "--shell", shell]);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const board = page.getByRole("dialog", { name: "Agent Board" });
-  await board.getByRole("button", { name: "Agents", exact: true }).click();
-  await board.getByLabel("Agent terminal").selectOption(lead);
-  await board.getByLabel("Participant name").fill("browser-lead");
-  await board.getByRole("button", { name: "Register participant" }).click({ timeout: 10000 });
-  await board.getByRole("heading", { name: "browser-lead" }).waitFor({ timeout: 10000 });
-  await board.getByLabel("Participant name").fill("browser-worker");
-  await board.getByLabel("Agent terminal").selectOption(worker);
-  await board.getByRole("button", { name: "Register participant" }).click();
-  await board.getByRole("heading", { name: "browser-worker" }).waitFor({ timeout: 10000 });
-  await board.getByRole("button", { name: "Make browser-lead orchestrator" }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const control = (name, parent = board) => parent.getByRole("button", { name, exact: true });
+  const readBoard = async () => (await read("agent.board", { workspace_id: workspace })).AgentBus;
+  await control("Participants").click();
+  for (const [name, pane] of [["browser-lead", lead], ["browser-worker", worker]]) {
+    await board.getByLabel("Agent terminal").selectOption(pane);
+    await board.getByLabel("Participant name").fill(name);
+    await control("Register participant").click();
+    await board.getByRole("heading", { name, exact: true }).waitFor();
+  }
+  await control("Make browser-lead orchestrator").click();
   await board.getByText("Orchestrator selected.").waitFor();
-  await board.getByRole("button", { name: "Tasks", exact: true }).click();
-  await board.getByRole("button", { name: "Dispatch work" }).click();
-  const dispatch = page.getByRole("dialog", { name: "Dispatch work" });
-  await dispatch.getByLabel("Recipient").selectOption("browser-worker");
-  await dispatch.getByLabel("Goal").fill("Check browser parity");
-  await dispatch.getByLabel("Done when").fill("Smoke passes");
-  await dispatch.getByRole("button", { name: "Dispatch task" }).click();
-  await board.getByRole("heading", { name: "Check browser parity" }).waitFor();
-  const proposed = (await read("agent.board", { workspace_id: workspace })).AgentBus;
+  await control("Tasks").click();
+
+  const completion = "Smoke passes";
+  const artifact = "reports/browser.txt";
+  const compose = board.getByRole("region", { name: "Propose task" });
+  const details = board.getByRole("region", { name: "Task details" });
+  for (const goal of ["Check browser parity", "Check terminal output"]) {
+    await control("Propose task").click();
+    await compose.getByLabel("Recipient").selectOption("browser-worker");
+    await compose.getByLabel("Goal", { exact: true }).fill(goal);
+    await compose.getByLabel("Done when").fill(completion);
+    await compose.getByLabel(/Artifact references/).fill(artifact);
+    await control("Propose task", compose).click();
+    await control(goal).waitFor();
+  }
+  const proposed = await readBoard();
   assert.equal(proposed.mode, "require_approval");
-  assert.equal(proposed.proposals.length, 1);
+  assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
-  await board.getByRole("button", { name: "Approve task · Check browser parity" }).click();
-  await board.getByRole("button", { name: "Claim next task · browser-worker" }).click();
-  await board.getByText("Claimed Check browser parity.").waitFor();
-  const claimed = (await read("agent.board", { workspace_id: workspace })).AgentBus;
-  assert.equal(claimed.tasks[0].claimed, true);
-  cli(["agent", "finish", "browser-worker", claimed.tasks[0].id, "completed", "Smoke passed", "--workspace", workspace]);
+  await control("Check terminal output").click();
+  await details.getByText(completion, { exact: true }).waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await control("Back to Tasks", details).click();
+  await details.waitFor({ state: "hidden" });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const goal of ["Check terminal output", "Check browser parity"]) {
+    await control(goal).click();
+    await details.getByText(completion, { exact: true }).waitFor();
+    await details.getByText(artifact, { exact: true }).waitFor();
+    await control("Approve task", details).click();
+    await control("Approve task", details).waitFor({ state: "hidden" });
+  }
+  const claim = control("Claim next · browser-worker");
+  await claim.click();
+  await board.getByText("Claimed Check terminal output.").waitFor();
+  const claimed = (await readBoard()).tasks.find((task) => task.claimed);
+  assert.equal(claimed.goal, "Check terminal output");
+  await control("Report result", details).click();
+  const report = board.getByRole("region", { name: "Report result" });
+  await report.getByLabel("Result", { exact: true }).fill("Terminal output verified");
+  await control("Save task outcome", report).click();
+  await report.waitFor({ state: "hidden" });
+  assert(!(await readBoard()).tasks.some((task) => task.id === claimed.id));
+  await control("Activity").click();
+  await board.getByText("Terminal output verified", { exact: true }).waitFor();
+  await control("Create follow-up").click();
+  await compose.waitFor();
+  assert.equal(await compose.getByLabel("Goal", { exact: true }).inputValue(), claimed.goal);
+  assert.equal(await compose.getByLabel("Done when").inputValue(), completion);
+  assert.equal(await compose.getByLabel(/Artifact references/).inputValue(), artifact);
+  await compose.getByText("Terminal output verified", { exact: true }).waitFor();
+  const terminal = await page.locator("#pane-id").textContent();
+  await control("Back to terminals").click();
+  await board.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#pane-id").textContent(), terminal);
+  await page.waitForFunction(() => document.activeElement?.id === "terminal-capture");
 }
 
-async function submitGoal(page, board, title) {
-  await board.getByRole("button", { name: "Agents", exact: true }).click();
+async function submitGoal(board, title) {
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByRole("button", { name: "New goal" }).click();
-  const goal = page.getByRole("dialog", { name: "New goal" });
+  const goal = board.getByRole("region", { name: "New goal", exact: true });
   await goal.getByLabel("Goal", { exact: true }).fill(title);
   await goal.getByLabel("Lead", { exact: true }).selectOption("browser-lead");
   await goal.getByRole("checkbox", { name: "browser-worker" }).check();
   await goal.getByRole("checkbox", { name: "browser-reviewer" }).check();
   await goal.getByRole("button", { name: "Create goal" }).click();
+  await goal.waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
   await board.getByText("Waiting for plan", { exact: true }).waitFor();
 }
 
@@ -283,13 +336,14 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   const plan = (args, data) => JSON.parse(cli(["agent", "plan", ...args, "--workspace", workspace],
     data === undefined ? undefined : JSON.stringify(data)));
   const pane = cli(["pane", "spawn", workspace, "--shell", shell]);
-  const board = page.getByRole("dialog", { name: "Agent Board" });
-  await board.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByLabel("Agent terminal").selectOption(pane);
   await board.getByLabel("Participant name").fill("browser-reviewer");
   await board.getByRole("button", { name: "Register participant" }).click();
   await board.getByText("Participant registered.", { exact: true }).waitFor();
-  await submitGoal(page, board, "Build and review the workspace patch");
+  await submitGoal(board, "Build and review the workspace patch");
   const pending = plan(["status"]).board.active;
   assert.deepEqual([...pending.team].sort(), ["browser-reviewer", "browser-worker"]);
   const tasks = [
@@ -318,7 +372,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     location.searchParams.set("workspace", workspace);
     await reconnected.goto(location.href);
     await reconnected.getByRole("button", { name: "Agent Board", exact: true }).click();
-    const second = reconnected.getByRole("dialog", { name: "Agent Board" });
+    const second = reconnected.getByRole("region", { name: "Agent Board", exact: true });
     await second.getByRole("button", { name: "View plan details" }).click();
     await second.getByRole("heading", { name: "In progress (1)", exact: true }).waitFor();
 
@@ -337,7 +391,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await second.getByRole("button", { name: "Plan details · Build and review the workspace patch" }).waitFor();
     await second.getByText("Approved the exact commit", { exact: true }).waitFor();
 
-    await submitGoal(reconnected, second, "Recover an interrupted patch");
+    await submitGoal(second, "Recover an interrupted patch");
     const interrupted = plan(["status"]).board.active;
     plan(["propose", interrupted.id, "0", "browser-lead"], tasks);
     await second.getByRole("button", { name: "Review revision 1" }).click();
@@ -349,7 +403,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     assert.equal(plan(["claim", interrupted.id, "browser-reviewer"]).claim, null);
     await second.getByRole("button", { name: "Task details · Build patch" }).click();
     await second.getByRole("button", { name: "Reassign", exact: true }).click();
-    const recovery = reconnected.getByRole("dialog", { name: "Reassign task" });
+    const recovery = second.getByRole("region", { name: "Reassign task", exact: true });
     await recovery.getByLabel("New assignee").selectOption("browser-lead");
     assert.equal(await recovery.getByRole("checkbox").count(), 0);
     await recovery.getByRole("button", { name: "Reassign", exact: true }).click();

@@ -1,5 +1,5 @@
 use daedalus_proto::PaneId;
-use daedalus_proto::agent_bus::{Board, Outcome, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome, Request, Task};
 use daedalus_proto::agent_plan::{self, Command};
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
@@ -7,6 +7,11 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorKind {
     Join(PaneId),
+    Reconnect(String),
+    Rebind {
+        name: String,
+        pane: PaneId,
+    },
     Dispatch,
     Message,
     Finish {
@@ -43,9 +48,20 @@ impl EditorKind {
         )
     }
 
+    pub fn rebind(&self, pane: PaneId) -> Self {
+        match self {
+            Self::Reconnect(name) => Self::Rebind {
+                name: name.clone(),
+                pane,
+            },
+            _ => self.clone(),
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
-            Self::Join(_) => "Join as",
+            Self::Join(_) => "Register participant",
+            Self::Reconnect(_) | Self::Rebind { .. } => "Reconnect participant",
             Self::Dispatch => "Dispatch task",
             Self::Message => "Send message",
             Self::Finish { .. } => "Finish task",
@@ -114,6 +130,10 @@ pub struct Editor {
     pub plan_assignee: Option<String>,
     pub plan_confirmed: bool,
     pub outcome: Outcome,
+    pub mode: ApprovalMode,
+    pub brief: Option<Task>,
+    pub context: Option<String>,
+    original_artifacts: Option<Vec<String>>,
     select_all: bool,
     pub error: Option<String>,
 }
@@ -145,13 +165,20 @@ impl Editor {
         }
         Self {
             session: Uuid::new_v4(),
-            kind,
+            kind: kind.clone(),
             values,
             plan_lead: String::new(),
             plan_team: Vec::new(),
             plan_assignee: None,
             plan_confirmed: false,
             outcome: Outcome::Completed,
+            mode: board.mode,
+            brief: match &kind {
+                EditorKind::Finish { task, .. } => super::task(board, *task).cloned(),
+                _ => None,
+            },
+            context: None,
+            original_artifacts: None,
             select_all: true,
             error: None,
         }
@@ -179,10 +206,36 @@ impl Editor {
         editor
     }
 
+    pub fn follow_up(board: &Board, task: Option<&Task>, context: Option<String>) -> Self {
+        let mut editor = Self::new(EditorKind::Dispatch, board);
+        editor.set_value(Field::To, String::new());
+        if let Some(task) = task {
+            editor.set_value(Field::Goal, task.goal.clone());
+            editor.set_value(Field::DoneWhen, task.done_when.clone());
+            editor.set_value(Field::Artifacts, task.artifacts.join(", "));
+            editor.original_artifacts = Some(task.artifacts.clone());
+        }
+        editor.context = context;
+        editor
+    }
+
+    pub fn refresh_policy(&mut self, board: &Board) -> Result<(), String> {
+        if self.kind == EditorKind::Dispatch {
+            let from = board.orchestrator.as_deref().unwrap_or_default();
+            if self.mode != board.mode || self.value(Field::From) != from {
+                self.mode = board.mode;
+                self.values[Field::From.slot()] = from.to_owned();
+                return Err("The orchestrator or approval policy changed. Review the draft and submit again.".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn fields(&self) -> &'static [Field] {
         use Field::*;
         match self.kind {
             EditorKind::Join(_) => &[Name],
+            EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => &[],
             EditorKind::Dispatch => &[To, Goal, DoneWhen, Artifacts],
             EditorKind::Message => &[From, To, Message],
             EditorKind::Finish { .. } => &[Result],
@@ -203,6 +256,9 @@ impl Editor {
 
     pub fn set_value(&mut self, field: Field, text: String) {
         if self.fields().contains(&field) {
+            if field == Field::Artifacts {
+                self.original_artifacts = None;
+            }
             self.values[field.slot()] = text;
             self.error = None;
             self.select_all = false;
@@ -211,6 +267,9 @@ impl Editor {
 
     pub fn append(&mut self, field: Field, text: &str) {
         if self.fields().contains(&field) {
+            if field == Field::Artifacts {
+                self.original_artifacts = None;
+            }
             if self.select_all {
                 self.values[field.slot()].clear();
             }
@@ -222,6 +281,9 @@ impl Editor {
 
     pub fn backspace(&mut self, field: Field) {
         if self.fields().contains(&field) {
+            if field == Field::Artifacts {
+                self.original_artifacts = None;
+            }
             let value = &mut self.values[field.slot()];
             if self.select_all {
                 value.clear();
@@ -248,18 +310,24 @@ impl Editor {
                 name: self.required(Field::Name)?,
                 pane: *pane,
             },
+            EditorKind::Reconnect(_) => return Err("Choose a replacement terminal.".into()),
+            EditorKind::Rebind { name, pane } => Request::Join {
+                name: name.clone(),
+                pane: *pane,
+            },
             EditorKind::Dispatch => Request::Dispatch {
                 from: self.required(Field::From)?,
                 to: self.required(Field::To)?,
                 goal: self.required(Field::Goal)?,
                 done_when: self.required(Field::DoneWhen)?,
-                artifacts: self
-                    .value(Field::Artifacts)
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
+                artifacts: self.original_artifacts.clone().unwrap_or_else(|| {
+                    self.value(Field::Artifacts)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                }),
             },
             EditorKind::Message => Request::Send {
                 from: self.required(Field::From)?,

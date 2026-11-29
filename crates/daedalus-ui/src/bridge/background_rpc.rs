@@ -11,6 +11,16 @@ pub(super) async fn request(
     connection: &str,
     request: ClientMessage,
 ) -> Result<ResponsePayload, String> {
+    request_if(endpoint, auth_token, connection, request, || true).await
+}
+
+pub(super) async fn request_if(
+    endpoint: &Path,
+    auth_token: Option<&str>,
+    connection: &str,
+    request: ClientMessage,
+    current: impl FnOnce() -> bool,
+) -> Result<ResponsePayload, String> {
     let mut stream = tokio::time::timeout(Duration::from_secs(30), async {
         let mut stream = IpcStream::connect(endpoint)
             .await
@@ -35,6 +45,12 @@ pub(super) async fn request(
     })
     .await
     .map_err(|_| format!("The {connection} connection timed out."))??;
+
+    if !current() {
+        return Err(format!(
+            "The workspace changed before the {connection} operation was sent."
+        ));
+    }
 
     let typed = matches!(request, ClientMessage::ExecuteActionV2(_));
     let reply = call(&mut stream, connection, 2, request).await?;

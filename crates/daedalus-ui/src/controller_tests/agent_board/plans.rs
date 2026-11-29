@@ -1,7 +1,7 @@
 use super::*;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_bus::{Outcome, Participant};
+use daedalus_proto::agent_bus::{Outcome, Participant, Reply};
 use daedalus_proto::agent_plan::{
     self, Approval, Artifact, ArtifactKind, Attempt, Command, PlanStatus, Recovery, TaskAccess,
     TaskResult, TaskStatus, WriteHold,
@@ -249,7 +249,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     snapshot(&mut w, id, write, board);
     assert!(w.app.state.agent_board.editor.is_none());
     assert!(!shown(&w, "Write task recovery"));
-    assert!(shown(&w, "Register an open agent pane"));
+    assert!(shown(&w, "Register an open Agent terminal"));
 }
 
 #[test]
@@ -349,6 +349,8 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     assert_ne!(w.app.state.focused_pane_id(), Some(pane));
     click(&mut w, Action::Focus(pane));
     assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    assert!(!daedalus_ui::agent_board::is_visible(&w.app.state));
+    w.app.open_agent_board();
     open(&mut w, PlanView::Task(plan_id, "patch".into()));
     assert!(shown(&w, "1 · builder · Superseded"));
     assert!(shown(&w, "2 · builder · Done"));
@@ -557,7 +559,62 @@ fn daemon_without_plan_support_closes_the_plan_editor_and_keeps_standalone_board
     w.app.poll_agent_board(Instant::now());
     let legacy = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, legacy, Ok(Board::default()));
-    assert!(shown(&w, "Agent coordination"));
+    assert!(shown(&w, "Agent Board"));
     assert!(!shown(&w, "New goal"));
     assert!(w.idle());
+}
+
+#[test]
+fn opening_plans_keeps_a_late_standalone_claim_out_of_the_plan_view() {
+    let mut w = Workbench::new();
+    let ws = workspace("Tasks and plans");
+    let id = ws.id;
+    let worker = participant("builder", ws.panes[0].id, true);
+    let mut task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: worker.name.clone(),
+        goal: "Review terminal output".into(),
+        done_when: "Send the result".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let mut standalone = Board {
+        participants: vec![worker.clone()],
+        tasks: vec![task.clone()],
+        ..Board::default()
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, standalone.clone());
+
+    w.app.state.agent_board.plans_supported = true;
+    w.app.poll_agent_board(Instant::now());
+    let read = plan_read(&w, id);
+    snapshot(
+        &mut w,
+        id,
+        read,
+        agent_plan::Board {
+            participants: vec![worker.clone()],
+            ..Default::default()
+        },
+    );
+
+    let claim = Request::Claim { name: worker.name };
+    click(&mut w, Action::Request(claim.clone()));
+    let ticket = board_request(&w, id, claim);
+    open(&mut w, PlanView::Overview);
+
+    task.claimed = true;
+    standalone.tasks = vec![task.clone()];
+    board_detail(&mut w, id, ticket, Reply::Claimed { task: Some(task) });
+    board_reply(&mut w, id, ticket, Ok(standalone));
+    assert!(w.app.state.agent_board.details.is_none());
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Plan(PlanAction::Close))
+    );
+    click(&mut w, Action::Plan(PlanAction::Close));
+    assert!(shown(&w, "Review terminal output"));
+    assert!(shown(&w, "In progress · 1"));
 }

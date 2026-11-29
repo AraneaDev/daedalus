@@ -96,26 +96,11 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Run native, daemon and command-line scenarios
-        shell: bash
+      - name: Verify workbench parity
         run: |
-          mkdir -p "$RUNNER_TEMP/parity"
-          cargo test --workspace --exclude daedalus-ui --locked -- --format pretty | tee "$RUNNER_TEMP/parity/typed.log"
-          cargo test --locked -p daedalus-ui -- --format pretty | tee "$RUNNER_TEMP/parity/native.log"
-          cargo test --locked -p daedalus-ui --test linux_desktop -- --ignored --format pretty | tee "$RUNNER_TEMP/parity/desktop.log"
-          cargo build --locked -p daedalusd -p daedalus-ctl
-      - name: Run browser scenarios
-        shell: bash
-        run: |
+          export CARGO_TARGET_DIR=target
           export DAEDALUS_PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
-          node --test --test-reporter=tap scripts/tests/workbench_browser*.cjs | tee "$RUNNER_TEMP/parity/browser.log"
-      - name: Verify action mappings and the generated reference
-        run: |
-          target/debug/daedalus-ctl rpc list --version 2 > "$RUNNER_TEMP/parity/actions.json"
-          python3 scripts/generate_action_reference.py --check docs/reference/actions.md < "$RUNNER_TEMP/parity/actions.json"
-          python3 scripts/check_workbench_parity.py "$RUNNER_TEMP/parity/actions.json" scripts/data/workbench-action-inventory.tsv \
-            --native "$RUNNER_TEMP/parity/native.log" "$RUNNER_TEMP/parity/desktop.log" \
-            --browser "$RUNNER_TEMP/parity/browser.log" --typed "$RUNNER_TEMP/parity/typed.log"
+          scripts/check-workbench-parity.sh
 
   source-quality:
     runs-on: ubuntu-latest

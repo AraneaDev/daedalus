@@ -62,6 +62,9 @@ pub(super) fn action(
     request: &ActionRequest,
     controls: &TerminalControls,
 ) -> Option<UiAction> {
+    if daedalus_ui::agent_board::is_visible(state) && state.active_overlay().is_none() {
+        return None;
+    }
     if request.target_tree == TreeId::ROOT
         && request.action == Action::Click
         && state.active_overlay().is_none()
@@ -418,7 +421,8 @@ pub(super) fn workbench_tree_with_layout(
     root.push_child(STATUS);
     let mut nodes = vec![(STATUS, status)];
     let current_overlay = overlay(state);
-    if state.workspace_list_loaded && current_overlay.is_none() {
+    let board_open = daedalus_ui::agent_board::is_visible(state);
+    if state.workspace_list_loaded && current_overlay.is_none() && !board_open {
         controls.append_sidebar(
             state,
             &mut root,
@@ -441,6 +445,8 @@ pub(super) fn workbench_tree_with_layout(
             controls,
             search_bar,
         )
+    } else if board_open {
+        WINDOW
     } else if let Some(ws) = state.active_workspace() {
         root.push_child(WORKSPACE);
         active_workspace::append_active_workspace(state, ws, controls, &mut nodes, layout, scale)
