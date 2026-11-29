@@ -63,6 +63,22 @@ impl DaedalusApp {
             Action::None => {}
             Action::Cancel => self.state.workspace_form.open = false,
             Action::Save { name, folder } => self.inspect_setup_folder(name, folder),
+            Action::CreateOnly { name, folder } => {
+                let session = self.state.workspace_form.session();
+                if self.state.connection == daedalus_ui::state::ConnectionState::Connected
+                    && self.send_command(UiCommand::CreateWorkspaceOnly {
+                        session,
+                        name,
+                        root_dir: folder,
+                    })
+                {
+                    self.state.workspace_form.start_submission();
+                } else {
+                    self.state.workspace_form.error =
+                        Some("Reconnect to create a workspace.".into());
+                }
+            }
+
             Action::Reopen(project) => self.reopen_project(project),
         }
         self.request_redraw();

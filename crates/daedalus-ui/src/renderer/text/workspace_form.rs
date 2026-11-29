@@ -114,7 +114,9 @@ impl TextRenderer {
                 active,
                 matches!(
                     control,
-                    crate::workspace_form::Control::Cancel | crate::workspace_form::Control::Save
+                    crate::workspace_form::Control::Cancel
+                        | crate::workspace_form::Control::CreateOnly
+                        | crate::workspace_form::Control::Save
                 ),
             );
         }

@@ -11,6 +11,15 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
     let action = match message {
         ClientMessage::ListWorkspaces => ActionRequest::WorkspaceList {},
         ClientMessage::ListRecentProjects => ActionRequest::RecentProjects {},
+        ClientMessage::CreateWorkspace {
+            name,
+            root_dir,
+            env,
+        } => ActionRequest::CreateWorkspaceOnly {
+            name: name.clone(),
+            root_dir: root_dir.clone(),
+            env: env.clone(),
+        },
         ClientMessage::CreateManualWorkspace { name, root_dir } => {
             ActionRequest::CreateManualWorkspace {
                 name: name.clone(),

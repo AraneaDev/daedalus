@@ -530,6 +530,25 @@ def exercise(binaries, scratch, screen):
             exercise_agent_board(ui, cli)
             ui.close(client)
 
+        listing = cli("workspace", "list", "--json")
+        assert listing.returncode == 0, listing.stderr
+        previous = json.loads(listing.stdout)[0]["id"]
+        assert cli("workspace", "close", previous).returncode == 0
+        with running(
+            binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
+        ) as client:
+            ui = Workbench(screen, client)
+            ui.click_control("Create workspace only")
+            ui.wait_control("Workspace orbit")
+            listing = cli("workspace", "list", "--json")
+            assert listing.returncode == 0, listing.stderr
+            created = json.loads(listing.stdout)
+            assert len(created) == 1
+            assert created[0]["id"] != previous
+            assert created[0]["root_dir"] == str(project)
+            assert created[0]["pane_ids"] == []
+            ui.close(client)
+
 
 def exercise_keyboard(ui):
     terminal = "Coding agent, Agent pane in orbit"

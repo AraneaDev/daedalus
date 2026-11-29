@@ -650,3 +650,48 @@ async fn saved_shell_preset_uses_default_shell_while_literal_command_keeps_argv(
     }
     task.abort();
 }
+
+#[tokio::test]
+async fn native_create_only_sends_the_typed_workspace_payload() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let (client, mut peer) = ipc_pair().await;
+    let sink = Arc::new(super::test_support::NoopSink);
+    let mut conn = RpcConnection::new(client, sink);
+    conn.capabilities
+        .action_v2_ids
+        .push("workspace.create".into());
+    let name = "Unprovisioned project".to_owned();
+    let root_dir = PathBuf::from("/projects/unprovisioned");
+    let env = Default::default();
+    let request = ClientMessage::CreateWorkspace {
+        name: name.clone(),
+        root_dir: root_dir.clone(),
+        env,
+    };
+    tokio::time::timeout(WAIT, async {
+        tokio::join!(conn.call(request), async {
+            let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                panic!("expected workspace.create, got {:?}", frame.payload);
+            };
+            assert!(call.session_id.is_some());
+            assert!(call.request_id.is_some());
+            assert_eq!(
+                call.request,
+                ActionRequest::CreateWorkspaceOnly {
+                    name,
+                    root_dir,
+                    env: Default::default(),
+                }
+            );
+            super::test_support::action_reply(&mut peer, frame.id, ResponsePayload::Ok.into())
+                .await;
+        })
+        .0
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    conn.close().await;
+}

@@ -175,6 +175,11 @@ pub enum UiCommand {
         cursor: Option<daedalus_proto::ActivityCursor>,
         token: u64,
     },
+    CreateWorkspaceOnly {
+        session: u64,
+        name: String,
+        root_dir: PathBuf,
+    },
     CreateManualWorkspace {
         session: u64,
         name: String,
@@ -369,6 +374,10 @@ pub enum UiEvent {
     WorkspaceCloseFailed(Vec<WorkspaceInfo>),
     WorkspaceCloseFinished(WorkspaceId),
     WorkspaceCreated(WorkspaceInfo),
+    WorkspaceOnlyResult {
+        session: u64,
+        result: Result<WorkspaceInfo, String>,
+    },
     ManualWorkspaceCreated {
         session: u64,
         workspace: WorkspaceInfo,
@@ -986,6 +995,26 @@ async fn handle_command(
         }
         UiCommand::AgentBoard { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
+        UiCommand::CreateWorkspaceOnly {
+            session,
+            name,
+            root_dir,
+        } => {
+            let result = match conn
+                .call(ClientMessage::CreateWorkspace {
+                    name,
+                    root_dir,
+                    env: Default::default(),
+                })
+                .await
+            {
+                Ok(ResponsePayload::WorkspaceCreated(workspace)) => Ok(workspace),
+                Ok(_) => Err("Unexpected reply to workspace creation.".into()),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::WorkspaceOnlyResult { session, result });
+        }
         UiCommand::CreateManualWorkspace {
             session,
             name,

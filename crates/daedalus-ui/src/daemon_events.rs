@@ -246,6 +246,20 @@ impl DaedalusApp {
                 workspace_id,
                 error,
             } => self.setup_applied(workspace_id, error),
+            UiEvent::WorkspaceOnlyResult { session, result } => {
+                let error = result.as_ref().err().cloned();
+                let current = self.state.workspace_form.finish_submission(session, error);
+                if let Ok(workspace) = result {
+                    let id = workspace.id;
+                    self.project_setups.absorb(std::slice::from_ref(&workspace));
+                    self.state.upsert_workspace(workspace);
+                    if current {
+                        self.state.select_workspace(id);
+                        self.state.close_search();
+                        self.schedule_resize_flush();
+                    }
+                }
+            }
             UiEvent::ManualWorkspaceCreated { session, workspace } => {
                 self.setup_created(session, workspace);
             }
