@@ -71,6 +71,7 @@ async function start(t, workspace = userWorkspace) {
     const path = new URL(request.url, "http://localhost").pathname;
     const asset = {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
+      "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/workbench.js": ["workbench.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],

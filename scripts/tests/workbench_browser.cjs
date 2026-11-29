@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
-const { mkdtempSync, mkdirSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
@@ -62,6 +62,18 @@ async function main() {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(launchUrl);
+    const iconPath = await page.locator('link[rel="icon"]').getAttribute("href");
+    assert.equal(iconPath, "/daedalus.png");
+    const iconResponse = await page.request.get(new URL(iconPath, launchUrl).href);
+    assert.equal(iconResponse.status(), 200);
+    assert.equal(iconResponse.headers()["content-type"], "image/png");
+    assert.deepEqual(await iconResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.png")));
+    const brandIcon = page.locator("img.brand-mark");
+    assert.equal(await brandIcon.getAttribute("src"), iconPath);
+    assert.equal(await brandIcon.evaluate(async (icon) => {
+      await icon.decode();
+      return icon.naturalWidth;
+    }), 256);
     await page.getByText("No open workspaces.").waitFor();
     const workspace = cli(["workspace", "create", "Browser parity", "--dir", project]);
     const shell = "/bin/sh";
