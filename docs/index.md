@@ -13,10 +13,18 @@ hero:
     - theme: alt
       text: Download
       link: https://github.com/AraneaDev/daedalus/releases/latest
+
+features:
+  - title: Workspaces and terminals
+    details: Keep each branch’s shells, services, and test runs together.
+    link: /guide/workspaces
+    linkText: Set up a worktree
+  - title: Agent coordination
+    details: Assign work to agents and review task approvals on the Agent Board.
+    link: /guide/agent-coordination
+    linkText: Use the Agent Board
+  - title: Browser workbench
+    details: Reconnect to your local daemon and pick up running terminals in a browser.
+    link: /guide/browser
+    linkText: Open the browser workbench
 ---
-
-![Desktop workbench with agent, service, and test terminals beside the workspace sidebar](./screenshots/desktop-workbench.png)
-
-Use [workspaces and terminals](guide/workspaces.md) to keep each branch’s processes together.
-Coordinate multiple agents through the [Agent Board](guide/agent-coordination.md) or reconnect
-through the [local browser workbench](guide/browser.md).
