@@ -138,6 +138,7 @@ pub struct AgentBoard {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub editor: Option<Editor>,
+    pub suspended_goal: Option<Editor>,
     pub inbox_member: Option<String>,
     pub inbox_selections: HashMap<WorkspaceId, String>,
     pub inboxes: HashMap<String, Inbox>,
@@ -154,6 +155,24 @@ pub struct AgentBoard {
     pub checking: bool,
     pub details: Option<Details>,
     pub filter: Option<String>,
+}
+
+impl AgentBoard {
+    pub fn restore_goal_draft(&mut self, workspace: Option<WorkspaceId>) -> bool {
+        if self.workspace != workspace || !self.scope.is_current() || !self.plans_supported {
+            return false;
+        }
+        let (Some(join), Some(goal)) = (&self.editor, &self.suspended_goal) else {
+            return false;
+        };
+        if !matches!(join.kind, EditorKind::Join(_)) || join.goal_parent != Some(goal.session) {
+            return false;
+        }
+        self.focused = Some(Action::Field(Field::Goal, goal.session));
+        self.editor = self.suspended_goal.take();
+        self.first = 0;
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,13 +476,18 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
     rows
 }
 
-fn eligible_panes<'a>(state: &'a AppState, board: &'a Board) -> impl Iterator<Item = PaneId> + 'a {
-    agent_panes(state).filter(|pane| {
-        !board
-            .participants
-            .iter()
-            .any(|member| member.online && member.pane == *pane)
+pub(crate) fn can_bind_pane(board: &Board, pane: PaneId, returning_owner: Option<&str>) -> bool {
+    board.participants.iter().all(|member| {
+        member.pane != pane || !member.online && returning_owner == Some(member.name.as_str())
     })
+}
+
+pub fn eligible_panes<'a>(
+    state: &'a AppState,
+    board: &'a Board,
+    returning_owner: Option<&'a str>,
+) -> impl Iterator<Item = PaneId> + 'a {
+    agent_panes(state).filter(move |pane| can_bind_pane(board, *pane, returning_owner))
 }
 
 pub fn pane_name(state: &AppState, pane: PaneId) -> String {
@@ -501,7 +525,7 @@ fn participants_rows(state: &AppState, board: &Board) -> Rows {
             Action::Request(Request::List),
         )],
     ];
-    for pane in eligible_panes(state, board) {
+    for pane in eligible_panes(state, board, None) {
         rows.push(vec![
             label(pane_name(state, pane), Appearance::Section),
             button("Register participant", Action::Edit(EditorKind::Join(pane))),
@@ -852,8 +876,8 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
             width,
         );
     }
-    if let EditorKind::Reconnect(_) = &editor.kind {
-        for pane in eligible_panes(state, board) {
+    if let EditorKind::Reconnect(name) = &editor.kind {
+        for pane in eligible_panes(state, board, Some(name)) {
             rows.push(vec![button(
                 pane_name(state, pane),
                 Action::Edit(editor.kind.rebind(pane)),
@@ -928,7 +952,12 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
                 .collect(),
         );
     }
-    let mut actions = vec![button("Cancel", Action::CancelEdit)];
+    let cancel_label = if editor.goal_parent.is_some() {
+        "Back"
+    } else {
+        "Cancel"
+    };
+    let mut actions = vec![button(cancel_label, Action::CancelEdit)];
     if !matches!(editor.kind, EditorKind::Reconnect(_))
         && !state.agent_board.needs_review
         && state.agent_board.pending.is_none()
@@ -985,8 +1014,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut top = 1;
     let current = panel.workspace == state.active_workspace_id;
     let plan_page = if current && panel.plans_supported {
-        if let Some(editor) = panel.editor.as_ref().filter(|editor| editor.kind.is_plan()) {
-            Some(plans::editor_rows(panel, editor, width))
+        if let Some(editor) = &panel.editor {
+            editor
+                .kind
+                .is_plan()
+                .then(|| plans::editor_rows(state, editor, width))
         } else if let Some(view) = &panel.plans.view {
             Some(plans::view_rows(panel, view, width, true))
         } else if !panel.supported {
@@ -1029,6 +1061,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             status.push(control(
                 submit_label(snapshot.mode),
                 Action::Edit(EditorKind::Dispatch),
+                Appearance::Primary,
+            ));
+        }
+        if panel.tab == Tab::Tasks && plans::can_create(state) {
+            status.push(control(
+                "New goal",
+                Action::Plan(PlanAction::NewGoal),
                 Appearance::Primary,
             ));
         }

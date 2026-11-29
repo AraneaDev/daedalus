@@ -957,3 +957,305 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     );
     assert!(!shown(&w, "Needs you"));
 }
+
+fn click_label(w: &mut Workbench, text: &str) {
+    let action = rendered_board(w)
+        .items
+        .into_iter()
+        .find(|item| item.label == text)
+        .and_then(|item| item.action)
+        .unwrap_or_else(|| panic!("expected control {text}"));
+    w.app.activate_agent_board(action);
+}
+
+fn show_standalone_snapshot(w: &mut Workbench, id: WorkspaceId, board: Board) {
+    w.app.state.agent_board.supported = true;
+    w.app.poll_agent_board(Instant::now());
+    let ticket = board_request(w, id, Request::Board);
+    board_reply(w, id, ticket, Ok(board));
+}
+
+fn refresh_goal_plan(w: &mut Workbench, id: WorkspaceId) -> uuid::Uuid {
+    let panel = &mut w.app.state.agent_board;
+    panel.refresh_at = panel
+        .plans
+        .refresh_at
+        .map(|at| at + std::time::Duration::from_secs(60));
+    refresh(w, id)
+}
+
+#[test]
+fn register_existing_terminal_preserves_the_goal_editor() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Goal with existing terminals");
+    let lead = ws.panes[0].id;
+    let new_agent = || daedalus_proto::PaneSummary {
+        id: PaneId::new(),
+        ..ws.panes[0].clone()
+    };
+    let builder = new_agent();
+    let reviewer = new_agent();
+    let observer = new_agent();
+    let offline = new_agent();
+    ws.panes.extend([
+        builder.clone(),
+        reviewer.clone(),
+        observer.clone(),
+        offline.clone(),
+    ]);
+    let participants = vec![
+        participant("lead", lead, true),
+        participant("builder", builder.id, true),
+        participant("offline", offline.id, false),
+    ];
+    let mut plan_board = agent_plan::Board {
+        lead: Some("lead".into()),
+        participants: participants.clone(),
+        ..Default::default()
+    };
+    let mut board = Board {
+        orchestrator: Some("lead".into()),
+        participants,
+        ..Default::default()
+    };
+    let id = start_managed_board(&mut w, ws, plan_board.clone());
+    show_standalone_snapshot(&mut w, id, board.clone());
+    let offline_terminal = daedalus_ui::agent_board::pane_name(&w.app.state, offline.id);
+    use daedalus_ui::agent_board::Tab;
+    click(&mut w, Action::Tab(Tab::Participants));
+    assert!(
+        !rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| { item.action == Some(Action::Edit(EditorKind::Join(offline.id))) })
+    );
+    click(
+        &mut w,
+        Action::Edit(EditorKind::Reconnect("offline".into())),
+    );
+    assert!(shown(&w, &offline_terminal));
+    click(&mut w, Action::CancelEdit);
+    click(&mut w, Action::Tab(Tab::Tasks));
+    click_label(&mut w, "New goal");
+    assert!(!shown(
+        &w,
+        &format!("Add existing terminal · {offline_terminal}")
+    ));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    w.app.commit_text("Verify the release".into());
+    let assert_draft = |w: &Workbench| {
+        let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+        assert_eq!(draft.session, session);
+        assert_eq!(draft.kind, EditorKind::NewGoal);
+        assert_eq!(draft.value(Field::Goal), "Verify the release");
+        assert_eq!(draft.plan_lead, "lead");
+        assert_eq!(draft.plan_team, ["builder"]);
+    };
+    assert_draft(&w);
+
+    let add_reviewer = format!(
+        "Add existing terminal · {}",
+        daedalus_ui::agent_board::pane_name(&w.app.state, reviewer.id)
+    );
+    click_label(&mut w, &add_reviewer);
+    w.app.commit_text("reviewer".into());
+    click_label(&mut w, "Submit");
+    let join = Request::Join {
+        name: "reviewer".into(),
+        pane: reviewer.id,
+    };
+    let failed = board_request(&w, id, join.clone());
+    board_reply(&mut w, id, failed, Err("Terminal is busy".into()));
+    assert!(shown(&w, "Terminal is busy"));
+    let panel = &w.app.state.agent_board;
+    assert_eq!(
+        panel.editor.as_ref().unwrap().value(Field::Name),
+        "reviewer"
+    );
+    click_label(&mut w, "Back");
+    assert_draft(&w);
+
+    click(&mut w, Action::CheckBoard);
+    let checked = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, checked, Ok(board.clone()));
+    click_label(&mut w, &add_reviewer);
+    w.app.commit_text("reviewer".into());
+    click_label(&mut w, "Submit");
+    let write = board_request(&w, id, join);
+    board
+        .participants
+        .push(participant("reviewer", reviewer.id, true));
+    board_reply(&mut w, id, write, Ok(board.clone()));
+    assert_draft(&w);
+    plan_board.participants = board.participants.clone();
+    let refreshed = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, refreshed, plan_board);
+    assert!(shown(&w, "Teammate · reviewer"));
+    assert_draft(&w);
+
+    click_label(&mut w, "Add existing terminal");
+    w.app.commit_text("observer".into());
+    click_label(&mut w, "Submit");
+    let late = board_request(
+        &w,
+        id,
+        Request::Join {
+            name: "observer".into(),
+            pane: observer.id,
+        },
+    );
+    click_label(&mut w, "Back");
+    w.app.activate_agent_board(Action::SetField(
+        Field::Goal,
+        session,
+        "Verify the release and report".into(),
+    ));
+    board
+        .participants
+        .push(participant("observer", observer.id, true));
+    board_reply(&mut w, id, late, Ok(board));
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.session, session);
+    assert_eq!(draft.value(Field::Goal), "Verify the release and report");
+}
+
+#[test]
+fn goal_draft_survives_a_competing_plan_and_offline_roster() {
+    let mut w = Workbench::new();
+    let ws = workspace("Goal competing changes");
+    let pane = ws.panes[0].id;
+    let other = workspace("Independent goal");
+    let other_id = other.id;
+    let other_pane = other.panes[0].id;
+    let mut plan_board = agent_plan::Board::default();
+    let mut board = Board::default();
+    let id = start_managed_board(&mut w, ws.clone(), plan_board.clone());
+    w.app.state.set_workspaces(vec![ws, other]);
+    show_standalone_snapshot(&mut w, id, board.clone());
+    click_label(&mut w, "New goal");
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    w.app.commit_text("Document the rollout".into());
+    click_label(&mut w, "Add existing terminal");
+    w.app.commit_text("builder".into());
+    click_label(&mut w, "Submit");
+    let first_join = board_request(
+        &w,
+        id,
+        Request::Join {
+            name: "builder".into(),
+            pane,
+        },
+    );
+    board.participants = vec![participant("builder", pane, true)];
+    board_reply(&mut w, id, first_join, Ok(board.clone()));
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.session, session);
+    assert!(draft.plan_lead.is_empty());
+    assert!(draft.plan_team.is_empty());
+    plan_board.participants = board.participants.clone();
+    let read = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, read, plan_board.clone());
+    click_label(&mut w, "Lead · builder");
+
+    plan_board.participants[0].online = false;
+    let competing = managed_plan(PlanStatus::WaitingForPlan, TaskStatus::Ready);
+    assert_ne!(competing.id, session);
+    plan_board.active = Some(competing);
+    let read = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, read, plan_board.clone());
+    assert!(shown(&w, "Another goal is active"));
+    assert!(shown(&w, "Select an online lead"));
+    assert!(!shown(&w, "Open lead terminal"));
+    assert!(!shown(&w, "Copy lead brief"));
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.session, session);
+    assert_eq!(draft.value(Field::Goal), "Document the rollout");
+    assert_eq!(draft.plan_lead, "builder");
+    w.app.activate_agent_board(Action::Submit);
+    assert!(w.idle());
+
+    plan_board.active = None;
+    let read = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, read, plan_board.clone());
+    w.app.activate_agent_board(Action::Submit);
+    assert!(w.idle());
+    assert!(shown(&w, "Select a lead and teammates with online panes."));
+
+    plan_board.participants[0].online = true;
+    let read = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, read, plan_board.clone());
+    click_label(&mut w, "Create goal");
+    let create = Command::Create {
+        plan_id: session,
+        goal: "Document the rollout".into(),
+        lead: "builder".into(),
+        team: Vec::new(),
+    };
+    let unconfirmed = plan_write(&w, id, create.clone());
+    snapshot(&mut w, id, unconfirmed, plan_board.clone());
+    assert!(shown(&w, "The daemon did not confirm this goal."));
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        session
+    );
+    assert!(!shown(&w, "Copy lead brief"));
+    click_label(&mut w, "Create goal");
+    let write = plan_write(&w, id, create);
+    let mut confirmed = managed_plan(PlanStatus::WaitingForPlan, TaskStatus::Ready);
+    confirmed.id = session;
+    confirmed.goal = "Document the rollout".into();
+    confirmed.lead = "builder".into();
+    confirmed.team.clear();
+    confirmed.tasks.clear();
+    assert_eq!(
+        daedalus_ui::agent_board::plans::lead_brief(id, &confirmed),
+        format!(
+            "Document the rollout\nWorkspace: {id}\nPlan: {session}\n\ndaedalus-ctl agent plan status --workspace {id}"
+        )
+    );
+    plan_board.active = Some(confirmed);
+    snapshot(&mut w, id, write, plan_board);
+    assert_eq!(
+        w.app.state.agent_board.plans.view,
+        Some(PlanView::Plan(session))
+    );
+    assert!(shown(&w, "Open lead terminal"));
+    assert!(shown(&w, "Copy lead brief"));
+    click_label(&mut w, "Open lead terminal");
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    assert!(!daedalus_ui::agent_board::is_visible(&w.app.state));
+
+    w.app.state.select_workspace(other_id);
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let other_board = board_request(&w, other_id, Request::Board);
+    let other_plan = plan_read(&w, other_id);
+    board_reply(&mut w, other_id, other_board, Ok(Board::default()));
+    snapshot(&mut w, other_id, other_plan, agent_plan::Board::default());
+    assert!(!shown(&w, "Copy lead brief"));
+    click_label(&mut w, "New goal");
+    click_label(&mut w, "Add existing terminal");
+    w.app.commit_text("retired".into());
+    click_label(&mut w, "Submit");
+    let retired = board_request(
+        &w,
+        other_id,
+        Request::Join {
+            name: "retired".into(),
+            pane: other_pane,
+        },
+    );
+
+    w.app.state.select_workspace(id);
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let current = board_request(&w, id, Request::Board);
+    let current_plan = plan_read(&w, id);
+    board_reply(&mut w, other_id, retired, Err("Old Join failed".into()));
+    assert_eq!(w.app.state.agent_board.pending, Some(current));
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert!(w.app.state.agent_board.suspended_goal.is_none());
+    assert!(!shown(&w, "Old Join failed"));
+    board_reply(&mut w, id, current, Ok(board));
+    snapshot(&mut w, id, current_plan, agent_plan::Board::default());
+}

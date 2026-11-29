@@ -124,6 +124,7 @@ impl Field {
 pub struct Editor {
     pub session: Uuid,
     pub kind: EditorKind,
+    pub goal_parent: Option<Uuid>,
     values: [String; 10],
     pub plan_lead: String,
     pub plan_team: Vec<String>,
@@ -166,6 +167,7 @@ impl Editor {
         Self {
             session: Uuid::new_v4(),
             kind: kind.clone(),
+            goal_parent: None,
             values,
             plan_lead: String::new(),
             plan_team: Vec::new(),

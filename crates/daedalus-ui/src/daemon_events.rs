@@ -122,19 +122,20 @@ impl DaedalusApp {
                 self.receive_agent_board(workspace_id, ticket, *result);
             }
             UiEvent::AgentPlanCapability(supported) => {
-                self.state.agent_board.plans_supported = supported;
+                let panel = &mut self.state.agent_board;
+                panel.plans_supported = supported;
                 if !supported {
-                    self.state.agent_board.plans = Default::default();
-                    if self
-                        .state
-                        .agent_board
-                        .editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.kind.is_plan())
-                    {
-                        self.state.agent_board.editor = None;
-                        self.state.agent_board.focused = None;
+                    panel.plans = Default::default();
+                    panel.suspended_goal = None;
+                    if let Some(editor) = &mut panel.editor {
+                        if editor.kind.is_plan() {
+                            panel.editor = None;
+                            panel.focused = None;
+                        } else {
+                            editor.goal_parent = None;
+                        }
                     }
+                    panel.sync_attention_focus();
                 }
             }
             UiEvent::AgentPlan {

@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 use uuid::Uuid;
 
 use super::{UiEvent, background_rpc};
-use crate::agent_board::{Stage, WorkspaceScope, is_write, online, stage, task};
+use crate::agent_board::{Stage, WorkspaceScope, can_bind_pane, is_write, online, stage, task};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgentBoardCheck {
@@ -22,11 +22,8 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
     match request {
         Request::Join { name, pane } => {
             let same_name = participant(name);
-            let bound = board
-                .participants
-                .iter()
-                .any(|member| member.online && member.pane == *pane);
-            if bound
+            let returning_owner = check.reconnect.then_some(name.as_str());
+            if !can_bind_pane(board, *pane, returning_owner)
                 || if check.reconnect {
                     same_name.is_none_or(|member| member.online)
                 } else {
@@ -193,6 +190,43 @@ mod tests {
     use daedalus_proto::agent_bus::Task;
     use daedalus_proto::transport::IpcListener;
     use daedalus_proto::{Request as Frame, ServerMessage, read_frame, write_frame};
+    #[test]
+    fn goal_registration_preflight_rejects_existing_offline_bindings() {
+        use daedalus_proto::{PaneId, agent_bus::Participant};
+
+        let bound = PaneId::new();
+        let open = PaneId::new();
+        let board = Board {
+            participants: vec![
+                Participant {
+                    name: "retained".into(),
+                    pane: bound,
+                    online: false,
+                },
+                Participant {
+                    name: "other".into(),
+                    pane: PaneId::new(),
+                    online: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let join = |name: &str, pane| Request::Join {
+            name: name.into(),
+            pane,
+        };
+        let register = AgentBoardCheck::default();
+        let reconnect = AgentBoardCheck {
+            reconnect: true,
+            ..register
+        };
+        assert!(validate(&board, &join("new", bound), register).is_err());
+        assert!(validate(&board, &join("new", open), register).is_ok());
+        assert!(validate(&board, &join("other", bound), reconnect).is_err());
+        assert!(validate(&board, &join("retained", bound), reconnect).is_ok());
+        assert!(validate(&board, &join("retained", open), reconnect).is_ok());
+    }
+
     #[tokio::test]
     async fn retiring_a_workspace_during_preflight_skips_the_write() {
         let mut listener = IpcListener::bind(Path::new("tcp://127.0.0.1:0"))

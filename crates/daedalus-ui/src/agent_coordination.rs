@@ -314,8 +314,12 @@ impl DaedalusApp {
             }
         }
         if succeeded {
+            if matches!(active, Some(Request::Join { .. })) && panel.plans_supported {
+                panel.plans.refresh_at = Some(Instant::now());
+            }
             if submitted_editor.is_some()
                 && panel.editor.as_ref().map(|editor| editor.session) == submitted_editor
+                && !panel.restore_goal_draft(Some(workspace))
             {
                 panel.editor = None;
                 if matches!(active, Some(Request::Finish { .. })) {
@@ -380,6 +384,7 @@ impl DaedalusApp {
         } else {
             None
         };
+        let workspace = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
         match action {
             Action::Toggle if visible => {
@@ -390,6 +395,7 @@ impl DaedalusApp {
                 panel.attention_return = None;
                 panel.plans.view = None;
                 panel.editor = None;
+                panel.suspended_goal = None;
                 if let Some(pane) =
                     restore.filter(|pane| Some(*pane) != self.state.focused_pane_id())
                 {
@@ -405,6 +411,7 @@ impl DaedalusApp {
                 panel.details = None;
                 panel.plans.view = None;
                 panel.editor = None;
+                panel.suspended_goal = None;
                 panel.focused = Some(Action::Tab(tab));
                 let request = match tab {
                     Tab::Activity => Some(Request::Timeline {
@@ -515,15 +522,21 @@ impl DaedalusApp {
                 }
             }
             Action::CancelEdit => {
-                let plan_editor = panel
-                    .editor
-                    .take()
+                if panel.restore_goal_draft(workspace) {
+                    self.request_redraw();
+                    return;
+                }
+                let closed_editor = panel.editor.take();
+                let plan_editor = closed_editor
+                    .as_ref()
                     .is_some_and(|editor| editor.kind.is_plan());
+                let goal_editor =
+                    closed_editor.is_some_and(|editor| editor.kind == EditorKind::NewGoal);
                 panel.first = 0;
                 if plan_editor && panel.plans.view.is_some() {
                     panel.focused = Some(back_action(panel));
                 } else if !panel.restore_attention_focus() {
-                    panel.focused = Some(if plan_editor {
+                    panel.focused = Some(if plan_editor && !goal_editor {
                         back_action(panel)
                     } else if panel.details.is_some() {
                         Action::CloseDetails
@@ -676,6 +689,7 @@ impl DaedalusApp {
                 panel.focused = None;
                 panel.visible = Some(false);
                 panel.editor = None;
+                panel.suspended_goal = None;
                 panel.details = None;
                 self.activate_session(HitTarget::SelectSession(pane));
             }
