@@ -1,7 +1,9 @@
 use super::{send_rpc_result, test_supervisor};
 #[cfg(unix)]
 use daedalus_proto::PaneId;
-use daedalus_proto::actions_v2::{ActionCall, ActionRequest as Action, ActionValue};
+use daedalus_proto::actions_v2::{
+    ActionCall, ActionReply, ActionRequest as Action, ActionValue, EventCursor, EventPage,
+};
 use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Reply as AgentReply};
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::workbench::{
@@ -32,19 +34,28 @@ struct TypedFixture {
 
 impl TypedFixture {
     async fn start() -> Self {
+        Self::bind(None, None, None).await
+    }
+
+    async fn bind(shared: Option<&str>, human: Option<&str>, automation: Option<&str>) -> Self {
         let directory = TempDir::new().unwrap();
         let project = directory.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let socket = directory.path().join("control.sock");
-        let server = DaemonServer::bind_with_options(
+        let mut server = DaemonServer::bind_with_auth(
             socket.clone(),
             directory.path().join("runtime"),
             None,
             Some(directory.path().join("state.json")),
             test_supervisor(),
+            shared.map(String::from),
         )
         .await
         .unwrap();
+        server.set_worktrees_dir(directory.path().join("worktrees"));
+        server
+            .configure_action_credentials(human.map(String::from), automation.map(String::from))
+            .unwrap();
         let (shutdown, done) = oneshot::channel();
         let task = tokio::spawn(server.serve(async {
             let _ = done.await;
@@ -61,28 +72,46 @@ impl TypedFixture {
         }
     }
 
-    async fn action(&mut self, request: Action) -> Result<ActionValue, ProtoError> {
+    async fn wire(&mut self, payload: ClientMessage) -> Result<Reply, ProtoError> {
         self.next_id += 1;
-        let action_id = request.id();
-        let call = ActionCall {
-            request_id: request.mutates().then(Uuid::new_v4),
-            session_id: Some(self.session),
-            request,
-        };
-        let response = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(10),
-            send_rpc_result(
-                &mut self.client,
-                self.next_id,
-                ClientMessage::ExecuteActionV2(Box::new(call)),
-            ),
+            send_rpc_result(&mut self.client, self.next_id, payload),
         )
         .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {action_id}"))?;
+        .expect("timed out waiting for the daemon")
+    }
+
+    async fn call(&mut self, call: ActionCall) -> Result<ActionReply, ProtoError> {
+        let action_id = call.request.id();
+        let response = self
+            .wire(ClientMessage::ExecuteActionV2(Box::new(call)))
+            .await?;
         let Reply::ActionV2(reply) = response else {
             panic!("unexpected {action_id} envelope: {response:?}");
         };
-        Ok(reply.result)
+        Ok(*reply)
+    }
+
+    async fn action(&mut self, request: Action) -> Result<ActionValue, ProtoError> {
+        self.call(ActionCall {
+            request_id: request.mutates().then(Uuid::new_v4),
+            session_id: Some(self.session),
+            request,
+        })
+        .await
+        .map(|reply| reply.result)
+    }
+
+    async fn events(&mut self, after: Option<EventCursor>) -> EventPage {
+        let response = self
+            .wire(ClientMessage::ReadActionEventsV2 { after })
+            .await
+            .unwrap();
+        let Reply::ActionEventsV2(page) = response else {
+            panic!("expected a page of action events, got {response:?}");
+        };
+        page
     }
 
     async fn rpc(&mut self, request: Action) -> Reply {
@@ -1166,3 +1195,6 @@ async fn typed_terminal_replaces_the_agent_and_reads_scrollback_after_raw_input(
     }));
     daemon.finish().await;
 }
+
+#[path = "typed_workbench/guardrails.rs"]
+mod guardrails;
