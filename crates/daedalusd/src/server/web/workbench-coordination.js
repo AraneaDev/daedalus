@@ -188,7 +188,10 @@ on("apply-sharing", "click", (event) => {
     }
     let result;
     try {
-      result = await execute("sharing.apply_import", applyImportFields(review));
+      result = await execute("sharing.apply_import", {
+        ...applyImportFields(review),
+        expected_assignments: review.preview.current.assignments,
+      });
     } catch (error) {
       if (error.code === "invalid_request" && review.preview.linked) {
         clearSharingReview();

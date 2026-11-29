@@ -233,12 +233,14 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
         ClientMessage::ApplyWorkspaceImport {
             workspace_id,
             revision,
+            expected_assignments,
             incoming,
             linked,
             resolutions,
         } => ActionRequest::ApplyImport {
             workspace_id: *workspace_id,
             revision: *revision,
+            expected_assignments: expected_assignments.as_ref()?.clone(),
             incoming: incoming.clone(),
             linked: *linked,
             resolutions: resolutions.clone(),

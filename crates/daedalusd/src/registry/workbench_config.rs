@@ -49,16 +49,25 @@ impl Registry {
         revision: Option<u64>,
         edit: impl FnOnce(&mut WorkspaceDocument),
     ) -> Result<Change<WorkbenchState>, ProtoError> {
+        self.edit_workbench_document(id, revision, false, edit)
+            .await
+    }
+
+    async fn edit_workbench_document(
+        &self,
+        id: WorkspaceId,
+        revision: Option<u64>,
+        scoped: bool,
+        edit: impl FnOnce(&mut WorkspaceDocument),
+    ) -> Result<Change<WorkbenchState>, ProtoError> {
         let _guard = self.lock_workspace_lifecycle(id).await?;
         let mut state = self.workbench(id).await?;
         if state.revision != revision.unwrap_or(0) {
             return Ok(Change::Conflict(state));
         }
-        // A guarded no-op should leave a workspace at revision zero. The legacy
-        // seed operation (no expected revision) still materializes its document.
-        let initial = (state.revision == 0 && revision.is_some()).then(|| state.document.clone());
+        let before = (scoped && state.revision == 0).then(|| state.document.clone());
         edit(&mut state.document);
-        if initial.as_ref() == Some(&state.document) {
+        if before.as_ref() == Some(&state.document) {
             return Ok(Change::Applied(state));
         }
         self.commit_workbench_locked(id, revision, state.document, RepoLink::Keep)
@@ -75,7 +84,7 @@ impl Registry {
         let Some(scope) = scope else {
             return self.update_workbench(id, Some(revision), document).await;
         };
-        self.edit_workbench(id, Some(revision), |current| match scope {
+        self.edit_workbench_document(id, Some(revision), true, |current| match scope {
             SettingsScope::Layout => current.layout = document.layout,
             SettingsScope::PaneWidgets => current.pane_widgets = document.pane_widgets,
             SettingsScope::Widgets => {
@@ -107,22 +116,7 @@ impl Registry {
         if current.revision != 0 || current.document.assignments != document.assignments {
             return Ok(Change::Conflict(current));
         }
-        if current.document == document {
-            return Ok(Change::Applied(current));
-        }
         self.commit_workbench_locked(id, Some(revision), document, RepoLink::Keep)
-            .await
-    }
-
-    pub(super) async fn commit_workbench(
-        &self,
-        id: WorkspaceId,
-        revision: Option<u64>,
-        document: WorkspaceDocument,
-        repo_link: RepoLink,
-    ) -> Result<Change<WorkbenchState>, ProtoError> {
-        let _guard = self.lock_workspace_lifecycle(id).await?;
-        self.commit_workbench_locked(id, revision, document, repo_link)
             .await
     }
 

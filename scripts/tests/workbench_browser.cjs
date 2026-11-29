@@ -100,17 +100,26 @@ async function main() {
     await page.getByText(/match(?:es)? · rows?/).waitFor();
     assert.equal(rpc({ action: "terminal.search", pane_id: pane, query: "daedalus-browser-42", case_sensitive: false }).matches.length, 1);
 
+    for (const width of [320, 360, 420, 421, 780, 781, 1024, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `viewport ${width}px overflows`);
+    }
     await page.setViewportSize({ width: 1440, height: 900 });
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture) {
       await page.screenshot({ path: join(capture, "daedalus-workbench-wide.png"), fullPage: true });
       await page.setViewportSize({ width: 320, height: 720 });
       await page.screenshot({ path: join(capture, "daedalus-workbench-narrow.png"), fullPage: true });
     }
+    await page.getByRole("button", { name: "Agent 2" }).click();
+    assert.equal(await page.locator("#pane-id").textContent(), remaining);
+    await page.getByRole("button", { name: "Terminal actions" }).click();
     const closed = rpc({ action: "terminal.close", pane_id: remaining });
     assert.equal(closed.pane_id, remaining);
     await page.getByRole("button", { name: "Agent 2" }).waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+    await page.getByText("The terminal selection changed. Reopen terminal actions.").waitFor();
+    assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, [pane]);
     await page.getByText("Closed terminal · CLI (declared)").waitFor();
     await page.getByRole("button", { name: "Terminal actions" }).click();
     await page.getByRole("button", { name: "Close terminal" }).click();

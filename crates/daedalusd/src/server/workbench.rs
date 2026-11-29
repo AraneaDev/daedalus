@@ -82,12 +82,20 @@ pub(super) async fn dispatch(
         ClientMessage::ApplyWorkspaceImport {
             workspace_id,
             revision,
+            expected_assignments,
             incoming,
             linked,
             resolutions,
         } => Ok(workbench_response(
             registry
-                .apply_workspace_import(workspace_id, revision, incoming, linked, resolutions)
+                .apply_workspace_import(
+                    workspace_id,
+                    revision,
+                    expected_assignments,
+                    incoming,
+                    linked,
+                    resolutions,
+                )
                 .await?,
         )),
         ClientMessage::ResolveWorkspaceImport {

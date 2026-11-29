@@ -230,6 +230,7 @@ async fn import(
             .request(ClientMessage::ApplyWorkspaceImport {
                 workspace_id: id,
                 revision: preview.revision,
+                expected_assignments: Some(preview.current.assignments),
                 incoming: preview.incoming,
                 linked,
                 resolutions,

@@ -219,12 +219,20 @@ impl Registry {
             ApplyImport {
                 workspace_id,
                 revision,
+                expected_assignments,
                 incoming,
                 linked,
                 resolutions,
             } => settings_changed(
-                self.apply_workspace_import(workspace_id, revision, incoming, linked, resolutions)
-                    .await?,
+                self.apply_workspace_import(
+                    workspace_id,
+                    revision,
+                    Some(expected_assignments),
+                    incoming,
+                    linked,
+                    resolutions,
+                )
+                .await?,
                 workspace_id,
                 revision,
             ),
@@ -499,7 +507,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_first_settings_write_preserves_newer_launch_assignments() {
+    async fn stale_first_settings_and_import_writes_preserve_newer_launch_assignments() {
         use daedalus_proto::{Assignment, PaneRole};
         let directory = tempfile::TempDir::new().unwrap();
         let (registry, workspace_id) = workspace(directory.path()).await;
@@ -521,6 +529,22 @@ mod tests {
                 revision: 0,
                 document: draft,
                 scope: None,
+            })
+            .await
+            .unwrap();
+        assert!(!committed);
+        assert!(matches!(result, ActionValue::Rpc(reply)
+            if matches!(reply.as_ref(), ResponsePayload::WorkbenchConflict(state)
+                if state.revision == 0 && state.document.assignments == [assignment.clone()])));
+        let incoming = daedalus_proto::workbench::WorkspaceDocument::new("Stale import".into());
+        let (result, _, committed) = registry
+            .execute_settings_action(ActionRequest::ApplyImport {
+                workspace_id,
+                revision: 0,
+                expected_assignments: Vec::new(),
+                incoming,
+                linked: false,
+                resolutions: Default::default(),
             })
             .await
             .unwrap();
@@ -639,6 +663,7 @@ mod tests {
             .execute_settings_action(ActionRequest::ApplyImport {
                 workspace_id,
                 revision: initial.revision,
+                expected_assignments: Vec::new(),
                 incoming: initial.document,
                 linked: false,
                 resolutions: Default::default(),

@@ -248,6 +248,8 @@ pub enum ClientMessage {
     ApplyWorkspaceImport {
         workspace_id: WorkspaceId,
         revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_assignments: Option<Vec<Assignment>>,
         incoming: WorkspaceDocument,
         linked: bool,
         resolutions: std::collections::BTreeMap<String, ConflictChoice>,

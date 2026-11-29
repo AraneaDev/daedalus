@@ -115,6 +115,11 @@ class Accessibility:
                 return window
         return None
 
+    def focused(self, node):
+        reply = self.call(node, "org.a11y.atspi.Accessible.GetState")
+        words = re.findall(r"uint32 (\d+)", reply)
+        return bool(words and int(words[0]) & (1 << 12))  # ATSPI_STATE_FOCUSED
+
     def center(self, node, *, button):
         if button:
             actions = self.call(node, "org.a11y.atspi.Action.GetActions")
@@ -163,6 +168,10 @@ class Workbench:
     def shortcut(self, name):
         self.key("Control_L", "Shift_L", name)
 
+    def type_text(self, text):
+        for char in text:
+            self.key("space" if char == " " else char)
+
     def click(self, x, y):
         xtest.fake_input(self.screen, X.MotionNotify, x=x, y=y)
         for event in (X.ButtonPress, X.ButtonRelease):
@@ -177,6 +186,13 @@ class Workbench:
 
     def wait_absent(self, label, *, prefix=False):
         until(f"{label} to close", lambda: not self.find(label, prefix=prefix))
+
+    def wait_focus(self, label):
+        def focused():
+            node = self.find(label)
+            return node if node and self.a11y.focused(node) else None
+
+        return until(f"keyboard focus on {label}", focused)
 
     def click_control(self, label, *, prefix=False, button=True):
         def target():
@@ -310,6 +326,7 @@ def exercise(binaries, scratch, screen):
             ui.wait_absent("Review environment")
             ui.wait_control("Workspace orbit")
             ui.wait_control("Run tests")
+            exercise_keyboard(ui)
             ui.shortcut("t")
             runs = project / "test-runs"
             until(
@@ -508,6 +525,50 @@ def exercise(binaries, scratch, screen):
             ui.close(client)
 
 
+def exercise_keyboard(ui):
+    terminal = "Coding agent, Agent pane in orbit"
+    ui.wait_focus(terminal)
+    ui.type_text("paritymarker")
+    ui.key("Return")
+
+    ui.key("Control_L", "k")
+    ui.wait_control("Command palette")
+    ui.type_text("search term")
+    ui.wait_control("Search terminal")
+    ui.key("Return")
+    ui.wait_absent("Command palette")
+    query = ui.wait_focus("Search query")
+    assert ui.a11y.center(query, button=False)
+    ui.type_text("paritymarker")
+
+    def previous_match():
+        node = ui.find("Previous match")
+        return node and ui.a11y.center(node, button=True)
+
+    until("an enabled terminal search match", previous_match)
+    ui.key("Escape")
+    ui.wait_absent("Search pane")
+    ui.wait_focus(terminal)
+
+    if ui.find("Split view"):
+        ui.shortcut("z")
+    divider = "Resize Agent and right terminals"
+    ui.wait_control(divider)
+    ui.key("F6")
+    node = ui.wait_focus(divider)
+    before = ui.a11y.center(node, button=False)
+    assert before
+
+    def divider_moved():
+        after = ui.a11y.center(node, button=False)
+        return after and after[0] > before[0]
+
+    ui.key("Right")
+    until("keyboard resize to move the column divider", divider_moved)
+    ui.key("Escape")
+    ui.wait_focus(terminal)
+
+
 def exercise_agent_board(ui, cli):
     listing = cli("workspace", "list", "--json")
     assert listing.returncode == 0, listing.stderr
@@ -546,6 +607,9 @@ def exercise_agent_board(ui, cli):
     assert claimed["id"] == proposal["task"]["id"]
     agent("finish", worker, claimed["id"], "completed", "Checks passed")
     ui.wait_absent("Open terminal")
+    ui.click_control("Timeline")
+    ui.wait_control("Checks passed")
+    ui.click_control("Tasks")
 
     ui.click_control("Auto-start")
     until("Auto-start mode", lambda: agent("board")["mode"] == "auto_start")
@@ -554,8 +618,9 @@ def exercise_agent_board(ui, cli):
     assert task["kind"] == "dispatched"
     assert not agent("board")["proposals"]
     ui.wait_control("Open terminal")
-    ui.click_control("Activity")
+    ui.click_control("Timeline")
     ui.wait_absent("Open terminal")
+    ui.wait_control(f"Queued · {goal}")
 
 
 def exercise_auto_spawn(binaries, scratch, screen):

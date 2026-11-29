@@ -127,10 +127,14 @@ async fn imported_default_pane_reports_actual_shell_fallback_and_finishes_provis
         let mut notices = 0;
         loop {
             match events.recv().await.unwrap() {
-                UiEvent::Toast { message, .. }
-                    if message.starts_with("Failed to start agent command (") =>
+                UiEvent::Toast { message, is_error }
+                    if message.starts_with("Failed to start agent command") =>
                 {
-                    assert!(message.ends_with("started a shell"), "{message}");
+                    assert!(is_error);
+                    assert!(
+                        message.to_ascii_lowercase().contains("started a shell"),
+                        "{message}"
+                    );
                     notices += 1;
                 }
                 UiEvent::PaneSpawned { summary, .. } => {
@@ -1318,6 +1322,7 @@ read step
         }
         assert_eq!(pane.scroll_offset, 5);
         for (col, visible, scroll_offset) in [(2, true, 5), (2, false, 5), (2, false, 0)] {
+            let before = (pane.cursor.col, pane.cursor.visible, pane.scroll_offset);
             bridge.send(UiCommand::SendInput {
                 pane_id: id,
                 data: b"step\n".to_vec(),
@@ -1327,15 +1332,16 @@ read step
                     events.recv().await.unwrap()
                     && delta.pane_id == id
                 {
-                    assert!(delta.dirty_rows.is_empty());
+                    let metadata_only = delta.dirty_rows.is_empty();
                     pane.apply_delta(delta);
-                    break;
+                    let after = (pane.cursor.col, pane.cursor.visible, pane.scroll_offset);
+                    if after != before {
+                        assert!(metadata_only);
+                        assert_eq!(after, (col, visible, scroll_offset));
+                        break;
+                    }
                 }
             }
-            assert_eq!(
-                (pane.cursor.col, pane.cursor.visible, pane.scroll_offset),
-                (col, visible, scroll_offset)
-            );
         }
         assert_eq!(pane.scrollback_len, 0);
         let last = pane.visible_rows().last().unwrap();

@@ -662,14 +662,35 @@ impl Registry {
         remove_worktree: bool,
         force_remove_worktree: bool,
     ) -> Result<(), ProtoError> {
-        self.close_workspace_internal(
+        self.close_workspace_tracked(
             workspace_id,
             compose_down,
             remove_worktree,
             force_remove_worktree,
-            true,
         )
         .await
+        .0
+    }
+
+    pub(crate) async fn close_workspace_tracked(
+        &self,
+        workspace_id: WorkspaceId,
+        compose_down: bool,
+        remove_worktree: bool,
+        force_remove_worktree: bool,
+    ) -> (Result<(), ProtoError>, bool) {
+        let mut committed = false;
+        let result = self
+            .close_workspace_internal(
+                workspace_id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree,
+                true,
+                &mut committed,
+            )
+            .await;
+        (result, committed)
     }
 
     async fn close_workspace_internal(
@@ -679,6 +700,7 @@ impl Registry {
         remove_worktree: bool,
         force_remove_worktree: bool,
         persist: bool,
+        committed: &mut bool,
     ) -> Result<(), ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let (root_dir, project, remove_worktree) = {
@@ -723,6 +745,7 @@ impl Registry {
             handles
         };
         let had_panes = !handles.is_empty();
+        *committed = had_panes;
         for handle in handles {
             handle.close().await;
         }
@@ -748,6 +771,7 @@ impl Registry {
             {
                 workspace.compose_removed |= compose_removed;
                 workspace.worktree_removed |= remove_worktree;
+                *committed = true;
             }
             if let Err(error) = self
                 .commit_workspace_change(WorkspaceChange::Close(workspace_id))
@@ -775,6 +799,7 @@ impl Registry {
                 .forget_workspace(workspace_id);
             self.notify_membership();
         }
+        *committed = true;
         Ok(())
     }
 
@@ -820,7 +845,7 @@ impl Registry {
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {
             let _ = self
-                .close_workspace_internal(id, false, false, false, false)
+                .close_workspace_internal(id, false, false, false, false, &mut false)
                 .await;
         }
     }

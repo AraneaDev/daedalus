@@ -3506,6 +3506,15 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
         remove_worktree: true,
         force_remove_worktree: true,
     };
+    let ResponsePayload::ActionEventsV2(start) = send_rpc(
+        &mut client,
+        13,
+        ClientMessage::ReadActionEventsV2 { after: None },
+    )
+    .await
+    else {
+        panic!("expected event watermark");
+    };
     let error = send_rpc_result(&mut client, 3, close.clone())
         .await
         .unwrap_err()
@@ -3522,6 +3531,27 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
     assert_eq!(list[0].id, ws.id);
     assert_eq!(list[0].compose_project_name, ws.compose_project_name);
     assert!(list[0].panes.is_empty());
+    let ResponsePayload::ActionEventsV2(events) = send_rpc(
+        &mut client,
+        14,
+        ClientMessage::ReadActionEventsV2 {
+            after: Some(start.cursor),
+        },
+    )
+    .await
+    else {
+        panic!("expected action events");
+    };
+    let closes: Vec<_> = events
+        .events
+        .iter()
+        .filter(|event| event.action == "workspace.close" && event.workspace_id == Some(ws.id))
+        .collect();
+    assert_eq!(
+        closes.len(),
+        1,
+        "partial pane removal must produce one action event"
+    );
     std::fs::write(marker, "").unwrap();
     assert_eq!(send_rpc(&mut client, 5, close).await, ResponsePayload::Ok);
     assert!(!checkout.exists());

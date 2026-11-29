@@ -1977,6 +1977,7 @@ mod workspace_import_peer {
                         incoming: document.clone(),
                         linked: false,
                         resolutions: Default::default(),
+                        expected_assignments: Some(Vec::new()),
                     },
                     Ok(ResponsePayload::Workbench(WorkbenchState {
                         revision: 2,

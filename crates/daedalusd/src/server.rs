@@ -532,9 +532,15 @@ async fn dispatch(
             remove_worktree,
             force_remove_worktree,
         } => {
-            registry
-                .close_workspace(id, compose_down, remove_worktree, force_remove_worktree)
-                .await?;
+            actions::close_workspace(
+                registry,
+                id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree,
+                origin,
+            )
+            .await?;
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::SetAgentState {

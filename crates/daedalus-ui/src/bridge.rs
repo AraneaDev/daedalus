@@ -1280,6 +1280,7 @@ mod test_support {
                     request: Box::new(ClientMessage::ApplyWorkspaceImport {
                         workspace_id,
                         revision: 18,
+                        expected_assignments: Some(Vec::new()),
                         incoming: document.clone(),
                         linked: true,
                         resolutions: reviewed.clone(),
@@ -1326,6 +1327,7 @@ mod test_support {
                 ActionRequest::ApplyImport {
                     workspace_id,
                     revision: 18,
+                    expected_assignments: Vec::new(),
                     incoming: document.clone(),
                     linked: true,
                     resolutions: reviewed.clone()

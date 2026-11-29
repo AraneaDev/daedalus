@@ -153,7 +153,11 @@ pub(super) fn action(
 
 fn named(role: Role, name: impl Into<String>) -> Node {
     let mut node = Node::new(role);
-    node.set_label(name.into());
+    let name = name.into();
+    if role == Role::Label {
+        node.set_value(name.clone());
+    }
+    node.set_label(name);
     node
 }
 
@@ -630,6 +634,13 @@ mod tests {
             divider_action(&state, &resized, &increment, &controls),
             None
         );
+    }
+
+    #[test]
+    fn static_labels_expose_text_to_atspi() {
+        let node = named(Role::Label, "Checks passed");
+        assert_eq!(node.label(), Some("Checks passed"));
+        assert_eq!(node.value(), Some("Checks passed"));
     }
 
     #[test]

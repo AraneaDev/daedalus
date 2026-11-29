@@ -20,6 +20,28 @@ pub(super) async fn execute(
     let mutates = call.request.mutates();
     registry
         .deduplicate_action(&call, origin, || async {
+            if let ActionRequest::CloseWorkspace {
+                workspace_id,
+                compose_down,
+                remove_worktree,
+                force_remove_worktree,
+            } = &call.request
+            {
+                if *force_remove_worktree && !remove_worktree {
+                    return Err(ProtoError::InvalidRequest(
+                        "Force removal requires requesting worktree removal.".into(),
+                    ));
+                }
+                return close_workspace(
+                    registry,
+                    *workspace_id,
+                    *compose_down,
+                    *remove_worktree,
+                    *force_remove_worktree,
+                    origin,
+                )
+                .await;
+            }
             // Put the read watermark before the snapshot so a concurrent change
             // remains visible to clients that resume from this reply's cursor.
             let read_cursor = registry.action_cursor().await;
@@ -35,6 +57,36 @@ pub(super) async fn execute(
             Ok(ActionReply { result, cursor })
         })
         .await
+}
+
+pub(super) async fn close_workspace(
+    registry: &Registry,
+    workspace_id: WorkspaceId,
+    compose_down: bool,
+    remove_worktree: bool,
+    force_remove_worktree: bool,
+    origin: ActionOrigin,
+) -> Result<ActionReply, ProtoError> {
+    let (result, committed) = registry
+        .close_workspace_tracked(
+            workspace_id,
+            compose_down,
+            remove_worktree,
+            force_remove_worktree,
+        )
+        .await;
+    let cursor = if committed {
+        registry
+            .record_action(Some(workspace_id), "workspace.close", origin)
+            .await
+    } else {
+        registry.action_cursor().await
+    };
+    result?;
+    Ok(ActionReply {
+        result: ResponsePayload::Ok.into(),
+        cursor,
+    })
 }
 
 async fn execute_domain(

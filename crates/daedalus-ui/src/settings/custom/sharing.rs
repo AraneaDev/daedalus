@@ -135,6 +135,7 @@ impl SettingsDialog {
                 return Ok(Some(ClientMessage::ApplyWorkspaceImport {
                     workspace_id: id,
                     revision: preview.revision,
+                    expected_assignments: Some(preview.current.assignments.clone()),
                     incoming: preview.incoming.clone(),
                     linked: preview.linked,
                     resolutions: editor.resolutions.clone(),

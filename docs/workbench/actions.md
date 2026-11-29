@@ -30,7 +30,7 @@ All successful replies include an event cursor.
 | `setup.launch_runner` | Write | `cols`, `expected`, `rows`, `workspace_id` | `PaneSpawned` |
 | `setup.save_and_launch` | Write | `assignments`, `cols`, `expected`, `launch`, `rows`, `workspace_id` | `setup` |
 | `sharing.apply_creation` | Write | `preview` | `WorkbenchCreated` |
-| `sharing.apply_import` | Write | `incoming`, `linked`, `resolutions`, `revision`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `sharing.apply_import` | Write | `expected_assignments`, `incoming`, `linked`, `resolutions`, `revision`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
 | `sharing.export` | Read | `workspace_id` | `WorkbenchToml` |
 | `sharing.preview_creation` | Read | `linked`, `root_dir`, `source` | `WorkspaceCreationPreview` |
 | `sharing.preview_import` | Read | `linked`, `source`, `workspace_id` | `WorkspaceImportPreview` |

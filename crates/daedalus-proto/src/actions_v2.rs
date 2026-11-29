@@ -149,7 +149,7 @@ define_actions! {
     EncodeTemplate { template: WidgetTemplate } => "widget.template.encode", false;
     PreviewImport { workspace_id: WorkspaceId, source: WorkspaceImportSource, linked: bool } => "sharing.preview_import", false;
     ResolveImport { workspace_id: WorkspaceId, revision: u64, incoming: WorkspaceDocument, linked: bool, resolutions: BTreeMap<String, ConflictChoice> } => "sharing.resolve_import", false;
-    ApplyImport { workspace_id: WorkspaceId, revision: u64, incoming: WorkspaceDocument, linked: bool, resolutions: BTreeMap<String, ConflictChoice> } => "sharing.apply_import", true;
+    ApplyImport { workspace_id: WorkspaceId, revision: u64, expected_assignments: Vec<Assignment>, incoming: WorkspaceDocument, linked: bool, resolutions: BTreeMap<String, ConflictChoice> } => "sharing.apply_import", true;
     ExportWorkspace { workspace_id: WorkspaceId } => "sharing.export", false;
     PreviewCreation { root_dir: PathBuf, source: WorkspaceImportSource, linked: bool } => "sharing.preview_creation", false;
     ApplyCreation { preview: WorkspaceCreationPreview } => "sharing.apply_creation", true;
