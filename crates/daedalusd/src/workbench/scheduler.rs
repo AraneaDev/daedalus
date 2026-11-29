@@ -408,7 +408,9 @@ mod tests {
             repo_baseline: None,
         };
         commands.reconcile(&removed);
-        assert!(run.execute(&workspace).await.is_empty());
+        let (fields, changed) = run.execute(&workspace).await;
+        assert!(fields.is_empty());
+        assert!(!changed);
         assert!(
             commands
                 .fields(0, &workspace, "test", &source, Trigger::Runner)
