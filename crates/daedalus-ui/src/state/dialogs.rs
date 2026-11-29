@@ -6,6 +6,7 @@ use daedalus_proto::{Assignment, PaneId, WorkspaceId};
 pub enum SessionAction {
     Launch { assignment: Assignment, saved: bool },
     Stop(PaneId, String),
+    ViewFailure(PaneId, String),
 }
 
 impl SessionAction {
@@ -15,6 +16,7 @@ impl SessionAction {
                 format!("Launch {} · {}", assignment.name, assignment.role)
             }
             Self::Stop(_, name) => format!("Stop {name}"),
+            Self::ViewFailure(_, name) => format!("View failure · {name}"),
         }
     }
 }

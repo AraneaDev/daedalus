@@ -695,3 +695,63 @@ async fn native_create_only_sends_the_typed_workspace_payload() {
     .unwrap();
     conn.close().await;
 }
+
+#[tokio::test]
+async fn native_failure_details_read_the_selected_runner_with_a_typed_request() {
+    use daedalus_proto::FailureTrace;
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let (client, mut peer) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+    conn.capabilities
+        .action_v2_ids
+        .push("terminal.failure_trace".into());
+    let pane_id = PaneId::new();
+    let ticket = uuid::Uuid::new_v4();
+    let trace = FailureTrace {
+        pane_id,
+        command: Some("npm test".into()),
+        exit_code: 9,
+        cwd: None,
+        output: "test failure details".into(),
+        captured_at_ms: 7,
+        git_branch: None,
+        git_diff_stat: None,
+    };
+
+    tokio::time::timeout(WAIT, async {
+        let (result, ()) = tokio::join!(
+            handle_command(
+                &conn,
+                &sink,
+                UiCommand::InspectFailureTrace { pane_id, ticket }
+            ),
+            async {
+                let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                    panic!("expected terminal.failure_trace, got {:?}", frame.payload);
+                };
+                assert!(call.request_id.is_none());
+                assert_eq!(call.request, ActionRequest::FailureTrace { pane_id });
+                super::test_support::action_reply(
+                    &mut peer,
+                    frame.id,
+                    ResponsePayload::FailureTrace(Some(trace.clone())).into(),
+                )
+                .await;
+            },
+        );
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        UiEvent::RunnerFailureTrace { pane_id: target, ticket: received, result }
+            if target == pane_id && received == ticket && *result == Ok(Some(trace))
+    ));
+    conn.close().await;
+}

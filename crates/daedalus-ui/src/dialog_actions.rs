@@ -1,5 +1,5 @@
 use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
-use daedalus_proto::{Assignment, PaneRole, PaneStatus, WorkspaceId};
+use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction};
@@ -209,16 +209,17 @@ impl DaedalusApp {
             }
         };
         if let Some(ws) = self.state.active_workspace() {
-            actions.extend(
-                self.state
-                    .terminal_tabs(ws)
-                    .into_iter()
-                    .filter_map(|(id, title)| {
-                        let status = self.state.panes.get(&id)?.summary.status;
-                        (!matches!(status, PaneStatus::Exited { .. }))
-                            .then_some(SessionAction::Stop(id, title))
-                    }),
-            );
+            for (id, title) in self.state.terminal_tabs(ws) {
+                let Some(pane) = self.state.panes.get(&id).map(|pane| &pane.summary) else {
+                    continue;
+                };
+                if !matches!(pane.status, PaneStatus::Exited { .. }) {
+                    actions.push(SessionAction::Stop(id, title.clone()));
+                }
+                if pane.role == PaneRole::Runner && pane.has_failure_trace {
+                    actions.push(SessionAction::ViewFailure(id, title));
+                }
+            }
         }
         self.pointer.end_drag();
         self.state.open_action_palette();
@@ -265,9 +266,58 @@ impl DaedalusApp {
                 }
                 self.send_command(UiCommand::ClosePane(id))
             }
+            SessionAction::ViewFailure(pane_id, _) => {
+                if !self.has_runner_failure(workspace, pane_id) {
+                    self.show_toast("This Runner failure is no longer available.", false);
+                    return;
+                }
+                let ticket = uuid::Uuid::new_v4();
+                let sent = self.send_command(UiCommand::InspectFailureTrace { pane_id, ticket });
+                if sent {
+                    self.runner_failure_ticket = Some((workspace, pane_id, ticket));
+                }
+                sent
+            }
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
+        }
+    }
+
+    fn has_runner_failure(&self, workspace: WorkspaceId, pane: PaneId) -> bool {
+        self.state.panes.get(&pane).is_some_and(|pane| {
+            let summary = &pane.summary;
+            summary.workspace_id == workspace
+                && summary.role == PaneRole::Runner
+                && summary.has_failure_trace
+        })
+    }
+
+    pub(super) fn receive_runner_failure(
+        &mut self,
+        pane: PaneId,
+        ticket: uuid::Uuid,
+        result: Result<Option<FailureTrace>, String>,
+    ) {
+        let Some((workspace, _, _)) = self
+            .runner_failure_ticket
+            .take_if(|(_, target, pending)| (*target, *pending) == (pane, ticket))
+        else {
+            return;
+        };
+        if self.state.active_workspace_id != Some(workspace)
+            || !self.has_runner_failure(workspace, pane)
+            || self.state.active_overlay().is_some()
+        {
+            return;
+        }
+        match result {
+            Ok(Some(trace)) if trace.pane_id == pane => {
+                self.state.settings.open_runner_failure(workspace, trace);
+                self.request_redraw();
+            }
+            Ok(_) => self.show_toast("This Runner failure is no longer available.", false),
+            Err(error) => self.show_toast(error, true),
         }
     }
 

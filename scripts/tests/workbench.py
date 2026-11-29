@@ -240,7 +240,12 @@ exec cat
 AGENT
         chmod +x "$PATH/codex" ;;
     ci) mkdir node_modules ;;
-    test) echo ran >> test-runs ;;
+    test)
+        if [ -f fail-tests ]; then
+            echo "parity runner failure"
+            exit 9
+        fi
+        echo ran >> test-runs ;;
     'run dev') touch server-started ;;
     *) exit 3 ;;
 esac
@@ -528,6 +533,7 @@ def exercise(binaries, scratch, screen):
             assert cli("workspace", "list").stdout.count("panes=") == 1
             exercise_workspace_status(ui, cli)
             exercise_agent_board(ui, cli)
+            exercise_runner_failure(ui, project)
             ui.close(client)
 
         listing = cli("workspace", "list", "--json")
@@ -592,6 +598,20 @@ def exercise_keyboard(ui):
     until("keyboard resize to move the column divider", divider_moved)
     ui.key("Escape")
     ui.wait_focus(terminal)
+
+
+def exercise_runner_failure(ui, project):
+    (project / "fail-tests").touch()
+    ui.click_control("Agent board")
+    ui.shortcut("t")
+    ui.wait_control("Open failed run in orbit")
+    ui.shortcut("u")
+    ui.click_control("View failure · ", prefix=True)
+    ui.wait_control("Runner failure")
+    ui.wait_control("Exit code · 9")
+    ui.wait_control("Output · parity runner failure")
+    ui.click_control("Close")
+    ui.wait_absent("Runner failure")
 
 
 def exercise_workspace_status(ui, cli):

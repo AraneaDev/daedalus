@@ -41,6 +41,7 @@ impl DaedalusApp {
         self.history.connection(false);
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
+        self.runner_failure_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
         self.update_diagnostics_rows();
         self.state.workspace_list_loaded = false;
@@ -201,6 +202,13 @@ impl DaedalusApp {
                 result,
             } => {
                 self.workspace_settings_saved(workspace_id, request_id, result);
+            }
+            UiEvent::RunnerFailureTrace {
+                pane_id,
+                ticket,
+                result,
+            } => {
+                self.receive_runner_failure(pane_id, ticket, *result);
             }
             UiEvent::ActivityRead { token, page } => {
                 use daedalus_ui::activity_history::PageUpdate;

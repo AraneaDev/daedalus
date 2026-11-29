@@ -47,7 +47,7 @@ impl SettingsDialog {
     }
 
     pub fn layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
-        let has_navigation = !self.standalone_output;
+        let has_navigation = !self.is_standalone_output();
         let wide = has_navigation && modal.width >= WIDE_WIDTH * dpi;
         let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
         let rows = self.rows();

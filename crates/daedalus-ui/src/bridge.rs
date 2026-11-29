@@ -166,6 +166,10 @@ pub enum UiCommand {
         token: u64,
         after: Option<daedalus_proto::actions_v2::EventCursor>,
     },
+    InspectFailureTrace {
+        pane_id: PaneId,
+        ticket: uuid::Uuid,
+    },
     InspectDiagnostics {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
@@ -360,6 +364,11 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         result: Box<Result<DiagnosticReport, String>>,
+    },
+    RunnerFailureTrace {
+        pane_id: PaneId,
+        ticket: uuid::Uuid,
+        result: Box<Result<Option<daedalus_proto::FailureTrace>, String>>,
     },
     ActivityRead {
         token: u64,
@@ -911,6 +920,19 @@ async fn handle_command(
         }
         UiCommand::ReadActionEvents { .. } => {
             unreachable!("activity events use the separate session lane")
+        }
+        UiCommand::InspectFailureTrace { pane_id, ticket } => {
+            let result = match conn.call(ClientMessage::GetFailureTrace { pane_id }).await {
+                Ok(ResponsePayload::FailureTrace(trace)) => Ok(trace),
+                Ok(_) => Err("Unexpected reply to Runner failure details.".into()),
+                Err(RpcError::Proto(error)) => Err(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::RunnerFailureTrace {
+                pane_id,
+                ticket,
+                result: Box::new(result),
+            });
         }
         UiCommand::InspectDiagnostics {
             workspace_id,
