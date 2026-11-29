@@ -63,7 +63,9 @@ fn run_desktop_script(name: &str, bus_config: Option<&Path>) {
     if let Some(config) = bus_config {
         let mut argument = std::ffi::OsString::from("--config-file=");
         argument.push(config);
-        command.arg(argument);
+        // AT-SPI persists its enabled flag through GSettings. The isolated
+        // bus has no dconf service and needs no persistent desktop settings.
+        command.arg(argument).env("GSETTINGS_BACKEND", "memory");
     }
     let status = command
         .arg("--")
