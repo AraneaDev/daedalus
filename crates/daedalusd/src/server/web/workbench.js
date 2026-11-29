@@ -46,7 +46,8 @@ const roleLabels = { agent: "Agent", service: "Service", runner: "Runner" };
 const reviewLabels = { agent: "Coding agent", service: "Development server", runner: "Tests" };
 const errorLabels = { spawn_failed: "Spawn failed", invalid_request: "Invalid request", io_error: "I/O error" };
 const knownReads = new Set([
-  "workspace.list", "workspace.state", "workspace.recent", "worktree.list", "setup.inspect",
+  "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
+  "worktree.list", "setup.inspect",
   "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.search",
   "terminal.failure_trace", "terminal.preview_image",
 ]);
@@ -82,7 +83,7 @@ async function request(path, payload, mutates = false) {
   if (!response.ok || !body) {
     const error = new Error(body?.error?.message || "Unexpected response. Refresh and try again.");
     error.code = body?.error?.code;
-    error.unconfirmed = mutates && (!body || response.status >= 502);
+    error.unconfirmed = mutates && (!body || [502, 504].includes(response.status));
     throw error;
   }
   return body;
@@ -104,6 +105,7 @@ async function execute(action, fields = {}) {
       const page = await refreshEvents();
       if (page.cursor.epoch !== epoch) throw error;
       await loadWorkspace();
+      if (daemonEpoch !== epoch) throw error;
     } catch {
       throw error;
     }
@@ -262,10 +264,12 @@ function refreshWorkspace(force = false) {
 let stateFlightGeneration = -1;
 
 const actionLabels = {
-  "workspace.create_manual": "Opened workspace", "workspace.create_and_provision": "Created workspace",
+  "workspace.create_manual": "Opened workspace", "workspace.create": "Opened workspace",
+  "workspace.create_and_provision": "Created workspace",
   "workspace.close": "Closed workspace", "workspace.provision": "Started default terminals",
   "worktree.create": "Opened worktree", "setup.save_and_launch": "Saved terminal setup",
-  "setup.launch_reviewed": "Launched terminal assignments", "setup.install": "Started installer",
+  "setup.launch_reviewed": "Launched terminal assignments", "setup.launch_runner": "Started saved runner",
+  "setup.install": "Started installer",
   "terminal.spawn": "Started terminal", "terminal.close": "Closed terminal",
   "terminal.input": "Sent terminal input", "terminal.send_bytes": "Sent terminal input",
   "terminal.paste": "Pasted terminal input", "terminal.resize": "Resized terminal",
@@ -274,7 +278,8 @@ const actionLabels = {
 };
 const originLabels = {
   daemon_rpc: "Daemon RPC", desktop_declared: "Desktop (declared)", cli_declared: "CLI (declared)",
-  http: "HTTP", human: "Human", automation: "Automation", daemon: "Daemon", shared: "Shared credentials",
+  http: "HTTP", human_authenticated: "Human (authenticated)",
+  automation_authenticated: "Automation (authenticated)", daemon_background: "Daemon (background)",
 };
 
 function renderActivity() {
@@ -1010,7 +1015,18 @@ async function askWorkspace() {
   try {
     const projects = rpc(await execute("workspace.recent"), "RecentProjects");
     const nodes = projects.map(({ name, root_dir: root, has_setup: saved }) => {
-      const node = button(name + (saved ? " · Saved setup" : ""), () => {
+      const node = button(name + (saved ? " · Open saved setup" : ""), (event) => {
+        if (saved) {
+          void inDialog("create-workspace", "create-status", event.currentTarget, async () => {
+            const inspection = await setupInspection(root, setupTools);
+            const entries = rpc(await execute("workspace.list"), "Workspaces");
+            const opened = entries.find(({ root_dir: directory }) => directory === root) ?? await createManual(name, root);
+            const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
+            await chooseWorkspace(workspace.id);
+            startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
+          });
+          return;
+        }
         byId("new-name").value = name;
         byId("new-directory").value = root;
         byId("submit-create").focus();
@@ -1042,7 +1058,7 @@ function startReview({ workspace, name, root, preset, inspection, from }) {
   review = { workspace, name, root, inspection, preset, baseline, conflict: null, failed: [], from, fieldSequence: 0 };
   byId("review-context").textContent = inspection.host + " · " + root;
   byId("review-status").textContent = "";
-  byId("review-back").hidden = from !== "create-workspace";
+  byId("review-back").hidden = from !== "create-workspace" || Boolean(workspace);
   byId("load-baseline").hidden = true;
   setReviewOutcomes([]);
   populateReview(baseline.assignments ?? defaultAssignments(inspection, preset));
@@ -1229,6 +1245,12 @@ on("workspace-form", "submit", (event) => {
       const workspace = await createManual(name, root);
       byId("create-workspace").close();
       await chooseWorkspace(workspace.id);
+    } else if (event.submitter === byId("create-pending")) {
+      const env = parseEnvironment(byId("workspace-env").value);
+      const workspace = rpc(await execute("workspace.create", { name, root_dir: root, env }), "WorkspaceCreated");
+      byId("workspace-env").value = "";
+      byId("create-workspace").close();
+      await chooseWorkspace(workspace.id);
     } else if (event.submitter === byId("create-defaults")) {
       const options = provisionOptions(preset);
       const result = await execute("workspace.create_and_provision", { name, root_dir: root, options });
@@ -1348,6 +1370,17 @@ on("workspace-actions", "click", () => {
       } catch (error) { announce(error.message, true); }
     }, "workspace.run_manifest_action"));
   byId("manifest-actions").replaceChildren(...actions);
+  const runners = (activeWorkspace.setup ?? []).filter(({ role }) => role === "runner");
+  byId("saved-runners").replaceChildren(...runners.map((assignment) =>
+    button("Run saved tests · " + assignment.name, async () => {
+      byId("workspace-menu").close();
+      try {
+        const pane = rpc(await execute("setup.launch_runner", { workspace_id: target, expected: assignment, ...terminalSize() }), "PaneSpawned");
+        await refreshWorkspace(true);
+        if (workspaceId === target && paneSummary(pane.id)) setPane(pane.id);
+        announce("Saved tests started.");
+      } catch (error) { announce(error.message, true); }
+    }, "setup.launch_runner")));
   showDialog("workspace-menu");
 });
 on("open-setup", "click", async (event) => {
@@ -1378,6 +1411,36 @@ on("provision", "click", async (event) => {
   } catch (error) { announce(error.message, true); }
   finally { control.disabled = false; }
 });
+
+async function showDiagnostics() {
+  const target = workspaceId;
+  const results = byId("diagnostic-results");
+  const status = byId("diagnostics-status");
+  results.replaceChildren();
+  status.textContent = "Loading diagnostics…";
+  if (byId("workspace-menu").open) swapDialog("workspace-menu", "diagnostics");
+  else showDialog("diagnostics");
+  try {
+    const [session, state] = await Promise.all([
+      execute("session.inspect"),
+      target ? execute("workspace.inspect", { workspace_id: target }) : null,
+    ]);
+    if (!byId("diagnostics").open || target !== workspaceId) return;
+    const lines = [
+      "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
+      "Session ID · " + session.session_id,
+    ];
+    if (state) lines.push(
+      "Workspace ID · " + state.workspace.id,
+      "Workbench revision · " + state.workbench_revision,
+      "Open terminals · " + state.workspace.panes.length,
+      "Agent board · " + state.board.participants + " participants, " + state.board.tasks + " tasks",
+    );
+    results.replaceChildren(...lines.map((line) => element("li", line)));
+    status.textContent = "";
+  } catch (error) { status.textContent = error.message; }
+}
+on("workspace-diagnostics", "click", () => void showDiagnostics());
 
 let worktreeRoot;
 on("open-worktrees", "click", () => {
@@ -1442,6 +1505,9 @@ on("workspace-close-form", "submit", (event) => {
   const target = closingWorkspace;
   void inDialog("workspace-close-dialog", "workspace-close-status", event.submitter, async () => {
     if (!target) return;
+    if (!byId("force-worktree-option").hidden && !byId("force-worktree").checked) {
+      throw new Error("Confirm removal of the worktree with local changes before closing.");
+    }
     try {
       await execute("workspace.close", {
         workspace_id: target.id,
@@ -1450,10 +1516,13 @@ on("workspace-close-form", "submit", (event) => {
         force_remove_worktree: !byId("force-worktree-option").hidden && byId("force-worktree").checked,
       });
     } catch (error) {
-      if (byId("remove-worktree").checked && byId("force-worktree-option").hidden && /dirty|force|modified/i.test(error.message)) {
-        byId("force-worktree-option").hidden = false;
-      }
-      throw error;
+      if (!byId("remove-worktree").checked || !byId("force-worktree-option").hidden) throw error;
+      try {
+        closingWorkspace = rpc(await execute("workspace.state", { workspace_id: target.id }), "WorkspaceResolved");
+      } catch { throw error; }
+      if (!closingWorkspace.git_status?.dirty) throw error;
+      updateForceOption();
+      throw new Error("Confirm removal of the worktree with local changes before closing.");
     }
     byId("workspace-close-dialog").close();
     await refreshWorkspace(true);
@@ -1715,6 +1784,7 @@ function renderCommands() {
     ["New workspace", askWorkspace, true, "workspace.create_manual"],
     ["Refresh workspace", refreshAll, true, "workspace.state"],
     ["Change theme", toggleTheme, true],
+    ["Diagnostics", showDiagnostics, true, "session.inspect"],
     ["Workspace actions", () => byId("workspace-actions").click(), Boolean(activeWorkspace)],
     ["Add terminal", () => openPaneForm(), Boolean(activeWorkspace), "terminal.spawn"],
     ["Focus terminal", focusTerminalCapture, Boolean(paneId), "terminal.send_bytes"],

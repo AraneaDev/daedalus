@@ -42,17 +42,21 @@ const inspection = {
 const mutates = new Set([
   "terminal.input", "terminal.send_bytes", "terminal.paste", "terminal.resize",
   "terminal.take_resize_ownership", "workspace.create_manual", "setup.save_and_launch", "setup.launch_reviewed",
+  "terminal.forward_failure", "worktree.create", "workspace.close", "setup.launch_runner",
 ]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 async function start(t, workspace = userWorkspace) {
   const calls = [];
-  const state = { workspace, owner: null, sendDelta: false, replace: false, launches: 0 };
+  const state = { workspace, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
     const asset = { "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"], "/workbench.js": ["workbench.js", "text/javascript"] }[path];
     if (asset) {
-      response.writeHead(200, { "Content-Type": asset[1] });
+      response.writeHead(200, {
+        "Content-Type": asset[1],
+        "Content-Security-Policy": "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      });
       response.end(readFileSync(join(assets, asset[0])));
       return;
     }
@@ -97,6 +101,37 @@ async function start(t, workspace = userWorkspace) {
     switch (data.action) {
       case "workspace.list": result = rpc("Workspaces", state.workspace ? [state.workspace] : []); break;
       case "workspace.state": result = rpc("WorkspaceResolved", state.workspace); break;
+      case "session.inspect":
+        result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated" } };
+        break;
+      case "workspace.inspect":
+        result = { type: "workspace", value: {
+          workspace: state.workspace, workbench_revision: 12,
+          board: { orchestrator: null, approval_mode: "required", participants: 0, proposals: 0, tasks: 0 },
+        } };
+        break;
+      case "worktree.list":
+        result = rpc("Worktrees", [{ path: state.workspace.root_dir, branch: "main", head: "abc", is_primary: true, is_detached: false }]);
+        break;
+      case "worktree.create":
+        if (state.treeAttempts++ === 0) {
+          send({ error: { code: "invalid_request", message: "Branch already exists." } }, 400);
+          return;
+        }
+        state.workspace = {
+          ...state.workspace, name: data.branch, git_branch: data.branch, compose_project_name: "fixture-tests",
+          git_status: { is_worktree: true, dirty: true, ahead: 0, behind: 0 },
+        };
+        result = { type: "provisioned", value: { workspace_id: state.workspace.id, outcomes: [] } };
+        break;
+      case "workspace.close":
+        if (data.remove_worktree && !data.force_remove_worktree) {
+          send({ error: { code: "invalid_request", message: "The daemon could not execute the action. Refresh the workspace and retry." } }, 400);
+          return;
+        }
+        state.workspace = null;
+        result = { type: "rpc", value: "Ok" };
+        break;
       case "workspace.recent":
         result = rpc("RecentProjects", [{ name: userWorkspace.name, root_dir: userWorkspace.root_dir, last_used: 1, has_setup: false }]);
         break;
@@ -125,8 +160,9 @@ async function start(t, workspace = userWorkspace) {
       }
       case "terminal.updates": {
         const value = { ...fixture.terminal.result.value, resize_owner: state.owner };
-        if (state.replace) value.snapshot = { ...snapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
-        else if (data.after == null) value.snapshot = snapshot;
+        const activeSnapshot = { ...snapshot, pane_id: data.pane_id };
+        if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
+        else if (data.after == null) value.snapshot = activeSnapshot;
         else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [delta];
         result = { type: "terminal", value };
         break;
@@ -146,7 +182,25 @@ async function start(t, workspace = userWorkspace) {
           rows: [row("Earlier row", 0, 3), row("Older output", 1, 4), row("", 2, 5), row("", 3, 6)],
         });
         break;
+      case "terminal.failure_trace":
+        result = rpc("FailureTrace", {
+          pane_id: secondPane, command: "run-check", exit_code: 4, cwd: state.workspace.root_dir,
+          output: "Expected marker was absent", captured_at_ms: 1, git_branch: "main",
+          git_diff_stat: null,
+        });
+        break;
+      case "terminal.forward_failure": result = { type: "forwarded", value: { exit_code: 4 } }; break;
+      case "setup.launch_runner": result = rpc("PaneSpawned", userWorkspace.panes[1]); break;
       case "terminal.input":
+        if (state.failResponse) {
+          state.failResponse = false;
+          response.writeHead(200, { "Content-Type": "application/json", "Content-Length": 400 });
+          response.write("{");
+          setTimeout(() => response.destroy(), 25);
+          return;
+        }
+        result = { type: "rpc", value: "Ok" };
+        break;
       case "terminal.send_bytes":
       case "terminal.paste":
       case "terminal.resize": result = { type: "rpc", value: "Ok" }; break;
@@ -175,6 +229,7 @@ test("a passive browser applies daemon terminal updates and sends ordered PTY in
   const { page, calls, state, errors } = await start(t);
   const screen = page.getByTestId("terminal-output");
   await screen.getByText("Initial text", { exact: false }).waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const input = page.getByRole("textbox", { name: "Interactive terminal" });
   await screen.click({ position: { x: 16, y: 8 }, modifiers: ["Shift"] });
   await input.press("ArrowUp");
@@ -193,10 +248,9 @@ test("a passive browser applies daemon terminal updates and sends ordered PTY in
   assert.deepEqual(writes.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request.text), ["漢字"]);
   assert.equal(writes.at(-1).request.text, "pasted\ntext");
   await screen.click({ position: { x: 25, y: 18 } });
-  await poll(() => calls.filter(({ request }) => request.action === "terminal.send_bytes").length >= 2);
-  const mouse = calls.filter(({ request }) => request.action === "terminal.send_bytes")
-    .map(({ request }) => Buffer.from(request.data).toString()).join("");
-  assert.match(mouse, /\x1b\[<0;\d+;\d+M\x1b\[<0;\d+;\d+m/);
+  await poll(() => /\x1b\[<0;\d+;\d+M\x1b\[<0;\d+;\d+m/.test(
+    calls.filter(({ request }) => request.action === "terminal.send_bytes")
+      .map(({ request }) => Buffer.from(request.data).toString()).join("")));
   state.sendDelta = true;
   await screen.getByText("Delta arrived", { exact: false }).waitFor();
   await screen.getByText("Initial text", { exact: false }).waitFor();
@@ -236,7 +290,7 @@ test("terminal search moves between history and live rows without sending input"
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
   const { page, calls } = await start(t, null);
   await page.getByRole("button", { name: "New workspace" }).click();
-  await page.getByRole("button", { name: "Fixture project", exact: false }).last().click();
+  await page.getByRole("dialog", { name: "New workspace" }).getByRole("button", { name: "Fixture project" }).click();
   await page.getByRole("button", { name: "Review setup" }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
   await review.getByLabel("Development server arguments").inputValue().then((value) => assert.equal(value, "--address\none two"));
@@ -256,4 +310,71 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(retry.request.launch, [failed.id]);
   assert.equal(retry.request.action, "setup.launch_reviewed");
   assert.equal(calls.filter(({ request }) => request.action === "workspace.create_manual").length, 1);
+});
+
+test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Worktrees" }).click();
+  const dialog = page.getByRole("dialog", { name: "Worktrees" });
+  await dialog.getByRole("button", { name: /main · Primary checkout/ }).waitFor();
+  await dialog.getByLabel("Branch", { exact: true }).fill("feature");
+  await dialog.getByRole("button", { name: "Create worktree" }).click();
+  await dialog.getByText("Branch already exists.").waitFor();
+  await dialog.getByRole("radio", { name: "Use an existing branch" }).check();
+  await dialog.getByRole("button", { name: "Create worktree" }).click();
+  await page.getByRole("heading", { name: "feature" }).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "worktree.create")
+    .map(({ request }) => [request.repo_dir, request.branch, request.intent]),
+  [[userWorkspace.root_dir, "feature", "create"], [userWorkspace.root_dir, "feature", "existing"]]);
+
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Close workspace" }).click();
+  const close = page.getByRole("dialog", { name: "Close workspace?" });
+  const teardown = close.getByLabel("Stop Compose services");
+  await teardown.check();
+  await close.getByLabel("Remove Git worktree").check();
+  const confirm = close.getByLabel("Confirm removal of a worktree with local changes");
+  assert.equal(await confirm.isChecked(), false);
+  await close.getByRole("button", { name: "Close workspace" }).click();
+  await close.getByText("Confirm removal of the worktree with local changes before closing.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "workspace.close"));
+  await confirm.check();
+  await close.getByRole("button", { name: "Close workspace" }).click();
+  await page.getByText("No open workspaces.", { exact: false }).waitFor();
+  const data = calls.find(({ request }) => request.action === "workspace.close").request;
+  assert.equal(data.workspace_id, fixture.workspace);
+  assert(data.compose_down && data.remove_worktree && data.force_remove_worktree);
+});
+
+test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Runner" }).click();
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Inspect runner failure" }).click();
+  const failure = page.getByRole("dialog", { name: "Runner failure" });
+  await failure.getByText("Expected marker was absent", { exact: false }).waitFor();
+  await failure.getByRole("button", { name: "Forward failure" }).click();
+  await page.waitForFunction((pane) => document.getElementById("pane-id").textContent === pane, fixture.pane);
+  const data = calls.find(({ request }) => request.action === "terminal.forward_failure").request;
+  assert.equal(data.runner_pane_id, secondPane);
+  assert.equal(data.agent_pane_id, fixture.pane);
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Diagnostics" }).click();
+  const diagnostics = page.getByRole("dialog", { name: "Diagnostics" });
+  await diagnostics.getByText("Session origin · Human (authenticated)").waitFor();
+  await diagnostics.getByText("Workbench revision · 12").waitFor();
+});
+
+test("an ambiguous write reconciles workspace state and reuses its mutation ID", async (t) => {
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  state.failResponse = true;
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.press("a");
+  await poll(() => calls.filter(({ request }) => request.action === "terminal.input").length === 2);
+  const before = calls.findIndex(({ request }) => request.action === "terminal.input");
+  const after = calls.findLastIndex(({ request }) => request.action === "terminal.input");
+  assert.deepEqual(calls[before], calls[after]);
+  assert(calls.slice(before + 1, after).some(({ request }) => request.action === "workspace.state"));
 });

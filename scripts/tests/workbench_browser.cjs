@@ -79,10 +79,18 @@ async function main() {
 
     const command = "printf '%s\\n' 'daedalus-browser-'42";
     const input = page.getByRole("textbox", { name: "Interactive terminal" });
-    await input.press("End");
+    await input.focus();
     await page.keyboard.type(command);
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => document.getElementById("screen").textContent.includes("daedalus-browser-42"));
+    try {
+      await page.waitForFunction(() => document.getElementById("screen").textContent.includes("daedalus-browser-42"), null, { timeout: 10000 });
+    } catch (error) {
+      const detail = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll("#screen .terminal-row")].map((row) => row.textContent.trimEnd()).filter(Boolean);
+        return { rows: rows.slice(-8), status: document.getElementById("status").textContent };
+      });
+      throw new Error("Browser command output was missing. " + JSON.stringify(detail), { cause: error });
+    }
     const pane = await page.locator("#pane-id").textContent();
     const remaining = pane === first ? other : first;
     await page.getByRole("button", { name: "Find", exact: true }).click();

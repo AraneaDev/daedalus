@@ -107,6 +107,12 @@
         <option value="claude">Claude</option>
         <option value="agy">Antigravity</option>
       </select>
+      <details id="workspace-advanced">
+        <summary>Advanced workspace options</summary>
+        <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
+        <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
+        <button id="create-pending" type="submit" data-agent-action="workspace.create">Open and set up later</button>
+      </details>
       <details id="recent-projects" open data-agent-action="workspace.recent">
         <summary>Recent projects</summary>
         <div id="recent-list" class="button-list"></div>
@@ -150,9 +156,17 @@
       <button id="open-setup" type="button" data-agent-action="setup.inspect">Review saved setup</button>
       <button id="provision" type="button" data-agent-action="workspace.provision">Start default terminals</button>
       <button id="open-worktrees" type="button" data-agent-action="worktree.list">Worktrees</button>
+      <button id="workspace-diagnostics" type="button" data-agent-action="workspace.inspect">Diagnostics</button>
       <button id="close-workspace" type="button" class="danger" data-agent-action="workspace.close">Close workspace</button>
     </div>
+    <div id="saved-runners" class="button-list"></div>
     <div id="manifest-actions" class="button-list"></div>
+  </dialog>
+
+  <dialog id="diagnostics" aria-labelledby="diagnostics-heading">
+    <header><h2 id="diagnostics-heading">Diagnostics</h2><button type="button" data-close>Close</button></header>
+    <p id="diagnostics-status" role="status"></p>
+    <ul id="diagnostic-results" data-agent-action="session.inspect"></ul>
   </dialog>
 
   <dialog id="worktrees" aria-labelledby="worktrees-heading">
