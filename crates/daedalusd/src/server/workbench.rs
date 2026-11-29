@@ -1,12 +1,13 @@
 use super::subscription::Subscription;
 use crate::registry::Registry;
-use daedalus_proto::workbench::WorkbenchEdit;
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
+use daedalus_proto::{actions::ActionOrigin, actions_v2::SettingsScope, workbench::WorkbenchEdit};
 
 pub(super) async fn dispatch(
     registry: &Registry,
     filter: &Subscription,
     request: ClientMessage,
+    origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match request {
         ClientMessage::GetWorkbench { workspace_id } => Ok(ResponsePayload::Workbench(
@@ -25,25 +26,17 @@ pub(super) async fn dispatch(
             layout_only,
             edit,
         } => {
-            let result = if layout_only || edit.is_some() {
-                registry
-                    .edit_workbench(workspace_id, Some(revision), |current| match edit {
-                        Some(WorkbenchEdit::Widgets) => {
-                            current.widgets = document.widgets;
-                            current.templates = document.templates;
-                        }
-                        Some(WorkbenchEdit::PaneWidgets) => {
-                            current.pane_widgets = document.pane_widgets;
-                        }
-                        None => current.layout = document.layout,
-                    })
-                    .await?
-            } else {
-                registry
-                    .update_workbench(workspace_id, Some(revision), document)
-                    .await?
+            let scope = match edit {
+                Some(WorkbenchEdit::Widgets) => Some(SettingsScope::Widgets),
+                Some(WorkbenchEdit::PaneWidgets) => Some(SettingsScope::PaneWidgets),
+                None if layout_only => Some(SettingsScope::Layout),
+                None => None,
             };
-            Ok(workbench_response(result))
+            Ok(workbench_response(
+                registry
+                    .update_workbench_settings(workspace_id, revision, document, scope)
+                    .await?,
+            ))
         }
         ClientMessage::SeedLegacyWorkbench {
             workspace_id,
@@ -154,18 +147,32 @@ pub(super) async fn dispatch(
         ClientMessage::GetWidgetResults {
             workspace_id,
             refresh,
-        } => Ok(ResponsePayload::WidgetResults(
-            registry.widget_results(workspace_id, refresh).await?,
-        )),
+        } => {
+            let (results, committed) = registry
+                .widget_results_tracked(workspace_id, refresh)
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(workspace_id), "widget.refresh", origin)
+                    .await;
+            }
+            Ok(ResponsePayload::WidgetResults(results))
+        }
         ClientMessage::InvokeWidgetAction {
             workspace_id,
             widget,
             action,
-        } => Ok(ResponsePayload::WidgetAction(
-            registry
-                .invoke_widget_action(workspace_id, &widget, &action)
-                .await?,
-        )),
+        } => {
+            let (result, committed) = registry
+                .invoke_widget_action_tracked(workspace_id, &widget, &action)
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(workspace_id), "widget.invoke", origin)
+                    .await;
+            }
+            Ok(ResponsePayload::WidgetAction(result))
+        }
         ClientMessage::ActivateWidget {
             workspace_id,
             widget,
@@ -173,17 +180,23 @@ pub(super) async fn dispatch(
             action,
             cols,
             rows,
-        } => Ok(ResponsePayload::WidgetAction(
-            registry
-                .activate_widget(
+        } => {
+            let (result, committed) = registry
+                .activate_widget_tracked(
                     workspace_id,
                     &widget,
                     revision,
                     action.as_deref(),
                     (cols, rows),
                 )
-                .await?,
-        )),
+                .await?;
+            if committed {
+                registry
+                    .record_action(Some(workspace_id), "widget.activate", origin)
+                    .await;
+            }
+            Ok(ResponsePayload::WidgetAction(result))
+        }
         _ => unreachable!("only workbench requests are routed here"),
     }
 }

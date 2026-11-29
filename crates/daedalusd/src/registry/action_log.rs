@@ -81,7 +81,8 @@ impl ActionLog {
                         origin: match event.origin {
                             ActionOrigin::HumanAuthenticated
                             | ActionOrigin::AutomationAuthenticated
-                            | ActionOrigin::DaemonBackground => ActionOrigin::DaemonRpc,
+                            | ActionOrigin::DaemonBackground
+                            | ActionOrigin::LocalHook => ActionOrigin::DaemonRpc,
                             origin => origin,
                         },
                     })

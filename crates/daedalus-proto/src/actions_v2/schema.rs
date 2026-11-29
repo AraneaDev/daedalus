@@ -301,7 +301,7 @@ fn output(id: &str) -> Value {
             "session",
             fields(json!({
                 "session_id": Uuid::shape(),
-                "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background"]}
+                "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background", "local_hook"]}
             })),
         ),
         "workspace.create_and_provision" | "workspace.provision" | "worktree.create" => {

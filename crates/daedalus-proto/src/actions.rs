@@ -173,6 +173,7 @@ pub enum ActionOrigin {
     HumanAuthenticated,
     AutomationAuthenticated,
     DaemonBackground,
+    LocalHook,
 }
 
 impl ActionOrigin {

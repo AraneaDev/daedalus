@@ -448,9 +448,16 @@ async fn dispatch(
         ClientMessage::AgentBus {
             workspace_id,
             request,
-        } => Ok(ResponsePayload::AgentBus(
-            registry.agent_bus(workspace_id, request).await?,
-        )),
+        } => {
+            let action = legacy_actions::bus_mutation_id(&request);
+            let (reply, committed) = registry.agent_bus_tracked(workspace_id, request).await?;
+            if committed && let Some(action) = action {
+                registry
+                    .record_action(Some(workspace_id), action, origin)
+                    .await;
+            }
+            Ok(ResponsePayload::AgentBus(reply))
+        }
         ClientMessage::Ping => {
             let vt_backend = create_vt_engine(VtConfig::default())
                 .backend_name()
@@ -536,9 +543,14 @@ async fn dispatch(
             root_dir,
             state,
         } => {
-            registry
-                .set_agent_state(pane_id, workspace_id, root_dir, state)
+            let (id, committed) = registry
+                .set_agent_state_tracked(pane_id, workspace_id, root_dir, state)
                 .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), "status.set_agent", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::ClearExternalStatus {
@@ -546,9 +558,14 @@ async fn dispatch(
             root_dir,
             source,
         } => {
-            registry
-                .clear_external_status(workspace_id, root_dir, source)
+            let (id, committed) = registry
+                .clear_external_status_tracked(workspace_id, root_dir, Some(source))
                 .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), "status.clear", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::DiscoverWorktrees { repo_dir } => Ok(ResponsePayload::Worktrees(
@@ -572,9 +589,21 @@ async fn dispatch(
             label,
             detail,
         } => {
-            registry
-                .publish_external_status(workspace_id, root_dir, source, level, label, detail)
+            let (_, id, committed) = registry
+                .publish_external_status_tracked(
+                    workspace_id,
+                    root_dir,
+                    source,
+                    level,
+                    label,
+                    detail,
+                )
                 .await?;
+            if committed {
+                registry
+                    .record_action(Some(id), "status.publish", origin)
+                    .await;
+            }
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::SpawnPane {
@@ -745,7 +774,7 @@ async fn dispatch(
         | ClientMessage::GetWidgetResults { .. }
         | ClientMessage::InvokeWidgetAction { .. }
         | ClientMessage::ActivateWidget { .. }) => {
-            workbench::dispatch(registry, filter, request).await
+            workbench::dispatch(registry, filter, request, origin).await
         }
     }
 }

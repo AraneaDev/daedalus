@@ -105,6 +105,29 @@ async fn execute_domain(
                 true,
             ))
         }
+        ActionRequest::WidgetInvoke {
+            workspace_id,
+            widget,
+            revision,
+            action_id,
+        } => {
+            let (result, committed) = registry
+                .invoke_widget_action_reviewed(workspace_id, &widget, revision, &action_id)
+                .await?;
+            Ok((
+                ResponsePayload::WidgetAction(result).into(),
+                Some(workspace_id),
+                committed,
+            ))
+        }
+        request
+            if matches!(
+                request.id().split_once('.').map(|(domain, _)| domain),
+                Some("settings" | "widget" | "sharing" | "agent" | "status")
+            ) || request.id() == "workspace.activity" =>
+        {
+            registry.execute_settings_action(request).await
+        }
         request => registry.execute_workspace_action(request, session).await,
     }
 }

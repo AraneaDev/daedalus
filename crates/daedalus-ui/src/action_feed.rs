@@ -140,6 +140,7 @@ pub fn origin_label(origin: ActionOrigin) -> &'static str {
         ActionOrigin::Http => "HTTP client",
         ActionOrigin::HumanAuthenticated => "Authenticated human",
         ActionOrigin::AutomationAuthenticated => "Authenticated automation",
+        ActionOrigin::LocalHook => "Local status hook",
         ActionOrigin::DaemonBackground => "Daemon background",
     }
 }

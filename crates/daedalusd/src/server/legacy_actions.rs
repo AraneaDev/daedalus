@@ -1,13 +1,13 @@
 //! Attribution for unversioned product RPCs. Shared services do the state changes.
 
 use crate::registry::Registry;
-use daedalus_proto::agent_bus::{Reply as BusReply, Request as BusRequest};
+use daedalus_proto::agent_bus::Request as BusRequest;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 
 pub(super) struct LegacyMutation {
     action: &'static str,
     workspace: Option<WorkspaceId>,
-    previous_agent_sequence: Option<u64>,
+    expected_revision: Option<u64>,
 }
 
 impl LegacyMutation {
@@ -51,69 +51,18 @@ impl LegacyMutation {
                 ("sharing.apply_import", Some(*workspace_id))
             }
             ApplyWorkspaceCreation { .. } => ("sharing.apply_creation", None),
-            InvokeWidgetAction { workspace_id, .. } | ActivateWidget { workspace_id, .. } => {
-                ("widget.activate", Some(*workspace_id))
-            }
-            GetWidgetResults {
-                workspace_id,
-                refresh: Some(_),
-            } => ("widget.refresh", Some(*workspace_id)),
-            AgentBus {
-                workspace_id,
-                request,
-            } => (bus_mutation_id(request)?, Some(*workspace_id)),
-            SetAgentState {
-                pane_id,
-                workspace_id,
-                root_dir,
-                ..
-            } => {
-                let id = match pane_id {
-                    Some(pane_id) => Some(registry.get_pane(*pane_id).await.ok()?.workspace_id()),
-                    None => resolve_workspace(registry, *workspace_id, root_dir.as_ref()).await,
-                };
-                ("status.set_agent", id)
-            }
-            PublishExternalStatus {
-                workspace_id,
-                root_dir,
-                ..
-            } => (
-                "status.publish",
-                resolve_workspace(registry, *workspace_id, root_dir.as_ref()).await,
-            ),
-            ClearExternalStatus {
-                workspace_id,
-                root_dir,
-                ..
-            } => (
-                "status.clear",
-                resolve_workspace(registry, *workspace_id, root_dir.as_ref()).await,
-            ),
             _ => return None,
         };
-        // Idempotent requests have a stable sequence on the board. Read it only
-        // for the two legacy setters that can return the previous sequence.
-        let previous_agent_sequence = if let AgentBus {
-            workspace_id,
-            request: BusRequest::SetApprovalMode { .. } | BusRequest::SelectOrchestrator { .. },
-        } = msg
-        {
-            match registry
-                .agent_bus(*workspace_id, BusRequest::Timeline { after: u64::MAX })
-                .await
-                .ok()
-            {
-                Some(BusReply::Timeline { page }) => Some(page.cursor),
-                _ => None,
-            }
-        } else {
-            None
+        let expected_revision = match msg {
+            UpdateWorkbench { revision, .. }
+            | UpdateWidgetTemplates { revision, .. }
+            | ApplyWorkspaceImport { revision, .. } => Some(*revision),
+            _ => None,
         };
         Some(Self {
             action,
             workspace,
-            previous_agent_sequence,
+            expected_revision,
         })
     }
 
@@ -128,13 +77,9 @@ impl LegacyMutation {
             DefaultPaneExisting(_)
             | ProjectSetupConflict(_)
             | WorkbenchConflict(_)
-            | WidgetLibraryConflict(_)
-            | AgentBus(BusReply::Claimed { task: None }) => return,
-            AgentBus(BusReply::Updated { sequence })
-                if Some(*sequence) == self.previous_agent_sequence =>
-            {
-                return;
-            }
+            | WidgetLibraryConflict(_) => return,
+            Workbench(state) if Some(state.revision) == self.expected_revision => return,
+            WidgetLibrary(library) if Some(library.revision) == self.expected_revision => return,
             WorkspaceCreated(info) | WorkbenchCreated(info) => Some(info.id),
             _ => self.workspace,
         };
@@ -157,20 +102,4 @@ pub(super) fn bus_mutation_id(request: &BusRequest) -> Option<&'static str> {
         BusRequest::Send { .. } => "agent.send",
         _ => return None,
     })
-}
-
-async fn resolve_workspace(
-    registry: &Registry,
-    workspace: Option<WorkspaceId>,
-    dir: Option<&std::path::PathBuf>,
-) -> Option<WorkspaceId> {
-    match (workspace, dir) {
-        (Some(id), _) => Some(id),
-        (None, Some(dir)) => registry
-            .workspace_for_directory(dir.clone())
-            .await
-            .ok()
-            .map(|info| info.id),
-        (None, None) => None,
-    }
 }
