@@ -104,6 +104,10 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   assert.deepEqual(await settled(write), { state: "completed", result: { type: "done" } });
   const read = await submit({ action: "clipboard.read_text" });
   await dialog("Read clipboard text").getByText("Clipboard text will be returned to the requester.").waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await dialog("Read clipboard text").screenshot({ path: join(capture, "browser-local-approval.png") });
+  }
   await click("Read clipboard text");
   assert.deepEqual(await settled(read), { state: "completed", result: { type: "clipboard_text", text: toml } });
   assert.deepEqual(await page.evaluate(() => window.clipboardActivation), [["writeText", true], ["readText", true]]);

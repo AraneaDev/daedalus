@@ -1,0 +1,227 @@
+# Widgets and sharing
+
+## Pane summaries
+
+The focused agent view shows service and runner summaries below the terminal. Select a summary to
+open its terminal. When Cargo reports a diagnostic, **View failure** reveals it in place and keeps
+the agent selected. In split view the same information appears in the pane header. Recognized Codex
+and Claude sessions have distinct tab marks alongside their session names.
+
+Add the **Cargo Test** or **Cargo Check** templates in **Settings → Custom widgets** to run
+Cargo from the bottom bar. Use **Unpin** to hide a widget from the bar. To save an editable
+runner command in the pane launcher, open **Settings → Launch presets** and choose **+ Command**.
+
+Configure project widget defaults in the daemon checkout’s `.daedalus.toml`. For example:
+
+```toml
+[runner]
+command = ["cargo", "test", "--workspace"]
+
+[runner.widget]
+preset = "cargo-test"
+label = "Workspace tests"
+show_duration = true
+show_warnings = false
+
+[service.widget]
+preset = "service"
+label = "Development server"
+```
+
+Use `cargo-check` for compiler progress and warnings, or `command` for generic command status.
+Direct Cargo test and check manifest commands select their preset automatically. Cargo suite
+summaries accumulate across crates. Final status follows command completion. The `service` preset
+includes an observed workspace port when available. Choose `command` for process status alone.
+
+Open **Settings → Pane widgets** to add or remove a service or runner widget, choose presets,
+set labels, and control runner duration and warnings. **Save widgets** saves the overrides to
+the daemon for this workspace. Older daemons use local settings. Default values and blank
+labels inherit the project configuration.
+Removing a widget leaves its terminal running.
+When an agent asks for input, its workspace is highlighted in amber with a **Needs reply** badge.
+
+## Create custom widgets
+
+Open **Settings → Custom widgets → New widget** to start from a blank widget or an
+editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
+Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Run test**
+to check the result, then pin the widget to the bottom bar or leave it in Settings.
+Use **On click** in the widget editor to choose between opening details and running
+an action directly from the bottom bar. Open **View widget details** in Custom widgets
+to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
+templates start a runner terminal when clicked.
+**View diff** opens the Git patch in an output dialog with page controls for longer results.
+
+Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
+a status light and label. The LED uses the widget's current status and theme colors.
+Choose the click action separately. **Save as template** saves the style, sources, and
+actions together for reuse.
+
+Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
+The appearance editor shows a local sample as you edit. **Run test** evaluates live data.
+A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
+styles borders and controls.
+Status presentation applies to standalone LEDs and Status elements. They use the theme's
+status colors and keep their text available to assistive technology in light-only mode.
+
+Use **Elements** in the widget editor to build an ordered row from these parts.
+
+| Element | What it shows |
+| --- | --- |
+| Label | Text you supply |
+| Status | A light and the widget's current status |
+| Counter | A value from a widget source, with an optional label |
+| Progress | A source value against a positive maximum |
+| Button | A named action you can run directly |
+
+When the row needs more space than the bottom bar has, open the widget to see its elements
+and run its actions in **Custom widgets**. Templates store the row in `display.elements`.
+Each button in the row runs its named action. Clicking the rest of the widget opens its details.
+
+The **Advanced** editor accepts the full widget definition, including multiple
+sources, highlight rules, icons, and actions. Set `display.style` to `badge`, `button`,
+or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
+command action to run its arguments in a terminal.
+
+![Worktree widget open in the editor with appearance and element controls](../screenshots/widget-editor.png)
+
+Commands run from the workspace directory on the daemon host. Configure a refresh
+interval or use manual refresh. Advanced definitions also support refreshing when a
+runner finishes. Available command outputs include exit status, matching text, JSON
+fields, and a full widget result. Use `DAEDALUS_WORKSPACE_DIR` and
+`DAEDALUS_GIT_BRANCH` in scripts to access workspace context.
+
+For JSON command output, use selectors such as `json:/latency/p95` for a nested value
+or `json:/latency.p95` for a literal dotted key. Dotted selectors still work when they
+identify one value. In the bar and detail field controls, quote a selector that includes
+a comma, as in `main:"json:/names/last,first"`.
+
+## Share a workspace
+
+Use **Import / export** in the custom widget settings to share one template or the
+full workspace. A workspace file includes its layout, launch assignments, and the
+widget definitions it uses. Commit it as `.daedalus-workspace.toml` to offer the
+setup and future updates to teammates. Preview an import before applying it. Repo
+updates retain local changes and offer a choice when the same field changed on
+both sides. Live terminals stay open.
+
+The CLI and desktop save workbench changes through the daemon. It caches open
+workspace documents and reads their saved state again when it reopens them.
+These commands use the
+workspace for the current directory unless supplied a workspace ID or directory.
+
+```sh
+daedalus-ctl widget template list
+daedalus-ctl widget create branch --template git-worktree
+daedalus-ctl widget edit branch --style led
+daedalus-ctl widget show branch
+daedalus-ctl widget template export git-worktree --file worktree-widget.toml
+daedalus-ctl workspace export --file .daedalus-workspace.toml
+daedalus-ctl workspace import --repo --dry-run --json
+daedalus-ctl workspace import --repo --new /path/to/checkout
+daedalus-ctl workspace update --dry-run --json
+```
+
+Use `widget preview --file worktree-widget.toml` to test a definition, and
+`workspace configure --edit` to edit the complete setup in your terminal editor.
+Both `widget create` and `widget edit` accept `--style badge|button|led`.
+Use `--elements` with a JSON array to set the ordered row from the CLI. Use `[]` to
+clear it. Counter and progress elements use the widget's source and field IDs, and
+button elements use its action IDs. Set `max` to the value at full completion for a progress bar.
+
+```sh
+daedalus-ctl widget edit demo-runner --elements \
+  '[{"kind":"status"},{"kind":"counter","source":"runner","field":"passed","label":"Passed"},{"kind":"button","action":"run-tests"}]'
+```
+
+## Configure widgets from an agent
+
+`widget show --effective` returns the instance's name, pin state, position, template,
+workspace revision, and full definition, including settings inherited from a template.
+`widget configure --patch` accepts a JSON object from a file or from stdin with `--patch -`.
+Omitted keys keep their current values. Objects merge by key and arrays are replaced as a whole.
+The patch can set `name`, `pinned`, one-based `order`, `template`, and any part of `definition`,
+including sources, refresh policies, rules, actions, elements, and appearance.
+
+```sh
+daedalus-ctl widget show demo-runner --effective
+daedalus-ctl widget configure demo-runner --patch - --dry-run --json <<'JSON'
+{
+  "definition": {
+    "display": {
+      "appearance": {
+        "accent": "#818CF8",
+        "width": 720,
+        "density": "compact",
+        "surface": "outline",
+        "status": "light_and_text"
+      }
+    }
+  }
+}
+JSON
+```
+
+Drop `--dry-run` to apply the same patch. Add `--create` to allow creating a missing widget,
+or `--expect-revision REVISION` to reject changes made against an older workspace revision.
+The daemon validates the preview without saving or running widget sources. A `null`
+definition restores inheritance for a widget with a template. A `null` template detaches it.
+Use `workspace import --file PATH --dry-run --json` to preview a full workspace configuration
+that also includes layout and pane assignments.
+
+## Try the repository examples
+
+The project's [Daedalus manifest](https://github.com/AraneaDev/daedalus/blob/master/.daedalus.toml)
+defines a **Runner** for the workspace's Cargo tests and a **Service** for a Python 3 demo server.
+The server listens on `127.0.0.1:18765` and serves the
+[public example directory](https://github.com/AraneaDev/daedalus/blob/master/examples/workbench/public/).
+Open this checkout in Daedalus to use the pane commands.
+
+Add the
+[Runner button](https://github.com/AraneaDev/daedalus/blob/master/examples/workbench/runner-button.toml)
+and
+[Service LED](https://github.com/AraneaDev/daedalus/blob/master/examples/workbench/service-led.toml)
+with these commands from the checkout.
+
+```sh
+daedalus-ctl widget create demo-runner --dir . --file examples/workbench/runner-button.toml
+daedalus-ctl widget create demo-service --dir . --file examples/workbench/service-led.toml
+```
+
+The Runner widget puts **Run tests** next to its status and test counts. The Service LED reports
+when the daemon observes the demo port. To reuse either template in the desktop editor, open
+**Settings → Custom widgets → Import / export** and choose **Import widget template**.
+From the CLI, use `widget template import --file PATH` to add it to the library.
+
+To start the demo server from the CLI in an existing workspace, get its UUID from
+`daedalus-ctl workspace list` and pass it to `pane spawn`.
+
+```sh
+daedalus-ctl pane spawn WORKSPACE_UUID --role service -- \
+  python3 -m http.server 18765 --bind 127.0.0.1 --directory examples/workbench/public
+```
+
+## External status in the sidebar
+
+Register a provider and choose its sidebar rows in the workspace root's `.daedalus.toml`.
+For example, this CI provider shows build and test results independently.
+
+```toml
+[[status_providers]]
+id = "ci"
+statuses = ["build", "test"]
+
+[[sidebar_widgets]]
+title = "Checks"
+provider = "ci"
+statuses = ["build", "test"]
+```
+
+Publish to a row using the provider ID and status key joined by a dot. Clearing a result returns
+that row to **No report**. A plain external badge can still be published without a declaration.
+
+```sh
+daedalus-ctl status publish --source ci.build --dir . --level ok --label "Passed"
+daedalus-ctl status publish --source ci.test --dir . --level error --label "2 failed"
+daedalus-ctl status clear ci.test --dir .
+```

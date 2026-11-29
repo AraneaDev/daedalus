@@ -1,19 +1,19 @@
-# Runtime decisions
+# Runtime behavior
 
-## Direct TCP authentication (2026-11-27)
+## Direct TCP authentication
 
 The daemon validates a nonblank token before opening a direct TCP RPC listener, including
 loopback. Windows-to-WSL uses the same policy. Local Unix sockets and Windows named pipes can
 rely on local access controls. The external status hook has a separate protocol and accepts
 only local IPC. Remote clients can forward to the daemon Unix socket over SSH.
 
-[The README](../README.md#run-the-daemon-on-another-machine) describes credential configuration.
+[Remote daemon](../guide/remote.md) describes credential configuration.
 The daemon integration fixture checks rejected configurations and independent authenticated
 clients. The installed Windows smoke exercises the authenticated transport and workspace
 reconnection. A direct TCP token authenticates connections. Use SSH when the transport
 itself must be protected on an untrusted network.
 
-## Unreadable workspace snapshots (2026-11-27)
+## Unreadable workspace snapshots
 
 The daemon preserves the original bytes of a rejected startup snapshot. Workspace creation
 and closure remain available in memory. The workbench displays a connection-level warning,
@@ -24,7 +24,7 @@ health so older clients and daemons can continue connecting.
 Daemon and CLI integration tests check the original bytes and success semantics. UI tests
 check the warning and its removal on a healthy reconnect.
 
-## Managed workbench cache (2026-11-27)
+## Managed workbench cache
 
 Persisted workbench documents are cached while their workspace is open. The store caches raw
 documents and overlays the latest project setup on each returned copy. Disk-backed entries

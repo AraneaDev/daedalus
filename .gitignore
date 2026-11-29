@@ -23,3 +23,9 @@ docs/superpowers/
 .idea/
 .vscode/
 .momus/
+
+# Documentation tooling
+/dist/screenshots/
+/docs/node_modules/
+/docs/.vitepress/cache/
+/docs/.vitepress/dist/
