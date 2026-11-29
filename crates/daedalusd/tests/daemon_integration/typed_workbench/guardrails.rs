@@ -1,10 +1,12 @@
 use super::super::run_git;
+use super::TypedFixture;
 #[cfg(unix)]
-use super::shell;
-use super::{TypedFixture, spawned};
+use super::{shell, spawned};
+#[cfg(unix)]
+use daedalus_proto::PaneRole;
 use daedalus_proto::actions::{ActionOrigin, DefaultAgent, PaneProvisionOptions, ProvisionState};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest as Action, ActionValue, BranchIntent};
-use daedalus_proto::{ClientMessage, PaneRole, ProtoError, ResponsePayload as Reply};
+use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload as Reply};
 #[cfg(unix)]
 use std::time::Duration;
 use uuid::Uuid;

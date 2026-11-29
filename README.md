@@ -55,8 +55,9 @@ Select a preset or press `Enter` in the picker to add an agent in this workspace
 Press `Shift+Enter` to replace the selected Agent pane. Docker and Compose are needed only
 for container workflows. [View the agent picker](docs/images/add-agent.png).
 
-Choose **+ Workspace** to enter a name and a project folder on the daemon host. If the daemon
-refuses the folder, the form keeps your entries and selects the folder for correction.
+Choose **+ Workspace** to enter a name and a project folder on the daemon host. Select
+**Create only** to save the workspace without starting any terminals. If the daemon refuses
+the folder, the form keeps your entries and selects the folder for correction.
 The sidebar groups linked worktrees under their repository and lists tools detected in each
 workspace root. It recognizes Compose, Cargo, npm, Composer, Python, and Make. Opening a mixed
 project shows each tool and preserves the commands you set in `.daedalus.toml`.

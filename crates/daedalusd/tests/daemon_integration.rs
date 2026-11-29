@@ -437,8 +437,9 @@ async fn wait_for_command_finished(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn terminal_paste_uses_the_current_pty_mode() {
+async fn terminal_paste_uses_the_current_pty_mode_over_legacy_and_v2() {
     use ResponsePayload::{Ok, PaneSpawned, WorkspaceCreated};
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
 
     let dir = TempDir::new().unwrap();
     let socket = dir.path().join("daemon.sock");
@@ -477,7 +478,9 @@ async fn terminal_paste_uses_the_current_pty_mode() {
                 "/bin/sh".into(),
                 "-c".into(),
                 "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=15 of=wrapped 2>/dev/null; \
-                 printf '\\033[?2004l'; dd bs=1 count=3 of=plain 2>/dev/null"
+                 printf '\\033[?2004l'; dd bs=1 count=3 of=plain 2>/dev/null; \
+                 printf '\\033[?2004h'; dd bs=1 count=15 of=typed-wrapped 2>/dev/null; \
+                 printf '\\033[?2004l'; dd bs=1 count=3 of=typed-plain 2>/dev/null"
                     .into(),
             ]),
             shell: None,
@@ -491,9 +494,13 @@ async fn terminal_paste_uses_the_current_pty_mode() {
         panic!("expected pane");
     };
 
-    for (enabled, path, expected) in [
-        (true, "wrapped", &b"\x1b[200~a\nb\x1b[201~"[..]),
-        (false, "plain", &b"a b"[..]),
+    let wrapped = &b"\x1b[200~a\nb\x1b[201~"[..];
+    let plain = &b"a b"[..];
+    for (enabled, path, expected, typed) in [
+        (true, "wrapped", wrapped, false),
+        (false, "plain", plain, false),
+        (true, "typed-wrapped", wrapped, true),
+        (false, "typed-plain", plain, true),
     ] {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -514,18 +521,28 @@ async fn terminal_paste_uses_the_current_pty_mode() {
         })
         .await
         .expect("terminal paste mode did not update");
-        assert!(matches!(
-            send_rpc(
-                &mut client,
-                4,
-                ClientMessage::Paste {
+        let input = "a\x1b[201~\nb";
+        let request = if typed {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: Some(uuid::Uuid::new_v4()),
+                session_id: None,
+                request: ActionRequest::TerminalPaste {
                     pane_id: pane.id,
-                    data: b"a\x1b[201~\nb".to_vec(),
+                    text: input.into(),
                 },
-            )
-            .await,
-            Ok
-        ));
+            }))
+        } else {
+            ClientMessage::Paste {
+                pane_id: pane.id,
+                data: input.as_bytes().to_vec(),
+            }
+        };
+        let reply = send_rpc(&mut client, 4, request).await;
+        if typed {
+            assert!(matches!(reply, ResponsePayload::ActionV2(reply) if reply.result == Ok.into()));
+        } else {
+            assert_eq!(reply, Ok);
+        }
         let path = dir.path().join(path);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
