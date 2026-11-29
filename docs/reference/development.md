@@ -1,0 +1,132 @@
+# Development
+
+## Build from source
+
+Use stable Rust with the 2024 edition. On Ubuntu, install
+`pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`.
+macOS builds use the Xcode command-line tools. Windows builds use the MSVC Rust toolchain and Visual
+Studio C++ build tools.
+
+```sh
+cargo build --release --workspace --locked
+```
+
+Run the binaries from `target/release`. The default terminal backend is implemented in Rust.
+To build the daemon with the native Ghostty terminal engine, install libghostty-vt from revision
+`df28358dd4a228749a237ed031de2f8dde163d99`. Set `GHOSTTY_VT_DIR` to the installation prefix
+or make `libghostty-vt.pc` available to pkg-config. Run
+`cargo build --release --locked -p daedalusd --features ghostty-vt` and ensure the system loader
+can find the shared library when starting the daemon. The native CI workflow builds the pinned
+library and exercises both backends with terminal transcripts.
+
+## Documentation and screenshots
+
+Use Node.js 24 for the documentation site. From the repository root, run:
+
+```sh
+npm --prefix docs ci
+npm --prefix docs run build
+npm --prefix docs run preview
+```
+
+The Documentation workflow builds pull requests that change the site and publishes from
+`master` to GitHub Pages.
+
+Run `scripts/screenshots.sh --showcase` on Linux to capture the desktop demo. The capture directory
+defaults to `dist/screenshots`. Pick the views used in the guides and copy them to
+`docs/screenshots`. Use `workbench-2560.png` as `desktop-workbench.png`.
+The script uses Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, xwininfo, curl, jq, and
+a working Mesa software renderer.
+
+For the browser screenshots, create an output directory and set `DAEDALUS_BROWSER_CAPTURE_DIR`
+when running the two browser tests below. Copy `daedalus-workbench-wide.png` as
+`browser-workbench.png` and `browser-local-approval.png` into `docs/screenshots`.
+
+## Checks
+
+On Linux, build the debug binaries and install the Playwright version used in CI. These
+commands install Chromium in Playwright's cache and keep the test dependency outside the checkout.
+
+```sh
+cargo build --workspace --locked
+browser_tools=$(mktemp -d)
+npm install --prefix "$browser_tools" playwright@1.62.1
+"$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+export DAEDALUS_PLAYWRIGHT_MODULE="$browser_tools/node_modules/playwright"
+node --test scripts/tests/workbench_browser.cjs scripts/tests/workbench_browser_client_local.cjs
+```
+
+Each test starts a temporary daemon. Set `DAEDALUS_TEST_BIN_DIR` for a custom Cargo target
+directory or `DAEDALUS_CHROMIUM` for an alternate Chromium executable.
+
+Run `scripts/check-workbench-parity.sh` on Linux to verify daemon, native, and browser workflows
+with the desktop and Playwright dependencies from CI. It builds into a temporary Cargo target
+and removes its scratch directory when it exits. Set `CARGO_TARGET_DIR` to reuse an existing
+build cache between runs. See the [Agent Board interaction contract](agent-board.md) for shared
+coordination behaviors and fixture scenarios.
+
+CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
+
+```sh
+git config core.hooksPath .githooks
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
+cargo build --workspace --locked
+```
+
+Dependabot checks Cargo and GitHub Actions weekly. Run `cargo update --dry-run` to inspect
+compatible lockfile updates. To run that same advisory check before each commit in this
+checkout, enable the repository hook and set:
+
+```sh
+git config --local daedalus.checkDependencyUpdates true
+```
+
+The opt-in check contacts the registry and reports available updates. It leaves your lockfile
+and commit untouched, including when the registry is unavailable.
+
+Linux CI also checks Markdown structure and local links, Python lint and formatting, packaging
+scripts, workflow definitions and the RustSec advisory database. To run the same checks, install
+ShellCheck, then run:
+
+```sh
+python3 -m venv /tmp/daedalus-quality
+. /tmp/daedalus-quality/bin/activate
+pip install -r scripts/quality-tools.txt
+scripts/check-sources.sh
+cargo install cargo-audit --version 0.23.0 --locked
+python3 scripts/check_audit.py
+```
+
+The audit fails on vulnerabilities, yanked dependencies and new advisory warnings. Five transitive
+warnings from font rendering and Linux accessibility are printed on every run. Their exact versions
+and advisory IDs are recorded in `scripts/check_audit.py` and need review at each version change.
+
+To measure workspace coverage and test whether the suite detects mutations in framing, terminal
+erasure, and workbench state, run on Linux:
+
+```sh
+rustup toolchain install 1.94.1 --profile minimal --component llvm-tools-preview
+cargo install cargo-llvm-cov --version 0.9.2 --locked
+cargo install cargo-mutants --version 27.1.0 --locked
+RUSTUP_TOOLCHAIN=1.94.1 scripts/check-test-quality.sh
+```
+
+The workspace coverage floors are 92.9% for lines, 92.5% for functions, and 92.4% for regions. The
+named launch, pointer, and terminal interaction modules each have an 85% line floor. The Linux gate
+also runs clipboard and native desktop tests in Xvfb with Xauth, Mesa Vulkan, the system Python Xlib
+package, and AT-SPI (`at-spi2-core`) on a private D-Bus session, so the accessibility tree is
+covered. Set `DAEDALUS_TEST_PYTHON` to use a different Python interpreter with Xlib installed. The
+mutation gate fails on surviving or timed-out mutations. Mutation results are written under
+`target/quality/`. Native Ghostty checks require the external Ghostty C library and headers.
+
+Release Please synchronizes the release PR lockfile and verifies that GitHub attaches the
+required `check` and `title` checks to the synchronized PR head. To trigger those checks
+automatically, install a GitHub App on this repository with Contents and Pull requests write
+permissions. Set the `RELEASE_APP_ID` repository variable and the
+`RELEASE_APP_PRIVATE_KEY` repository secret. With the built-in workflow token, GitHub may ask
+a maintainer to approve workflow runs from the release PR page.
+
+See [runtime behavior](runtime.md) for transport, persistence, and cache behavior.

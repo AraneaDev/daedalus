@@ -421,7 +421,7 @@ impl Registry {
         };
         self.notify_membership();
         if let Some(previous) = previous {
-            previous.close().await;
+            self.stop_workspace_pane(&previous).await;
         }
 
         Ok(summary)
@@ -454,7 +454,7 @@ impl Registry {
             ws.pane_ids.retain(|id| *id != pane_id);
         }
         self.notify_membership();
-        handle.close().await;
+        self.stop_workspace_pane(&handle).await;
         Ok(())
     }
 }

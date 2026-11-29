@@ -23,6 +23,7 @@ Maintainer: AraneaDev <12177132+AraneaDev@users.noreply.github.com>
 Section: devel
 Priority: optional
 Depends: ${deps#shlibs:Depends=}, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6
+Recommends: zenity
 Description: Native coding-agent and worktree workbench
 CONTROL
 mkdir -p dist

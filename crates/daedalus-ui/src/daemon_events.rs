@@ -19,6 +19,7 @@ impl DaedalusApp {
     }
 
     fn on_daemon_disconnected(&mut self) {
+        self.state.local_prompt = None;
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
         board.deferred = None;
@@ -51,6 +52,7 @@ impl DaedalusApp {
             board.error = Some("Reconnect to review agent tasks.".into());
         }
         board.refresh_at = None;
+        board.plans.disconnected();
         self.state.pending_image_preview = None;
         self.pause_layout_saves();
         self.seeding_workbench.clear();
@@ -101,6 +103,10 @@ impl DaedalusApp {
         }
         self.sync_history_visit();
         match event {
+            UiEvent::LocalPrompt(prompt) => {
+                self.state.local_prompt = prompt;
+            }
+            UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
             UiEvent::AgentBoardDetail {
                 workspace_id,
                 ticket,
@@ -114,6 +120,29 @@ impl DaedalusApp {
                 result,
             } => {
                 self.receive_agent_board(workspace_id, ticket, *result);
+            }
+            UiEvent::AgentPlanCapability(supported) => {
+                self.state.agent_board.plans_supported = supported;
+                if !supported {
+                    self.state.agent_board.plans = Default::default();
+                    if self
+                        .state
+                        .agent_board
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.kind.is_plan())
+                    {
+                        self.state.agent_board.editor = None;
+                        self.state.agent_board.focused = None;
+                    }
+                }
+            }
+            UiEvent::AgentPlan {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                self.receive_agent_plan(workspace_id, ticket, *result);
             }
             UiEvent::WorkbenchCapability(supported) => self.state.workbench_capable = supported,
             UiEvent::Workbench {

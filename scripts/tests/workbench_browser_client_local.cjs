@@ -1,0 +1,161 @@
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const { mkdtempSync, rmSync } = require("node:fs");
+const { readFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
+
+const bin = process.env.DAEDALUS_TEST_BIN_DIR || join(__dirname, "..", "..", "target", "debug");
+const toml = 'version = 1\nname = "Disposable café"\n';
+
+async function daemon(t) {
+  const directory = mkdtempSync(join(tmpdir(), "daedalus-local-"));
+  const child = spawn(join(bin, "daedalusd"), [
+    "--socket", join(directory, "rpc.sock"), "--runtime-dir", join(directory, "run"),
+    "--events-socket", join(directory, "events.sock"), "--state-file", join(directory, "state.json"),
+    "--web-port", "0", "--automation-token", "browser-local-fixture",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  const exited = new Promise((resolve) => child.once("close", resolve));
+  t.after(async () => {
+    child.kill();
+    await exited;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return new Promise((resolve, reject) => {
+    let output = "";
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error("Daemon exited before binding: " + code)));
+    child.stderr.on("data", (chunk) => {
+      output += chunk;
+      const match = output.match(/Web workbench: (http:\/\/127\.0\.0\.1:\d+\/#\w+)/);
+      if (match) resolve(new URL(match[1]));
+    });
+  });
+}
+
+test("browser approval requires activation and handles clipboard, TOML, links and editor restriction", { timeout: 45000 }, async (t) => {
+  const launch = await daemon(t);
+  const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ acceptDownloads: true });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: launch.origin });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(launch.href);
+
+  const headers = { Authorization: "Bearer browser-local-fixture", "Content-Type": "application/json" };
+  const action = (request, session_id = null, request_id = null) => fetch(
+    launch.origin + "/api/v2/actions/" + request.action,
+    { method: "POST", headers, body: JSON.stringify({ session_id, request_id, request }) },
+  );
+  const value = async (response) => {
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).result.value;
+  };
+  const until = async (read, ready) => {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const result = await read();
+      if (ready(result)) return result;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.fail("Timed out waiting for local action");
+  };
+  const sessions = () => action({ action: "client.sessions.list" }).then(value);
+  const [session] = await until(sessions, (items) => items.length > 0);
+  assert.deepEqual(Object.keys(session).sort(), ["capabilities", "client_type", "session_id"]);
+  assert.equal(session.client_type, "browser");
+  assert(session.capabilities.includes("clipboard.read_text"));
+  assert(!session.capabilities.includes("app.open_editor"));
+  const catalog = await fetch(launch.origin + "/api/v2/actions?session_id=" + session.session_id, { headers });
+  const editor = (await catalog.json()).actions.find(({ id }) => id === "app.open_editor");
+  assert.equal(editor.available, false);
+  assert.equal((await action({ action: "app.open_editor", path: "/private/test.txt" }, session.session_id, randomUUID())).status, 400);
+
+  const submit = (request) => action(request, session.session_id, randomUUID()).then(value);
+  const status = (receipt) => action({ action: "client.request.status", receipt }).then(value);
+  const settled = (receipt) => until(() => status(receipt), ({ state }) => !["pending", "running"].includes(state));
+  const dialog = (name) => page.getByRole("dialog", { name });
+  const click = (name, button = "Approve") => dialog(name).getByRole("button", { name: button }).click();
+
+  // Keep the real browser APIs in the call path and capture activation at the boundary.
+  await page.evaluate(() => {
+    window.clipboardActivation = [];
+    for (const method of ["readText", "writeText"]) {
+      const real = navigator.clipboard[method].bind(navigator.clipboard);
+      navigator.clipboard[method] = (...args) => {
+        window.clipboardActivation.push([method, navigator.userActivation.isActive]);
+        return real(...args);
+      };
+    }
+  });
+  const declined = await submit({ action: "clipboard.write_text", text: "must never be written" });
+  await dialog("Write clipboard text").getByText("Requested by Automation (authenticated)").waitFor();
+  assert.equal((await status(declined)).state, "pending");
+  await click("Write clipboard text", "Decline");
+  assert.deepEqual(await settled(declined), { state: "declined" });
+  assert.deepEqual(await page.evaluate(() => window.clipboardActivation), []);
+
+  const write = await submit({ action: "clipboard.write_text", text: toml });
+  await click("Write clipboard text");
+  assert.deepEqual(await settled(write), { state: "completed", result: { type: "done" } });
+  const read = await submit({ action: "clipboard.read_text" });
+  await dialog("Read clipboard text").getByText("Clipboard text will be returned to the requester.").waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await dialog("Read clipboard text").screenshot({ path: join(capture, "browser-local-approval.png") });
+  }
+  await click("Read clipboard text");
+  assert.deepEqual(await settled(read), { state: "completed", result: { type: "clipboard_text", text: toml } });
+  assert.deepEqual(await page.evaluate(() => window.clipboardActivation), [["writeText", true], ["readText", true]]);
+
+  const cdp = await context.newCDPSession(page);
+  const { targetInfo: { browserContextId } } = await cdp.send("Target.getTargetInfo");
+  await cdp.send("Browser.setPermission", {
+    permission: { name: "clipboard-read" }, setting: "denied", origin: launch.origin, browserContextId,
+  });
+  assert.equal(await page.evaluate(async () => (await navigator.permissions.query({ name: "clipboard-read" })).state), "denied");
+  const denied = await submit({ action: "clipboard.read_text" });
+  await click("Read clipboard text");
+  assert.deepEqual(await settled(denied), { state: "failed", result: "permission_denied" });
+  assert.deepEqual(await page.evaluate(() => window.clipboardActivation), [["writeText", true], ["readText", true], ["readText", true]]);
+
+  const open = await submit({ action: "file.pick_open", kind: "workspace" });
+  await dialog("Open Workspace TOML").getByText(/selected filename and file text will be returned/).waitFor();
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Workspace TOML")]);
+  await picker.setFiles({ name: "disposable.toml", mimeType: "application/toml", buffer: Buffer.from(toml) });
+  assert.deepEqual(await settled(open), {
+    state: "completed", result: { type: "selected_file", basename: "disposable.toml", text: toml },
+  });
+
+  const invalid = await submit({ action: "file.pick_open", kind: "widget_template" });
+  const [invalidPicker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Widget-template TOML")]);
+  await invalidPicker.setFiles({ name: "disposable.toml", mimeType: "application/toml", buffer: Buffer.from([255]) });
+  assert.deepEqual(await settled(invalid), { state: "failed", result: "invalid_text" });
+
+  const cancel = await submit({ action: "file.pick_open", kind: "widget_template" });
+  const [cancelPicker] = await Promise.all([page.waitForEvent("filechooser"), click("Open Widget-template TOML")]);
+  // Playwright intercepts native choosers. Deliver the browser's cancel event to that input.
+  await cancelPicker.element().dispatchEvent("cancel");
+  assert.deepEqual(await settled(cancel), { state: "cancelled" });
+
+  await page.evaluate(() => Object.defineProperty(window, "showSaveFilePicker", { value: undefined }));
+  const save = await submit({ action: "file.pick_save", kind: "widget_template", basename: "disposable-save.toml", text: toml });
+  const [download] = await Promise.all([page.waitForEvent("download"), click("Save Widget-template TOML")]);
+  assert.equal(download.suggestedFilename(), "disposable-save.toml");
+  assert.equal(await readFile(await download.path(), "utf8"), toml);
+  assert.deepEqual(await settled(save), { state: "completed", result: { type: "download_started" } });
+
+  const link = launch.origin + "/?test=approved-link";
+  const openUrl = await submit({ action: "app.open_url", url: link });
+  await dialog("Open link").getByText(link, { exact: true }).waitFor();
+  const [popup] = await Promise.all([page.waitForEvent("popup"), click("Open link")]);
+  await popup.waitForURL(link);
+  assert.equal(await popup.evaluate(() => window.opener), null);
+  await popup.close();
+  assert.deepEqual(await settled(openUrl), { state: "completed", result: { type: "done" } });
+  assert.deepEqual(errors, []);
+});

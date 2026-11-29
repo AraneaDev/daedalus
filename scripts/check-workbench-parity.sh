@@ -25,7 +25,7 @@ cargo build --locked -p daedalusd -p daedalus-ctl
 node --test --test-reporter=tap scripts/tests/workbench_browser*.cjs | tee "$scratch/browser.log"
 
 "$DAEDALUS_TEST_BIN_DIR/daedalus-ctl" rpc list --version 2 > "$scratch/actions.json"
-python3 scripts/generate_action_reference.py --check docs/workbench/actions.md < "$scratch/actions.json"
-python3 scripts/check_workbench_parity.py "$scratch/actions.json" docs/workbench/action-inventory.tsv \
+python3 scripts/generate_action_reference.py --check docs/reference/actions.md < "$scratch/actions.json"
+python3 scripts/check_workbench_parity.py "$scratch/actions.json" scripts/data/workbench-action-inventory.tsv \
     --native "$scratch/native.log" "$scratch/desktop.log" \
     --browser "$scratch/browser.log" --typed "$scratch/typed.log"

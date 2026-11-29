@@ -7,6 +7,7 @@ mod active_workspace;
 mod choice_dialogs;
 mod close_workspace;
 mod dividers;
+mod local_action;
 pub(super) use dividers::action as divider_action;
 mod overlays;
 mod search;
@@ -36,6 +37,7 @@ const PICKER: NodeId = NodeId(7);
 const ACTIONS: NodeId = NodeId(8);
 const WORKTREE: NodeId = NodeId(9);
 const CLOSE: NodeId = NodeId(10);
+const LOCAL_ACTION: NodeId = NodeId(26);
 const SEARCH: NodeId = NodeId(11);
 
 const SETUP_REVIEW: NodeId = NodeId(19);
@@ -104,6 +106,9 @@ pub(super) fn action(
         return None;
     }
     let overlay = state.active_overlay();
+    if overlay == Some(ActiveOverlay::LocalAction) {
+        return local_action::action(state, request, controls);
+    }
     if overlay == Some(ActiveOverlay::Search) {
         return search::action(state, request, controls);
     }
@@ -166,6 +171,16 @@ fn named(role: Role, name: impl Into<String>) -> Node {
 
 fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     let overlay = state.active_overlay();
+    if let Some(prompt) = &state.local_prompt {
+        let mut dialog = named(Role::Dialog, prompt.title());
+        dialog.set_modal();
+        dialog.set_description(format!(
+            "{}. {} Control+Enter to approve. Escape to decline.",
+            prompt.requester_label(),
+            prompt.target()
+        ));
+        return Some((LOCAL_ACTION, dialog));
+    }
     let (id, label, description) = if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = &state.failure_recipients
     {

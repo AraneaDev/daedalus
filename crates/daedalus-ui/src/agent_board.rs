@@ -14,7 +14,9 @@ use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 mod editor;
+pub mod plans;
 pub use editor::{Editor, EditorKind, Field};
+pub use plans::{PlanAction, PlanView};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +58,7 @@ pub enum Action {
     ConfirmCancel { task: Uuid, redispatch: bool },
     CancelTask { task: Uuid, redispatch: bool },
     FollowUp(u64),
+    Plan(PlanAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +118,8 @@ impl WorkspaceScope {
 pub struct AgentBoard {
     pub scope: WorkspaceScope,
     pub supported: bool,
+    pub plans_supported: bool,
+    pub plans: plans::Plans,
     pub workspace: Option<WorkspaceId>,
     pub visible: Option<bool>,
     pub return_to: Option<PaneId>,
@@ -972,7 +977,29 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut rows = Vec::new();
     let mut details = None;
     let mut top = 1;
-    if let Some(snapshot) = panel
+    let current = panel.workspace == state.active_workspace_id;
+    let plan_page = if current && panel.plans_supported {
+        if let Some(editor) = panel.editor.as_ref().filter(|editor| editor.kind.is_plan()) {
+            Some(plans::editor_rows(panel, editor, width))
+        } else if let Some(view) = &panel.plans.view {
+            Some(plans::view_rows(panel, view, width, true))
+        } else if !panel.supported {
+            Some(plans::view_rows(panel, &PlanView::Overview, width, false))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some((header, plan_rows)) = plan_page {
+        if capacity >= 4 {
+            push(header, top, x, w);
+            top += 1;
+        } else {
+            rows.push(header);
+        }
+        rows.extend(plan_rows);
+    } else if let Some(snapshot) = panel
         .snapshot
         .as_ref()
         .filter(|_| panel.workspace == state.active_workspace_id)
@@ -1045,7 +1072,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         } else {
             if panel.details.is_none() || wide {
                 rows.extend(match panel.tab {
-                    Tab::Tasks => task_rows(panel, snapshot, wide && panel.details.is_none()),
+                    Tab::Tasks => {
+                        let mut tasks = if panel.plans_supported {
+                            plans::compact_rows(panel)
+                        } else {
+                            Vec::new()
+                        };
+                        tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
+                        tasks
+                    }
                     Tab::Participants => participants_rows(state, snapshot),
                     Tab::Inbox => inbox_rows(panel, snapshot, width),
                     Tab::Activity => activity_rows(

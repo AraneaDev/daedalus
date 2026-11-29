@@ -383,10 +383,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn form_clipboard(&mut self) -> Option<String> {
-        match self
-            .ensure_clipboard()
-            .and_then(|cb| cb.get_text().map_err(|err| err.to_string()))
-        {
+        match self.read_clipboard_text() {
             Ok(text) => Some(text),
             Err(err) => {
                 self.show_toast(err, true);

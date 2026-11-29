@@ -47,6 +47,9 @@ def render(catalog: dict) -> str:
         "",
         "Run `daedalus-ctl rpc list --version 2` for the complete action schemas.",
         "Mutations require a UUID in the envelope's `request_id`.",
+        "Client-local operations also require the target `session_id`"
+        " and return a private receipt.",
+        "Poll `client.request.status` with that receipt to read the outcome.",
         "All successful replies include an event cursor.",
         "",
         "| Action | Effect | Request fields | Result |",

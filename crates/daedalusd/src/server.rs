@@ -232,8 +232,10 @@ impl DaemonServer {
 
         tokio::pin!(shutdown);
         let mut client_tasks = JoinSet::new();
+        let mut local_expiry = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
+                _ = local_expiry.tick() => self.registry.client_local.sweep(),
                 accept_res = self.listener.accept() => {
                     match accept_res {
                         Ok(stream) => {
@@ -349,6 +351,8 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
 
     let reader_fut = async move {
         let mut origin = credentials.default_ipc_origin();
+        let mut local_registration: Option<crate::registry::client_local::DesktopRegistration> =
+            None;
         loop {
             // Finish an in-flight mutation before closing. Only cancel idle reads.
             let frame = tokio::select! {
@@ -373,6 +377,31 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
                                 )),
                             }
                         }
+                        ClientMessage::RegisterDesktopClient { session_id } if origin.is_some() => {
+                            if local_registration.is_some() {
+                                Err(ProtoError::InvalidRequest(
+                                    "This connection already owns a client session.".into(),
+                                ))
+                            } else {
+                                registry.client_local.register_desktop(session_id).map(
+                                    |registration| {
+                                        local_registration = Some(registration);
+                                        ResponsePayload::Ok
+                                    },
+                                )
+                            }
+                        }
+                        ClientMessage::LocalClient(command) if origin.is_some() => {
+                            match &local_registration {
+                                Some(registration) => registry
+                                    .client_local_command(registration.owner, false, command)
+                                    .await
+                                    .map(ResponsePayload::LocalClient),
+                                None => Err(ProtoError::Unauthorized(
+                                    "Register this desktop connection first.".into(),
+                                )),
+                            }
+                        }
                         other => match origin {
                             Some(origin) => {
                                 dispatch_request(&registry, &filter, other, origin).await
@@ -387,7 +416,7 @@ async fn handle_client(stream: IpcStream, registry: Arc<Registry>, credentials: 
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    warn!(error = %e, "client protocol error; disconnecting");
+                    warn!(kind = ?std::mem::discriminant(&e), "client protocol error; disconnecting");
                     break;
                 }
             }
@@ -421,6 +450,9 @@ async fn dispatch(
     origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::RegisterDesktopClient { .. } | ClientMessage::LocalClient(_) => Err(
+            ProtoError::Unauthorized("A live registered desktop connection is required.".into()),
+        ),
         ClientMessage::ExecuteActionV2(call) => Ok(ResponsePayload::ActionV2(Box::new(
             actions::execute(registry, *call, origin).await?,
         ))),

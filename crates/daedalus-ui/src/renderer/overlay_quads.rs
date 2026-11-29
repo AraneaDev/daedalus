@@ -90,6 +90,7 @@ pub(super) fn collect_overlay_quads(
         }
         Some(ActiveOverlay::Worktree) => output.worktree(),
         Some(ActiveOverlay::CloseWorkspace) => output.close_workspace(),
+        Some(ActiveOverlay::LocalAction) => output.local_action(),
         _ => output.inline(layout),
     }
 }
@@ -440,6 +441,35 @@ impl OverlayQuads<'_> {
             },
             border_w,
             6.0 * s,
+        );
+    }
+
+    fn local_action(&mut self) {
+        let (modal, [decline, approve]) =
+            crate::layout::overlays::local_action_rects(self.screen.0, self.screen.1, self.s);
+        let header = close_modal_metrics(modal, self.s);
+        push_modal_frame(
+            self.quads,
+            modal,
+            self.screen,
+            self.theme,
+            self.border_w,
+            (header.header_height - 2.0) * header.scale,
+        );
+        self.quads
+            .push(QuadInstance::new(decline, self.theme.bg_header));
+        push_rect_border(
+            self.quads,
+            decline,
+            self.border_w,
+            self.theme.border_unfocused,
+        );
+        push_chrome_badge(
+            self.quads,
+            approve,
+            self.theme,
+            self.border_w,
+            self.theme.border_focused,
         );
     }
 

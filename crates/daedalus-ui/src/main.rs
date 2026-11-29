@@ -5,6 +5,7 @@ mod agent_coordination;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
+mod local_actions;
 mod pointer;
 mod preferences;
 mod setup;
@@ -476,6 +477,11 @@ impl DaedalusApp {
 
     fn handle_ui_action(&mut self, action: UiAction) {
         match action {
+            UiAction::DecideLocalAction(approved) => {
+                if let Some(prompt) = &self.state.local_prompt {
+                    self.decide_local_action(prompt.approval_id, approved);
+                }
+            }
             UiAction::FocusRole(role) => {
                 self.state.focus_role_shortcut(role);
                 self.claim_focused_terminal_size();
@@ -723,7 +729,8 @@ impl DaedalusApp {
             Some(
                 ActiveOverlay::FailureRecipients
                 | ActiveOverlay::AgentPicker
-                | ActiveOverlay::CloseWorkspace,
+                | ActiveOverlay::CloseWorkspace
+                | ActiveOverlay::LocalAction,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()
                 && self.state.agent_board.focused.is_none()
@@ -997,7 +1004,10 @@ impl DaedalusApp {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info"))
+                // A native dialog backend can include a selected file URI in a diagnostic.
+                .add_directive("rfd=off".parse().expect("static tracing directive")),
         )
         .init();
 

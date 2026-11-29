@@ -633,6 +633,8 @@ impl TextRenderer {
                 self.build_picker_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::Worktree) {
                 self.build_worktree_modal_items(state, theme, screen_w, screen_h);
+            } else if let Some(prompt) = &state.local_prompt {
+                self.build_local_action_items(prompt, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
                 self.build_close_modal_items(state, theme, screen_w, screen_h);
             } else if let Some(ref search) = state.search {
@@ -710,6 +712,15 @@ impl TextRenderer {
         spec: ChromeLineSpec<'_>,
         centered: bool,
     ) -> Option<ChromeTextItem> {
+        self.build_chrome_text(spec, centered, false)
+    }
+
+    fn build_chrome_text(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        centered: bool,
+        wrap: bool,
+    ) -> Option<ChromeTextItem> {
         if spec.max_w <= 1.0 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
             return None;
         }
@@ -723,12 +734,21 @@ impl TextRenderer {
         }
 
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        buffer.set_wrap(Wrap::None);
+        buffer.set_wrap(if wrap { Wrap::WordOrGlyph } else { Wrap::None });
         use glyphon::cosmic_text::{Ellipsize, EllipsizeHeightLimit};
-        buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+        let lines = if wrap {
+            (spec.bounds.height / metrics.line_height).floor().max(1.0) as usize
+        } else {
+            1
+        };
+        buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         buffer.set_size(
             Some(spec.max_w.max(1.0)),
-            Some((spec.line_height_logical * s) * 1.5),
+            Some(if wrap {
+                spec.bounds.height
+            } else {
+                metrics.line_height * 1.5
+            }),
         );
         buffer.set_text(spec.text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);

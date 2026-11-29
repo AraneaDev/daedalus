@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
-const { mkdtempSync, mkdirSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
@@ -66,6 +66,18 @@ async function main() {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(launchUrl);
+    const iconPath = await page.locator('link[rel="icon"]').getAttribute("href");
+    assert.equal(iconPath, "/daedalus.png");
+    const iconResponse = await page.request.get(new URL(iconPath, launchUrl).href);
+    assert.equal(iconResponse.status(), 200);
+    assert.equal(iconResponse.headers()["content-type"], "image/png");
+    assert.deepEqual(await iconResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.png")));
+    const brandIcon = page.locator("img.brand-mark");
+    assert.equal(await brandIcon.getAttribute("src"), iconPath);
+    assert.equal(await brandIcon.evaluate(async (icon) => {
+      await icon.decode();
+      return icon.naturalWidth;
+    }), 256);
     await page.getByText("No open workspaces.").waitFor();
     const workspace = cli(["workspace", "create", "Browser parity", "--dir", project]);
     const shell = "/bin/sh";
@@ -124,6 +136,8 @@ async function main() {
     await page.getByRole("button", { name: "Replace agent", exact: true }).click();
     await page.getByText("The terminal selection changed. Reopen terminal actions.").waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, [pane]);
+    const recent = page.getByTestId("action-activity");
+    if ((await recent.getAttribute("open")) === null) await recent.locator("summary").click();
     await page.getByText("Closed terminal · CLI (declared)").waitFor();
     await page.getByRole("button", { name: "Terminal actions" }).click();
     await page.getByRole("button", { name: "Close terminal" }).click();
@@ -163,8 +177,9 @@ async function main() {
     assert.equal(await page.getByLabel("Terminal input").inputValue(), "");
     await page.keyboard.press("Escape");
     await exerciseWave2(page, baseUrl.origin, token, newId, shell);
+    await exerciseGoalPlan(page, browser, launchUrl, newId, shell, pageErrors);
     assert.deepEqual(pageErrors, []);
-    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, and approval-gated Agent Board.");
+    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, standalone tasks, and Agent Board plans.");
   } finally {
     try {
       await browser?.close();
@@ -301,6 +316,105 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   await board.waitFor({ state: "hidden" });
   assert.equal(await page.locator("#pane-id").textContent(), terminal);
   await page.waitForFunction(() => document.activeElement?.id === "terminal-capture");
+}
+
+async function submitGoal(board, title) {
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.getByRole("button", { name: "New goal" }).click();
+  const goal = board.getByRole("region", { name: "New goal", exact: true });
+  await goal.getByLabel("Goal", { exact: true }).fill(title);
+  await goal.getByLabel("Lead", { exact: true }).selectOption("browser-lead");
+  await goal.getByRole("checkbox", { name: "browser-worker" }).check();
+  await goal.getByRole("checkbox", { name: "browser-reviewer" }).check();
+  await goal.getByRole("button", { name: "Create goal" }).click();
+  await goal.waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByText("Waiting for plan", { exact: true }).waitFor();
+}
+
+async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, pageErrors) {
+  const plan = (args, data) => JSON.parse(cli(["agent", "plan", ...args, "--workspace", workspace],
+    data === undefined ? undefined : JSON.stringify(data)));
+  const pane = cli(["pane", "spawn", workspace, "--shell", shell]);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.getByLabel("Agent terminal").selectOption(pane);
+  await board.getByLabel("Participant name").fill("browser-reviewer");
+  await board.getByRole("button", { name: "Register participant" }).click();
+  await board.getByText("Participant registered.", { exact: true }).waitFor();
+  await submitGoal(board, "Build and review the workspace patch");
+  const pending = plan(["status"]).board.active;
+  assert.deepEqual([...pending.team].sort(), ["browser-reviewer", "browser-worker"]);
+  const tasks = [
+    { id: "build", assignee: "browser-worker", goal: "Build patch", done_when: "Patch and checks are available",
+      dependencies: [], access: "write", expected_outputs: ["Commit and test summary"] },
+    { id: "review", assignee: "browser-reviewer", goal: "Review patch", done_when: "Record the review verdict",
+      dependencies: ["build"], access: "read", expected_outputs: ["Verdict"] },
+  ];
+  const proposed = plan(["propose", pending.id, String(pending.revision), "browser-lead"], tasks);
+  assert.equal(proposed.board.active.status, "awaiting_approval");
+  assert.equal(plan(["claim", pending.id, "browser-worker"]).claim, null);
+  await board.getByRole("button", { name: "Review revision 1" }).click();
+  await board.getByText("Commit and test summary", { exact: true }).waitFor();
+  await board.getByRole("button", { name: "Approve revision 1" }).click();
+  await board.getByText("Revision 1 approved.").waitFor();
+  assert.equal(plan(["status"]).board.active.approval.origin, "http");
+  assert.equal(plan(["claim", pending.id, "browser-reviewer"]).claim, null);
+
+  const build = plan(["claim", pending.id, "browser-worker"]).claim;
+  assert.equal(build.task.id, "build");
+  await board.getByRole("heading", { name: "In progress (1)", exact: true }).waitFor();
+  const reconnected = await browser.newPage({ viewport: { width: 390, height: 780 } });
+  reconnected.on("pageerror", (error) => pageErrors.push(error.message));
+  try {
+    const location = new URL(launchUrl);
+    location.searchParams.set("workspace", workspace);
+    await reconnected.goto(location.href);
+    await reconnected.getByRole("button", { name: "Agent Board", exact: true }).click();
+    const second = reconnected.getByRole("region", { name: "Agent Board", exact: true });
+    await second.getByRole("button", { name: "View plan details" }).click();
+    await second.getByRole("heading", { name: "In progress (1)", exact: true }).waitFor();
+
+    const commit = "0939e8f09de61bde87684380798b952f180a158e";
+    const evidence = { summary: "Build checks passed", artifacts: [
+      { kind: "git_commit", value: commit }, { kind: "test_summary", value: "All 12 tests passed" },
+    ] };
+    plan(["report", pending.id, "build", build.attempt_id, "browser-worker", "completed"], evidence);
+    await second.getByRole("button", { name: "Task details · Review patch" }).click();
+    await second.getByText(commit, { exact: true }).waitFor();
+    const review = plan(["claim", pending.id, "browser-reviewer"]).claim;
+    assert.deepEqual(review.prerequisites, [{ task_id: "build", result: evidence }]);
+    plan(["report", pending.id, "review", review.attempt_id, "browser-reviewer", "completed"],
+      { summary: "Approved the exact commit", artifacts: [] });
+    await second.getByRole("button", { name: "Plan history" }).click();
+    await second.getByRole("button", { name: "Plan details · Build and review the workspace patch" }).waitFor();
+    await second.getByText("Approved the exact commit", { exact: true }).waitFor();
+
+    await submitGoal(second, "Recover an interrupted patch");
+    const interrupted = plan(["status"]).board.active;
+    plan(["propose", interrupted.id, "0", "browser-lead"], tasks);
+    await second.getByRole("button", { name: "Review revision 1" }).click();
+    await second.getByRole("button", { name: "Approve revision 1" }).click();
+    await second.getByText("Revision 1 approved.").waitFor();
+    const old = plan(["claim", interrupted.id, "browser-worker"]).claim;
+    rpc({ action: "terminal.close", pane_id: old.pane });
+    await second.getByRole("heading", { name: "Interrupted (1)", exact: true }).waitFor();
+    assert.equal(plan(["claim", interrupted.id, "browser-reviewer"]).claim, null);
+    await second.getByRole("button", { name: "Task details · Build patch" }).click();
+    await second.getByRole("button", { name: "Reassign", exact: true }).click();
+    const recovery = second.getByRole("region", { name: "Reassign task", exact: true });
+    await recovery.getByLabel("New assignee").selectOption("browser-lead");
+    assert.equal(await recovery.getByRole("checkbox").count(), 0);
+    await recovery.getByRole("button", { name: "Reassign", exact: true }).click();
+    await second.getByText("Task reassigned.").waitFor();
+    const replacement = plan(["claim", interrupted.id, "browser-lead"]).claim;
+    assert.notEqual(replacement.attempt_id, old.attempt_id);
+    plan(["report", interrupted.id, "build", replacement.attempt_id, "browser-lead", "completed"], evidence);
+    assert.equal(plan(["claim", interrupted.id, "browser-reviewer"]).claim.task.id, "review");
+  } finally {
+    await reconnected.close();
+  }
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

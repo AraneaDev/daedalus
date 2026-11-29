@@ -1,7 +1,9 @@
 mod state;
 
 use crate::persistence::write_json_atomic;
+use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::{Reply, Request};
+use daedalus_proto::agent_plan::{self, Command};
 use daedalus_proto::{PaneId, ProtoError, WorkspaceId};
 use state::State;
 use std::collections::{HashMap, HashSet};
@@ -11,6 +13,13 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::OwnedMutexGuard;
 
 type WorkspaceState = Arc<Mutex<Option<State>>>;
+
+#[derive(Default)]
+pub(crate) struct PaneAvailability {
+    pub online: HashSet<PaneId>,
+    pub stopped: HashSet<PaneId>,
+    pub present: HashSet<PaneId>,
+}
 
 #[derive(Clone)]
 pub(crate) struct Store {
@@ -86,6 +95,108 @@ impl Store {
         request: Request,
         online: &HashSet<PaneId>,
     ) -> Result<(Reply, bool), ProtoError> {
+        self.transact(id, |state| {
+            if let Some(reply) = state.read(&request, online) {
+                return reply.map(|reply| (reply, None));
+            }
+            let mut next = state.clone();
+            let reply = next.write(request, online)?;
+            let changed = next.sequence != state.sequence;
+            Ok((reply, changed.then_some(next)))
+        })
+    }
+
+    pub(crate) async fn plan(
+        &self,
+        id: WorkspaceId,
+        command: Option<(Command, ActionOrigin)>,
+        panes: PaneAvailability,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(agent_plan::Reply, bool), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lifecycle = lifecycle;
+            store.transact_plan(id, command, &panes)
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
+    pub(crate) async fn note_pane_stopped(
+        &self,
+        id: WorkspaceId,
+        pane: PaneId,
+    ) -> Result<(), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // A live pane could only have obtained a managed claim from a
+            // workspace whose state has already loaded in this process.
+            let entry = store
+                .states
+                .lock()
+                .map_err(|_| ProtoError::Internal("Agent bus storage lock failed".into()))?
+                .get(&id)
+                .cloned();
+            let Some(entry) = entry else { return Ok(()) };
+            if entry
+                .lock()
+                .map_err(|_| ProtoError::Internal("Agent bus workspace lock failed".into()))?
+                .is_none()
+            {
+                return Ok(());
+            }
+            store
+                .transact(id, |state| {
+                    let mut next = state.clone();
+                    let changed = next.note_plan_pane_stopped(pane);
+                    Ok(((), changed.then_some(next)))
+                })
+                .map(|_| ())
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
+    #[cfg(test)]
+    fn apply_plan(
+        &self,
+        id: WorkspaceId,
+        command: Option<(Command, ActionOrigin)>,
+        online: &HashSet<PaneId>,
+        exited: &HashSet<PaneId>,
+    ) -> Result<(agent_plan::Reply, bool), ProtoError> {
+        self.transact_plan(
+            id,
+            command,
+            &PaneAvailability {
+                online: online.clone(),
+                stopped: exited.clone(),
+                present: online.union(exited).copied().collect(),
+            },
+        )
+    }
+
+    fn transact_plan(
+        &self,
+        id: WorkspaceId,
+        command: Option<(Command, ActionOrigin)>,
+        panes: &PaneAvailability,
+    ) -> Result<(agent_plan::Reply, bool), ProtoError> {
+        self.transact(id, |state| {
+            let Some((command, origin)) = command else {
+                return Ok((state.plan_read(panes), None));
+            };
+            let mut next = state.clone();
+            let (reply, changed) = next.plan_write(command, origin, panes)?;
+            Ok((reply, changed.then_some(next)))
+        })
+    }
+
+    fn transact<T>(
+        &self,
+        id: WorkspaceId,
+        apply: impl FnOnce(&State) -> Result<(T, Option<State>), ProtoError>,
+    ) -> Result<(T, bool), ProtoError> {
         let entry = self
             .states
             .lock()
@@ -101,13 +212,9 @@ impl Store {
             Some(state) => state,
             None => slot.insert(load_state(path.as_deref())?),
         };
-        if let Some(reply) = state.read(&request, online) {
-            return reply.map(|reply| (reply, false));
-        }
-        let mut next = state.clone();
-        let reply = next.write(request, online)?;
-        let changed = next.sequence != state.sequence;
-        if changed {
+        let (reply, next) = apply(state)?;
+        let changed = next.is_some();
+        if let Some(next) = next {
             if let Some(path) = &path {
                 write_json_atomic(path, &next).map_err(io_error)?;
             }
@@ -444,3 +551,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod plan_tests;

@@ -1,0 +1,126 @@
+# Agent coordination
+
+Open **Agent Board** in the web or desktop workbench. On desktop, **Ctrl+Shift+G** opens
+it from a terminal. In **Participants**, register an available Agent terminal and select an online
+orchestrator. In **Tasks**, review proposals, queued work, and active claims. Direct dispatch queues
+work for the recipient to claim.
+
+**Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
+create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you were
+using.
+
+Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
+chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.
+Inside a Daedalus pane, `agent join NAME` uses the pane and workspace IDs from its environment.
+Each command uses the daemon's existing authentication and prints JSON.
+
+```sh
+daedalus-ctl agent join lead LEAD_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent join builder BUILDER_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent join reviewer REVIEWER_PANE_UUID --workspace WORKSPACE_UUID
+daedalus-ctl agent orchestrator lead --workspace WORKSPACE_UUID
+daedalus-ctl agent dispatch lead builder 'Fix the report' \
+  --done-when 'The report regression test passes' --artifact src/report.rs \
+  --workspace WORKSPACE_UUID
+daedalus-ctl agent board --workspace WORKSPACE_UUID
+daedalus-ctl agent approve TASK_UUID --workspace WORKSPACE_UUID
+```
+
+New dispatches require approval by default. Use the board to review a proposal, then approve it
+to put the task in the participant's queue or reject it with `agent reject TASK_UUID`. To queue
+new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
+require-approval` to switch back. Existing proposals remain pending until explicitly decided.
+
+Give the coding agent its participant name and workspace ID so it can claim work from its
+pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
+goal, completion condition, and artifact references. A pending task stays queued while its recipient
+has a claimed task. Any joined participant can message another participant directly.
+
+```sh
+daedalus-ctl agent next builder --wait 30 --workspace WORKSPACE_UUID
+daedalus-ctl agent finish builder TASK_UUID completed 'Tests pass at commit abc123' \
+  --workspace WORKSPACE_UUID
+daedalus-ctl agent send builder reviewer 'Patch ready at abc123' --workspace WORKSPACE_UUID
+daedalus-ctl agent inbox reviewer --workspace WORKSPACE_UUID
+daedalus-ctl agent timeline --follow --workspace WORKSPACE_UUID
+```
+
+Use `blocked` in place of `completed` to report a blocker. On a persistent daemon, the approval
+mode, proposals, active tasks, and last 512 events survive restarts. When an agent pane exits, join
+its replacement under the same name to resume its task. Read successive pages with `--after`
+and the returned cursor.
+Use `agent cancel lead TASK_UUID --workspace WORKSPACE_UUID` to cancel abandoned tasks.
+Use `agent leave NAME --workspace WORKSPACE_UUID` to remove a participant after their tasks
+are resolved.
+Participant names identify work within the daemon's shared trust model. Clients connected to the
+daemon can change the approval mode and decide proposals. Each coding agent calls `agent next`
+when it can take work.
+
+## Run an approved plan
+
+Open the Agent Board and choose **New goal** from **Tasks** on desktop or **Participants** on
+the web. Select a lead and registered teammates who already have open agent panes. The lead reads
+the goal with `agent plan status` and submits a proposal from a JSON array. For example, save the
+following as `tasks.json`.
+
+```json
+[
+  {
+    "id": "build",
+    "assignee": "builder",
+    "goal": "Add a readiness check",
+    "done_when": "The change is committed and its tests pass",
+    "dependencies": [],
+    "access": "write",
+    "expected_outputs": ["Git commit", "Test summary"]
+  },
+  {
+    "id": "review",
+    "assignee": "reviewer",
+    "goal": "Review the readiness check",
+    "done_when": "Record the verdict for the builder's commit",
+    "dependencies": ["build"],
+    "access": "read",
+    "expected_outputs": ["Review verdict"]
+  }
+]
+```
+
+Use the plan ID and the current base revision from `agent plan status`. The first revision
+starts from base revision `0`.
+
+```sh
+daedalus-ctl agent plan status
+daedalus-ctl agent plan propose PLAN_ID BASE_REVISION lead --file tasks.json
+```
+
+Approve the exact revision in the board or run `daedalus-ctl agent plan approve PLAN_ID REVISION`.
+Workers can wait for an approved task, then report against the attempt ID in the claim reply.
+
+```sh
+daedalus-ctl agent plan claim PLAN_ID builder --wait 30
+daedalus-ctl agent plan report PLAN_ID build ATTEMPT_ID builder completed --file result.json
+daedalus-ctl agent plan claim PLAN_ID reviewer --wait 30
+```
+
+A result file includes a summary and any handoff references.
+
+```json
+{
+  "summary": "Readiness check committed and tests passed",
+  "artifacts": [
+    { "kind": "git_commit", "value": "9ac39bd99881b38be12772b82bd3b46ac487ed72" },
+    { "kind": "test_summary", "value": "6 tests passed" }
+  ]
+}
+```
+
+The reviewer receives the builder's result in `claim.prerequisites`. For a blocker, use
+`blocked` as the report outcome. Dependent tasks stay waiting while you review the result,
+retry, reassign, or cancel in the board. A retry returns a fresh attempt ID when claimed.
+After a review requests changes, approve a successor with a reference to the previous
+commit and verdict.
+
+Commands run inside a Daedalus pane use its workspace automatically. Add
+`--workspace WORKSPACE_ID` when calling from another shell. Every plan needs approval, even
+when standalone tasks use Auto-start.

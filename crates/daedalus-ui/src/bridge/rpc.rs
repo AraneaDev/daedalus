@@ -127,7 +127,7 @@ impl RpcConnection {
                         break;
                     }
                     Err(err) => {
-                        warn!(error = %err, "daedalusd read_frame failed");
+                        warn!(kind = ?std::mem::discriminant(&err), "daedalusd read_frame failed");
                         break;
                     }
                 }

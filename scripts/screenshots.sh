@@ -16,8 +16,8 @@ if [[ ${1:-} == --showcase ]]; then
         echo 'Usage: scripts/screenshots.sh --showcase [output-dir]' >&2
         exit 2
     fi
-    mkdir -p -- "${2:-$root/docs/images}"
-    showcase_out=$(cd -- "${2:-$root/docs/images}" && pwd)
+    mkdir -p -- "${2:-$root/dist/screenshots}"
+    showcase_out=$(cd -- "${2:-$root/dist/screenshots}" && pwd)
 fi
 cd "$root"
 if [[ ${1:-} != --capture ]]; then
@@ -42,7 +42,7 @@ if [[ ${1:-} != --capture ]]; then
     exec xvfb-run -a -s "$screen" "$root/scripts/screenshots.sh" --capture
 fi
 
-out="$root/docs/images"
+out="$root/dist/screenshots"
 scratch=$(mktemp -d)
 daemon_pid=
 ui_pid=

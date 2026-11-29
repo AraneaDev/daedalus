@@ -1,3 +1,5 @@
+mod plans;
+
 use daedalus_proto::agent_bus::{
     ApprovalMode, Board, Event, EventKind, EventPage, Participant, Reply, Request, Task,
 };
@@ -22,6 +24,8 @@ pub(super) struct State {
     proposals: VecDeque<Task>,
     tasks: VecDeque<Task>,
     events: VecDeque<Event>,
+    #[serde(default)]
+    plans: plans::Plans,
 }
 
 impl State {
@@ -89,6 +93,11 @@ impl State {
             Request::Join { name, pane } => self.join(name, pane, online),
             Request::Leave { name } => {
                 self.participant(&name)?;
+                if self.plans.uses_participant(&name) {
+                    return Err(invalid(
+                        "Close the active plan before removing one of its participants",
+                    ));
+                }
                 if self
                     .tasks
                     .iter()
@@ -278,6 +287,9 @@ impl State {
     }
 
     fn claim(&mut self, name: String) -> Result<Reply, ProtoError> {
+        if self.plans.occupies(&name) {
+            return Ok(Reply::Claimed { task: None });
+        }
         if let Some(task) = self
             .tasks
             .iter()

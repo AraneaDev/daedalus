@@ -1,5 +1,6 @@
 use daedalus_proto::PaneId;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome, Request, Task};
+use daedalus_proto::agent_plan::{self, Command};
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
@@ -7,13 +8,46 @@ use uuid::Uuid;
 pub enum EditorKind {
     Join(PaneId),
     Reconnect(String),
-    Rebind { name: String, pane: PaneId },
+    Rebind {
+        name: String,
+        pane: PaneId,
+    },
     Dispatch,
     Message,
-    Finish { name: String, task: Uuid },
+    Finish {
+        name: String,
+        task: Uuid,
+    },
+    NewGoal,
+    SendPlanBack {
+        plan_id: Uuid,
+        revision: u64,
+    },
+    CancelPlan {
+        plan_id: Uuid,
+        revision: u64,
+    },
+    RecoverPlan {
+        plan_id: Uuid,
+        task_id: String,
+        attempt_id: Uuid,
+        needs_confirmation: bool,
+    },
+    ConfirmPlanStopped(PaneId),
 }
 
 impl EditorKind {
+    pub fn is_plan(&self) -> bool {
+        matches!(
+            self,
+            Self::NewGoal
+                | Self::SendPlanBack { .. }
+                | Self::CancelPlan { .. }
+                | Self::RecoverPlan { .. }
+                | Self::ConfirmPlanStopped(_)
+        )
+    }
+
     pub fn rebind(&self, pane: PaneId) -> Self {
         match self {
             Self::Reconnect(name) => Self::Rebind {
@@ -31,6 +65,11 @@ impl EditorKind {
             Self::Dispatch => "Dispatch task",
             Self::Message => "Send message",
             Self::Finish { .. } => "Finish task",
+            Self::NewGoal => "New goal",
+            Self::SendPlanBack { .. } => "Send back",
+            Self::CancelPlan { .. } => "Cancel goal",
+            Self::RecoverPlan { .. } => "Recover task",
+            Self::ConfirmPlanStopped(_) => "Confirm stopped pane",
         }
     }
 }
@@ -45,6 +84,8 @@ pub enum Field {
     Artifacts,
     Message,
     Result,
+    Note,
+    Reason,
 }
 
 impl Field {
@@ -58,6 +99,8 @@ impl Field {
             Self::Artifacts => "Artifacts (comma-separated)",
             Self::Message => "Message",
             Self::Result => "Result",
+            Self::Note => "Revision note",
+            Self::Reason => "Cancellation reason",
         }
     }
 
@@ -71,6 +114,8 @@ impl Field {
             Self::Artifacts => 5,
             Self::Message => 6,
             Self::Result => 7,
+            Self::Note => 8,
+            Self::Reason => 9,
         }
     }
 }
@@ -79,7 +124,11 @@ impl Field {
 pub struct Editor {
     pub session: Uuid,
     pub kind: EditorKind,
-    values: [String; 8],
+    values: [String; 10],
+    pub plan_lead: String,
+    pub plan_team: Vec<String>,
+    pub plan_assignee: Option<String>,
+    pub plan_confirmed: bool,
     pub outcome: Outcome,
     pub mode: ApprovalMode,
     pub brief: Option<Task>,
@@ -118,6 +167,10 @@ impl Editor {
             session: Uuid::new_v4(),
             kind: kind.clone(),
             values,
+            plan_lead: String::new(),
+            plan_team: Vec::new(),
+            plan_assignee: None,
+            plan_confirmed: false,
             outcome: Outcome::Completed,
             mode: board.mode,
             brief: match &kind {
@@ -129,6 +182,28 @@ impl Editor {
             select_all: true,
             error: None,
         }
+    }
+
+    pub fn new_plan(kind: EditorKind, board: &agent_plan::Board) -> Self {
+        let mut editor = Self::new(kind, &Board::default());
+        if editor.kind == EditorKind::NewGoal {
+            let choices: Vec<_> = board
+                .participants
+                .iter()
+                .filter(|member| member.online)
+                .collect();
+            editor.plan_lead = choices
+                .iter()
+                .find(|member| Some(&member.name) == board.lead.as_ref())
+                .or_else(|| choices.first())
+                .map_or_else(String::new, |member| member.name.clone());
+            editor.plan_team = choices
+                .into_iter()
+                .filter(|member| member.name != editor.plan_lead)
+                .map(|member| member.name.clone())
+                .collect();
+        }
+        editor
     }
 
     pub fn follow_up(board: &Board, task: Option<&Task>, context: Option<String>) -> Self {
@@ -164,6 +239,10 @@ impl Editor {
             EditorKind::Dispatch => &[To, Goal, DoneWhen, Artifacts],
             EditorKind::Message => &[From, To, Message],
             EditorKind::Finish { .. } => &[Result],
+            EditorKind::NewGoal => &[Goal],
+            EditorKind::SendPlanBack { .. } => &[Note],
+            EditorKind::CancelPlan { .. } => &[Reason],
+            EditorKind::RecoverPlan { .. } | EditorKind::ConfirmPlanStopped(_) => &[],
         }
     }
 
@@ -216,18 +295,19 @@ impl Editor {
         }
     }
 
+    fn required(&self, field: Field) -> Result<String, String> {
+        let value = self.value(field).trim();
+        if value.is_empty() {
+            Err(format!("Enter {}.", field.label().to_lowercase()))
+        } else {
+            Ok(value.to_owned())
+        }
+    }
+
     pub fn request(&self) -> Result<Request, String> {
-        let required = |field: Field| {
-            let value = self.value(field).trim();
-            if value.is_empty() {
-                Err(format!("Enter {}.", field.label().to_lowercase()))
-            } else {
-                Ok(value.to_owned())
-            }
-        };
         let request = match &self.kind {
             EditorKind::Join(pane) => Request::Join {
-                name: required(Field::Name)?,
+                name: self.required(Field::Name)?,
                 pane: *pane,
             },
             EditorKind::Reconnect(_) => return Err("Choose a replacement terminal.".into()),
@@ -236,10 +316,10 @@ impl Editor {
                 pane: *pane,
             },
             EditorKind::Dispatch => Request::Dispatch {
-                from: required(Field::From)?,
-                to: required(Field::To)?,
-                goal: required(Field::Goal)?,
-                done_when: required(Field::DoneWhen)?,
+                from: self.required(Field::From)?,
+                to: self.required(Field::To)?,
+                goal: self.required(Field::Goal)?,
+                done_when: self.required(Field::DoneWhen)?,
                 artifacts: self.original_artifacts.clone().unwrap_or_else(|| {
                     self.value(Field::Artifacts)
                         .split(',')
@@ -250,18 +330,61 @@ impl Editor {
                 }),
             },
             EditorKind::Message => Request::Send {
-                from: required(Field::From)?,
-                to: required(Field::To)?,
-                text: required(Field::Message)?,
+                from: self.required(Field::From)?,
+                to: self.required(Field::To)?,
+                text: self.required(Field::Message)?,
             },
             EditorKind::Finish { name, task } => Request::Finish {
                 name: name.clone(),
                 task: *task,
                 outcome: self.outcome,
-                result: required(Field::Result)?,
+                result: self.required(Field::Result)?,
             },
+            _ => return Err("Use the plan action for this form.".into()),
         };
         Ok(request)
+    }
+
+    pub fn plan_request(&self) -> Result<Command, String> {
+        let command = match &self.kind {
+            EditorKind::NewGoal if !self.plan_lead.is_empty() => Command::Create {
+                plan_id: self.session,
+                goal: self.required(Field::Goal)?,
+                lead: self.plan_lead.clone(),
+                team: self.plan_team.clone(),
+            },
+            EditorKind::NewGoal => return Err("Select a registered lead.".into()),
+            EditorKind::SendPlanBack { plan_id, revision } => Command::SendBack {
+                plan_id: *plan_id,
+                revision: *revision,
+                note: self.required(Field::Note)?,
+            },
+            EditorKind::CancelPlan { plan_id, revision } => Command::Cancel {
+                plan_id: *plan_id,
+                revision: *revision,
+                reason: self.required(Field::Reason)?,
+            },
+            EditorKind::RecoverPlan {
+                plan_id,
+                task_id,
+                attempt_id,
+                needs_confirmation,
+            } if !needs_confirmation || self.plan_confirmed => Command::Recover {
+                plan_id: *plan_id,
+                task_id: task_id.clone(),
+                attempt_id: *attempt_id,
+                assignee: self.plan_assignee.clone(),
+                confirm_stopped: self.plan_confirmed,
+            },
+            EditorKind::ConfirmPlanStopped(pane) if self.plan_confirmed => {
+                Command::ConfirmStopped { pane: *pane }
+            }
+            EditorKind::RecoverPlan { .. } | EditorKind::ConfirmPlanStopped(_) => {
+                return Err("Confirm that the previous writer stopped.".into());
+            }
+            _ => return Err("Use the standalone agent action for this form.".into()),
+        };
+        Ok(command)
     }
 }
 

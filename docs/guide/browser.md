@@ -1,0 +1,34 @@
+# Browser workbench
+
+Start the daemon with `daedalusd --web-port 0` to enable the optional browser workbench on
+`127.0.0.1`. Open the launch URL printed on startup. The launch credential grants access to
+its workspace and terminal operations. Workspace directories and commands resolve on the
+daemon host. Clipboard access and file selection use the browser's permissions.
+
+Open an existing or recent workspace, start a reviewed setup, or choose a new or existing
+worktree branch. The workbench shows individual launch outcomes so you can retry pending
+assignments. Use **Find** to search terminal output and scrollback. **Take size control**
+lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
+Use **Commands** or **Ctrl/Cmd+K** to search for actions.
+
+**Settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
+file or the daemon-host repository configuration before applying it. When a preview reports
+conflicts, choose which values to keep and review the result before saving. **Agent Board**
+opens a workspace view for participants, approvals, inboxes, and task results. Dispatch requires
+approval by default. Workspace activity and connection diagnostics show attribution and state
+changes from the UI and command-line clients.
+![Browser workbench showing terminal output and the Find controls](../screenshots/browser-workbench.png)
+
+## Connect through SSH
+
+To use the browser with a remote daemon, choose a fixed loopback port on that host. For example,
+start the daemon with `daedalusd --web-port 7778` on the remote host, then run this on your machine.
+
+```sh
+ssh -N -L 7778:127.0.0.1:7778 devbox
+```
+
+Open the daemon’s launch URL in your local browser while the tunnel is running. Keep the link
+private. It contains the launch credential.
+
+See [CLI and HTTP](../reference/cli.md#loopback-http-api) for programmatic access.

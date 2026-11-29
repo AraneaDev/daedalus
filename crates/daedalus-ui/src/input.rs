@@ -86,6 +86,7 @@ pub enum UiAction {
     CloseModalToggleWorktree,
     CloseModalToggleForce,
     CloseModalConfirm,
+    DecideLocalAction(bool),
     CloseModalCancel,
     SearchText(String),
     SearchSetQuery(String),
@@ -145,6 +146,7 @@ impl KeyRepeatGuard {
                 | UiAction::CloseModalToggleCompose
                 | UiAction::CloseModalToggleWorktree
                 | UiAction::CloseModalToggleForce
+                | UiAction::DecideLocalAction(_)
                 | UiAction::CloseModalConfirm
                 | UiAction::CloseModalCancel
                 | UiAction::SearchCancel

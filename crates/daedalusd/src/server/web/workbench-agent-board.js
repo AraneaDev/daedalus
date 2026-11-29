@@ -33,13 +33,14 @@ function showAgentBoard(focus = true) {
     workspace: workspaceId, generation: workspaceGeneration, pane: paneId, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
     timeline: emptyEventPage(), filter: "", details: null, operation: null,
+    plans: null, planError: "", planSelection: planSelection(workspaceId),
   };
   byId("terminals-view").hidden = true;
   byId("agent-board").hidden = false;
   byId("board-workspace").textContent = activeWorkspace.name;
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
-  for (const id of ["dispatch-task", "save-approval-mode", "join-agent", "send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
+  for (const id of ["dispatch-task", "save-approval-mode", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
   for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
     const list = byId(id);
     list.replaceChildren();
@@ -55,6 +56,7 @@ function showAgentBoard(focus = true) {
   byId("board-operation-fields").replaceChildren();
   byId("agent-board").removeAttribute("aria-busy");
   updateBoardPanel();
+  renderPlanBoard(view);
   boardStatus("Loading Agent Board…");
   const saved = readBrowserPreference("board-section." + workspaceId, "tasks");
   const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
@@ -118,8 +120,10 @@ function readBoard(view) {
 
 async function refreshBoard(view, explicit = false) {
   if (!view || !isCurrentBoard(view) || view.writing) return;
+  const planRefresh = readPlanBoard(view).then(() => true, () => false);
   try {
     await readBoard(view);
+    if (explicit && view.requireCheck === "plan" && !await planRefresh) return;
     if (!isCurrentBoard(view)) return;
     if (explicit) {
       if (view.requireCheck) {
@@ -163,6 +167,8 @@ async function writeBoard(view, action, fields, success, operation = null) {
     status("Refresh board and check the latest state before submitting.");
     return;
   }
+  const planAction = action === "agent.plan.apply";
+  const readCurrent = () => planAction ? readPlanBoard(view) : readBoard(view);
   const { section, details, operation: startingOperation } = view;
   const sameSelection = () => view.section === section && view.details === details && view.operation === startingOperation;
   view.writing = true;
@@ -170,9 +176,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
   status("");
   let confirmed = false;
   try {
-    if (view.read) await view.read.catch(() => {});
+    const pendingRead = planAction ? view.planRead : view.read;
+    if (pendingRead) await pendingRead.catch(() => {});
     if (!isCurrentBoard(view)) return;
-    await readBoard(view);
+    await readCurrent();
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
     const values = await fields();
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
@@ -180,10 +187,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
     try {
       reply = rpc(await execute(action, {
         workspace_id: view.workspace, ...values,
-      }, { replayUnconfirmed: false }), "AgentBus");
+      }, { replayUnconfirmed: false }), planAction ? "AgentPlan" : "AgentBus");
     } catch (error) {
       if (error.unconfirmed || !error.code) {
-        view.requireCheck = true;
+        view.requireCheck = planAction ? "plan" : "tasks";
         throw new Error("The daemon did not confirm the action. Refresh board to check whether it took effect.");
       }
       throw error;
@@ -194,11 +201,17 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (operation && selected) closeBoardOperation(view);
     const message = success(reply, selected);
     boardStatus(message);
+    if (planAction) {
+      view.plans = reply.board;
+      renderPlanBoard(view);
+    } else {
+      void readPlanBoard(view).catch(() => {});
+    }
     try {
-      await readBoard(view);
+      await readCurrent();
     } catch {
       if (isCurrentBoard(view)) {
-        view.requireCheck = true;
+        view.requireCheck = planAction ? "plan" : "tasks";
         boardStatus(message + " The board could not refresh. Use Refresh board to check the latest state.");
       }
       return;
@@ -213,7 +226,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     status(error.message);
     if (!confirmed && !view.requireCheck && isCurrentBoard(view)) {
       // Catch transitions made between preflight and the daemon applying the write.
-      void readBoard(view).catch(() => {});
+      void readCurrent().catch(() => {});
     }
   } finally {
     view.writing = false;
@@ -813,6 +826,7 @@ document.addEventListener("workbench:workspace", () => {
   if (!isCurrentBoard(view)) return showAgentBoard(false);
   if (view.state) {
     renderMembers(view);
+    renderPlanBoard(view);
     updateBoardOperationOptions(view);
   }
   if (Date.now() - view.lastRead > 4500) void refreshBoard(view);

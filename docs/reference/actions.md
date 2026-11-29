@@ -1,0 +1,96 @@
+# Daedalus v2 actions
+
+Run `daedalus-ctl rpc list --version 2` for the complete action schemas.
+Mutations require a UUID in the envelope's `request_id`.
+Client-local operations also require the target `session_id` and return a private receipt.
+Poll `client.request.status` with that receipt to read the outcome.
+All successful replies include an event cursor.
+
+| Action | Effect | Request fields | Result |
+| --- | --- | --- | --- |
+| `agent.approve` | Write | `task`, `workspace_id` | `AgentBus` |
+| `agent.board` | Read | `workspace_id` | `AgentBus` |
+| `agent.cancel` | Write | `from`, `task`, `workspace_id` | `AgentBus` |
+| `agent.claim` | Write | `name`, `workspace_id` | `AgentBus` |
+| `agent.dispatch` | Write | `artifacts`, `done_when`, `from`, `goal`, `to`, `workspace_id` | `AgentBus` |
+| `agent.finish` | Write | `name`, `outcome`, `result`, `task`, `workspace_id` | `AgentBus` |
+| `agent.inbox` | Read | `after`, `name`, `workspace_id` | `AgentBus` |
+| `agent.join` | Write | `name`, `pane`, `workspace_id` | `AgentBus` |
+| `agent.leave` | Write | `name`, `workspace_id` | `AgentBus` |
+| `agent.list` | Read | `workspace_id` | `AgentBus` |
+| `agent.plan.apply` | Write | `command`, `workspace_id` | `AgentPlan` |
+| `agent.plan.get` | Read | `workspace_id` | `AgentPlan` |
+| `agent.reject` | Write | `task`, `workspace_id` | `AgentBus` |
+| `agent.select_orchestrator` | Write | `name`, `workspace_id` | `AgentBus` |
+| `agent.send` | Write | `from`, `text`, `to`, `workspace_id` | `AgentBus` |
+| `agent.set_approval_mode` | Write | `mode`, `workspace_id` | `AgentBus` |
+| `agent.timeline` | Read | `after`, `workspace_id` | `AgentBus` |
+| `app.open_editor` | Write | `column` (optional), `line` (optional), `path` | `client_receipt` |
+| `app.open_url` | Write | `url` | `client_receipt` |
+| `client.request.status` | Read | `receipt` | `client_status` |
+| `client.sessions.list` | Read | None | `client_sessions` |
+| `clipboard.read_text` | Write | None | `client_receipt` |
+| `clipboard.write_text` | Write | `text` | `client_receipt` |
+| `file.pick_open` | Write | `kind` | `client_receipt` |
+| `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
+| `session.inspect` | Read | None | `session` |
+| `settings.get` | Read | `workspace_id` | `Workbench` |
+| `settings.update` | Write | `document`, `revision`, `scope` (optional), `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `setup.inspect` | Read | `executables`, `root_dir` | `SetupInspection` |
+| `setup.install` | Write | `argv`, `cols`, `rows`, `workspace_id` | `PaneSpawned` |
+| `setup.launch_reviewed` | Write | `cols`, `expected`, `launch`, `rows`, `workspace_id` | `setup` |
+| `setup.launch_runner` | Write | `cols`, `expected`, `rows`, `workspace_id` | `PaneSpawned` |
+| `setup.save_and_launch` | Write | `assignments`, `cols`, `expected`, `launch`, `rows`, `workspace_id` | `setup` |
+| `sharing.apply_creation` | Write | `preview` | `WorkbenchCreated` |
+| `sharing.apply_import` | Write | `expected_assignments`, `incoming`, `linked`, `resolutions`, `revision`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `sharing.export` | Read | `workspace_id` | `WorkbenchToml` |
+| `sharing.preview_creation` | Read | `linked`, `root_dir`, `source` | `WorkspaceCreationPreview` |
+| `sharing.preview_import` | Read | `linked`, `source`, `workspace_id` | `WorkspaceImportPreview` |
+| `sharing.repo_status` | Read | `workspace_id` | `WorkspaceRepoStatus` |
+| `sharing.resolve_import` | Read | `incoming`, `linked`, `resolutions`, `revision`, `workspace_id` | `WorkspaceImportPreview` |
+| `status.clear` | Write | `source` (optional), `workspace_id` | `Ok` |
+| `status.publish` | Write | `detail` (optional), `label`, `level`, `source`, `workspace_id` | `Ok` |
+| `status.set_agent` | Write | `pane_id`, `state` | `Ok` |
+| `terminal.close` | Write | `pane_id` | `Ok` |
+| `terminal.failure_trace` | Read | `pane_id` | `FailureTrace` |
+| `terminal.forward_failure` | Write | `agent_pane_id`, `runner_pane_id` | `forwarded` |
+| `terminal.input` | Write | `pane_id`, `submit`, `text` | `Ok` |
+| `terminal.paste` | Write | `pane_id`, `text` | `Ok` |
+| `terminal.preview_image` | Read | `path`, `workspace_id` | `ImagePreview` |
+| `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |
+| `terminal.resize` | Write | `cols`, `pane_id`, `rows` | `Ok` |
+| `terminal.scrollback` | Read | `count`, `offset_from_bottom`, `pane_id` | `ScrollbackRows` |
+| `terminal.search` | Read | `case_sensitive`, `pane_id`, `query` | `SearchMatches` |
+| `terminal.send_bytes` | Write | `data`, `pane_id` | `Ok` |
+| `terminal.snapshot` | Read | `pane_id` | `Snapshot` |
+| `terminal.spawn` | Write | `cols`, `command` (optional), `env`, `role`, `rows`, `shell` (optional), `workspace_id` | `PaneSpawned` |
+| `terminal.take_resize_ownership` | Write | `pane_id` | `resize_owner` |
+| `terminal.updates` | Read | `after` (optional), `pane_id` | `terminal` |
+| `widget.activate` | Write | `action_id` (optional), `cols`, `revision`, `rows`, `widget`, `workspace_id` | `WidgetAction` |
+| `widget.create` | Write | `revision`, `widget`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `widget.duplicate` | Write | `new_id`, `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `widget.invoke` | Write | `action_id`, `revision`, `widget`, `workspace_id` | `WidgetAction` |
+| `widget.move` | Write | `position`, `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `widget.pin` | Write | `pinned`, `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `widget.preview` | Read | `definition`, `name`, `workspace_id` | `WidgetResult` |
+| `widget.refresh` | Write | `widget`, `workspace_id` | `WidgetResults` |
+| `widget.remove` | Write | `revision`, `widget_id`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `widget.results` | Read | `workspace_id` | `WidgetResults` |
+| `widget.template.decode` | Read | `text` | `WidgetTemplate` |
+| `widget.template.encode` | Read | `template` | `WorkbenchToml` |
+| `widget.template.list` | Read | None | `WidgetLibrary` |
+| `widget.template.update` | Write | `revision`, `templates` | `WidgetLibrary` or `WidgetLibraryConflict` |
+| `widget.update` | Write | `revision`, `widget`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
+| `workspace.activity` | Read | `after` (optional), `workspace_id` | `Activity` |
+| `workspace.close` | Write | `compose_down`, `force_remove_worktree`, `remove_worktree`, `workspace_id` | `Ok` |
+| `workspace.create` | Write | `env`, `name`, `root_dir` | `WorkspaceCreated` |
+| `workspace.create_and_provision` | Write | `env` (optional), `name`, `options`, `root_dir` | `provisioned` |
+| `workspace.create_manual` | Write | `name`, `root_dir` | `WorkspaceCreated` |
+| `workspace.inspect` | Read | `workspace_id` | `workspace` |
+| `workspace.list` | Read | None | `Workspaces` |
+| `workspace.provision` | Write | `options`, `workspace_id` | `provisioned` |
+| `workspace.recent` | Read | None | `RecentProjects` |
+| `workspace.run_manifest_action` | Write | `action_id`, `workspace_id` | `Ok` |
+| `workspace.state` | Read | `workspace_id` | `WorkspaceResolved` |
+| `worktree.create` | Write | `branch`, `intent`, `options`, `repo_dir` | `provisioned` |
+| `worktree.list` | Read | `repo_dir` | `Worktrees` |

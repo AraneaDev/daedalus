@@ -27,6 +27,7 @@ pub(crate) struct TerminalControls {
     run_tests: Option<(WorkspaceId, NodeId)>,
     cargo: Option<(WorkspaceId, NodeId)>,
     close_modal: Option<(u64, NodeId)>,
+    local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, NodeId)>,
     worktree_open: Option<(u64, PathBuf, NodeId)>,
@@ -121,6 +122,21 @@ impl TerminalControls {
                 (target == NodeId(base.0 + index as u64) && state.cargo_preset_visible(preset))
                     .then_some(preset)
             })
+    }
+
+    pub(super) fn register_local_prompt(&mut self, approval: uuid::Uuid) -> NodeId {
+        if let Some(base) = self.local_prompt_base(approval) {
+            return base;
+        }
+        let base = next_control_group(&mut self.serial);
+        self.local_prompt = Some((approval, base));
+        base
+    }
+
+    pub(super) fn local_prompt_base(&self, approval: uuid::Uuid) -> Option<NodeId> {
+        self.local_prompt
+            .filter(|(current, _)| *current == approval)
+            .map(|(_, base)| base)
     }
 
     pub(super) fn register_close_modal(&mut self, session: u64) -> NodeId {

@@ -4906,3 +4906,190 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
 
 #[path = "daemon_integration/typed_workbench.rs"]
 mod typed_workbench;
+
+#[tokio::test]
+async fn client_local_ipc_routes_privately_and_reconciles_disconnect() {
+    use daedalus_proto::actions_v2::client_local::{
+        ClientCommand, ClientReply, Completion, DocumentKind, Output, Receipt, Status,
+    };
+    use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
+    use uuid::Uuid;
+
+    async fn execute(stream: &mut IpcStream, call: ActionCall) -> Result<ActionValue, ProtoError> {
+        match send_rpc_result(stream, 7, ClientMessage::ExecuteActionV2(Box::new(call))).await? {
+            ResponsePayload::ActionV2(reply) => Ok(reply.result),
+            reply => panic!("Unexpected reply: {reply:?}"),
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let server = DaemonServer::bind_with_supervisor(
+        socket.clone(),
+        dir.path().join("runtime"),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let mut requester = IpcStream::connect(&socket).await.unwrap();
+    let mut desktop = IpcStream::connect(&socket).await.unwrap();
+    let mut other = IpcStream::connect(&socket).await.unwrap();
+    let session_id = Uuid::new_v4();
+    for (client, id) in [(&mut desktop, session_id), (&mut other, Uuid::new_v4())] {
+        assert_eq!(
+            send_rpc(
+                client,
+                1,
+                ClientMessage::RegisterDesktopClient { session_id: id }
+            )
+            .await,
+            ResponsePayload::Ok
+        );
+    }
+    assert!(
+        send_rpc_result(
+            &mut requester,
+            1,
+            ClientMessage::RegisterDesktopClient { session_id }
+        )
+        .await
+        .is_err()
+    );
+    let call = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: Some(session_id),
+        request: ActionRequest::PickOpen {
+            kind: DocumentKind::Workspace,
+        },
+    };
+    let ActionValue::ClientReceipt(receipt) = execute(&mut requester, call.clone()).await.unwrap()
+    else {
+        panic!("receipt")
+    };
+    assert_eq!(
+        execute(&mut requester, call.clone()).await.unwrap(),
+        ActionValue::ClientReceipt(receipt.clone())
+    );
+    assert!(
+        execute(
+            &mut requester,
+            ActionCall {
+                request: ActionRequest::ClipboardWriteText {
+                    text: "another payload".into()
+                },
+                ..call.clone()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        execute(
+            &mut requester,
+            ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                request: ActionRequest::ClipboardWriteText {
+                    text: "é".repeat(131_073)
+                },
+                ..call.clone()
+            }
+        )
+        .await
+        .is_err()
+    );
+    let poll = ClientMessage::LocalClient(ClientCommand::Poll);
+    assert_eq!(
+        send_rpc(&mut other, 2, poll.clone()).await,
+        ResponsePayload::LocalClient(ClientReply::Prompt(None))
+    );
+    let ResponsePayload::LocalClient(ClientReply::Prompt(Some(prompt))) =
+        send_rpc(&mut desktop, 2, poll.clone()).await
+    else {
+        panic!("prompt")
+    };
+    let status = |receipt| ActionCall {
+        request_id: None,
+        session_id: None,
+        request: ActionRequest::ClientRequestStatus { receipt },
+    };
+    assert!(
+        execute(&mut requester, status(Receipt(call.request_id.unwrap())))
+            .await
+            .is_err()
+    );
+    assert!(
+        execute(&mut requester, status(Receipt(prompt.approval_id)))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        execute(&mut requester, status(receipt.clone()))
+            .await
+            .unwrap(),
+        ActionValue::ClientStatus(Status::Pending)
+    );
+    let approval_id = prompt.approval_id;
+    let begin = ClientMessage::LocalClient(ClientCommand::Begin { approval_id });
+    let finish = ClientMessage::LocalClient(ClientCommand::Finish {
+        approval_id,
+        outcome: Completion::Completed(Output::SelectedFile {
+            basename: "private.toml".into(),
+            text: "private-text".into(),
+        }),
+    });
+    assert!(send_rpc_result(&mut other, 3, begin.clone()).await.is_err());
+    assert!(
+        send_rpc_result(&mut desktop, 3, finish.clone())
+            .await
+            .is_err()
+    );
+    send_rpc(&mut desktop, 4, begin).await;
+    assert_eq!(
+        execute(&mut requester, status(receipt.clone()))
+            .await
+            .unwrap(),
+        ActionValue::ClientStatus(Status::Running)
+    );
+    assert!(
+        send_rpc_result(&mut other, 4, finish.clone())
+            .await
+            .is_err()
+    );
+    drop(desktop);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if execute(&mut requester, status(receipt.clone()))
+                .await
+                .unwrap()
+                == ActionValue::ClientStatus(Status::Indeterminate)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        execute(&mut requester, call).await.unwrap(),
+        ActionValue::ClientReceipt(receipt)
+    );
+    let mut replacement = IpcStream::connect(&socket).await.unwrap();
+    send_rpc(
+        &mut replacement,
+        1,
+        ClientMessage::RegisterDesktopClient { session_id },
+    )
+    .await;
+    assert_eq!(
+        send_rpc(&mut replacement, 2, poll).await,
+        ResponsePayload::LocalClient(ClientReply::Prompt(None))
+    );
+    assert!(send_rpc_result(&mut replacement, 3, finish).await.is_err());
+    shutdown.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}

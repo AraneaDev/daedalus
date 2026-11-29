@@ -1,0 +1,404 @@
+use super::{Action, DaedalusApp, Editor, Instant, Uuid};
+use daedalus_proto::WorkspaceId;
+use daedalus_proto::actions_v2::ActionRequest;
+use daedalus_proto::agent_plan::{self, Command, PlanStatus};
+use daedalus_ui::agent_board::{EditorKind, PlanAction, PlanView, is_visible, plans};
+use daedalus_ui::bridge::UiCommand;
+use daedalus_ui::state::ConnectionState;
+use std::time::Duration;
+
+impl DaedalusApp {
+    pub(super) fn poll_agent_plan(&mut self, now: Instant) {
+        let panel = &self.state.agent_board;
+        if panel.plans_supported
+            && panel.plans.pending.is_none()
+            && is_visible(&self.state)
+            && panel.plans.refresh_at.is_none_or(|at| at <= now)
+        {
+            self.request_agent_plan(None, None);
+        }
+    }
+
+    fn request_agent_plan(&mut self, command: Option<Command>, editor_session: Option<Uuid>) {
+        let panel = &mut self.state.agent_board;
+        let Some(workspace_id) = self.state.active_workspace_id else {
+            return;
+        };
+        let write = command.is_some();
+        if self.state.connection != ConnectionState::Connected
+            || panel.workspace != Some(workspace_id)
+            || !panel.plans_supported
+            || panel.plans.busy()
+            || (!write && panel.plans.pending.is_some())
+        {
+            return;
+        }
+        let request = match command {
+            Some(command) => ActionRequest::AgentPlanApply {
+                workspace_id,
+                command,
+            },
+            None => ActionRequest::AgentPlanGet { workspace_id },
+        };
+        let ticket = Uuid::new_v4();
+        panel.plans.pending = Some(plans::Pending {
+            ticket,
+            editor_session,
+            write,
+        });
+        panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
+        if write {
+            panel.plans.error = None;
+            panel.plans.write_error = false;
+        }
+        if !self.send_command(UiCommand::AgentPlan { ticket, request }) {
+            let plans = &mut self.state.agent_board.plans;
+            plans.pending = None;
+            plans.error = Some("The agent plan request could not be sent.".into());
+            plans.write_error = write;
+        }
+    }
+
+    pub(crate) fn receive_agent_plan(
+        &mut self,
+        workspace: WorkspaceId,
+        ticket: Uuid,
+        result: Result<agent_plan::Board, String>,
+    ) {
+        let panel = &mut self.state.agent_board;
+        if panel.workspace != Some(workspace)
+            || self.state.active_workspace_id != Some(workspace)
+            || panel
+                .plans
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.ticket != ticket)
+        {
+            return;
+        }
+        let pending = panel
+            .plans
+            .pending
+            .take()
+            .expect("validated pending plan action");
+        panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
+        match result {
+            Ok(board) => {
+                if pending.write {
+                    panel.plans.refresh_at = Some(Instant::now());
+                }
+                if pending.write || !panel.plans.write_error {
+                    panel.plans.error = None;
+                }
+                if let Some(editor) = panel.editor.as_ref().filter(|editor| editor.kind.is_plan()) {
+                    let succeeded = pending.editor_session == Some(editor.session);
+                    let current = editor_matches(&editor.kind, &board);
+                    if succeeded || !current {
+                        if editor.kind == EditorKind::NewGoal
+                            && let Some(plan) = board.active.as_ref()
+                        {
+                            panel.plans.view = Some(PlanView::Plan(plan.id));
+                        }
+                        if !succeeded && !current && panel.plans.error.is_none() {
+                            panel.plans.error =
+                                Some("The goal changed. Review its current revision.".into());
+                        }
+                        panel.editor = None;
+                        panel.first = 0;
+                        panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                    }
+                }
+                if let Some(Action::Plan(PlanAction::Approve { plan_id, revision })) =
+                    &panel.focused
+                    && !current_proposal(&board, *plan_id, *revision)
+                {
+                    panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                    panel.first = 0;
+                }
+                panel.plans.board = Some(board);
+            }
+            Err(error) => {
+                panel.plans.error = Some(error);
+                panel.plans.write_error = pending.write;
+                if pending.write {
+                    panel.first = 0;
+                    panel.plans.refresh_at = Some(Instant::now());
+                }
+            }
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn open_plan_editor(&mut self, kind: EditorKind) {
+        let panel = &mut self.state.agent_board;
+        if !panel.plans_supported
+            || panel.workspace != self.state.active_workspace_id
+            || panel.plans.busy()
+        {
+            return;
+        }
+        let Some(board) = panel.plans.board.as_ref() else {
+            return;
+        };
+        if !editor_matches(&kind, board) {
+            return;
+        }
+        if kind == EditorKind::NewGoal && panel.plans.view.is_none() {
+            panel.plans.view = Some(PlanView::Overview);
+        }
+        let editor = Editor::new_plan(kind, board);
+        panel.write_view = None;
+        panel.details = None;
+        panel.first = 0;
+        panel.focused = Some(editor.fields().first().map_or(Action::CancelEdit, |field| {
+            Action::Field(*field, editor.session)
+        }));
+        panel.editor = Some(editor);
+        panel.plans.error = None;
+    }
+
+    pub(super) fn submit_plan_editor(&mut self) {
+        let panel = &mut self.state.agent_board;
+        if let Some(editor) = panel.editor.as_mut() {
+            let result = editor.plan_request().and_then(|command| {
+                let Some(board) = panel.plans.board.as_ref() else {
+                    return Err("Wait for the workspace plans to refresh.".into());
+                };
+                if let Command::Create { lead, team, .. } = &command {
+                    let available = |name: &str| {
+                        board
+                            .participants
+                            .iter()
+                            .any(|member| member.online && member.name == name)
+                    };
+                    if !available(lead) || team.iter().any(|name| !available(name)) {
+                        return Err("Select a lead and teammates with online panes.".into());
+                    }
+                }
+                Ok(command)
+            });
+            match result {
+                Ok(command) => {
+                    let session = editor.session;
+                    panel.focused = Some(Action::CancelEdit);
+                    self.request_agent_plan(Some(command), Some(session));
+                }
+                Err(error) => {
+                    panel.first = 0;
+                    editor.error = Some(error);
+                }
+            }
+        }
+    }
+
+    pub(super) fn activate_plan(&mut self, action: PlanAction) {
+        let panel = &mut self.state.agent_board;
+        if !panel.plans_supported || panel.workspace != self.state.active_workspace_id {
+            return;
+        }
+        match action {
+            PlanAction::Open(view) => {
+                panel.write_view = None;
+                panel.details = None;
+                panel.plans.view = Some(view);
+                panel.first = 0;
+                panel.focused = Some(back_action(panel.plans.view.as_ref()));
+            }
+            PlanAction::Close => {
+                panel.plans.view = None;
+                panel.first = 0;
+                panel.focused = if panel.snapshot.is_some() {
+                    Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
+                } else {
+                    Some(Action::Toggle)
+                };
+            }
+            PlanAction::NewGoal => self.open_plan_editor(EditorKind::NewGoal),
+            PlanAction::SelectLead(session, name) => {
+                if online(panel, &name)
+                    && let Some(editor) = plan_editor(panel, session)
+                    && editor.kind == EditorKind::NewGoal
+                    && editor.plan_lead != name
+                {
+                    // The previous lead becomes available for explicit teammate selection.
+                    editor.plan_team.retain(|member| *member != name);
+                    editor.plan_lead = name.clone();
+                    panel.focused = Some(Action::Plan(PlanAction::SelectLead(session, name)));
+                }
+            }
+            PlanAction::ToggleTeammate(session, name) => {
+                let available = online(panel, &name);
+                if let Some(editor) = plan_editor(panel, session)
+                    && editor.kind == EditorKind::NewGoal
+                    && editor.plan_lead != name
+                {
+                    if let Some(index) = editor.plan_team.iter().position(|member| *member == name)
+                    {
+                        editor.plan_team.remove(index);
+                    } else if available {
+                        editor.plan_team.push(name.clone());
+                    }
+                    panel.focused = if available {
+                        Some(Action::Plan(PlanAction::ToggleTeammate(session, name)))
+                    } else {
+                        Some(Action::CancelEdit)
+                    };
+                }
+            }
+            PlanAction::SelectAssignee(session, assignee) => {
+                let eligible = assignee.as_deref().is_none_or(|name| {
+                    panel.editor.as_ref().is_some_and(|editor| {
+                        let EditorKind::RecoverPlan { plan_id, .. } = editor.kind else {
+                            return false;
+                        };
+                        panel.plans.board.as_ref().is_some_and(|board| {
+                            plans::find_plan(board, plan_id).is_some_and(|plan| {
+                                plans::recovery_candidates(board, plan)
+                                    .any(|candidate| candidate.name == name)
+                            })
+                        })
+                    })
+                });
+                if eligible
+                    && let Some(editor) = plan_editor(panel, session)
+                    && matches!(editor.kind, EditorKind::RecoverPlan { .. })
+                {
+                    editor.plan_assignee = assignee.clone();
+                    panel.focused =
+                        Some(Action::Plan(PlanAction::SelectAssignee(session, assignee)));
+                }
+            }
+            PlanAction::ConfirmStopped(session) => {
+                if let Some(editor) = plan_editor(panel, session)
+                    && matches!(
+                        editor.kind,
+                        EditorKind::RecoverPlan {
+                            needs_confirmation: true,
+                            ..
+                        } | EditorKind::ConfirmPlanStopped(_)
+                    )
+                {
+                    editor.plan_confirmed = !editor.plan_confirmed;
+                    panel.focused = Some(Action::Plan(PlanAction::ConfirmStopped(session)));
+                }
+            }
+            PlanAction::Approve { plan_id, revision } => {
+                if panel
+                    .plans
+                    .board
+                    .as_ref()
+                    .is_some_and(|board| current_proposal(board, plan_id, revision))
+                {
+                    panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                    self.request_agent_plan(Some(Command::Approve { plan_id, revision }), None);
+                } else {
+                    panel.plans.error =
+                        Some("The proposal changed. Review the current revision.".into());
+                    panel.plans.refresh_at = Some(Instant::now());
+                    panel.plans.write_error = true;
+                    panel.first = 0;
+                    panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                }
+            }
+            PlanAction::CopyLeadCommand => {
+                if let Some(workspace) = self.state.active_workspace_id {
+                    match self.write_clipboard_text(plans::lead_command(workspace)) {
+                        Ok(()) => self.show_toast("Lead command copied.", false),
+                        Err(error) => self.show_toast(error, true),
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn back_action(view: Option<&PlanView>) -> Action {
+    Action::Plan(match view {
+        Some(PlanView::Overview) => PlanAction::Close,
+        Some(PlanView::Plan(_)) => PlanAction::Open(PlanView::Overview),
+        Some(PlanView::Task(id, _)) => PlanAction::Open(PlanView::Plan(*id)),
+        None => PlanAction::Open(PlanView::Overview),
+    })
+}
+
+fn online(panel: &daedalus_ui::agent_board::AgentBoard, name: &str) -> bool {
+    panel.plans.board.as_ref().is_some_and(|board| {
+        board
+            .participants
+            .iter()
+            .any(|member| member.online && member.name == name)
+    })
+}
+
+fn plan_editor(
+    panel: &mut daedalus_ui::agent_board::AgentBoard,
+    session: Uuid,
+) -> Option<&mut Editor> {
+    if panel.plans.busy() {
+        return None;
+    }
+    panel
+        .editor
+        .as_mut()
+        .filter(|editor| editor.session == session)
+}
+
+fn current_proposal(board: &agent_plan::Board, id: Uuid, revision: u64) -> bool {
+    board.active.as_ref().is_some_and(|plan| {
+        plan.id == id && plan.revision == revision && plan.status == PlanStatus::AwaitingApproval
+    })
+}
+
+fn editor_matches(kind: &EditorKind, board: &agent_plan::Board) -> bool {
+    match kind {
+        EditorKind::NewGoal => {
+            board.active.is_none() && board.participants.iter().any(|member| member.online)
+        }
+        EditorKind::SendPlanBack { plan_id, revision } => {
+            current_proposal(board, *plan_id, *revision)
+        }
+        EditorKind::CancelPlan { plan_id, revision } => board
+            .active
+            .as_ref()
+            .is_some_and(|plan| plan.id == *plan_id && plan.revision == *revision),
+        EditorKind::RecoverPlan {
+            plan_id,
+            task_id,
+            attempt_id,
+            needs_confirmation,
+        } => board
+            .active
+            .as_ref()
+            .filter(|plan| plan.id == *plan_id)
+            .and_then(|plan| plan.tasks.iter().find(|task| task.spec.id == *task_id))
+            .filter(|task| {
+                matches!(
+                    task.status,
+                    agent_plan::TaskStatus::Blocked | agent_plan::TaskStatus::Interrupted
+                )
+            })
+            .and_then(|task| {
+                task.attempts
+                    .last()
+                    .filter(|attempt| attempt.id == *attempt_id)
+                    .map(|attempt| (task, attempt))
+            })
+            .is_some_and(|(task, attempt)| {
+                if task.spec.access != agent_plan::TaskAccess::Write {
+                    return true;
+                }
+                match board
+                    .write_holds
+                    .iter()
+                    .find(|hold| hold.pane == attempt.pane)
+                {
+                    Some(hold) => hold.can_confirm && *needs_confirmation,
+                    None => true,
+                }
+            }),
+        EditorKind::ConfirmPlanStopped(pane) => {
+            plans::cancelled_writer_holds(board).any(|hold| hold.pane == *pane && hold.can_confirm)
+        }
+        _ => false,
+    }
+}

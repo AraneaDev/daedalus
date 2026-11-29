@@ -1,3 +1,4 @@
+use super::client_local::{self, DocumentKind, Receipt};
 use super::{BranchIntent, EventCursor, SettingsScope};
 use crate::actions::{ActionDefinition, DefaultAgent, PaneProvisionOptions};
 use crate::{
@@ -53,6 +54,7 @@ macro_rules! record {
     };
 }
 
+mod agent_plan;
 mod coordination;
 mod workbench;
 mod workspace;
@@ -60,6 +62,11 @@ mod workspace;
 shape!(bool, json!({"type": "boolean"}));
 shape!(String, json!({"type": "string"}));
 shape!(PathBuf, String::shape());
+shape!(
+    DocumentKind,
+    json!({"enum": ["workspace", "widget_template"]})
+);
+shape!(Receipt, Uuid::shape());
 shape!(Uuid, json!({"type": "string", "format": "uuid"}));
 shape!(WorkspaceId, Uuid::shape());
 shape!(PaneId, Uuid::shape());
@@ -158,7 +165,16 @@ pub(super) fn definition(id: &str, mutates: bool, mut request: Value) -> ActionD
     if mutates {
         required.push("request_id".into());
     }
-    let session_required = matches!(id, "session.inspect" | "terminal.take_resize_ownership");
+    let session_required = client_local::is_operation(id)
+        || matches!(id, "session.inspect" | "terminal.take_resize_ownership");
+    if matches!(id, "clipboard.write_text" | "file.pick_save") {
+        request["properties"]["text"]["description"] = json!("UTF-8 text, at most 256 KiB.");
+    }
+    if id == "app.open_editor" {
+        for field in ["line", "column"] {
+            request["properties"][field]["anyOf"][0]["minimum"] = json!(1);
+        }
+    }
     if session_required {
         required.push("session_id".into());
     }
@@ -185,6 +201,16 @@ fn description(id: &str) -> &str {
         "workspace.state" => "Inspect a workspace and its terminals",
         "workspace.inspect" => "Inspect workspace membership, settings revision and board summary",
         "workspace.create" => "Create a workspace for later terminal provisioning",
+        "client.sessions.list" => {
+            "List connected desktop windows and browser tabs with their capabilities"
+        }
+        "client.request.status" => "Read a client-local request outcome using its private receipt",
+        "clipboard.read_text" => "Request approval to read clipboard text on the selected client",
+        "clipboard.write_text" => "Request approval to write clipboard text on the selected client",
+        "file.pick_open" => "Request approval to choose and read a local TOML file",
+        "file.pick_save" => "Request approval to save TOML through the selected client",
+        "app.open_url" => "Request approval to open an HTTP or HTTPS URL",
+        "app.open_editor" => "Request approval to open a regular local file in the desktop editor",
         "session.inspect" => "Identify the calling UI session and its attribution",
         "setup.launch_runner" => "Start a reviewed saved Runner assignment",
         "workspace.create_and_provision" => "Create a workspace and start default terminals",
@@ -284,6 +310,28 @@ fn output(id: &str) -> Value {
         }))
     };
     match id {
+        "client.sessions.list" => result(
+            "client_sessions",
+            json!({
+                "type": "array", "items": fields(json!({
+                    "session_id": Uuid::shape(), "client_type": {"enum": ["desktop", "browser"]},
+                    "capabilities": Vec::<String>::shape()
+                }))
+            }),
+        ),
+        "client.request.status" => result(
+            "client_status",
+            json!({"anyOf": [
+                fields(json!({"state": {"enum": ["pending", "running", "declined", "cancelled", "expired", "indeterminate"]}})),
+                fields(json!({"state": {"const": "failed"}, "result": {"enum": ["permission_denied", "unavailable", "invalid_file", "invalid_text", "too_large", "io"]}})),
+                fields(json!({"state": {"const": "completed"}, "result": {"anyOf": [
+                    fields(json!({"type": {"enum": ["done", "download_started"]}})),
+                    fields(json!({"type": {"const": "clipboard_text"}, "text": String::shape()})),
+                    fields(json!({"type": {"const": "selected_file"}, "basename": String::shape(), "text": String::shape()}))
+                ]}}))
+            ]}),
+        ),
+        id if client_local::is_operation(id) => result("client_receipt", Uuid::shape()),
         "workspace.list" => rpc("Workspaces", Vec::<WorkspaceInfo>::shape()),
         "workspace.recent" => rpc("RecentProjects", Vec::<crate::RecentProject>::shape()),
         "workspace.state" => rpc("WorkspaceResolved", WorkspaceInfo::shape()),
@@ -406,6 +454,9 @@ fn output(id: &str) -> Value {
         "sharing.apply_creation" => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
         "sharing.repo_status" => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
         "workspace.activity" => rpc("Activity", ActivityPage::shape()),
+        "agent.plan.get" | "agent.plan.apply" => {
+            rpc("AgentPlan", crate::agent_plan::Reply::shape())
+        }
         agent if agent.starts_with("agent.") => rpc("AgentBus", coordination::reply(agent)),
         _ => result("rpc", json!({"const": "Ok"})),
     }

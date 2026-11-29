@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use winit::keyboard::{Key, NamedKey};
 
+mod plans;
+
 impl DaedalusApp {
     pub(super) fn open_agent_board(&mut self) {
         self.sync_agent_board_workspace();
@@ -45,6 +47,7 @@ impl DaedalusApp {
                 inbox_member,
                 inbox_selections,
                 supported: panel.supported,
+                plans_supported: panel.plans_supported,
                 visible: if initial { panel.visible } else { None },
                 focused: if initial { panel.focused.take() } else { None },
                 tab: saved.board_tab,
@@ -77,19 +80,28 @@ impl DaedalusApp {
             };
             self.request_agent_board(request);
         }
+        self.poll_agent_plan(now);
     }
 
     pub(super) fn agent_board_deadline(&self) -> Option<Instant> {
-        let panel = &self.state.agent_board;
-        if panel.supported
-            && panel.pending.is_none()
-            && self.state.connection == ConnectionState::Connected
-            && agent_board::is_visible(&self.state)
+        if self.state.connection != ConnectionState::Connected
+            || !agent_board::is_visible(&self.state)
         {
-            panel.refresh_at
-        } else {
-            None
+            return None;
         }
+        let panel = &self.state.agent_board;
+        let standalone = panel
+            .refresh_at
+            .filter(|_| panel.supported && panel.pending.is_none());
+        standalone
+            .into_iter()
+            .chain(
+                panel
+                    .plans
+                    .refresh_at
+                    .filter(|_| panel.plans_supported && panel.plans.pending.is_none()),
+            )
+            .min()
     }
 
     fn request_agent_board(&mut self, request: Request) {
@@ -370,6 +382,7 @@ impl DaedalusApp {
                 panel.visible = Some(false);
                 panel.focused = None;
                 panel.details = None;
+                panel.plans.view = None;
                 panel.editor = None;
                 if let Some(pane) =
                     restore.filter(|pane| Some(*pane) != self.state.focused_pane_id())
@@ -383,6 +396,7 @@ impl DaedalusApp {
                 panel.tab = tab;
                 panel.first = 0;
                 panel.details = None;
+                panel.plans.view = None;
                 panel.editor = None;
                 panel.focused = Some(Action::Tab(tab));
                 let request = match tab {
@@ -405,6 +419,7 @@ impl DaedalusApp {
                 panel.focused = Some(Action::Tab(Tab::Inbox));
                 panel.first = 0;
                 panel.details = None;
+                panel.plans.view = None;
                 panel.inbox_member = Some(name.clone());
                 if let Some(workspace) = panel.workspace {
                     panel.inbox_selections.insert(workspace, name.clone());
@@ -416,6 +431,8 @@ impl DaedalusApp {
                 self.request_agent_board(Request::Inbox { name, after });
                 self.save_workspace_view(|view| view.board_tab = Tab::Inbox);
             }
+            Action::Plan(action) => self.activate_plan(action),
+            Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
             Action::RefreshInbox(name) => {
                 let after = panel.inboxes.get(&name).map_or(0, |inbox| inbox.cursor);
                 self.request_agent_board(Request::Inbox { name, after });
@@ -472,13 +489,26 @@ impl DaedalusApp {
                 }
             }
             Action::CancelEdit => {
-                panel.editor = None;
+                let plan_editor = panel
+                    .editor
+                    .take()
+                    .is_some_and(|editor| editor.kind.is_plan());
                 panel.first = 0;
-                panel.focused = Some(if panel.details.is_some() {
+                panel.focused = Some(if plan_editor {
+                    plans::back_action(panel.plans.view.as_ref())
+                } else if panel.details.is_some() {
                     Action::CloseDetails
                 } else {
                     Action::Tab(panel.tab)
                 });
+            }
+            Action::Submit
+                if panel
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind.is_plan()) =>
+            {
+                self.submit_plan_editor();
             }
             Action::SelectRecipient(name) => {
                 if let Some(editor) = &mut panel.editor {
@@ -589,7 +619,19 @@ impl DaedalusApp {
                     .saturating_add_signed(steps)
                     .min(max_first);
                 if !matches!(panel.focused, Some(Action::Page(_))) {
-                    panel.focused = Some(Action::Toggle);
+                    panel.focused = Some(
+                        if panel
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.kind.is_plan())
+                        {
+                            Action::CancelEdit
+                        } else if panel.plans.view.is_some() {
+                            plans::back_action(panel.plans.view.as_ref())
+                        } else {
+                            Action::Toggle
+                        },
+                    );
                 }
             }
             Action::Focus(pane) => {
@@ -639,6 +681,8 @@ impl DaedalusApp {
             let panel = &self.state.agent_board;
             self.activate_agent_board(if panel.editor.is_some() {
                 Action::CancelEdit
+            } else if let Some(view) = &panel.plans.view {
+                plans::back_action(Some(view))
             } else if panel.details.is_some() {
                 Action::CloseDetails
             } else {

@@ -2,6 +2,7 @@ mod action_calls;
 mod action_log;
 mod actions;
 mod agent_bridge;
+pub(crate) mod client_local;
 mod panes;
 mod persistence;
 mod projects;
@@ -221,6 +222,7 @@ pub struct Registry {
     journal_epoch: WorkspaceId,
     action_log: Mutex<action_log::ActionLog>,
     action_calls: action_calls::ActionCalls,
+    pub(crate) client_local: client_local::ClientLocal,
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: broadcast::Sender<ServerEvent>,
@@ -260,6 +262,7 @@ impl Registry {
             journal_epoch: WorkspaceId::new(),
             action_log: Mutex::default(),
             action_calls: action_calls::ActionCalls::default(),
+            client_local: Default::default(),
             supervisor,
             shell_integration,
             event_tx,
@@ -321,6 +324,27 @@ impl Registry {
             >,
     {
         self.action_calls.execute(call, origin, execute).await
+    }
+
+    pub(crate) async fn client_local_command(
+        &self,
+        owner: uuid::Uuid,
+        browser: bool,
+        command: daedalus_proto::actions_v2::client_local::ClientCommand,
+    ) -> Result<daedalus_proto::actions_v2::client_local::ClientReply, ProtoError> {
+        use daedalus_proto::actions_v2::client_local::ClientCommand;
+        if matches!(command, ClientCommand::Finish { .. }) {
+            // Publish the result and its redacted event without yielding between them.
+            let mut log = self.action_log.lock().await;
+            let (reply, event) = self.client_local.command(owner, browser, command)?;
+            if let Some((action, origin)) = event {
+                log.record_v2(None, action, origin);
+            }
+            return Ok(reply);
+        }
+        self.client_local
+            .command(owner, browser, command)
+            .map(|(reply, _)| reply)
     }
 
     pub(crate) async fn record_action(
@@ -747,7 +771,7 @@ impl Registry {
         let had_panes = !handles.is_empty();
         *committed = had_panes;
         for handle in handles {
-            handle.close().await;
+            self.stop_workspace_pane(&handle).await;
         }
 
         let compose_removed = project.is_some();
@@ -1764,6 +1788,139 @@ mod tests {
             .unwrap();
         let err = registry.get_pane(summary.id).await.unwrap_err();
         assert!(matches!(err, ProtoError::PaneNotFound(_)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn exited_agent_root_cannot_release_writer_while_a_descendant_is_live() {
+        use daedalus_proto::actions::ActionOrigin;
+        use daedalus_proto::agent_bus::Request;
+        use daedalus_proto::agent_plan::{Command, TaskAccess, TaskSpec, TaskStatus};
+        use uuid::Uuid;
+
+        let dir = TempDir::new().unwrap();
+        let registry = test_registry(dir.path());
+        let mut events = registry.subscribe_events();
+        let workspace = registry
+            .create_workspace("Writer lifetime".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap()
+            .id;
+        let builder = registry
+            .spawn_pane(
+                workspace, PaneRole::Agent,
+                Some(vec![
+                    "/bin/sh".into(), "-c".into(),
+                    "(trap '' HUP; touch background-ready; exec sleep 30) </dev/null >/dev/null 2>&1 & \
+                     while [ ! -e background-ready ] || [ ! -e release-root ]; do sleep 0.05; done"
+                        .into(),
+                ]),
+                None, 80, 24, HashMap::new(),
+            )
+            .await
+            .unwrap()
+            .id;
+        let lead = registry
+            .spawn_pane(
+                workspace,
+                PaneRole::Agent,
+                None,
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap()
+            .id;
+        for (name, pane) in [("builder", builder), ("lead", lead)] {
+            registry
+                .agent_bus(
+                    workspace,
+                    Request::Join {
+                        name: name.into(),
+                        pane,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let id = Uuid::new_v4();
+        let submit =
+            |command| registry.agent_plan(workspace, Some((command, ActionOrigin::DaemonRpc)));
+        submit(Command::Create {
+            plan_id: id,
+            goal: "Two writes in this checkout".into(),
+            lead: "lead".into(),
+            team: vec!["builder".into()],
+        })
+        .await
+        .unwrap();
+        submit(Command::Propose {
+            plan_id: id,
+            base_revision: 0,
+            lead: "lead".into(),
+            tasks: ["builder", "lead"]
+                .map(|name| TaskSpec {
+                    id: name.into(),
+                    assignee: name.into(),
+                    goal: "Write a patch".into(),
+                    done_when: "Patch tested".into(),
+                    dependencies: vec![],
+                    access: TaskAccess::Write,
+                    expected_outputs: vec![],
+                })
+                .into(),
+        })
+        .await
+        .unwrap();
+        submit(Command::Approve {
+            plan_id: id,
+            revision: 1,
+        })
+        .await
+        .unwrap();
+        let claim = |name: &str| Command::Claim {
+            plan_id: id,
+            assignee: name.into(),
+        };
+        let builder_claim = submit(claim("builder")).await.unwrap().0.claim.unwrap();
+
+        std::fs::write(dir.path().join("release-root"), b"").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let ServerEvent::PaneExited { pane_id, exit_code } = events.recv().await.unwrap()
+                    && pane_id == builder
+                {
+                    assert_eq!(exit_code, Some(0));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let reply = submit(claim("lead")).await.unwrap().0;
+        assert!(
+            reply.claim.is_none(),
+            "the live descendant still holds the checkout"
+        );
+        let plan = reply.board.active.unwrap();
+        assert_eq!(plan.tasks[0].status, TaskStatus::Interrupted);
+        assert_eq!(plan.tasks[1].status, TaskStatus::WaitingForWriter);
+        assert_eq!(reply.board.write_holds[0].pane, builder);
+        assert!(!reply.board.write_holds[0].can_confirm);
+        let recover = Command::Recover {
+            plan_id: id,
+            task_id: "builder".into(),
+            attempt_id: builder_claim.attempt_id,
+            assignee: Some("lead".into()),
+            confirm_stopped: true,
+        };
+        assert!(submit(recover).await.is_err());
+        registry.close_pane(builder).await.unwrap();
+        assert!(submit(claim("lead")).await.unwrap().0.claim.is_some());
+        registry.close_all().await;
     }
 
     #[tokio::test]

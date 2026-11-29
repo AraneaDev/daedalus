@@ -7,15 +7,18 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+pub mod client_local;
 mod schema;
 use crate::{
     ActivityCursor, AgentState, StatusLevel,
     agent_bus::{ApprovalMode, Outcome},
+    agent_plan,
     workbench::{
         ConflictChoice, WidgetDefinition, WidgetInstance, WidgetTemplate, WorkspaceCreationPreview,
         WorkspaceDocument, WorkspaceImportSource,
     },
 };
+use client_local::{ClientSession, DocumentKind, Receipt, Status};
 use schema::Shape;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -39,7 +42,11 @@ impl ActionCall {
         let definition = definitions()
             .iter()
             .find(|entry| entry.id == call.request.id());
-        if definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value)) {
+        if definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value))
+            && (!client_local::is_operation(call.request.id())
+                || (call.session_id.is_some_and(|id| !id.is_nil())
+                    && call.request_id.is_some_and(|id| !id.is_nil())))
+        {
             Ok(call)
         } else {
             Err(serde::de::Error::custom(
@@ -52,10 +59,24 @@ impl ActionCall {
 /// Keep the serialized discriminant, advertised ID and mutation classification together.
 macro_rules! define_actions {
     ($( $variant:ident $({ $( $field:ident : $field_type:ty ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(tag = "action", deny_unknown_fields)]
         pub enum ActionRequest {
             $(#[serde(rename = $id)] $variant $({ $( $field : $field_type ),* })?,)*
+        }
+
+        impl std::fmt::Debug for ActionRequest {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                if client_local::is_operation(self.id()) || matches!(self.id(), "client.request.status" | "agent.plan.apply") {
+                    return formatter.debug_struct("ActionRequest").field("action", &self.id()).finish_non_exhaustive();
+                }
+                match self {
+                    $(Self::$variant $({ $( $field, )* })? =>
+                        formatter.debug_struct(stringify!($variant))
+                            $($(.field(stringify!($field), $field))*)?
+                            .finish(),)*
+                }
+            }
         }
 
         pub const fn action_ids() -> &'static [&'static str] {
@@ -101,6 +122,14 @@ define_actions! {
     WorkspaceState { workspace_id: WorkspaceId } => "workspace.state", false;
     InspectWorkspace { workspace_id: WorkspaceId } => "workspace.inspect", false;
     CreateWorkspaceOnly { name: String, root_dir: PathBuf, env: HashMap<String, String> } => "workspace.create", true;
+    ListClientSessions {} => "client.sessions.list", false;
+    ClientRequestStatus { receipt: Receipt } => "client.request.status", false;
+    ClipboardReadText {} => "clipboard.read_text", true;
+    ClipboardWriteText { text: String } => "clipboard.write_text", true;
+    PickOpen { kind: DocumentKind } => "file.pick_open", true;
+    PickSave { kind: DocumentKind, basename: String, text: String } => "file.pick_save", true;
+    OpenUrl { url: String } => "app.open_url", true;
+    OpenEditor { path: PathBuf, line: Option<u32>, column: Option<u32> } => "app.open_editor", true;
     InspectSession {} => "session.inspect", false;
     CreateWorkspace { name: String, root_dir: PathBuf, options: PaneProvisionOptions, env: Option<HashMap<String, String>> } => "workspace.create_and_provision", true;
     CreateManualWorkspace { name: String, root_dir: PathBuf } => "workspace.create_manual", true;
@@ -159,6 +188,8 @@ define_actions! {
     AgentSelectOrchestrator { workspace_id: WorkspaceId, name: String } => "agent.select_orchestrator", true;
     AgentList { workspace_id: WorkspaceId } => "agent.list", false;
     AgentBoard { workspace_id: WorkspaceId } => "agent.board", false;
+    AgentPlanGet { workspace_id: WorkspaceId } => "agent.plan.get", false;
+    AgentPlanApply { workspace_id: WorkspaceId, command: agent_plan::Command } => "agent.plan.apply", true;
     AgentSetApprovalMode { workspace_id: WorkspaceId, mode: ApprovalMode } => "agent.set_approval_mode", true;
     AgentDispatch { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String> } => "agent.dispatch", true;
     AgentApprove { workspace_id: WorkspaceId, task: Uuid } => "agent.approve", true;
@@ -224,6 +255,9 @@ pub enum ActionValue {
     Rpc(Box<ResponsePayload>),
     Workspace(Box<WorkspaceInspection>),
     Session(SessionInspection),
+    ClientSessions(Vec<ClientSession>),
+    ClientReceipt(Receipt),
+    ClientStatus(Status),
     Provisioned(ProvisionedWorkspace),
     Setup(SetupLaunch),
     Terminal(TerminalUpdate),
