@@ -251,7 +251,7 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
         panic!("expected agent board");
     };
     assert_eq!(board.mode, ApprovalMode::RequireApproval);
-    assert_eq!(board.proposals, [rejected.clone()]);
+    assert_eq!(board.proposals, std::slice::from_ref(&rejected));
     assert!(board.tasks.is_empty());
     let AgentReply::Updated {
         sequence: rejection,

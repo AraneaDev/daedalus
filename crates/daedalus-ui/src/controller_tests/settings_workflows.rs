@@ -2156,3 +2156,237 @@ fn selected_workspace_reads_repository_status_and_cached_widget_results() {
             .contains("Shared workspace setup available")
     );
 }
+
+#[test]
+fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
+    use daedalus_proto::actions::ActionOrigin;
+    use daedalus_proto::actions_v2::{
+        ActionEvent, BoardSummary, EventCursor, EventPage, SessionInspection, WorkspaceInspection,
+    };
+    use daedalus_ui::bridge::DiagnosticReport;
+    use std::time::Instant;
+    use uuid::Uuid;
+
+    let workspace = workspace("Diagnostics fixture");
+    let id = workspace.id;
+    let mut w = modern_client(workspace.clone());
+    w.commands.try_iter().for_each(drop);
+    w.app
+        .handle_daemon_event(UiEvent::ActionFeedCapability(true));
+
+    apply_control(&mut w, Control::DiagnosticsPage);
+    let UiCommand::InspectDiagnostics {
+        workspace_id,
+        ticket,
+    } = w.command()
+    else {
+        panic!("expected workspace and session inspection");
+    };
+    assert_eq!(workspace_id, id);
+    assert!(
+        w.app
+            .state
+            .settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "Waiting for daemon diagnostics…")
+    );
+    let lines_before = w.app.state.settings.diagnostics.lines.clone();
+    w.app.handle_daemon_event(UiEvent::Diagnostics {
+        workspace_id: id,
+        ticket: Uuid::new_v4(),
+        result: Box::new(Err("stale diagnostic failure".into())),
+    });
+    assert_eq!(w.app.state.settings.diagnostics.lines, lines_before);
+    assert!(w.app.state.settings.error.is_none());
+
+    w.app.handle_daemon_event(UiEvent::Diagnostics {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Ok(DiagnosticReport {
+            daemon: "fixture daemon".into(),
+            terminal: "fixture PTY".into(),
+            isolation: "fixture isolation".into(),
+            workspace: Some(Box::new(WorkspaceInspection {
+                workspace,
+                workbench_revision: 12,
+                board: BoardSummary {
+                    participants: 2,
+                    proposals: 1,
+                    tasks: 3,
+                    orchestrator: Some("lead".into()),
+                    approval_mode: daedalus_proto::agent_bus::ApprovalMode::RequireApproval,
+                },
+            })),
+            session: Some(SessionInspection {
+                session_id: Uuid::new_v4(),
+                origin: ActionOrigin::HumanAuthenticated,
+            }),
+        })),
+    });
+    let settings = &w.app.state.settings;
+    assert!(
+        settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "Settings revision · 12")
+    );
+    assert!(
+        settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line.ends_with("Authenticated human"))
+    );
+    assert!(
+        settings
+            .diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "No workbench activity has been recorded.")
+    );
+    assert!(!settings.enabled(Control::DiagnosticPrev));
+    assert!(settings.enabled(Control::DiagnosticNext));
+
+    let UiCommand::ReadActionEvents { token, after: None } =
+        w.app.action_feed.request(Instant::now()).unwrap()
+    else {
+        panic!("expected initial activity cursor");
+    };
+    let cursor = EventCursor {
+        epoch: Uuid::new_v4(),
+        sequence: 1,
+    };
+    w.app.handle_daemon_event(UiEvent::ActionFeedPage {
+        token,
+        result: Ok(EventPage {
+            cursor,
+            gap: false,
+            events: vec![ActionEvent {
+                cursor,
+                workspace_id: Some(id),
+                action: "status.publish".into(),
+                origin: ActionOrigin::AutomationAuthenticated,
+            }],
+        }),
+    });
+    apply_control(&mut w, Control::DiagnosticNext);
+    let settings = &w.app.state.settings;
+    assert!(settings.control_order().any(|control| matches!(control, Control::DiagnosticLine(index)
+        if settings.label(Control::DiagnosticLine(index)) == "status.publish · Authenticated automation")));
+    assert!(settings.enabled(Control::DiagnosticPrev));
+    assert!(!settings.enabled(Control::DiagnosticNext));
+    apply_control(&mut w, Control::DiagnosticPrev);
+    assert!(!w.app.state.settings.enabled(Control::DiagnosticPrev));
+
+    let before = w.app.ui_config.theme;
+    apply_control(&mut w, Control::DiagnosticTheme);
+    assert_ne!(w.app.ui_config.theme, before);
+    assert_eq!(
+        w.app.state.settings.diagnostics.theme,
+        w.app.ui_config.theme
+    );
+
+    apply_control(&mut w, Control::DiagnosticRefresh);
+    let UiCommand::InspectDiagnostics { ticket, .. } = w.command() else {
+        panic!("expected an explicit diagnostics retry");
+    };
+    w.app.handle_daemon_event(UiEvent::Diagnostics {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Err("Inspection unavailable".into())),
+    });
+    assert_eq!(
+        w.app.state.settings.error.as_deref(),
+        Some("Inspection unavailable")
+    );
+}
+
+#[test]
+fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
+    use daedalus_proto::{AgentState, StatusLevel};
+
+    let workspace = workspace("Status fixture");
+    let id = workspace.id;
+    let agent = workspace.panes[0].id;
+    let mut w = modern_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(
+        matches!(w.command(), UiCommand::InspectDiagnostics { workspace_id, .. } if workspace_id == id)
+    );
+    apply_control(&mut w, Control::StatusPage);
+
+    w.app.state.settings.set_value(Control::StatusSource, " ");
+    apply_control(&mut w, Control::ClearStatus);
+    assert_eq!(
+        w.app.state.settings.invalid_field,
+        Some(Control::StatusSource)
+    );
+    assert!(w.idle());
+
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusSource, "  release.fixture  ");
+    apply_control(&mut w, Control::PublishStatus);
+    assert_eq!(
+        w.app.state.settings.invalid_field,
+        Some(Control::StatusLabel)
+    );
+    assert!(w.idle());
+
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusLabel, "  Verification  ");
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusDetail, "  Platform checks  ");
+    for level in [
+        StatusLevel::Ok,
+        StatusLevel::Warn,
+        StatusLevel::Error,
+        StatusLevel::Info,
+    ] {
+        apply_control(&mut w, Control::StatusLevelChoice);
+        assert_eq!(
+            w.app.state.settings.label(Control::StatusLevelChoice),
+            format!("Level · {level:?}")
+        );
+    }
+    apply_control(&mut w, Control::PublishStatus);
+    assert!(matches!(
+        w.command(),
+        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
+            if matches!(request.as_ref(), ClientMessage::PublishExternalStatus {
+                workspace_id: Some(target), source, label, detail: Some(detail), level: StatusLevel::Info, ..
+            } if *target == id && source == "release.fixture" && label == "Verification" && detail == "Platform checks")
+    ));
+    apply_control(&mut w, Control::ClearStatus);
+    assert!(matches!(
+        w.command(),
+        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
+            if matches!(request.as_ref(), ClientMessage::ClearExternalStatus { workspace_id: Some(target), source, .. }
+                if *target == id && source == "release.fixture")
+    ));
+    for state in [
+        AgentState::Thinking,
+        AgentState::WaitingForApproval,
+        AgentState::Error,
+        AgentState::Idle,
+    ] {
+        apply_control(&mut w, Control::AgentStateChoice);
+        assert_eq!(w.app.state.settings.diagnostics.agent, Some((agent, state)));
+    }
+    apply_control(&mut w, Control::SetAgentStatus);
+    assert!(matches!(
+        w.command(),
+        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
+            if matches!(*request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
+                state: AgentState::Idle, .. } if target == id && pane == agent)
+    ));
+}

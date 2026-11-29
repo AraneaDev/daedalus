@@ -1249,6 +1249,7 @@ shortcut = "Ctrl+R"
             "action-smoke",
             "--dir",
             ws_dir.to_str().unwrap(),
+            "--provision",
         ])
         .output()
         .await
