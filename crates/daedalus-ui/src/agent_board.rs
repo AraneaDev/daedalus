@@ -13,8 +13,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
+mod attention;
 mod editor;
 pub mod plans;
+pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
 pub use plans::{PlanAction, PlanView};
 
@@ -59,6 +61,8 @@ pub enum Action {
     CancelTask { task: Uuid, redispatch: bool },
     FollowUp(u64),
     Plan(PlanAction),
+    Attention(AttentionTarget),
+    AttentionBack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +130,7 @@ pub struct AgentBoard {
     pub tab: Tab,
     pub first: usize,
     pub focused: Option<Action>,
+    pub attention_return: Option<AttentionTarget>,
     pub snapshot: Option<Board>,
     pub pending: Option<Uuid>,
     pub deferred: Option<Request>,
@@ -176,6 +181,7 @@ pub struct BoardLayout {
     pub bounds: Rect,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
+    pub first: usize,
     pub max_first: usize,
 }
 
@@ -1073,11 +1079,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             if panel.details.is_none() || wide {
                 rows.extend(match panel.tab {
                     Tab::Tasks => {
-                        let mut tasks = if panel.plans_supported {
-                            plans::compact_rows(panel)
-                        } else {
-                            Vec::new()
-                        };
+                        let mut tasks = attention::attention_rows(panel, snapshot);
+                        if panel.plans_supported {
+                            tasks.extend(plans::compact_rows(panel));
+                        }
                         tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
                         tasks
                     }
@@ -1125,7 +1130,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         visible -= 1;
     }
     let max_first = len.saturating_sub(visible);
-    let first = panel.first.min(max_first);
+    let mut first = panel.first.min(max_first);
+    if matches!(panel.focused, Some(Action::Attention(_)))
+        && let Some(row) = rows.iter().position(|line| {
+            line.iter()
+                .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
+        })
+    {
+        first = first.clamp(row.saturating_sub(visible - 1), row);
+    }
     let span = if details.is_some() { w / 2. } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
         push(line, top + index, x, span);
@@ -1151,6 +1164,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     BoardLayout {
         bounds,
         items,
+        first,
         max_first,
         editor_session: panel.editor.as_ref().map(|editor| editor.session),
     }

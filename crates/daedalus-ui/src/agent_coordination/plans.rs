@@ -2,6 +2,7 @@ use super::{Action, DaedalusApp, Editor, Instant, Uuid};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_plan::{self, Command, PlanStatus};
+use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{EditorKind, PlanAction, PlanView, is_visible, plans};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
@@ -84,6 +85,7 @@ impl DaedalusApp {
         panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
         match result {
             Ok(board) => {
+                let mut closed_editor = false;
                 if pending.write {
                     panel.plans.refresh_at = Some(Instant::now());
                 }
@@ -104,18 +106,23 @@ impl DaedalusApp {
                                 Some("The goal changed. Review its current revision.".into());
                         }
                         panel.editor = None;
+                        closed_editor = true;
                         panel.first = 0;
-                        panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                        panel.focused = Some(back_action(panel));
                     }
                 }
                 if let Some(Action::Plan(PlanAction::Approve { plan_id, revision })) =
                     &panel.focused
                     && !current_proposal(&board, *plan_id, *revision)
                 {
-                    panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                    panel.focused = Some(back_action(panel));
                     panel.first = 0;
                 }
                 panel.plans.board = Some(board);
+                if closed_editor && panel.plans.view.is_none() {
+                    panel.restore_attention_focus();
+                }
+                panel.sync_attention_focus();
             }
             Err(error) => {
                 panel.plans.error = Some(error);
@@ -202,16 +209,18 @@ impl DaedalusApp {
                 panel.details = None;
                 panel.plans.view = Some(view);
                 panel.first = 0;
-                panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                panel.focused = Some(back_action(panel));
             }
             PlanAction::Close => {
                 panel.plans.view = None;
                 panel.first = 0;
-                panel.focused = if panel.snapshot.is_some() {
-                    Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
-                } else {
-                    Some(Action::Toggle)
-                };
+                if !panel.restore_attention_focus() {
+                    panel.focused = if panel.snapshot.is_some() {
+                        Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
+                    } else {
+                        Some(Action::Toggle)
+                    };
+                }
             }
             PlanAction::NewGoal => self.open_plan_editor(EditorKind::NewGoal),
             PlanAction::SelectLead(session, name) => {
@@ -289,7 +298,7 @@ impl DaedalusApp {
                     .as_ref()
                     .is_some_and(|board| current_proposal(board, plan_id, revision))
                 {
-                    panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                    panel.focused = Some(back_action(panel));
                     self.request_agent_plan(Some(Command::Approve { plan_id, revision }), None);
                 } else {
                     panel.plans.error =
@@ -297,7 +306,7 @@ impl DaedalusApp {
                     panel.plans.refresh_at = Some(Instant::now());
                     panel.plans.write_error = true;
                     panel.first = 0;
-                    panel.focused = Some(back_action(panel.plans.view.as_ref()));
+                    panel.focused = Some(back_action(panel));
                 }
             }
             PlanAction::CopyLeadCommand => {
@@ -310,15 +319,6 @@ impl DaedalusApp {
             }
         }
     }
-}
-
-pub(super) fn back_action(view: Option<&PlanView>) -> Action {
-    Action::Plan(match view {
-        Some(PlanView::Overview) => PlanAction::Close,
-        Some(PlanView::Plan(_)) => PlanAction::Open(PlanView::Overview),
-        Some(PlanView::Task(id, _)) => PlanAction::Open(PlanView::Plan(*id)),
-        None => PlanAction::Open(PlanView::Overview),
-    })
 }
 
 fn online(panel: &daedalus_ui::agent_board::AgentBoard, name: &str) -> bool {

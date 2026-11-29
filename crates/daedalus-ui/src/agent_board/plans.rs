@@ -176,6 +176,19 @@ pub fn can_create(plans: &Plans) -> bool {
     })
 }
 
+pub fn back_action(panel: &AgentBoard) -> Action {
+    if let (Some(target), Some(view)) = (&panel.attention_return, &panel.plans.view)
+        && target.opens_plan_view(view)
+    {
+        return Action::AttentionBack;
+    }
+    Action::Plan(match &panel.plans.view {
+        Some(PlanView::Overview) => PlanAction::Close,
+        Some(PlanView::Plan(_)) | None => PlanAction::Open(PlanView::Overview),
+        Some(PlanView::Task(id, _)) => PlanAction::Open(PlanView::Plan(*id)),
+    })
+}
+
 pub(super) fn view_rows(
     panel: &AgentBoard,
     view: &PlanView,
@@ -183,12 +196,7 @@ pub(super) fn view_rows(
     back_visible: bool,
 ) -> (Vec<Cell>, Rows) {
     let mut list = List::new(width);
-    let back = match view {
-        PlanView::Overview => PlanAction::Close,
-        PlanView::Plan(_) => PlanAction::Open(PlanView::Overview),
-        PlanView::Task(plan, _) => PlanAction::Open(PlanView::Plan(*plan)),
-    };
-    let back = back_visible.then_some(Action::Plan(back));
+    let back = back_visible.then(|| back_action(panel));
     if let Some(error) = &panel.plans.error {
         list.text(error, Appearance::Muted);
     }

@@ -129,7 +129,7 @@ impl DaedalusApp {
         }
         if let Some(action) = self.agent_board_action_at(metrics) {
             if !matches!(action, daedalus_ui::agent_board::Action::Field(..)) {
-                self.state.agent_board.focused = Some(action.clone());
+                self.focus_agent_board(action.clone());
             }
             self.activate_agent_board(action);
         } else if !daedalus_ui::agent_board::is_visible(&self.state) {
