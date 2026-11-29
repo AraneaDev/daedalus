@@ -50,6 +50,9 @@ const knownReads = new Set([
   "worktree.list", "setup.inspect",
   "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.search",
   "terminal.failure_trace", "terminal.preview_image",
+  "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
+  "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
+  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "workspace.activity",
 ]);
 
 function announce(message, error = false) {
@@ -68,6 +71,9 @@ async function request(path, payload, mutates = false) {
     options.method = "POST";
     headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(payload);
+    if (new TextEncoder().encode(options.body).length > 2 * 1024 * 1024) {
+      throw new Error("This action exceeds the daemon’s 2 MiB request limit.");
+    }
   }
   let response;
   try {
@@ -191,7 +197,7 @@ function renderWorkspace(workspace) {
   const empty = byId("empty-state");
   byId("workspace-name").textContent = workspace?.name ?? "Workbench";
   byId("workspace-path").textContent = workspace?.root_dir ?? "";
-  for (const id of ["workspace-actions", "add-terminal", "workspace-details"]) byId(id).hidden = !workspace;
+  for (const id of ["workspace-actions", "add-terminal", "workspace-details", "open-board", "open-activity"]) byId(id).hidden = !workspace;
   byId("open-worktrees").disabled = !workspace?.project?.repository;
   byId("provision").hidden = !workspace?.default_panes_pending;
   if (workspace) {
@@ -211,7 +217,10 @@ function renderWorkspace(workspace) {
       list.replaceChildren(...(lines.length ? lines : ["No additional workspace details."]).map((line) => element("li", line)));
     }
   }
-  if (!workspace?.panes.some(({ id }) => id === paneId)) setPane(workspace?.panes[0]?.id ?? null);
+  if (!workspace?.panes.some(({ id }) => id === paneId)) {
+    const preferred = workspace && storageGet(localStorage, "daedalus.browser.pane." + workspace.id);
+    setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null);
+  }
   const roles = new Map();
   renderNavigation("terminals", (workspace?.panes ?? []).map((pane) => {
     const count = (roles.get(pane.role) ?? 0) + 1;
@@ -224,6 +233,7 @@ function renderWorkspace(workspace) {
   if (currentPane) byId("terminal-capture").readOnly = typeof currentPane.status !== "string";
   empty.hidden = Boolean(paneId);
   if (!paneId) empty.textContent = workspace ? "This workspace has no open terminals." : "No open workspaces. Create a workspace to get started.";
+  document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
 async function loadWorkspace() {
@@ -300,6 +310,7 @@ function refreshEvents() {
     eventCursor = page.cursor;
     actionEvents = [...(page.gap ? [] : actionEvents), ...page.events].slice(-256);
     renderActivity();
+    document.dispatchEvent(new CustomEvent("workbench:events", { detail: page }));
     return page;
   }).finally(() => { eventsFlight = null; });
   return eventsFlight;
@@ -324,6 +335,7 @@ function setPane(id) {
   if (paneId === id) return;
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   paneId = id;
+  if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
     matches: [], matchIndex: -1, pressedMouse: null, mouseCell: "",
@@ -345,6 +357,7 @@ function setPane(id) {
   updateTerminalMeta();
   if (!id && hadFocus) (activeWorkspace ? byId("add-terminal") : byId("new-workspace")).focus();
   if (id) void pollTerminal();
+  document.dispatchEvent(new CustomEvent("workbench:pane"));
 }
 
 const ansiDark = [
@@ -522,7 +535,10 @@ function applyTerminalUpdate(update) {
   if (grid && terminal.grid?.history_generation !== grid.history_generation && terminal.grid) resetHistory();
   terminal.grid = grid;
   updateTerminalMeta();
-  if (update.snapshot || update.deltas.length) drawTerminal();
+  if (update.snapshot || update.deltas.length) {
+    drawTerminal();
+    document.dispatchEvent(new CustomEvent("workbench:grid"));
+  }
 }
 
 async function pollTerminal() {
@@ -1755,13 +1771,17 @@ on("image-form", "submit", (event) => {
 });
 
 function setTheme(theme) {
-  const value = theme === "light" ? "light" : "dark";
+  const value = theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") :
+    theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = value;
   byId("theme").textContent = value === "light" ? "Dark theme" : "Light theme";
   (value === "light" ? ansiLight : ansiDark).forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
-  storageSet(localStorage, "daedalus.theme", value);
+  storageSet(localStorage, "daedalus.theme", theme);
 }
-setTheme(storageGet(localStorage, "daedalus.theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+setTheme(storageGet(localStorage, "daedalus.theme") || "system");
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  if (storageGet(localStorage, "daedalus.theme") === "system") setTheme("system");
+});
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 on("theme", "click", toggleTheme);
 
@@ -1785,6 +1805,10 @@ function renderCommands() {
     ["Refresh workspace", refreshAll, true, "workspace.state"],
     ["Change theme", toggleTheme, true],
     ["Diagnostics", showDiagnostics, true, "session.inspect"],
+    ["Settings", () => byId("open-settings").click(), true, "settings.get"],
+    ["Sharing", () => byId("open-sharing").click(), true, "sharing.repo_status"],
+    ["Agent Board", () => byId("open-board").click(), Boolean(activeWorkspace), "agent.board"],
+    ["Activity", () => byId("open-activity").click(), Boolean(activeWorkspace), "workspace.activity"],
     ["Workspace actions", () => byId("workspace-actions").click(), Boolean(activeWorkspace)],
     ["Add terminal", () => openPaneForm(), Boolean(activeWorkspace), "terminal.spawn"],
     ["Focus terminal", focusTerminalCapture, Boolean(paneId), "terminal.send_bytes"],

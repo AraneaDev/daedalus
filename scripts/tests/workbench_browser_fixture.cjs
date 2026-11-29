@@ -48,10 +48,19 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 async function start(t, workspace = userWorkspace) {
   const calls = [];
-  const state = { workspace, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
+  const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
+  const state = {
+    settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
+    library: { revision: 2, templates: [] }, board: { mode: "require_approval", orchestrator: null, participants: [], proposals: [], tasks: [], recent: [] },
+    workspace, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
-    const asset = { "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"], "/workbench.js": ["workbench.js", "text/javascript"] }[path];
+    const asset = {
+      "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
+      "/workbench.js": ["workbench.js", "text/javascript"],
+      "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
+      "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
+    }[path];
     if (asset) {
       response.writeHead(200, {
         "Content-Type": asset[1],
@@ -98,7 +107,109 @@ async function start(t, workspace = userWorkspace) {
     calls.push(call);
     const data = call.request;
     let result;
+    const agent = (kind, values = {}) => rpc("AgentBus", { kind, ...values });
+    const record = (kind, values) => state.board.recent.push({ sequence: state.board.recent.length + 1, kind, ...values });
     switch (data.action) {
+      case "settings.get": result = rpc("Workbench", state.settings); break;
+      case "settings.update":
+        if (state.settingsConflict) {
+          state.settingsConflict = false;
+          state.settings = { revision: 4, document: { ...state.settings.document, name: "Changed in another client" } };
+          result = rpc("WorkbenchConflict", state.settings);
+          break;
+        }
+        assert.equal(data.revision, state.settings.revision);
+        state.settings = { revision: data.revision + 1, document: data.document };
+        result = rpc("Workbench", state.settings);
+        break;
+      case "widget.create":
+        assert.equal(data.revision, state.settings.revision);
+        state.settings = { revision: data.revision + 1, document: { ...state.settings.document, widgets: [...state.settings.document.widgets, data.widget] } };
+        result = rpc("Workbench", state.settings);
+        break;
+      case "widget.preview":
+        result = rpc("WidgetResult", { label: "Checks passing", level: "ok", details: [["Branch", "main"]] });
+        break;
+      case "widget.results": result = rpc("WidgetResults", []); break;
+      case "widget.template.list": result = rpc("WidgetLibrary", state.library); break;
+      case "widget.template.update":
+        assert.equal(data.revision, state.library.revision);
+        state.library = { revision: data.revision + 1, templates: data.templates };
+        result = rpc("WidgetLibrary", state.library);
+        break;
+      case "sharing.repo_status": result = rpc("WorkspaceRepoStatus", true); break;
+      case "sharing.preview_import":
+        result = rpc("WorkspaceImportPreview", {
+          workspace_id: fixture.workspace, revision: state.settings.revision, linked: data.linked,
+          incoming: { ...state.settings.document, name: "Imported project" },
+          current: state.settings.document, proposed: state.settings.document,
+          conflicts: [{ path: "name", base: '"Base"', local: '"Fixture project"', incoming: '"Imported project"' }],
+        });
+        break;
+      case "sharing.resolve_import":
+        result = rpc("WorkspaceImportPreview", {
+          workspace_id: fixture.workspace, revision: data.revision, linked: data.linked, incoming: data.incoming,
+          current: state.settings.document, proposed: data.incoming, conflicts: [],
+        });
+        break;
+      case "sharing.apply_import":
+        assert.equal(data.revision, state.settings.revision);
+        assert.deepEqual(data.resolutions, { name: "incoming" });
+        state.settings = { revision: data.revision + 1, document: data.incoming };
+        result = rpc("Workbench", state.settings);
+        break;
+      case "sharing.export": result = rpc("WorkbenchToml", 'version = 1\nname = "Fixture project"\n'); break;
+      case "agent.board": result = agent("board", state.board); break;
+      case "agent.list": result = agent("members", { participants: state.board.participants, orchestrator: state.board.orchestrator }); break;
+      case "agent.join":
+        state.board.participants.push({ name: data.name, pane: data.pane, online: true });
+        record("joined", { name: data.name, pane: data.pane });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.select_orchestrator":
+        state.board.orchestrator = data.name;
+        record("orchestrator_selected", { name: data.name });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.dispatch": {
+        const task = { id: "88888888-8888-4888-8888-888888888888", from: data.from, to: data.to, goal: data.goal, done_when: data.done_when, artifacts: data.artifacts, claimed: false };
+        state.board.proposals.push(task);
+        record("task_proposed", { task });
+        result = agent("proposed", { task });
+        break;
+      }
+      case "agent.approve": {
+        const [task] = state.board.proposals.splice(0, 1);
+        state.board.tasks.push(task);
+        record("task_dispatched", { task });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      }
+      case "agent.claim": {
+        const task = state.board.tasks.find(({ to }) => to === data.name);
+        if (task) task.claimed = true;
+        if (task) record("task_claimed", { name: data.name, task: task.id });
+        result = agent("claimed", { task });
+        break;
+      }
+      case "agent.finish":
+        state.board.tasks = state.board.tasks.filter(({ id }) => id !== data.task);
+        record("task_finished", { name: data.name, task: data.task, outcome: data.outcome, result: data.result });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.send":
+        record("message", { from: data.from, to: data.to, text: data.text });
+        result = agent("updated", { sequence: state.board.recent.length });
+        break;
+      case "agent.inbox":
+        result = agent("inbox", {
+          tasks: state.board.tasks.filter(({ to }) => to === data.name),
+          messages: { cursor: state.board.recent.length, gap: false, events: state.board.recent.filter((e) => e.kind === "message" && e.to === data.name && e.sequence > data.after) },
+        });
+        break;
+      case "agent.timeline":
+        result = agent("timeline", { page: { cursor: state.board.recent.length, gap: false, events: state.board.recent.filter((e) => e.sequence > data.after) } });
+        break;
       case "workspace.list": result = rpc("Workspaces", state.workspace ? [state.workspace] : []); break;
       case "workspace.state": result = rpc("WorkspaceResolved", state.workspace); break;
       case "session.inspect":
@@ -377,4 +488,89 @@ test("an ambiguous write reconciles workspace state and reuses its mutation ID",
   const after = calls.findLastIndex(({ request }) => request.action === "terminal.input");
   assert.deepEqual(calls[before], calls[after]);
   assert(calls.slice(before + 1, after).some(({ request }) => request.action === "workspace.state"));
+});
+
+test("settings preserve a stale draft and widget preview and create use the reviewed revision", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.settingsConflict = true;
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("My draft");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText(/changed since you opened settings/i).waitFor();
+  assert.equal(await settings.getByLabel("Workspace name").inputValue(), "My draft");
+  await settings.getByRole("button", { name: "Load current settings" }).click();
+  assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Changed in another client");
+  await settings.getByLabel("Workspace name").fill("Reviewed name");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget" }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Build health");
+  await editor.getByRole("button", { name: "Add element" }).click();
+  await editor.getByLabel("Label text").fill("Checks");
+  await editor.getByRole("button", { name: "Preview widget" }).click();
+  await editor.getByText(/Checks passing/).waitFor();
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByRole("heading", { name: "Build health" }).waitFor();
+  const mutation = calls.find(({ request }) => request.action === "widget.create");
+  assert.equal(mutation.request.revision, 5);
+  assert.deepEqual(mutation.request.widget.definition.display.elements, [{ kind: "label", text: "Checks" }]);
+  assert.match(mutation.request_id, uuid);
+});
+
+test("sharing previews a browser file and requires a reviewed conflict resolution before apply", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  const contents = 'version = 1\nname = "Imported project"\n';
+  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+    name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from(contents),
+  });
+  await sharing.getByRole("button", { name: "Preview import" }).click();
+  await sharing.getByText("A choice is required for each conflict.").waitFor();
+  await sharing.getByRole("radio", { name: "Use incoming" }).check();
+  await sharing.getByRole("button", { name: "Review resolutions" }).click();
+  await sharing.getByText("Review complete. Apply the proposed workspace settings.").waitFor();
+  await sharing.getByRole("button", { name: "Apply reviewed import" }).click();
+  await sharing.getByText("Workspace settings imported.").waitFor();
+  const preview = calls.find(({ request }) => request.action === "sharing.preview_import");
+  const applied = calls.find(({ request }) => request.action === "sharing.apply_import");
+  assert.deepEqual(preview.request.source, { Text: contents });
+  assert.equal(applied.request.revision, 3);
+  assert.deepEqual(applied.request.resolutions, { name: "incoming" });
+  const download = page.waitForEvent("download");
+  await sharing.getByRole("button", { name: "Export workspace TOML" }).click();
+  assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
+});
+
+test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "worker", pane: secondPane, online: true },
+  ];
+  state.board.orchestrator = "lead";
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("dialog", { name: "Agent Board" });
+  await board.getByRole("button", { name: "Dispatch work" }).click();
+  const dispatch = page.getByRole("dialog", { name: "Dispatch work" });
+  await dispatch.getByLabel("Recipient").selectOption("worker");
+  await dispatch.getByLabel("Goal").fill("Run the fixture");
+  await dispatch.getByLabel("Done when").fill("Output is green");
+  await dispatch.getByRole("button", { name: "Dispatch task" }).click();
+  await board.getByRole("heading", { name: "Run the fixture" }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.claim"));
+  await board.getByRole("button", { name: "Approve task · Run the fixture" }).click();
+  await board.getByRole("button", { name: "Claim next task · worker" }).click();
+  await board.getByRole("button", { name: "Finish task · Run the fixture" }).click();
+  const finish = page.getByRole("dialog", { name: "Finish task" });
+  await finish.getByLabel("Result").fill("All green");
+  await finish.getByRole("button", { name: "Save task outcome" }).click();
+  await board.getByText("Task finished.").waitFor();
+  assert.deepEqual(calls.filter(({ request }) => ["agent.dispatch", "agent.approve", "agent.claim", "agent.finish"].includes(request.action))
+    .map(({ request }) => request.action), ["agent.dispatch", "agent.approve", "agent.claim", "agent.finish"]);
+  assert.equal(calls.find(({ request }) => request.action === "agent.finish").request.name, "worker");
 });
