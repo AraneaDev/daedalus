@@ -1229,7 +1229,7 @@ mod test_support {
         conn.capabilities.action_v2_ids =
             vec!["settings.update".into(), "sharing.apply_import".into()];
         let workspace_id = WorkspaceId::new();
-        let document = WorkspaceDocument::default();
+        let document = WorkspaceDocument::new("Settings".into());
         let token = Uuid::new_v4();
         let reviewed =
             std::collections::BTreeMap::from([("widgets".into(), ConflictChoice::Local)]);
