@@ -101,7 +101,22 @@ pub(super) async fn launch_assignment(
         AssignmentLaunch::SavedRunner => conn.capabilities.runner_assignment_supported,
         AssignmentLaunch::ReviewedRunner => conn.capabilities.guarded_runner_assignment_supported,
     };
-    let summary = if use_saved_runner {
+    let summary = if launch != AssignmentLaunch::Direct && conn.supports("setup.launch_runner") {
+        let action = ActionRequest::LaunchRunner {
+            workspace_id,
+            expected: assignment.clone(),
+            cols,
+            rows,
+        };
+        match conn
+            .action(action)
+            .await
+            .and_then(typed_actions::rpc_value)?
+        {
+            ResponsePayload::PaneSpawned(summary) => summary,
+            _ => return Err(typed_actions::unexpected("setup.launch_runner")),
+        }
+    } else if use_saved_runner {
         match conn
             .call(ClientMessage::LaunchRunnerAssignment {
                 workspace_id,
@@ -157,6 +172,30 @@ async fn store_on_daemon(
     if let Err(message) = daedalus_proto::validate_assignments(entries) {
         return Ok(Err(SetupSaveError::Other(message)));
     }
+    if conn.supports("setup.save_and_launch") {
+        let action = ActionRequest::SaveAndLaunch {
+            workspace_id,
+            expected,
+            assignments: entries.to_vec(),
+            launch: Vec::new(),
+            cols: DEFAULT_PANE_COLS,
+            rows: DEFAULT_PANE_ROWS,
+        };
+        return match conn.action(action).await {
+            Ok(ActionValue::Setup(result)) if result.committed && result.outcomes.is_empty() => {
+                Ok(Ok(()))
+            }
+            Ok(ActionValue::Setup(result)) if !result.committed => {
+                Ok(Err(SetupSaveError::Conflict))
+            }
+            Ok(_) => Ok(Err(SetupSaveError::Other(
+                "Unexpected reply while saving launch presets. Check the workspace settings."
+                    .into(),
+            ))),
+            Err(RpcError::Proto(error)) => Ok(Err(SetupSaveError::Other(error.to_string()))),
+            Err(error) => Err(error),
+        };
+    }
     match conn
         .call(ClientMessage::SetProjectSetup {
             workspace_id,
@@ -182,23 +221,24 @@ pub(super) async fn save_project_setup(
     entries: Vec<Assignment>,
     request_id: u64,
 ) -> Result<(), RpcError> {
-    let result = if conn.capabilities.project_setup_supported {
-        store_on_daemon(
-            conn,
-            workspace_id,
-            &entries,
-            ProjectSetupBaseline::default(),
-        )
-        .await?
-        .map_err(|error| match error {
-            SetupSaveError::Conflict => {
-                "Using the project setup already saved on the daemon.".into()
-            }
-            SetupSaveError::Other(message) => message,
-        })
-    } else {
-        Err("This daemon does not support saving project settings.".into())
-    };
+    let result =
+        if conn.capabilities.project_setup_supported || conn.supports("setup.save_and_launch") {
+            store_on_daemon(
+                conn,
+                workspace_id,
+                &entries,
+                ProjectSetupBaseline::default(),
+            )
+            .await?
+            .map_err(|error| match error {
+                SetupSaveError::Conflict => {
+                    "Using the project setup already saved on the daemon.".into()
+                }
+                SetupSaveError::Other(message) => message,
+            })
+        } else {
+            Err("This daemon does not support saving project settings.".into())
+        };
     sink.emit(UiEvent::ProjectSetupMigrationFinished {
         workspace_id,
         request_id,
@@ -215,13 +255,14 @@ pub(super) async fn save_workspace_settings(
     expected: ProjectSetupBaseline,
     request_id: u64,
 ) -> Result<(), RpcError> {
-    let result = if conn.capabilities.project_setup_supported {
-        store_on_daemon(conn, workspace_id, &entries, expected).await?
-    } else {
-        Err(SetupSaveError::Other(
-            "This daemon does not support saving project settings.".into(),
-        ))
-    };
+    let result =
+        if conn.capabilities.project_setup_supported || conn.supports("setup.save_and_launch") {
+            store_on_daemon(conn, workspace_id, &entries, expected).await?
+        } else {
+            Err(SetupSaveError::Other(
+                "This daemon does not support saving project settings.".into(),
+            ))
+        };
     let conflict = matches!(result, Err(SetupSaveError::Conflict));
     sink.emit(UiEvent::WorkspaceSettingsSaved {
         workspace_id,
@@ -554,6 +595,48 @@ mod tests {
         fn emit(&self, event: UiEvent) {
             self.0.lock().unwrap().push(event);
         }
+    }
+
+    #[tokio::test]
+    async fn saves_launch_presets_without_launching_on_a_typed_peer() {
+        let (stream, mut peer) = ipc_pair().await;
+        let events = Arc::new(Events::default());
+        let sink: Arc<dyn UiEventSink> = events.clone();
+        let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+        conn.capabilities.action_v2_ids = vec!["setup.save_and_launch".into()];
+        let workspace_id = WorkspaceId::new();
+        let expected = ProjectSetupBaseline::default();
+        let send =
+            save_workspace_settings(&conn, &sink, workspace_id, Vec::new(), expected.clone(), 8);
+        let serve = async {
+            let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected typed setup");
+            };
+            assert!(call.request_id.is_some());
+            assert!(
+                matches!(call.request, ActionRequest::SaveAndLaunch { workspace_id: id, expected: baseline, assignments, launch, .. }
+                if id == workspace_id && baseline == expected && assignments.is_empty() && launch.is_empty())
+            );
+            action_reply(
+                &mut peer,
+                request.id,
+                ActionValue::Setup(SetupLaunch {
+                    committed: true,
+                    baseline: ProjectSetupBaseline {
+                        assignments: Some(Vec::new()),
+                    },
+                    outcomes: Vec::new(),
+                }),
+            )
+            .await;
+        };
+        let (result, ()) = tokio::join!(send, serve);
+        result.unwrap();
+        assert!(
+            matches!(events.0.lock().unwrap().as_slice(), [UiEvent::WorkspaceSettingsSaved { workspace_id: id, request_id: 8, result: Ok(()) }] if *id == workspace_id)
+        );
+        conn.close().await;
     }
 
     #[tokio::test]
