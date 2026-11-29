@@ -8,8 +8,16 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 mod schema;
+use crate::{
+    ActivityCursor, AgentState, StatusLevel,
+    agent_bus::{ApprovalMode, Outcome},
+    workbench::{
+        ConflictChoice, WidgetDefinition, WidgetInstance, WidgetTemplate, WorkspaceCreationPreview,
+        WorkspaceDocument, WorkspaceImportSource,
+    },
+};
 use schema::Shape;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -122,6 +130,56 @@ define_actions! {
     ForwardFailure { runner_pane_id: PaneId, agent_pane_id: PaneId } => "terminal.forward_failure", true;
     PreviewImage { workspace_id: WorkspaceId, path: String } => "terminal.preview_image", false;
     RunWorkspaceAction { workspace_id: WorkspaceId, action_id: String } => "workspace.run_manifest_action", true;
+    GetSettings { workspace_id: WorkspaceId } => "settings.get", false;
+    UpdateSettings { workspace_id: WorkspaceId, revision: u64, document: WorkspaceDocument, scope: Option<SettingsScope> } => "settings.update", true;
+    WidgetCreate { workspace_id: WorkspaceId, revision: u64, widget: WidgetInstance } => "widget.create", true;
+    WidgetUpdate { workspace_id: WorkspaceId, revision: u64, widget: WidgetInstance } => "widget.update", true;
+    WidgetDuplicate { workspace_id: WorkspaceId, revision: u64, widget_id: String, new_id: String } => "widget.duplicate", true;
+    WidgetRemove { workspace_id: WorkspaceId, revision: u64, widget_id: String } => "widget.remove", true;
+    WidgetMove { workspace_id: WorkspaceId, revision: u64, widget_id: String, position: usize } => "widget.move", true;
+    WidgetPin { workspace_id: WorkspaceId, revision: u64, widget_id: String, pinned: bool } => "widget.pin", true;
+    WidgetPreview { workspace_id: WorkspaceId, name: String, definition: WidgetDefinition } => "widget.preview", false;
+    WidgetResults { workspace_id: WorkspaceId } => "widget.results", false;
+    WidgetRefresh { workspace_id: WorkspaceId, widget: String } => "widget.refresh", true;
+    WidgetActivate { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: Option<String>, cols: u16, rows: u16 } => "widget.activate", true;
+    ListTemplates {} => "widget.template.list", false;
+    UpdateTemplates { revision: u64, templates: Vec<WidgetTemplate> } => "widget.template.update", true;
+    DecodeTemplate { text: String } => "widget.template.decode", false;
+    EncodeTemplate { template: WidgetTemplate } => "widget.template.encode", false;
+    PreviewImport { workspace_id: WorkspaceId, source: WorkspaceImportSource, linked: bool } => "sharing.preview_import", false;
+    ResolveImport { workspace_id: WorkspaceId, revision: u64, incoming: WorkspaceDocument, linked: bool, resolutions: BTreeMap<String, ConflictChoice> } => "sharing.resolve_import", false;
+    ApplyImport { workspace_id: WorkspaceId, revision: u64, incoming: WorkspaceDocument, linked: bool, resolutions: BTreeMap<String, ConflictChoice> } => "sharing.apply_import", true;
+    ExportWorkspace { workspace_id: WorkspaceId } => "sharing.export", false;
+    PreviewCreation { root_dir: PathBuf, source: WorkspaceImportSource, linked: bool } => "sharing.preview_creation", false;
+    ApplyCreation { preview: WorkspaceCreationPreview } => "sharing.apply_creation", true;
+    RepoStatus { workspace_id: WorkspaceId } => "sharing.repo_status", false;
+    AgentJoin { workspace_id: WorkspaceId, name: String, pane: PaneId } => "agent.join", true;
+    AgentLeave { workspace_id: WorkspaceId, name: String } => "agent.leave", true;
+    AgentSelectOrchestrator { workspace_id: WorkspaceId, name: String } => "agent.select_orchestrator", true;
+    AgentList { workspace_id: WorkspaceId } => "agent.list", false;
+    AgentBoard { workspace_id: WorkspaceId } => "agent.board", false;
+    AgentSetApprovalMode { workspace_id: WorkspaceId, mode: ApprovalMode } => "agent.set_approval_mode", true;
+    AgentDispatch { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String> } => "agent.dispatch", true;
+    AgentApprove { workspace_id: WorkspaceId, task: Uuid } => "agent.approve", true;
+    AgentReject { workspace_id: WorkspaceId, task: Uuid } => "agent.reject", true;
+    AgentClaim { workspace_id: WorkspaceId, name: String } => "agent.claim", true;
+    AgentFinish { workspace_id: WorkspaceId, name: String, task: Uuid, outcome: Outcome, result: String } => "agent.finish", true;
+    AgentCancel { workspace_id: WorkspaceId, from: String, task: Uuid } => "agent.cancel", true;
+    AgentSend { workspace_id: WorkspaceId, from: String, to: String, text: String } => "agent.send", true;
+    AgentInbox { workspace_id: WorkspaceId, name: String, after: u64 } => "agent.inbox", false;
+    AgentTimeline { workspace_id: WorkspaceId, after: u64 } => "agent.timeline", false;
+    PublishStatus { workspace_id: WorkspaceId, source: String, level: StatusLevel, label: String, detail: Option<String> } => "status.publish", true;
+    ClearStatus { workspace_id: WorkspaceId, source: Option<String> } => "status.clear", true;
+    SetAgentStatus { pane_id: PaneId, state: AgentState } => "status.set_agent", true;
+    ReadActivity { workspace_id: WorkspaceId, after: Option<ActivityCursor> } => "workspace.activity", false;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsScope {
+    Layout,
+    PaneWidgets,
+    Widgets,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

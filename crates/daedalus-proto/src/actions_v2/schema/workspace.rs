@@ -2,18 +2,6 @@ use super::{Shape, fields, json, object};
 use crate::{RecentProject, SetupInspection, types::*};
 use std::{collections::HashMap, path::PathBuf};
 
-macro_rules! record {
-    ($ty:ty { $($field:ident: $kind:ty),* $(,)? } $(optional { $($optional:ident: $optional_kind:ty),* $(,)? })?) => {
-        shape!($ty, object(
-            json!({
-                $(stringify!($field): <$kind>::shape(),)*
-                $($(stringify!($optional): <$optional_kind>::shape(),)*)?
-            }),
-            vec![$(stringify!($field).into()),*]
-        ));
-    };
-}
-
 shape!(
     u32,
     json!({"type": "integer", "minimum": 0, "maximum": u32::MAX})

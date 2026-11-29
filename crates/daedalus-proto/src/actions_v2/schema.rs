@@ -1,8 +1,19 @@
-use super::{BranchIntent, EventCursor};
+use super::{BranchIntent, EventCursor, SettingsScope};
 use crate::actions::{ActionDefinition, DefaultAgent, PaneProvisionOptions};
+use crate::{
+    ActivityCursor,
+    agent_bus::{ApprovalMode, Outcome},
+    workbench::{
+        WidgetActionResult, WidgetLibrary, WidgetResult, WidgetSnapshot, WidgetTemplate,
+        WorkbenchState, WorkspaceCreationPreview, WorkspaceImportPreview,
+    },
+};
 use crate::{Assignment, PaneId, PaneRole, ProjectSetupBaseline, WorkspaceId};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 use uuid::Uuid;
 
 pub(super) trait Shape {
@@ -30,6 +41,19 @@ macro_rules! shape {
     };
 }
 
+macro_rules! record {
+    ($ty:ty { $($field:ident: $kind:ty),* $(,)? } $(optional { $($optional:ident: $optional_kind:ty),* $(,)? })?) => {
+        shape!($ty, object(
+            json!({
+                $(stringify!($field): <$kind>::shape(),)*
+                $($(stringify!($optional): <$optional_kind>::shape(),)*)?
+            }),
+            vec![$(stringify!($field).into()),*]
+        ));
+    };
+}
+
+mod workbench;
 mod workspace;
 
 shape!(bool, json!({"type": "boolean"}));
@@ -72,6 +96,19 @@ shape!(
     )
 );
 shape!(
+    SettingsScope,
+    json!({"enum": ["layout", "pane_widgets", "widgets"]})
+);
+shape!(
+    ApprovalMode,
+    json!({"enum": ["require_approval", "auto_start"]})
+);
+shape!(Outcome, json!({"enum": ["completed", "blocked"]}));
+record!(ActivityCursor {
+    epoch: WorkspaceId,
+    seq: u64
+});
+shape!(
     PaneProvisionOptions,
     fields(json!({
         "agent": DefaultAgent::shape(),
@@ -98,6 +135,12 @@ impl<T: Shape> Shape for Option<T> {
 impl<T: Shape> Shape for HashMap<String, T> {
     fn shape() -> Value {
         json!({"type": "object", "additionalProperties": T::shape()})
+    }
+}
+
+impl<T: Shape> Shape for BTreeMap<String, T> {
+    fn shape() -> Value {
+        HashMap::<String, T>::shape()
     }
 }
 
@@ -268,6 +311,51 @@ fn output(id: &str) -> Value {
         "setup.install" | "setup.launch_runner" | "terminal.spawn" | "terminal.replace_agent" => {
             rpc("PaneSpawned", PaneSummary::shape())
         }
+        "settings.get" => rpc("Workbench", WorkbenchState::shape()),
+        "settings.update"
+        | "widget.create"
+        | "widget.update"
+        | "widget.duplicate"
+        | "widget.remove"
+        | "widget.move"
+        | "widget.pin"
+        | "sharing.apply_import" => {
+            let state = WorkbenchState::shape();
+            result(
+                "rpc",
+                json!({"anyOf": [
+                    fields(json!({"Workbench": state})),
+                    fields(json!({"WorkbenchConflict": state}))
+                ]}),
+            )
+        }
+        "widget.preview" => rpc("WidgetResult", WidgetResult::shape()),
+        "widget.results" | "widget.refresh" => rpc("WidgetResults", Vec::<WidgetSnapshot>::shape()),
+        "widget.activate" => rpc("WidgetAction", WidgetActionResult::shape()),
+        "widget.template.list" => rpc("WidgetLibrary", WidgetLibrary::shape()),
+        "widget.template.update" => {
+            let library = WidgetLibrary::shape();
+            result(
+                "rpc",
+                json!({"anyOf": [
+                    fields(json!({"WidgetLibrary": library})),
+                    fields(json!({"WidgetLibraryConflict": library}))
+                ]}),
+            )
+        }
+        "widget.template.decode" => rpc("WidgetTemplate", WidgetTemplate::shape()),
+        "widget.template.encode" | "sharing.export" => rpc("WorkbenchToml", String::shape()),
+        "sharing.preview_import" | "sharing.resolve_import" => {
+            rpc("WorkspaceImportPreview", WorkspaceImportPreview::shape())
+        }
+        "sharing.preview_creation" => rpc(
+            "WorkspaceCreationPreview",
+            WorkspaceCreationPreview::shape(),
+        ),
+        "sharing.apply_creation" => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
+        "sharing.repo_status" => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
+        "workspace.activity" => rpc("Activity", json!({"type": "object"})),
+        agent if agent.starts_with("agent.") => rpc("AgentBus", json!({"type": "object"})),
         _ => result("rpc", json!({"const": "Ok"})),
     }
 }
