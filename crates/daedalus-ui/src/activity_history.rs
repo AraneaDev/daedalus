@@ -35,18 +35,10 @@ pub struct ActivityHistory {
 
 impl ActivityHistory {
     pub fn new(profile: &Path, endpoint: &Path) -> Self {
-        // Stable FNV-1a fingerprint avoids putting socket paths or SSH identities in filenames.
-        let hash = endpoint
-            .as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .fold(0xcbf29ce484222325u64, |hash, b| {
-                (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-            });
         Self {
             directory: profile
                 .with_added_extension("history")
-                .join(format!("{hash:016x}")),
+                .join(crate::view_preferences::endpoint_scope(endpoint)),
             supported: false,
             visible: None,
             serial: 0,

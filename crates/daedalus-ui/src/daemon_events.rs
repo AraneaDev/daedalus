@@ -21,6 +21,7 @@ impl DaedalusApp {
     fn on_daemon_disconnected(&mut self) {
         self.state.persistence_health = None;
         self.state.agent_board.pending = None;
+        self.state.agent_board.active_request = None;
         self.state.agent_board.deferred = None;
         self.state.agent_board.snapshot = None;
         self.state.agent_board.error = Some("Reconnect to review agent tasks.".into());
@@ -38,7 +39,10 @@ impl DaedalusApp {
                 Some("Connection lost. Run the preview again when reconnected.".into());
         }
         self.history.connection(false);
+        self.action_feed.connection(false);
+        self.diagnostic_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
+        self.update_diagnostics_rows();
         self.state.workspace_list_loaded = false;
         let form = &mut self.state.workspace_form;
         form.finish_submission(
@@ -71,6 +75,13 @@ impl DaedalusApp {
         }
         self.sync_history_visit();
         match event {
+            UiEvent::AgentBoardDetail {
+                workspace_id,
+                ticket,
+                reply,
+            } => {
+                self.receive_agent_detail(workspace_id, ticket, *reply);
+            }
             UiEvent::AgentBoard {
                 workspace_id,
                 ticket,
@@ -101,6 +112,19 @@ impl DaedalusApp {
                         }
                     }
                 }
+            }
+            UiEvent::ActionFeedCapability(supported) => self.action_feed.connection(supported),
+            UiEvent::ActionFeedPage { token, result } => {
+                if self.action_feed.received(token, result) {
+                    self.update_diagnostics_rows();
+                }
+            }
+            UiEvent::Diagnostics {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                self.receive_diagnostics(workspace_id, ticket, *result);
             }
             UiEvent::JournalCapability(supported) => self.history.connection(supported),
             UiEvent::TerminalResizeOwnershipCapability(supported) => {

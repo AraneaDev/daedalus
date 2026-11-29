@@ -32,11 +32,7 @@ fn reply(
     });
 }
 
-fn accept_edit(
-    w: &mut Workbench,
-    workspace_id: WorkspaceId,
-    expected: WorkbenchOperation,
-) -> WorkspaceDocument {
+fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> WorkspaceDocument {
     let (
         operation,
         ClientMessage::UpdateWorkbench {
@@ -46,7 +42,14 @@ fn accept_edit(
     else {
         panic!("Expected widget update");
     };
-    assert_eq!(operation, expected);
+    let WorkbenchOperation::WidgetMutation { action, .. } = &operation else {
+        panic!("Expected a typed widget mutation");
+    };
+    assert_eq!(action.id(), expected);
+    if let daedalus_proto::actions_v2::ActionRequest::WidgetMove { position, .. } = action.as_ref()
+    {
+        assert_eq!(*position, 1);
+    }
     reply(
         w,
         workspace_id,
@@ -165,26 +168,26 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     );
     activate(&mut w, Control::CustomPin);
     activate(&mut w, Control::CustomSave);
-    let document = accept_edit(&mut w, id, WorkbenchOperation::WidgetEdit);
+    let document = accept_edit(&mut w, id, "widget.create");
     assert_eq!(document.templates, [library.templates[1].clone()]);
     assert_eq!(document.widgets[0].name, "Second variant");
     assert!(!document.widgets[0].pinned);
 
     activate(&mut w, Control::CustomDuplicate);
-    let duplicated = accept_edit(&mut w, id, WorkbenchOperation::Read);
+    let duplicated = accept_edit(&mut w, id, "widget.duplicate");
     assert_eq!(duplicated.widgets.len(), 2);
     assert_ne!(duplicated.widgets[0].id, duplicated.widgets[1].id);
     activate(&mut w, Control::CustomNext);
     activate(&mut w, Control::CustomMove);
-    let reordered = accept_edit(&mut w, id, WorkbenchOperation::Read);
+    let reordered = accept_edit(&mut w, id, "widget.move");
     assert_eq!(reordered.widgets[0].id, duplicated.widgets[1].id);
     activate(&mut w, Control::CustomPrev);
     activate(&mut w, Control::CustomPin);
-    let pinned = accept_edit(&mut w, id, WorkbenchOperation::Read);
+    let pinned = accept_edit(&mut w, id, "widget.pin");
     assert!(w.app.state.settings.custom.selected().unwrap().pinned);
     assert_eq!(pinned.widgets.len(), 2);
     activate(&mut w, Control::CustomRemove);
-    let remaining = accept_edit(&mut w, id, WorkbenchOperation::Read);
+    let remaining = accept_edit(&mut w, id, "widget.remove");
     assert_eq!(remaining.widgets.len(), 1);
 
     activate(&mut w, Control::CustomNext);

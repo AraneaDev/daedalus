@@ -233,7 +233,7 @@ impl SettingsDialog {
                         };
                         WorkbenchOperation::WidgetRefresh(state.revision)
                     }
-                    ClientMessage::InvokeWidgetAction { widget, .. } => {
+                    ClientMessage::ActivateWidget { widget, .. } => {
                         let Some(detail_session) = self.custom.detail_session() else {
                             return SettingsAction::None;
                         };
@@ -247,7 +247,24 @@ impl SettingsDialog {
                     | ClientMessage::ResolveWorkspaceImport { .. } => {
                         WorkbenchOperation::ImportPreview(self.custom.start_import_review())
                     }
-                    _ if control == CustomSave => WorkbenchOperation::WidgetEdit,
+                    _ if matches!(
+                        control,
+                        CustomSave | CustomDuplicate | CustomMove | CustomRemove | CustomPin
+                    ) =>
+                    {
+                        let save_draft = control == CustomSave;
+                        self.widget_mutation(control, &request).map_or(
+                            if save_draft {
+                                WorkbenchOperation::WidgetEdit
+                            } else {
+                                WorkbenchOperation::Read
+                            },
+                            |action| WorkbenchOperation::WidgetMutation {
+                                action: Box::new(action),
+                                save_draft,
+                            },
+                        )
+                    }
                     _ if control == CustomApplyImport => WorkbenchOperation::Import,
                     _ if matches!(control, CustomExport | CustomExportTemplate) => {
                         WorkbenchOperation::Export(std::path::PathBuf::from(
@@ -267,6 +284,106 @@ impl SettingsDialog {
                 SettingsAction::None
             }
         }
+    }
+
+    fn widget_mutation(
+        &self,
+        control: Control,
+        request: &ClientMessage,
+    ) -> Option<daedalus_proto::actions_v2::ActionRequest> {
+        use daedalus_proto::actions_v2::ActionRequest;
+        let ClientMessage::UpdateWorkbench {
+            workspace_id,
+            revision,
+            document,
+            ..
+        } = request
+        else {
+            return None;
+        };
+        let (workspace_id, revision) = (*workspace_id, *revision);
+        let before = self.custom.state.as_ref()?;
+        let action = if control == CustomSave {
+            let draft = self.custom.draft.as_ref()?;
+            let widget = document
+                .widgets
+                .iter()
+                .find(|widget| widget.id == draft.widget.id)?
+                .clone();
+            if before
+                .document
+                .widgets
+                .iter()
+                .any(|old| old.id == widget.id)
+            {
+                // The legacy transaction may embed a newly chosen library template.
+                if document.templates != before.document.templates {
+                    return None;
+                }
+                ActionRequest::WidgetUpdate {
+                    workspace_id,
+                    revision,
+                    widget,
+                }
+            } else {
+                ActionRequest::WidgetCreate {
+                    workspace_id,
+                    revision,
+                    widget,
+                }
+            }
+        } else {
+            let selected = self.custom.selected()?;
+            let widget_id = selected.id.clone();
+            match control {
+                CustomDuplicate => {
+                    let new_id = document
+                        .widgets
+                        .iter()
+                        .find(|widget| {
+                            !before
+                                .document
+                                .widgets
+                                .iter()
+                                .any(|old| old.id == widget.id)
+                        })?
+                        .id
+                        .clone();
+                    ActionRequest::WidgetDuplicate {
+                        workspace_id,
+                        revision,
+                        widget_id,
+                        new_id,
+                    }
+                }
+                CustomRemove => ActionRequest::WidgetRemove {
+                    workspace_id,
+                    revision,
+                    widget_id,
+                },
+                CustomMove => {
+                    let position = document
+                        .widgets
+                        .iter()
+                        .position(|widget| widget.id == widget_id)?
+                        + 1;
+                    ActionRequest::WidgetMove {
+                        workspace_id,
+                        revision,
+                        widget_id,
+                        position,
+                    }
+                }
+                CustomPin => ActionRequest::WidgetPin {
+                    workspace_id,
+                    revision,
+                    widget_id,
+                    pinned: !selected.pinned,
+                },
+                _ => return None,
+            }
+        };
+        Some(action)
     }
 
     fn custom_command(&mut self, control: Control) -> Result<Option<ClientMessage>, String> {

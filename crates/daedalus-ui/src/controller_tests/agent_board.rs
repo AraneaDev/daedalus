@@ -125,3 +125,133 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         }
     ));
 }
+
+#[test]
+fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
+    use accesskit::{Action as AccessAction, ActionData, ActionRequest, Role, TreeId};
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+    let mut w = Workbench::new();
+    let workspace = workspace("Dispatch review");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let UiCommand::AgentBoard { ticket, .. } = w.command() else {
+        panic!("expected board request")
+    };
+    w.app.receive_agent_board(
+        id,
+        ticket,
+        Ok(Board {
+            orchestrator: Some("lead".into()),
+            participants: ["lead", "builder"]
+                .into_iter()
+                .map(|name| Participant {
+                    name: name.into(),
+                    pane: daedalus_proto::PaneId::new(),
+                    online: true,
+                })
+                .collect(),
+            ..Default::default()
+        }),
+    );
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(400, 600),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        400.,
+        600.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (_, goal) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Goal"))
+        .unwrap();
+    assert_eq!(goal.role(), Role::TextInput);
+    assert!(goal.supports_action(AccessAction::SetValue));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let field = layout
+        .agent_board
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Field(Field::Goal, session)))
+        .unwrap()
+        .rect;
+    assert_eq!(goal.bounds().unwrap().x0, f64::from(field.x));
+    let submit = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Submit"))
+        .unwrap()
+        .0;
+    let submit_request = ActionRequest {
+        action: AccessAction::Click,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: submit,
+    };
+    w.app.activate_agent_board(Action::CancelEdit);
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    assert!(
+        accessibility::agent_board_action(
+            &w.app.state,
+            &w.app.layout_for(metrics),
+            &submit_request
+        )
+        .is_none()
+    );
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        400.,
+        600.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let node = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Goal"))
+        .unwrap()
+        .0;
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("Run checks".into())),
+        target_tree: TreeId::ROOT,
+        target_node: node,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    w.app.activate_agent_board(Action::SetField(
+        Field::DoneWhen,
+        session,
+        "Checks pass".into(),
+    ));
+    w.app.activate_agent_board(Action::Submit);
+    assert!(
+        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, .. }, .. } if from == "lead" && to == "builder" && goal == "Run checks" && done_when == "Checks pass")
+    );
+    assert_eq!(
+        w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
+        ApprovalMode::RequireApproval
+    );
+}

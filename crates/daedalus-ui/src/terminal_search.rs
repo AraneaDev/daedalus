@@ -65,6 +65,11 @@ impl DaedalusApp {
             UiAction::ToggleSearch => {
                 if let Some(pane_id) = self.state.focused_pane_id() {
                     self.state.toggle_search(pane_id);
+                    if let Some(id) = self.state.active_workspace_id
+                        && let Some(search) = &mut self.state.search
+                    {
+                        search.case_sensitive = self.preferences.workspace(id).search_case;
+                    }
                     self.request_redraw();
                 }
             }
@@ -122,6 +127,8 @@ impl DaedalusApp {
             UiAction::SearchToggleCase => {
                 if let Some(ref mut search) = self.state.search {
                     search.toggle_case();
+                    let case_sensitive = search.case_sensitive;
+                    self.save_workspace_view(|view| view.search_case = case_sensitive);
                     self.run_pane_search();
                     self.request_redraw();
                 }

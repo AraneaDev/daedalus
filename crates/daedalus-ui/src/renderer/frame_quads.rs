@@ -207,7 +207,7 @@ pub(super) fn collect_prepared_quads(
                     .border_focused
                     .with_alpha(if focused { 1.0 } else { 0.45 }),
             ),
-            Appearance::Button => (
+            Appearance::Button | Appearance::Input => (
                 theme.bg_header,
                 if focused {
                     theme.border_focused

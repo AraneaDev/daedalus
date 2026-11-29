@@ -81,16 +81,22 @@ impl SettingsDialog {
             }
             CustomViewAction(index) => {
                 let widget = editor.selected().ok_or("Select a widget")?;
-                let definition = editor
+                let state = editor
                     .state
                     .as_ref()
-                    .and_then(|state| state.document.widget_definition(widget))
+                    .ok_or("Workspace settings are still loading")?;
+                let definition = state
+                    .document
+                    .widget_definition(widget)
                     .ok_or("No widget definition")?;
                 let action = definition.actions.get(index).ok_or("Select an action")?;
-                return Ok(Some(ClientMessage::InvokeWidgetAction {
+                return Ok(Some(ClientMessage::ActivateWidget {
                     workspace_id: id,
                     widget: widget.id.clone(),
-                    action: action.id.clone(),
+                    revision: state.revision,
+                    action: Some(action.id.clone()),
+                    cols: 120,
+                    rows: 36,
                 }));
             }
             _ => {}

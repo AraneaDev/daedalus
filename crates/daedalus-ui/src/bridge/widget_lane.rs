@@ -35,7 +35,11 @@ impl<'a> WidgetLane<'a> {
         let _ = self.jobs.join_next().await;
     }
 
-    pub(super) fn dispatch(&mut self, command: &UiCommand) -> bool {
+    pub(super) fn dispatch(
+        &mut self,
+        command: &UiCommand,
+        prepare: impl FnOnce(ClientMessage) -> ClientMessage,
+    ) -> bool {
         let UiCommand::Workbench {
             workspace_id,
             operation,
@@ -82,7 +86,7 @@ impl<'a> WidgetLane<'a> {
         self.polling = status.is_none();
         let workspace_id = *workspace_id;
         let operation = operation.clone();
-        let request = (**request).clone();
+        let request = prepare((**request).clone());
         let endpoint = self.endpoint.to_path_buf();
         let auth_token = self.auth_token.map(str::to_owned);
         let sink = Arc::clone(self.sink);

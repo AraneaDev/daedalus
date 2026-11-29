@@ -3,8 +3,10 @@
 mod accessibility;
 mod agent_coordination;
 mod daemon_events;
+mod diagnostics;
 mod dialog_actions;
 mod pointer;
+mod preferences;
 mod setup;
 mod terminal_commands;
 mod terminal_search;
@@ -142,6 +144,10 @@ struct DaedalusApp {
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
+    action_feed: daedalus_ui::action_feed::ActionFeed,
+    preferences: daedalus_ui::view_preferences::ViewPreferences,
+    diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
+    diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
     focused: bool,
     occluded: bool,
     proxy: Option<EventLoopProxy<AppEvent>>,
@@ -192,10 +198,15 @@ fn play_notification_ping() {
 impl DaedalusApp {
     fn new(
         config: BridgeConfig,
-        ui_config: UiConfig,
+        mut ui_config: UiConfig,
         proxy: Option<EventLoopProxy<AppEvent>>,
         profile: &std::path::Path,
     ) -> Self {
+        let preferences =
+            daedalus_ui::view_preferences::ViewPreferences::new(profile, &config.socket_path);
+        if let Some(theme) = preferences.theme() {
+            ui_config.theme = theme;
+        }
         let mut state = AppState::new();
         state.reduced_motion = ui_config.reduced_motion;
         let widget_directory = profile.with_extension("widgets");
@@ -214,6 +225,10 @@ impl DaedalusApp {
                 profile,
                 &config.socket_path,
             ),
+            action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
+            preferences,
+            diagnostic_ticket: None,
+            diagnostic_report: None,
             focused: false,
             occluded: false,
             config,
@@ -500,7 +515,9 @@ impl DaedalusApp {
             }
             UiAction::ToggleSidebar => {
                 if let Some(layout) = self.compute_current_layout() {
-                    self.state.sidebar_override = Some(layout.sidebar.is_none());
+                    let visible = layout.sidebar.is_none();
+                    self.state.sidebar_override = Some(visible);
+                    self.save_workspace_view(|view| view.sidebar = Some(visible));
                     self.reveal_active_workspace();
                 }
                 self.schedule_resize_flush();
@@ -645,7 +662,7 @@ impl DaedalusApp {
             return;
         }
         if overlay.is_none()
-            && (self.agent_board_key(logical_key, repeat)
+            && (self.agent_board_key(logical_key, text, repeat)
                 || self.handle_recap_key(logical_key, repeat))
         {
             self.key_repeats.suppress(physical_key);
@@ -670,6 +687,9 @@ impl DaedalusApp {
     }
 
     fn commit_text(&mut self, text: String) {
+        if self.state.active_overlay().is_none() && self.agent_board_text(&text) {
+            return;
+        }
         match self.state.active_overlay() {
             Some(ActiveOverlay::SetupReview) => {
                 self.state.setup_review.insert_text(&text);

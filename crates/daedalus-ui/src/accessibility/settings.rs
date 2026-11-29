@@ -104,7 +104,8 @@ pub(super) fn fields(
                 let mut button = named(Role::Button, label);
                 if matches!(
                     control,
-                    Control::AssignmentsPage
+                    Control::DiagnosticsPage
+                        | Control::AssignmentsPage
                         | Control::WidgetsPage
                         | Control::CustomWidgetsPage
                         | Control::SelectAssignment(_)

@@ -677,7 +677,10 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::CustomSave);
     let UiCommand::Workbench {
-        operation: WorkbenchOperation::WidgetEdit,
+        operation:
+            operation @ WorkbenchOperation::WidgetMutation {
+                save_draft: true, ..
+            },
         request,
         ..
     } = w.command()
@@ -700,7 +703,7 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
     daemon_workbench_reply(
         &mut w,
         id,
-        WorkbenchOperation::WidgetEdit,
+        operation,
         Ok(ResponsePayload::Workbench(accepted)),
     );
     assert!(w.app.state.settings.custom.draft.is_none());
@@ -1068,7 +1071,7 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
         panic!("expected a widget action")
     };
     assert!(
-        matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { widget, action, .. }
+        matches!(request.as_ref(), ClientMessage::ActivateWidget { widget, action: Some(action), .. }
         if widget == "runner" && action == "terminal")
     );
     let action_output = WidgetResult {
@@ -1922,6 +1925,26 @@ fn layout_conflict_rebases_the_latest_divider_without_overwriting_widget_changes
 
     daemon_workbench_reply(&mut w, id, second, Ok(ResponsePayload::Workbench(rebased)));
     assert_eq!(w.app.state.workbench.as_ref().unwrap().1.revision, 4);
+}
+
+#[test]
+fn reconnect_reuses_a_layout_mutation_id_only_for_the_same_reconciled_payload() {
+    let (id, mut w, initial) = layout_client(false);
+    w.app.handle_ui_action(UiAction::ToggleZoom);
+    let (first, original_revision, original) = next_layout_save(&w, id);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app.handle_daemon_event(UiEvent::Connected);
+    w.commands.try_iter().for_each(drop);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(initial)),
+    );
+    let (retry, revision, reconciled) = next_layout_save(&w, id);
+    assert_eq!(retry, first);
+    assert_eq!(revision, original_revision);
+    assert_eq!(reconciled.document, original.document);
 }
 
 #[test]

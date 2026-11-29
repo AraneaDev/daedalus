@@ -192,14 +192,32 @@ impl RpcConnection {
     }
 
     pub(super) fn action_message(&self, request: ActionRequest) -> ClientMessage {
+        self.action_message_with_id(request, None)
+    }
+
+    pub(super) fn action_message_with_id(
+        &self,
+        request: ActionRequest,
+        request_id: Option<Uuid>,
+    ) -> ClientMessage {
         ClientMessage::ExecuteActionV2(Box::new(ActionCall {
-            request_id: request.mutates().then(Uuid::new_v4),
+            request_id: request
+                .mutates()
+                .then(|| request_id.unwrap_or_else(Uuid::new_v4)),
             session_id: Some(self.session_id),
             request,
         }))
     }
 
     pub(super) async fn action(&self, request: ActionRequest) -> Result<ActionValue, RpcError> {
+        self.action_with_id(request, None).await
+    }
+
+    pub(super) async fn action_with_id(
+        &self,
+        request: ActionRequest,
+        request_id: Option<Uuid>,
+    ) -> Result<ActionValue, RpcError> {
         let timeout = match request {
             ActionRequest::CreateWorkspace { .. }
             | ActionRequest::CreateWorktree { .. }
@@ -209,7 +227,7 @@ impl RpcConnection {
         };
         let action = request.id();
         match self
-            .call_with_timeout(self.action_message(request), timeout)
+            .call_with_timeout(self.action_message_with_id(request, request_id), timeout)
             .await?
         {
             ResponsePayload::ActionV2(reply) => Ok(reply.result),

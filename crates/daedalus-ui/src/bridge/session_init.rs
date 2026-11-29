@@ -30,6 +30,9 @@ pub(super) async fn initialize_session(
     ));
     hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
     sink.emit(UiEvent::Connected);
+    sink.emit(UiEvent::ActionFeedCapability(
+        !conn.capabilities.action_v2_ids.is_empty(),
+    ));
     Ok(())
 }
 
@@ -89,11 +92,13 @@ async fn negotiate(
     }
     let capabilities = Capabilities {
         persistence_health: info.persistence_health,
-        workbench: info.workbench_supported,
+        workbench: info.workbench_supported
+            || info.action_v2_ids.iter().any(|id| id == "settings.get"),
         journal: info.journal_supported,
         project_setups: info.project_setup_supported,
         recent_projects: info.recent_projects_supported,
-        agent_board: info.agent_board_supported,
+        agent_board: info.agent_board_supported
+            || info.action_v2_ids.iter().any(|id| id == "agent.board"),
         home_dir: info.home_dir.clone(),
     };
     conn.capabilities = info;

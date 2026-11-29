@@ -1,6 +1,9 @@
 use super::rpc::RpcError;
+use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions::ActionRequest as LegacyAction;
-use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
+use daedalus_proto::actions_v2::{ActionRequest, ActionValue, SettingsScope};
+use daedalus_proto::agent_bus::Request as AgentRequest;
+use daedalus_proto::workbench::WorkbenchEdit;
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
 
 /// Upgrade legacy requests whose replies retain the same domain payload.
@@ -131,9 +134,245 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
             workspace_id: *workspace_id,
             action_id: action_id.clone(),
         },
+        ClientMessage::GetWorkbench { workspace_id } => ActionRequest::GetSettings {
+            workspace_id: *workspace_id,
+        },
+        ClientMessage::UpdateWorkbench {
+            workspace_id,
+            revision,
+            document,
+            layout_only,
+            edit,
+        } => ActionRequest::UpdateSettings {
+            workspace_id: *workspace_id,
+            revision: *revision,
+            document: document.clone(),
+            scope: if *layout_only {
+                Some(SettingsScope::Layout)
+            } else {
+                match edit {
+                    Some(WorkbenchEdit::Widgets) => Some(SettingsScope::Widgets),
+                    Some(WorkbenchEdit::PaneWidgets) => Some(SettingsScope::PaneWidgets),
+                    None => None,
+                }
+            },
+        },
+        ClientMessage::PreviewWidget {
+            workspace_id,
+            name,
+            definition,
+        } => ActionRequest::WidgetPreview {
+            workspace_id: *workspace_id,
+            name: name.clone(),
+            definition: definition.clone(),
+        },
+        ClientMessage::GetWidgetResults {
+            workspace_id,
+            refresh: Some(widget),
+        } => ActionRequest::WidgetRefresh {
+            workspace_id: *workspace_id,
+            widget: widget.clone(),
+        },
+        ClientMessage::GetWidgetResults {
+            workspace_id,
+            refresh: None,
+        } => ActionRequest::WidgetResults {
+            workspace_id: *workspace_id,
+        },
+        ClientMessage::ActivateWidget {
+            workspace_id,
+            widget,
+            revision,
+            action,
+            cols,
+            rows,
+        } => ActionRequest::WidgetActivate {
+            workspace_id: *workspace_id,
+            widget: widget.clone(),
+            revision: *revision,
+            action_id: action.clone(),
+            cols: *cols,
+            rows: *rows,
+        },
+        ClientMessage::ListWidgetTemplates => ActionRequest::ListTemplates {},
+        ClientMessage::UpdateWidgetTemplates {
+            revision,
+            templates,
+        } => ActionRequest::UpdateTemplates {
+            revision: *revision,
+            templates: templates.clone(),
+        },
+        ClientMessage::DecodeWidgetTemplate { text } => {
+            ActionRequest::DecodeTemplate { text: text.clone() }
+        }
+        ClientMessage::EncodeWidgetTemplate { template } => ActionRequest::EncodeTemplate {
+            template: template.clone(),
+        },
+        ClientMessage::PreviewWorkspaceImport {
+            workspace_id,
+            source,
+            linked,
+        } => ActionRequest::PreviewImport {
+            workspace_id: *workspace_id,
+            source: source.clone(),
+            linked: *linked,
+        },
+        ClientMessage::ResolveWorkspaceImport {
+            workspace_id,
+            revision,
+            incoming,
+            linked,
+            resolutions,
+        } => ActionRequest::ResolveImport {
+            workspace_id: *workspace_id,
+            revision: *revision,
+            incoming: incoming.clone(),
+            linked: *linked,
+            resolutions: resolutions.clone(),
+        },
+        ClientMessage::ApplyWorkspaceImport {
+            workspace_id,
+            revision,
+            incoming,
+            linked,
+            resolutions,
+        } => ActionRequest::ApplyImport {
+            workspace_id: *workspace_id,
+            revision: *revision,
+            incoming: incoming.clone(),
+            linked: *linked,
+            resolutions: resolutions.clone(),
+        },
+        ClientMessage::ExportWorkspace { workspace_id } => ActionRequest::ExportWorkspace {
+            workspace_id: *workspace_id,
+        },
+        ClientMessage::PreviewWorkspaceCreation {
+            root_dir,
+            source,
+            linked,
+        } => ActionRequest::PreviewCreation {
+            root_dir: root_dir.clone(),
+            source: source.clone(),
+            linked: *linked,
+        },
+        ClientMessage::ApplyWorkspaceCreation { preview } => ActionRequest::ApplyCreation {
+            preview: preview.clone(),
+        },
+        ClientMessage::CheckWorkspaceRepo { workspace_id } => ActionRequest::RepoStatus {
+            workspace_id: *workspace_id,
+        },
+        ClientMessage::ReadActivity {
+            workspace_id,
+            cursor,
+        } => ActionRequest::ReadActivity {
+            workspace_id: *workspace_id,
+            after: *cursor,
+        },
+        ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        } => agent_action(*workspace_id, request.clone()),
+        ClientMessage::PublishExternalStatus {
+            workspace_id: Some(workspace_id),
+            source,
+            level,
+            label,
+            detail,
+            ..
+        } => ActionRequest::PublishStatus {
+            workspace_id: *workspace_id,
+            source: source.clone(),
+            level: *level,
+            label: label.clone(),
+            detail: detail.clone(),
+        },
+        ClientMessage::ClearExternalStatus {
+            workspace_id: Some(workspace_id),
+            source,
+            ..
+        } => ActionRequest::ClearStatus {
+            workspace_id: *workspace_id,
+            source: Some(source.clone()),
+        },
+        ClientMessage::SetAgentState {
+            pane_id: Some(pane_id),
+            state,
+            ..
+        } => ActionRequest::SetAgentStatus {
+            pane_id: *pane_id,
+            state: *state,
+        },
         _ => return None,
     };
     Some(action)
+}
+
+fn agent_action(workspace_id: WorkspaceId, request: AgentRequest) -> ActionRequest {
+    match request {
+        AgentRequest::Join { name, pane } => ActionRequest::AgentJoin {
+            workspace_id,
+            name,
+            pane,
+        },
+        AgentRequest::Leave { name } => ActionRequest::AgentLeave { workspace_id, name },
+        AgentRequest::SelectOrchestrator { name } => {
+            ActionRequest::AgentSelectOrchestrator { workspace_id, name }
+        }
+        AgentRequest::List => ActionRequest::AgentList { workspace_id },
+        AgentRequest::Board => ActionRequest::AgentBoard { workspace_id },
+        AgentRequest::SetApprovalMode { mode } => {
+            ActionRequest::AgentSetApprovalMode { workspace_id, mode }
+        }
+        AgentRequest::Dispatch {
+            from,
+            to,
+            goal,
+            done_when,
+            artifacts,
+        } => ActionRequest::AgentDispatch {
+            workspace_id,
+            from,
+            to,
+            goal,
+            done_when,
+            artifacts,
+        },
+        AgentRequest::Approve { task } => ActionRequest::AgentApprove { workspace_id, task },
+        AgentRequest::Reject { task } => ActionRequest::AgentReject { workspace_id, task },
+        AgentRequest::Claim { name } => ActionRequest::AgentClaim { workspace_id, name },
+        AgentRequest::Finish {
+            name,
+            task,
+            outcome,
+            result,
+        } => ActionRequest::AgentFinish {
+            workspace_id,
+            name,
+            task,
+            outcome,
+            result,
+        },
+        AgentRequest::Cancel { from, task } => ActionRequest::AgentCancel {
+            workspace_id,
+            from,
+            task,
+        },
+        AgentRequest::Send { from, to, text } => ActionRequest::AgentSend {
+            workspace_id,
+            from,
+            to,
+            text,
+        },
+        AgentRequest::Inbox { name, after } => ActionRequest::AgentInbox {
+            workspace_id,
+            name,
+            after,
+        },
+        AgentRequest::Timeline { after } => ActionRequest::AgentTimeline {
+            workspace_id,
+            after,
+        },
+    }
 }
 
 pub(super) fn rpc_value(value: ActionValue) -> Result<ResponsePayload, RpcError> {

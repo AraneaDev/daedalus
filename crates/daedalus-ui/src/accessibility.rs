@@ -456,10 +456,11 @@ pub(super) fn workbench_tree_with_layout(
 }
 
 pub(super) fn agent_board_action(
+    state: &AppState,
     layout: &WorkspaceLayout,
     request: &ActionRequest,
 ) -> Option<daedalus_ui::agent_board::Action> {
-    agent_board::action(layout, request)
+    agent_board::action(state, layout, request)
 }
 
 #[cfg(test)]

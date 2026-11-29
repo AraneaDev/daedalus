@@ -170,7 +170,7 @@ async fn successful_repo_reply_is_ignored_after_a_different_workspace_is_queued(
         let mut lane = repo_status_lane::RepoStatusLane::new(&endpoint, None, &sink);
         let previous = WorkspaceId::new();
         let current = WorkspaceId::new();
-        assert!(lane.dispatch(&repo_check(previous)));
+        assert!(lane.dispatch(&repo_check(previous), |request| request));
         let mut previous_peer = listener.accept().await.unwrap();
         let previous_request = next_request(&mut previous_peer).await;
         assert_eq!(
@@ -180,7 +180,7 @@ async fn successful_repo_reply_is_ignored_after_a_different_workspace_is_queued(
             }
         );
 
-        assert!(lane.dispatch(&repo_check(current)));
+        assert!(lane.dispatch(&repo_check(current), |request| request));
         reply(
             &mut previous_peer,
             previous_request.id,

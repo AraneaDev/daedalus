@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use daedalus_proto::workbench::{WorkbenchLayout, WorkbenchState};
+use daedalus_proto::workbench::{WorkbenchLayout, WorkbenchState, WorkspaceDocument};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 use daedalus_ui::layout::PaneSplits;
@@ -11,11 +11,14 @@ pub(crate) struct LayoutSave {
     pub(super) desired: WorkbenchLayout,
     pub(super) base: Option<WorkbenchState>,
     in_flight: Option<LayoutWrite>,
+    retry: Option<LayoutWrite>,
     edits: LayoutEdits,
 }
 
 struct LayoutWrite {
     token: Uuid,
+    revision: u64,
+    document: WorkspaceDocument,
     layout: WorkbenchLayout,
     edits: LayoutEdits,
 }
@@ -71,7 +74,9 @@ impl LayoutSave {
     }
 
     fn pause(&mut self) {
-        self.in_flight = None;
+        if let Some(write) = self.in_flight.take() {
+            self.retry = Some(write);
+        }
         self.base = None;
     }
 }
@@ -131,6 +136,7 @@ impl DaedalusApp {
                 ),
                 base: base.filter(|_| connected).cloned(),
                 in_flight: None,
+                retry: None,
                 edits: LayoutEdits::default(),
             }
         });
@@ -175,9 +181,15 @@ impl DaedalusApp {
         let mut document = base.document.clone();
         document.layout = layout.clone();
         let revision = base.revision;
-        let token = Uuid::new_v4();
+        let token = save
+            .retry
+            .take()
+            .filter(|write| write.revision == revision && write.document == document)
+            .map_or_else(Uuid::new_v4, |write| write.token);
         save.in_flight = Some(LayoutWrite {
             token,
+            revision,
+            document: document.clone(),
             layout,
             edits: save.edits.clone(),
         });

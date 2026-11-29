@@ -90,6 +90,7 @@ impl DaedalusApp {
                 self.state.picker.close();
                 self.state.settings.begin(entries);
                 self.state.settings.widget_workspace = Some(id);
+                self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.state.settings.cargo_shortcuts_available =
                     self.state.legacy_cargo_shortcuts_available();
                 self.state.settings.setup_baseline = baseline;
@@ -154,6 +155,18 @@ impl DaedalusApp {
             SettingsAction::OpenAgents => {
                 self.state.settings.open = false;
                 self.open_agent_board();
+                return;
+            }
+            SettingsAction::RefreshDiagnostics => {
+                self.refresh_diagnostics();
+                return;
+            }
+            SettingsAction::CopyDiagnostics => {
+                self.copy_diagnostics();
+                return;
+            }
+            SettingsAction::NextTheme => {
+                self.next_theme();
                 return;
             }
             SettingsAction::Save(entries) => (entries, None),
