@@ -5316,7 +5316,7 @@ for (const kind of ["new widget", "widget", "template"]) {
     const revision = template ? state.library.revision : state.settings.revision;
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
-    await settings.getByRole("button", { name: template ? "Templates" : "Widgets", exact: true }).click();
+    await settings.getByRole("button", { name: template ? "Templates" : "Custom widgets", exact: true }).click();
     const noun = template ? "template" : "widget";
     await settings.getByRole("button", { name: existing ? "Edit " + noun : "New widget", exact: true }).click();
     const editor = page.locator("#widget-editor");

@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(mark.content_type, ContentType::Color);
         assert_eq!(mark.data.len(), 33 * 33 * 4);
         assert_eq!(&mark.data[..4], &[0, 0, 0, 0]);
-        assert!(mark.data.chunks_exact(4).any(|p| p == [59, 255, 158, 255]));
+        assert!(mark.data.as_chunks::<4>().0.contains(&[59, 255, 158, 255]));
     }
 
     #[test]
