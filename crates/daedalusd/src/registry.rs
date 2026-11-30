@@ -129,6 +129,7 @@ impl WorkspaceRecord {
             name: self.name.clone(),
             root_dir: self.root_dir.clone(),
             registered_checkout_root: self.registered_checkout_root.clone(),
+            awaiting_checkout_target: false,
             slot_index: self.slot_index,
             manual_launch: matches!(self.default_panes, DefaultPanes::Manual),
             agent_preset: self.manifest.as_ref().and_then(|m| m.agent_preset.clone()),
@@ -576,6 +577,7 @@ impl Registry {
             name,
             root_dir,
             registered_checkout_root: None,
+            awaiting_checkout_target: false,
             slot_index,
             manual_launch,
             agent_preset: None,
@@ -617,8 +619,27 @@ impl Registry {
             env.entry(isolation::COMPOSE_PROJECT_NAME_ENV.to_string())
                 .or_insert_with(|| project.clone());
         }
+        let expected_checkout = entry.awaiting_registered_checkout().map(Path::to_path_buf);
         let prepared = tokio::task::spawn_blocking(move || {
-            prepare_workspace_components(
+            let check_checkout = |current: Option<&Path>| {
+                if expected_checkout
+                    .as_deref()
+                    .is_some_and(|expected| Some(expected) != current)
+                {
+                    Err(ProtoError::InvalidRequest(format!(
+                        "The registered workspace checkout target changed: {}",
+                        root_dir.display()
+                    )))
+                } else {
+                    Ok(())
+                }
+            };
+            if expected_checkout.is_some() {
+                let current = std::fs::canonicalize(&root_dir)
+                    .map(daedalus_proto::strip_windows_verbatim_prefix);
+                check_checkout(current.as_deref().ok())?;
+            }
+            let prepared = prepare_workspace_components(
                 id,
                 compose_project,
                 &root_dir,
@@ -626,10 +647,14 @@ impl Registry {
                 env,
                 &reserved_ports,
             )
+            .map_err(|error| ProtoError::IoError(error.to_string()))?;
+            check_checkout(prepared.canonical_root_dir.as_deref())?;
+            Ok::<_, ProtoError>(prepared)
         })
         .await
-        .map_err(|e| ProtoError::Internal(format!("workspace preparation task failed: {e}")))?
-        .map_err(|e| ProtoError::IoError(e.to_string()))?;
+        .map_err(|error| {
+            ProtoError::Internal(format!("workspace preparation task failed: {error}"))
+        })??;
 
         let registered_checkout_root = entry.registered_checkout_root.clone().or_else(|| {
             let canonical = prepared.canonical_root_dir.as_ref()?;
@@ -4003,18 +4028,11 @@ SHARED_KEY = "from_manifest"
         let [closing, unrelated] = ids[..] else {
             unreachable!()
         };
-        let workbench_dir = dir.path().join("workbench");
-        std::fs::create_dir_all(&workbench_dir).unwrap();
-        // Eviction coordinates only with readers of the closing workspace.
-        let fifo = workbench_dir.join(format!("{closing}.json"));
-        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        // Hold only this workspace's key, as a slow regular-file store read would.
+        let held = registry.workbench_store.hold_workspace_gate(closing).await;
         let reader = registry.clone();
         let read = tokio::spawn(async move { reader.workbench(closing).await });
-        let writer = tokio::task::spawn_blocking(move || {
-            std::fs::OpenOptions::new().write(true).open(fifo).unwrap()
-        })
-        .await
-        .unwrap();
+        let started = held.wait_for_io().await;
 
         let mut subscription = events.subscribe();
         let closer = registry.clone();
@@ -4079,12 +4097,13 @@ SHARED_KEY = "from_manifest"
         })
         .await;
         let eviction_pending = !close.is_finished();
-        drop(writer);
+        drop(held);
         assert!(read.await.unwrap().is_err());
         close.await.unwrap().unwrap();
         if let Some(create) = create {
             create.await.unwrap().unwrap();
         }
+        started.expect("cold reader should acquire its key");
         assert!(eviction_pending);
         observed.expect("unrelated registration should finish while Workbench I/O is blocked");
     }
@@ -4308,6 +4327,7 @@ SHARED_KEY = "from_manifest"
             manual_launch: false,
             root_dir: ".".into(),
             registered_checkout_root: None,
+            awaiting_checkout_target: false,
             slot_index: 0,
             agent_preset: None,
             compose_project_name: None,
@@ -4407,6 +4427,83 @@ SHARED_KEY = "from_manifest"
             assert_eq!(state.workspaces.len(), 2);
             assert!(state.workspaces.contains(&persisted));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_registered_alias_preserves_workbench_and_rejects_a_new_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().unwrap();
+        let checkout = dir.path().join("checkout");
+        let unavailable = dir.path().join("unavailable");
+        let other = dir.path().join("other");
+        let alias = dir.path().join("alias");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(".env"), [0xff]).unwrap();
+        symlink(&checkout, &alias).unwrap();
+
+        let store = StateStore::new(dir.path().join("state.json"));
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(dir.path()).unwrap(),
+                broadcast::channel(8).0,
+                Some(store.clone()),
+            )
+        };
+        let registry = open_registry();
+        let original = registry
+            .create_workspace("registered".into(), alias.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let mut document = registry.workbench(original.id).await.unwrap().document;
+        document.name = "reviewed settings".into();
+        registry
+            .update_workbench(original.id, Some(0), document.clone())
+            .await
+            .unwrap();
+        registry.close_all().await;
+        drop(registry);
+
+        std::fs::rename(&checkout, &unavailable).unwrap();
+        assert!(alias.is_symlink() && !alias.exists());
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 0);
+        let pending = store.load().unwrap().workspaces;
+        assert_eq!(
+            pending.len(),
+            1,
+            "a dangling alias still names a registered root"
+        );
+        assert_eq!(pending[0].id, original.id);
+        assert_eq!(pending[0].root_dir, alias);
+        drop(registry);
+
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&other, &alias).unwrap();
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 0);
+        assert_eq!(store.load().unwrap().workspaces[0].id, original.id);
+        assert!(matches!(
+            registry.create_workspace("wrong".into(), alias.clone(), HashMap::new()).await,
+            Err(ProtoError::InvalidRequest(message)) if message.contains("checkout target changed")
+        ));
+
+        std::fs::rename(unavailable, &checkout).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&checkout, &alias).unwrap();
+        let recovered = registry
+            .create_workspace("retry".into(), alias, HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(recovered.id, original.id);
+        assert_eq!(recovered.slot_index, original.slot_index);
+        let state = registry.workbench(recovered.id).await.unwrap();
+        assert_eq!(state.revision, 1);
+        assert_eq!(state.document, document);
+        assert!(!store.load().unwrap().workspaces[0].awaiting_checkout_target);
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@ use super::Registry;
 use crate::pane_actor::PaneHandle;
 use crate::workbench::documents::validate_definition;
 use crate::workbench::runtime::{SourceFields, WidgetInputs, evaluate_widget};
-use crate::workbench::scheduler::{Trigger, WidgetCommands};
+use crate::workbench::scheduler::{Trigger, WidgetCommands, WidgetSchedule};
 use crate::workbench::{command, sources};
 use daedalus_proto::workbench::{WidgetDefinition, WidgetResult, WidgetSnapshot, WidgetSource};
 use daedalus_proto::{PaneRole, ProtoError, WorkspaceId, WorkspaceInfo};
@@ -97,58 +97,25 @@ impl Registry {
         Ok((results, changed))
     }
 
-    pub(crate) async fn refresh_scheduled_widgets(
-        &self,
-        runner: Option<WorkspaceId>,
-        jobs: &mut tokio::task::JoinSet<()>,
-    ) {
-        let trigger = if runner.is_some() {
-            Trigger::Runner
-        } else {
-            Trigger::Timer
-        };
-        let workspaces = {
+    pub(crate) async fn scheduled_widget_workspaces(&self) -> Vec<WorkspaceId> {
+        self.workspaces.read().await.keys().copied().collect()
+    }
+
+    pub(crate) async fn load_widget_schedule(&self, id: WorkspaceId) -> Option<WidgetSchedule> {
+        let (workspace, commands) = {
             let workspaces = self.workspaces.read().await;
+            let workspace = workspaces.get(&id)?;
             let reserved = self.retired_compose_projects.read().await;
-            workspaces
-                .values()
-                .filter(|workspace| runner.is_none_or(|id| workspace.id == id))
-                .map(|workspace| {
-                    (
-                        workspace.to_info(Vec::new(), &reserved),
-                        workspace.widget_commands.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
+            (
+                workspace.to_info(Vec::new(), &reserved),
+                workspace.widget_commands.clone(),
+            )
         };
-        for (workspace, commands) in workspaces {
-            let Ok(state) = self
-                .workbench_for_registration(workspace.id, commands.clone())
-                .await
-            else {
-                continue;
-            };
-            if state.revision == 0 {
-                continue;
-            }
-            commands.reconcile(&state);
-            let workspace = Arc::new(workspace);
-            for widget in &state.document.widgets {
-                let Some(definition) = state.document.widget_definition(widget) else {
-                    continue;
-                };
-                for source in &definition.sources {
-                    commands.schedule(
-                        state.revision,
-                        workspace.clone(),
-                        &widget.id,
-                        source,
-                        trigger,
-                        jobs,
-                    );
-                }
-            }
-        }
+        let state = self
+            .workbench_for_registration(id, commands.clone())
+            .await
+            .ok()?;
+        (state.revision > 0).then(|| WidgetSchedule::new(workspace, commands, state))
     }
 
     pub(super) async fn widget_workspace(
@@ -282,6 +249,88 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn a_held_workspace_read_keeps_sibling_widget_timers_running() {
+        use crate::workbench::scheduler;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cold_root = dir.path().join("cold");
+        let sibling_root = dir.path().join("sibling");
+        std::fs::create_dir(&cold_root).unwrap();
+        std::fs::create_dir(&sibling_root).unwrap();
+        let registry = Arc::new(test_registry(dir.path()));
+        let make_workspace = |name: &str, root: std::path::PathBuf| {
+            registry.create_workspace(name.to_owned(), root, Default::default())
+        };
+        let cold = make_workspace("cold", cold_root).await.unwrap();
+        let sibling = make_workspace("sibling", sibling_root.clone())
+            .await
+            .unwrap();
+        let mut document = registry.workbench(sibling.id).await.unwrap().document;
+        document.widgets.push(WidgetInstance {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                sources: vec![NamedSource {
+                    id: "timer".into(),
+                    source: WidgetSource::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["/bin/sh".into(), "-c".into(), "printf x >> runs".into()],
+                            env: Vec::new(),
+                            timeout_seconds: Some(2),
+                        },
+                        refresh: RefreshPolicy {
+                            interval_seconds: Some(1),
+                            on_runner_completion: false,
+                        },
+                        output: CommandOutput::ExitStatus,
+                    },
+                }],
+                ..WidgetDefinition::default()
+            }),
+        });
+        registry
+            .update_workbench(sibling.id, Some(0), document)
+            .await
+            .unwrap();
+
+        let held = registry.workbench_store.hold_workspace_gate(cold.id).await;
+        let (request_shutdown, shutdown) = tokio::sync::watch::channel(false);
+        let worker = scheduler::spawn(registry.clone(), shutdown);
+        let started = held.wait_for_io().await;
+        let runs = sibling_root.join("runs");
+        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+            while !std::fs::metadata(&runs).is_ok_and(|metadata| metadata.len() >= 2) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        request_shutdown.send(true).unwrap();
+        let stopped = tokio::time::timeout(Duration::from_secs(1), worker).await;
+        drop(held);
+
+        started.expect("cold workspace read should start");
+        refreshed.expect("sibling widget timers should keep scheduling");
+        stopped
+            .expect("shutdown should stop the scheduling loop")
+            .unwrap();
+    }
+
+    async fn schedule_runner(
+        registry: &Registry,
+        id: WorkspaceId,
+        jobs: &mut tokio::task::JoinSet<()>,
+    ) {
+        registry
+            .load_widget_schedule(id)
+            .await
+            .unwrap()
+            .schedule(crate::workbench::scheduler::ScheduledRefresh::Runner, jobs);
+    }
+
     async fn hold_queued_refresh(
         path: &Path,
     ) -> (
@@ -331,9 +380,7 @@ mod tests {
             .unwrap();
 
         let mut jobs = tokio::task::JoinSet::new();
-        registry
-            .refresh_scheduled_widgets(Some(workspace.id), &mut jobs)
-            .await;
+        schedule_runner(&registry, workspace.id, &mut jobs).await;
         let runs = path.join("runs");
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !runs.exists() {
@@ -342,9 +389,7 @@ mod tests {
         })
         .await
         .unwrap();
-        registry
-            .refresh_scheduled_widgets(Some(workspace.id), &mut jobs)
-            .await;
+        schedule_runner(&registry, workspace.id, &mut jobs).await;
         assert_eq!(jobs.len(), 1, "the runner refresh should be coalesced");
         (registry, workspace.id, document, jobs)
     }
@@ -394,9 +439,7 @@ mod tests {
             .update_workbench(workspace, Some(1), document)
             .await
             .unwrap();
-        registry
-            .refresh_scheduled_widgets(Some(workspace), &mut jobs)
-            .await;
+        schedule_runner(&registry, workspace, &mut jobs).await;
         assert_eq!(jobs.len(), 1, "the original process still owns the slot");
         assert_eq!(
             finish_held_refresh(dir.path(), jobs).await,

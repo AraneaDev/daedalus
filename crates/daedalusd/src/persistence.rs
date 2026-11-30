@@ -20,6 +20,9 @@ pub struct PersistedWorkspace {
     /// The canonical target verified when registering this workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_checkout_root: Option<PathBuf>,
+    /// The registered alias was present but its checkout was unavailable during restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_checkout_target: bool,
     pub slot_index: u16,
     #[serde(default)]
     pub manual_launch: bool,
@@ -29,6 +32,16 @@ pub struct PersistedWorkspace {
     pub compose_project_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_project_override: Option<String>,
+}
+
+impl PersistedWorkspace {
+    pub(crate) fn awaiting_registered_checkout(&self) -> Option<&Path> {
+        if self.awaiting_checkout_target {
+            self.registered_checkout_root.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +232,7 @@ mod tests {
                 name: "alpha".to_string(),
                 root_dir: PathBuf::from("/tmp/alpha"),
                 registered_checkout_root: Some(PathBuf::from("/tmp/canonical-alpha")),
+                awaiting_checkout_target: false,
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: Some("agy".to_string()),
@@ -315,6 +329,7 @@ mod tests {
                 name: "one".to_string(),
                 root_dir: PathBuf::from("/tmp/one"),
                 registered_checkout_root: None,
+                awaiting_checkout_target: false,
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: None,
@@ -332,6 +347,7 @@ mod tests {
                 name: "two".to_string(),
                 root_dir: PathBuf::from("/tmp/two"),
                 registered_checkout_root: None,
+                awaiting_checkout_target: false,
                 slot_index: 1,
                 manual_launch: false,
                 agent_preset: Some("claude".to_string()),

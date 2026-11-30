@@ -4,7 +4,7 @@ use daedalus_proto::workbench::{WidgetLibrary, WidgetTemplate, WorkbenchState, W
 use daedalus_proto::{ProtoError, WorkspaceId};
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -46,6 +46,24 @@ impl Memory {
 enum StorageKey {
     Workspace(WorkspaceId),
     Library,
+}
+
+#[cfg(test)]
+pub(crate) struct HeldWorkspaceGate {
+    gate: Arc<Mutex<()>>,
+    _release: tokio::sync::oneshot::Sender<()>,
+}
+
+#[cfg(test)]
+impl HeldWorkspaceGate {
+    pub(crate) async fn wait_for_io(&self) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while Arc::strong_count(&self.gate) == 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    }
 }
 
 #[derive(Clone)]
@@ -220,6 +238,24 @@ impl WorkbenchStore {
         gate
     }
 
+    #[cfg(test)]
+    pub(crate) async fn hold_workspace_gate(&self, id: WorkspaceId) -> HeldWorkspaceGate {
+        let gate = self.gate(StorageKey::Workspace(id));
+        let worker_gate = Arc::clone(&gate);
+        let (started, start) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let _guard = worker_gate.lock().unwrap();
+            let _ = started.send(());
+            let _ = released.blocking_recv();
+        });
+        start.await.unwrap();
+        HeldWorkspaceGate {
+            gate,
+            _release: release,
+        }
+    }
+
     fn lock_memory(&self) -> Result<MutexGuard<'_, Memory>, ProtoError> {
         self.memory
             .lock()
@@ -311,11 +347,38 @@ impl WorkbenchStore {
 
 fn load_json<T: DeserializeOwned>(path: Option<&Path>) -> Result<Option<T>, ProtoError> {
     let Some(path) = path else { return Ok(None) };
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(io_error(err)),
+    let check_regular = |metadata: std::fs::Metadata| {
+        if metadata.is_file() {
+            Ok(())
+        } else {
+            Err(ProtoError::IoError(format!(
+                "Expected a regular file for saved workbench data: {}",
+                path.display()
+            )))
+        }
     };
+    match std::fs::metadata(path) {
+        Ok(metadata) => check_regular(metadata)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A replacement FIFO must not block open between the two type checks.
+        options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    };
+    check_regular(file.metadata().map_err(io_error)?)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
     serde_json::from_slice(&bytes).map(Some).map_err(|error| {
         ProtoError::IoError(format!(
             "invalid workbench data in {}: {error}",
@@ -350,8 +413,40 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_cold_workspace_read_does_not_block_unrelated_warm_entries() {
+    async fn workbench_read_rejects_a_pipe_with_a_writer_still_open() {
         use std::os::unix::fs::OpenOptionsExt;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("saved.json");
+        let fifo = root.path().join("fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        // Also exercise the opened file type when the saved path is an alias.
+        std::os::unix::fs::symlink(&fifo, &path).unwrap();
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(fifo)
+            .unwrap();
+        let mut read =
+            tokio::task::spawn_blocking(move || load_json::<WorkbenchState>(Some(&path)));
+        let result = tokio::time::timeout(Duration::from_millis(500), &mut read).await;
+        drop(writer);
+        let result = match result {
+            Ok(result) => result.unwrap(),
+            Err(_) => {
+                read.await.unwrap().unwrap_err();
+                panic!("workbench read waited until a pipe writer released the file");
+            }
+        };
+        assert!(
+            matches!(result, Err(ProtoError::IoError(message)) if message.contains("regular file"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cold_workspace_read_does_not_block_unrelated_warm_entries() {
         use std::time::Duration;
 
         let root = tempfile::tempdir().unwrap();
@@ -370,34 +465,13 @@ mod tests {
             Ok(Change::Applied(_))
         ));
 
-        let fifo = store.workspace_path(cold).unwrap();
-        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let held = store.hold_workspace_gate(cold).await;
         let reader = {
             let store = store.clone();
             let initial = initial.clone();
             tokio::spawn(async move { store.workspace(cold, initial, None, || true).await })
         };
-        let writer = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                assert!(
-                    !reader.is_finished(),
-                    "cold read completed before opening the pipe"
-                );
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(nix::libc::O_NONBLOCK)
-                    .open(&fifo)
-                {
-                    Ok(writer) => break writer,
-                    Err(error) if error.raw_os_error() == Some(nix::libc::ENXIO) => {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    Err(error) => panic!("could not open the test pipe: {error}"),
-                }
-            }
-        })
-        .await
-        .expect("cold read should open the test pipe");
+        let started = held.wait_for_io().await;
         let observed = tokio::time::timeout(Duration::from_secs(1), async {
             let (workspace, library) = tokio::join!(
                 store.workspace(warm, initial, None, || true),
@@ -407,8 +481,9 @@ mod tests {
         })
         .await;
         let pending = !reader.is_finished();
-        drop(writer);
-        assert!(reader.await.unwrap().is_err());
+        drop(held);
+        assert_eq!(reader.await.unwrap().unwrap().revision, 0);
+        started.expect("cold reader should acquire its key");
         assert!(pending);
         let (workspace, library) = observed.expect("warm entries should not wait for a cold read");
         assert_eq!(workspace.revision, 1);

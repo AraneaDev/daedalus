@@ -5,7 +5,7 @@ use crate::isolation::{
 };
 use crate::manifest;
 use crate::persistence::{PersistedState, PersistedWorkspace};
-use daedalus_proto::WorkspaceId;
+use daedalus_proto::{WorkspaceId, strip_windows_verbatim_prefix};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::Path;
@@ -48,8 +48,8 @@ impl RestoreBatch {
             return;
         }
 
-        let root_status = root_is_directory(&entry.root_dir).await;
-        if matches!(root_status, Ok(false)) {
+        let root_status = root_availability(&entry.root_dir).await;
+        if matches!(root_status, Ok(RootAvailability::Missing)) {
             info!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(),
                 "skipping persisted workspace whose root_dir no longer exists");
             self.needs_resave = true;
@@ -66,18 +66,30 @@ impl RestoreBatch {
         self.needs_resave |= entry.slot_index != slot;
         entry.slot_index = slot;
 
-        if let Err(error) = root_status {
-            warn!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(), %error,
-                "could not inspect persisted workspace root; deferring");
-            self.deferred.push(entry);
-            return;
+        match root_status {
+            Ok(RootAvailability::Available | RootAvailability::Missing) => {}
+            Ok(RootAvailability::DanglingAlias) => {
+                warn!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(),
+                    "registered workspace alias has no available checkout; deferring");
+                self.needs_resave |= !entry.awaiting_checkout_target;
+                entry.awaiting_checkout_target = true;
+                self.deferred.push(entry);
+                return;
+            }
+            Err(error) => {
+                warn!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(), %error,
+                    "could not inspect persisted workspace root; deferring");
+                self.deferred.push(entry);
+                return;
+            }
         }
 
         match prepare_restored_workspace(&entry, HashMap::new(), self.reserved_ports.clone()).await
         {
             Ok(record) => {
-                self.needs_resave |= entry.registered_checkout_root.is_none()
-                    && record.registered_checkout_root.is_some();
+                self.needs_resave |= entry.awaiting_checkout_target
+                    || entry.registered_checkout_root.is_none()
+                        && record.registered_checkout_root.is_some();
                 self.reserved_ports
                     .extend(record.reserved_ports.iter().copied());
                 self.ready.push(record);
@@ -119,17 +131,32 @@ async fn prepare_restored_workspace(
     .map_err(|error| ProtoError::Internal(format!("Workspace restoration task failed: {error}")))?
 }
 
-async fn root_is_directory(root: &Path) -> io::Result<bool> {
+enum RootAvailability {
+    Available,
+    Missing,
+    DanglingAlias,
+}
+
+fn root_not_found(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+async fn root_availability(root: &Path) -> io::Result<RootAvailability> {
     match tokio::fs::metadata(root).await {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
+        Ok(metadata) if metadata.is_dir() => Ok(RootAvailability::Available),
+        Ok(_) => Ok(RootAvailability::Missing),
+        Err(error) if root_not_found(&error) => match tokio::fs::symlink_metadata(root).await {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Ok(RootAvailability::DanglingAlias)
+            }
+            Ok(metadata) if metadata.is_dir() => Ok(RootAvailability::Available),
+            Ok(_) => Ok(RootAvailability::Missing),
+            Err(error) if root_not_found(&error) => Ok(RootAvailability::Missing),
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     }
 }
@@ -150,8 +177,14 @@ fn plan_compose_projects(
             if active.contains_key(&entry.id) {
                 return None;
             }
+            let can_inspect = entry.root_dir.is_absolute()
+                && entry.awaiting_registered_checkout().is_none_or(|expected| {
+                    std::fs::canonicalize(&entry.root_dir)
+                        .map(strip_windows_verbatim_prefix)
+                        .is_ok_and(|path| path == expected)
+                });
             let external = entry.compose_project_override.clone().or_else(|| {
-                if !entry.root_dir.is_absolute() {
+                if !can_inspect {
                     return None;
                 }
                 manifest::load_project_manifest(&entry.root_dir)?
@@ -164,10 +197,8 @@ fn plan_compose_projects(
                 retired.insert(label.clone());
             }
             let preferred = entry.compose_project_name.clone().or_else(|| {
-                (external.is_none()
-                    && entry.root_dir.is_absolute()
-                    && find_compose_file(&entry.root_dir).is_some())
-                .then(|| sanitize_compose_project(&entry.name, entry.slot_index))
+                (external.is_none() && can_inspect && find_compose_file(&entry.root_dir).is_some())
+                    .then(|| sanitize_compose_project(&entry.name, entry.slot_index))
             })?;
             if owners
                 .insert(preferred.clone(), entry.id)
@@ -221,9 +252,17 @@ impl Registry {
 
         let root_dir = root_dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let canonical = std::fs::canonicalize(root_dir).ok()?;
+            let canonical = strip_windows_verbatim_prefix(std::fs::canonicalize(root_dir).ok()?);
             candidates.into_iter().find(|entry| {
-                std::fs::canonicalize(&entry.root_dir).is_ok_and(|path| path == canonical)
+                if entry
+                    .awaiting_registered_checkout()
+                    .is_some_and(|expected| expected != canonical)
+                {
+                    return false;
+                }
+                std::fs::canonicalize(&entry.root_dir)
+                    .map(strip_windows_verbatim_prefix)
+                    .is_ok_and(|path| path == canonical)
             })
         })
         .await
