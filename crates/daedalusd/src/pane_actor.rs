@@ -4,7 +4,7 @@ use crate::supervisor::SpawnedPty;
 use daedalus_proto::actions_v2::TerminalUpdate;
 use daedalus_proto::{
     AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneId, PaneRole,
-    PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
+    PaneStatus, PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
     wrap_bracketed_paste,
 };
 use daedalus_vt::{CommandTracker, VtConfig, create_vt_engine};
@@ -30,6 +30,10 @@ pub(crate) fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16
         )));
     }
     Ok((cols, rows))
+}
+
+fn agent_state_target_is_live(status: PaneStatus, observed_exit: bool) -> bool {
+    !observed_exit && !matches!(status, PaneStatus::Exited { .. })
 }
 
 #[derive(Debug)]
@@ -78,7 +82,8 @@ enum PaneCmd {
     },
     SetAgentState {
         state: AgentState,
-        reply: oneshot::Sender<Result<bool, ProtoError>>,
+        require_live: bool,
+        reply: oneshot::Sender<Result<Option<bool>, ProtoError>>,
     },
     VerifyStopped {
         reply: oneshot::Sender<bool>,
@@ -452,6 +457,23 @@ impl PaneHandle {
         &self,
         state: AgentState,
     ) -> Result<bool, ProtoError> {
+        self.send_agent_state(state, false)
+            .await
+            .map(|changed| changed.unwrap_or(false))
+    }
+
+    pub(crate) async fn set_live_agent_state(
+        &self,
+        state: AgentState,
+    ) -> Result<Option<bool>, ProtoError> {
+        self.send_agent_state(state, true).await
+    }
+
+    async fn send_agent_state(
+        &self,
+        state: AgentState,
+        require_live: bool,
+    ) -> Result<Option<bool>, ProtoError> {
         if self.role != PaneRole::Agent {
             return Err(ProtoError::InvalidRequest(format!(
                 "pane {} is not an agent pane",
@@ -460,7 +482,11 @@ impl PaneHandle {
         }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(PaneCmd::SetAgentState { state, reply: tx })
+            .send(PaneCmd::SetAgentState {
+                state,
+                require_live,
+                reply: tx,
+            })
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
@@ -834,6 +860,7 @@ impl PaneCommands {
         output: &mut PaneOutput,
         command: PaneCmd,
         process: &mut crate::supervisor::ProcessHandle,
+        observed_exit: bool,
     ) -> Option<oneshot::Sender<bool>> {
         match command {
             PaneCmd::SendInput { data, reply } => self.queue_input(data, reply),
@@ -915,12 +942,20 @@ impl PaneCommands {
                     agent_state: output.detector.as_ref().map(AgentStateDetector::state),
                 });
             }
-            PaneCmd::SetAgentState { state, reply } => {
-                let result = if let Some(detector) = output.detector.as_mut() {
+            PaneCmd::SetAgentState {
+                state,
+                require_live,
+                reply,
+            } => {
+                let result = if require_live
+                    && !agent_state_target_is_live(output.tracker.status(), observed_exit)
+                {
+                    Ok(None)
+                } else if let Some(detector) = output.detector.as_mut() {
                     let update =
                         detector.set_override(state, Instant::now(), Duration::from_secs(30));
                     output.emit_agent_state(update);
-                    Ok(update.is_some())
+                    Ok(Some(update.is_some()))
                 } else {
                     Err(ProtoError::InvalidRequest(format!(
                         "pane {} is not an agent pane",
@@ -1026,7 +1061,10 @@ async fn run_pane_actor(
                 let Some(command) = maybe_cmd else {
                     break None;
                 };
-                if let Some(reply) = commands.handle(&mut output, command, &mut proc_handle).await {
+                if let Some(reply) = commands
+                    .handle(&mut output, command, &mut proc_handle, child_exit.is_some())
+                    .await
+                {
                     break Some(reply);
                 }
             }
@@ -1073,6 +1111,17 @@ async fn teardown_pane(
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn implicit_agent_target_is_offline_as_soon_as_exit_is_observed() {
+        assert!(agent_state_target_is_live(PaneStatus::Busy, false));
+        // ConPTY can still be draining with a live-looking tracker status.
+        assert!(!agent_state_target_is_live(PaneStatus::Busy, true));
+        assert!(!agent_state_target_is_live(
+            PaneStatus::Exited { code: Some(0) },
+            false,
+        ));
+    }
 
     #[test]
     fn terminal_grid_budget_preserves_tall_panes_and_rejects_excess_cells() {

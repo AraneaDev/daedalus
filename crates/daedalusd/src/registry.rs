@@ -2013,6 +2013,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn implicit_agent_state_skips_exited_agents_and_explicit_target_stays_exact() {
+        use daedalus_proto::AgentState;
+
+        let dir = TempDir::new().unwrap();
+        let registry = test_registry(dir.path());
+        let workspace = registry
+            .create_workspace("status".into(), dir.path().to_path_buf(), HashMap::new())
+            .await
+            .unwrap();
+        let spawn_agent = |command| {
+            registry.spawn_pane(
+                workspace.id,
+                PaneRole::Agent,
+                Some(command),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+        };
+        let exited = spawn_agent(exit_code_command(0)).await.unwrap();
+        let exited_handle = registry.get_pane(exited.id).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !matches!(
+                exited_handle.summary().await.unwrap().status,
+                PaneStatus::Exited { .. }
+            ) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let live = spawn_agent(interactive_shell_command()).await.unwrap();
+        let another = spawn_agent(interactive_shell_command()).await.unwrap();
+        let mut events = registry.subscribe_events();
+
+        for (pane, workspace_id, root_dir, state, expected) in [
+            (
+                None,
+                Some(workspace.id),
+                None,
+                AgentState::WaitingForApproval,
+                live.id,
+            ),
+            (
+                None,
+                None,
+                Some(dir.path().to_path_buf()),
+                AgentState::Error,
+                live.id,
+            ),
+            (Some(exited.id), None, None, AgentState::Error, exited.id),
+        ] {
+            assert_eq!(
+                registry
+                    .set_agent_state_tracked(pane, workspace_id, root_dir, state)
+                    .await
+                    .unwrap(),
+                (workspace.id, true),
+            );
+            let updated = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    if let ServerEvent::AgentStateChanged {
+                        pane_id,
+                        state: emitted,
+                        ..
+                    } = events.recv().await.unwrap()
+                        && emitted == state
+                    {
+                        break pane_id;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(updated, expected);
+        }
+        assert_eq!(
+            registry
+                .set_agent_state_tracked(None, Some(workspace.id), None, AgentState::Error)
+                .await
+                .unwrap(),
+            (workspace.id, false),
+        );
+        registry.close_pane(live.id).await.unwrap();
+        registry.close_pane(another.id).await.unwrap();
+        assert!(matches!(
+            registry.set_agent_state(None, Some(workspace.id), None, AgentState::Thinking).await,
+            Err(ProtoError::InvalidRequest(message)) if message.contains("no live agent pane"),
+        ));
+        registry.close_all().await;
+    }
+
+    #[tokio::test]
     async fn pane_spawn_send_input_snapshot_resize_and_workspace_close() {
         let dir = TempDir::new().unwrap();
         let registry = test_registry(dir.path());

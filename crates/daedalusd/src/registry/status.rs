@@ -27,50 +27,56 @@ impl Registry {
         root_dir: Option<PathBuf>,
         state: AgentState,
     ) -> Result<(WorkspaceId, bool), ProtoError> {
-        let handle = if let Some(pid) = pane_id {
-            self.get_pane(pid).await?
-        } else {
-            if workspace_id.is_none() && root_dir.is_none() {
-                return Err(ProtoError::InvalidRequest(
-                    "one of pane_id, workspace_id, or root_dir must be provided".to_string(),
-                ));
-            }
-            let canonical_target =
-                Self::canonicalize_target(workspace_id, root_dir.as_deref()).await;
-
-            let ws_id;
-            let agent_handle = {
-                let ws_map = self.workspaces.read().await;
-                let pane_map = self.panes.read().await;
-                ws_id = Self::resolve_workspace_in_map(
-                    &ws_map,
-                    workspace_id,
-                    root_dir.as_deref(),
-                    canonical_target.as_deref(),
-                )?;
-                let ws = ws_map
-                    .get(&ws_id)
-                    .ok_or(ProtoError::WorkspaceNotFound(ws_id))?;
-                ws.pane_ids
-                    .iter()
-                    .filter_map(|pid| pane_map.get(pid))
-                    .find(|h| h.role() == PaneRole::Agent)
-                    .cloned()
-            };
-
-            agent_handle.ok_or_else(|| {
-                ProtoError::InvalidRequest(format!("workspace {ws_id} has no agent pane"))
-            })?
+        if let Some(pid) = pane_id {
+            let workspace_id = self.get_pane(pid).await?.workspace_id();
+            let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+            let changed = self
+                .get_pane(pid)
+                .await?
+                .set_agent_state_tracked(state)
+                .await?;
+            return Ok((workspace_id, changed));
+        }
+        if workspace_id.is_none() && root_dir.is_none() {
+            return Err(ProtoError::InvalidRequest(
+                "one of pane_id, workspace_id, or root_dir must be provided".to_string(),
+            ));
+        }
+        let canonical_target = Self::canonicalize_target(workspace_id, root_dir.as_deref()).await;
+        let workspace_id = {
+            let workspaces = self.workspaces.read().await;
+            Self::resolve_workspace_in_map(
+                &workspaces,
+                workspace_id,
+                root_dir.as_deref(),
+                canonical_target.as_deref(),
+            )?
         };
-
-        let workspace_id = handle.workspace_id();
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        let changed = self
-            .get_pane(handle.id())
-            .await?
-            .set_agent_state_tracked(state)
-            .await?;
-        Ok((workspace_id, changed))
+        let agents: Vec<_> = {
+            let workspaces = self.workspaces.read().await;
+            let workspace = workspaces
+                .get(&workspace_id)
+                .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
+            let panes = self.panes.read().await;
+            workspace
+                .pane_ids
+                .iter()
+                .filter_map(|id| panes.get(id))
+                .filter(|handle| handle.role() == PaneRole::Agent)
+                .cloned()
+                .collect()
+        };
+        for handle in agents {
+            match handle.set_live_agent_state(state).await {
+                Ok(Some(changed)) => return Ok((workspace_id, changed)),
+                Ok(None) | Err(ProtoError::PaneNotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ProtoError::InvalidRequest(format!(
+            "workspace {workspace_id} has no live agent pane"
+        )))
     }
 
     pub async fn publish_external_status(
