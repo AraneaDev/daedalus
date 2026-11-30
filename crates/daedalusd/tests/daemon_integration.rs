@@ -1190,7 +1190,7 @@ async fn create_worktree_workspace_isolates_ports_and_injects_env() {
     let override_path = wt_ws
         .root_dir
         .join(".daedalus")
-        .join("compose.override.yml");
+        .join(format!("compose.{}.override.yml", wt_ws.id));
     assert!(
         override_path.is_file(),
         "expected compose.override.yml at {}",

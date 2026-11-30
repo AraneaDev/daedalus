@@ -50,7 +50,7 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 
 /// Spawns the 3-second background runtime monitor that discovers local bound ports
 /// (via `spawn_blocking`) and Docker Compose container health, broadcasting changes
-/// through [`Registry::update_workspace_runtime`].
+/// through the registry.
 pub fn spawn_runtime_monitor(
     registry: Arc<Registry>,
     mut shutdown: watch::Receiver<bool>,
@@ -101,7 +101,9 @@ pub fn spawn_runtime_monitor(
                     Some(client) => docker_client = Some(client),
                     None => {
                         if !docker_unavailable_logged {
-                            debug!("docker unavailable; skipping container health polling");
+                            debug!(
+                                "docker unavailable; retaining last successful container observations"
+                            );
                             docker_unavailable_logged = true;
                         }
                     }
@@ -125,7 +127,8 @@ pub fn spawn_runtime_monitor(
                         _ = wait_for_shutdown(&mut shutdown) => break,
                         result = poll_compose_observations(docker, project, &mut docker_unavailable_logged) => result,
                     },
-                    _ => Default::default(),
+                    (_, None) => Some(ComposeObservation::default()),
+                    (None, Some(_)) => None,
                 };
                 let mut local = None;
                 if let Some(((mut ports, status, branch), mut sampled)) =
@@ -146,14 +149,13 @@ pub fn spawn_runtime_monitor(
                     }
                     local = Some((ports, status, branch));
                 }
-                let (containers, bound_ports, git_status, git_branch) =
-                    merge_runtime_observations(observations, local);
+                let (local_ports, git_status, git_branch) = local.unwrap_or_default();
 
                 registry
-                    .update_workspace_runtime(
+                    .update_runtime_observations(
                         target.workspace_id,
-                        bound_ports,
-                        containers,
+                        observations,
+                        local_ports,
                         git_status,
                         git_branch,
                     )
@@ -165,7 +167,7 @@ pub fn spawn_runtime_monitor(
 
 type LocalObservation = (Vec<PortMapping>, Option<GitWorkspaceStatus>, Option<String>);
 type LocalSample = (LocalObservation, Vec<MonitorRoot>);
-type ComposeObservation = (Vec<ContainerHealth>, Vec<PortMapping>);
+pub(crate) type ComposeObservation = (Vec<ContainerHealth>, Vec<PortMapping>);
 
 fn probe_local_targets(
     targets: &[ActiveMonitorTarget],
@@ -212,46 +214,35 @@ async fn poll_compose_observations(
     docker: &Docker,
     project: &str,
     unavailable_logged: &mut bool,
-) -> ComposeObservation {
+) -> Option<ComposeObservation> {
     match tokio::time::timeout(DOCKER_POLL_TIMEOUT, poll_workspace_docker(docker, project)).await {
         Ok(Ok(result)) => {
             *unavailable_logged = false;
-            return result;
+            return Some(result);
         }
         Ok(Err(error)) if !*unavailable_logged => {
-            debug!(%error, %project, "docker unavailable; skipping container health polling")
+            debug!(%error, %project, "docker unavailable; retaining last successful container observations")
         }
         Err(_) if !*unavailable_logged => {
-            debug!(%project, "docker poll timed out; skipping container health polling")
+            debug!(%project, "docker poll timed out; retaining last successful container observations")
         }
         _ => {}
     }
     *unavailable_logged = true;
-    Default::default()
-}
-
-fn merge_runtime_observations(
-    (containers, mut ports): ComposeObservation,
-    local: Option<LocalObservation>,
-) -> (
-    Vec<ContainerHealth>,
-    Vec<PortMapping>,
-    Option<GitWorkspaceStatus>,
-    Option<String>,
-) {
-    let (local_ports, status, branch) = local.unwrap_or_default();
-    ports.extend(local_ports);
-    (containers, ports, status, branch)
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daedalus_proto::PortSource;
+    use crate::shell_integration::ShellIntegration;
+    use crate::supervisor::{IsolationMode, Supervisor};
+    use daedalus_proto::{ActivityKind, PortSource, ServerEvent};
 
     #[tokio::test]
-    async fn docker_poll_recovers_from_errors_and_uses_compose_project_filter() {
+    async fn docker_poll_retains_observations_until_a_successful_empty_sample() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let populated = r#"[{"Id":"a","Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"}]},{"Id":"b","Labels":{"com.docker.compose.service":"web"},"Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"}],"Status":"Up (unhealthy)"}]"#;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let docker = Docker::connect_with_http(
             &format!("http://{}", listener.local_addr().unwrap()),
@@ -262,11 +253,10 @@ mod tests {
         let responder = tokio::spawn(async move {
             for (status, body) in [
                 ("500 Internal Server Error", r#"{"message":"offline"}"#),
+                ("200 OK", populated),
                 ("500 Internal Server Error", r#"{"message":"offline"}"#),
-                (
-                    "200 OK",
-                    r#"[{"Id":"a","Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"}]},{"Id":"b","Labels":{"com.docker.compose.service":"web"},"Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"}],"Status":"Up (unhealthy)"}]"#,
-                ),
+                ("200 OK", populated),
+                ("200 OK", "[]"),
             ] {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut stream = BufReader::new(stream);
@@ -296,41 +286,121 @@ mod tests {
                     .unwrap();
             }
         });
+        let dir = tempfile::tempdir().unwrap();
+        let mode = if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        };
+        let registry = Registry::new(
+            Supervisor::with_mode(mode),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(8).0,
+        );
+        let workspace = registry
+            .create_workspace("demo".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap()
+            .id;
+        let cursor = registry
+            .read_activity(workspace, None)
+            .await
+            .unwrap()
+            .cursor;
+        let mut events = registry.subscribe_events();
+        let publish = |sample, local_ports| {
+            registry.update_runtime_observations(
+                workspace,
+                sample,
+                local_ports,
+                None,
+                Some("dev".into()),
+            )
+        };
         let mut unavailable = false;
-        for _ in 0..2 {
-            assert_eq!(
-                poll_compose_observations(&docker, "demo", &mut unavailable).await,
-                Default::default()
-            );
-            assert!(unavailable);
-        }
-        let (containers, ports) =
-            poll_compose_observations(&docker, "demo", &mut unavailable).await;
-        responder.await.unwrap();
+        assert_eq!(
+            poll_compose_observations(&docker, "demo", &mut unavailable).await,
+            None
+        );
+        assert!(unavailable);
+        let populated = poll_compose_observations(&docker, "demo", &mut unavailable)
+            .await
+            .unwrap();
         assert!(!unavailable);
+        let (containers, ports) = &populated;
         assert_eq!(containers.len(), 2);
         assert_eq!(containers[1].name, "b");
         assert_eq!(containers[1].health.as_deref(), Some("unhealthy"));
         assert_eq!(ports.len(), 1);
         assert_eq!(ports[0].service.as_deref(), Some("web"));
         assert_eq!(ports[0].host_port, 8080);
-    }
+        assert!(publish(Some(populated.clone()), vec![]).await);
+        events.try_recv().unwrap();
 
-    #[test]
-    fn merge_preserves_compose_then_local_order_and_git_branch() {
-        let port = |host_port, source| PortMapping {
-            host_port,
-            source,
+        let failed = poll_compose_observations(&docker, "demo", &mut unavailable).await;
+        assert!(unavailable);
+        let local = PortMapping {
+            host_port: 3000,
+            source: PortSource::LocalProcess,
             container_port: None,
             service: None,
         };
-        let docker = port(8000, PortSource::Docker);
-        let local = port(3000, PortSource::LocalProcess);
-        let (_, ports, _, branch) = merge_runtime_observations(
-            (vec![], vec![docker.clone()]),
-            Some((vec![local.clone()], None, Some("dev".into()))),
+        assert!(failed.is_none());
+        assert!(publish(failed, vec![local.clone()]).await);
+        let retained = registry.list_workspaces().await.pop().unwrap();
+        assert_eq!(retained.containers, *containers);
+        assert_eq!(retained.bound_ports, [ports[0].clone(), local.clone()]);
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            ServerEvent::WorkspaceRuntimeUpdated {
+                workspace_id, bound_ports, containers, git_branch, ..
+            } if workspace_id == workspace && bound_ports == retained.bound_ports
+                && containers == retained.containers && git_branch.as_deref() == Some("dev")
+        ));
+
+        let recovered = poll_compose_observations(&docker, "demo", &mut unavailable).await;
+        assert_eq!(recovered, Some(populated));
+        assert!(!unavailable);
+        assert!(!publish(recovered, vec![local.clone()]).await);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        let empty = poll_compose_observations(&docker, "demo", &mut unavailable).await;
+        assert_eq!(empty, Some(ComposeObservation::default()));
+        assert!(!unavailable);
+        assert!(publish(empty, vec![local.clone()]).await);
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            ServerEvent::WorkspaceRuntimeUpdated { workspace_id, bound_ports, containers, .. }
+                if workspace_id == workspace && bound_ports == [local] && containers.is_empty()
+        ));
+        responder.await.unwrap();
+        let history = registry
+            .read_activity(workspace, Some(cursor))
+            .await
+            .unwrap();
+        assert_eq!(
+            history
+                .entries
+                .into_iter()
+                .map(|entry| entry.kind)
+                .collect::<Vec<_>>(),
+            [
+                ActivityKind::Ports { bound: 1 },
+                ActivityKind::Containers {
+                    total: 2,
+                    unhealthy: 1
+                },
+                ActivityKind::Git,
+                ActivityKind::Ports { bound: 2 },
+                ActivityKind::Ports { bound: 1 },
+                ActivityKind::Containers {
+                    total: 0,
+                    unhealthy: 0
+                },
+            ]
         );
-        assert_eq!(ports, [docker, local]);
-        assert_eq!(branch.as_deref(), Some("dev"));
     }
 }

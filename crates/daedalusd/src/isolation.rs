@@ -7,6 +7,7 @@ pub use compose::run_compose_down;
 use compose::{
     ParsedPortEntry, parse_compose_ports, render_compose_override, sanitize_compose_project,
 };
+use daedalus_proto::WorkspaceId;
 use dotenv::{rewrite_localhost_url_port, scan_env_file};
 use ports::allocate_port_offset;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -33,6 +34,12 @@ impl PreparedComposeOverride {
     pub(crate) fn install(self) -> io::Result<()> {
         crate::persistence::write_bytes_atomic(&self.path, self.yaml.as_bytes())
     }
+}
+
+pub(crate) fn workspace_compose_override_path(root_dir: &Path, id: WorkspaceId) -> PathBuf {
+    root_dir
+        .join(".daedalus")
+        .join(format!("compose.{id}.override.yml"))
 }
 
 /// Computes a conflict-free port offset, rewrites `.env` port/URL variables,
@@ -90,6 +97,7 @@ pub fn prepare_workspace_isolation_with_extra_ports(
         caller_env,
         reserved_ports,
         extra_ports,
+        root_dir.join(".daedalus").join("compose.override.yml"),
     )?;
     if let Some(compose_override) = compose_override {
         compose_override.install()?;
@@ -105,6 +113,7 @@ pub(crate) fn plan_workspace_isolation(
     caller_env: &HashMap<String, String>,
     reserved_ports: &HashSet<u16>,
     extra_ports: &[u16],
+    override_path: PathBuf,
 ) -> io::Result<(IsolationPlan, Option<PreparedComposeOverride>)> {
     let env_scan = scan_env_file(root_dir)?;
     let mut env_lookup = env_scan.all_vars.clone();
@@ -157,7 +166,6 @@ pub(crate) fn plan_workspace_isolation(
     let (compose_project_name, compose_override) = match compose_file {
         Some(base_path) => {
             let project = sanitize_compose_project(name, slot_index);
-            let override_path = root_dir.join(".daedalus").join("compose.override.yml");
             let yaml = render_compose_override(&compose_services, port_offset)?;
             let sep = if cfg!(windows) { ";" } else { ":" };
             injected_env.insert("COMPOSE_PROJECT_NAME".to_string(), project.clone());

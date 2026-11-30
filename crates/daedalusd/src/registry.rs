@@ -21,7 +21,7 @@ use crate::journal::Journal;
 use crate::manifest;
 use crate::pane_actor::PaneHandle;
 use crate::persistence::{PersistedRecentProject, PersistedWorkspace, StateStore};
-use crate::runtime_monitor::{ActiveMonitorTarget, WorkspaceMonitorTarget};
+use crate::runtime_monitor::{ActiveMonitorTarget, ComposeObservation, WorkspaceMonitorTarget};
 use crate::shell_integration::ShellIntegration;
 use crate::supervisor::{IsolationMode, Supervisor};
 use crate::workbench::scheduler::WidgetCommands;
@@ -29,8 +29,8 @@ use crate::workbench::store::WorkbenchStore;
 use crate::worktree::{self, WorktreeError};
 use daedalus_proto::{
     ContainerHealth, ExternalStatus, FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, PaneId,
-    PaneRole, PaneStatus, PaneSummary, PortMapping, ProtoError, ServerEvent, WorkspaceId,
-    WorkspaceInfo, WorkspaceManifest,
+    PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource, ProtoError, ServerEvent,
+    WorkspaceId, WorkspaceInfo, WorkspaceManifest,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -131,6 +131,7 @@ struct PreparedWorkspaceComponents {
 }
 
 fn prepare_workspace_components(
+    id: WorkspaceId,
     name: &str,
     root_dir: &Path,
     slot_index: u16,
@@ -155,6 +156,7 @@ fn prepare_workspace_components(
         &merged_env,
         reserved_ports,
         extra_ports,
+        isolation::workspace_compose_override_path(root_dir, id),
     )?;
     let (git_status, git_branch) = match worktree::git_workspace_status_and_branch(root_dir) {
         Some((status, branch)) => (Some(status), branch),
@@ -488,10 +490,11 @@ impl Registry {
         reserved_ports: HashSet<u16>,
     ) -> Result<WorkspaceRecord, ProtoError> {
         let name = entry.name.clone();
+        let id = entry.id;
         let root_dir = entry.root_dir.clone();
         let slot_index = entry.slot_index;
         let prepared = tokio::task::spawn_blocking(move || {
-            prepare_workspace_components(&name, &root_dir, slot_index, env, &reserved_ports)
+            prepare_workspace_components(id, &name, &root_dir, slot_index, env, &reserved_ports)
         })
         .await
         .map_err(|e| ProtoError::Internal(format!("workspace preparation task failed: {e}")))?
@@ -1073,11 +1076,41 @@ impl Registry {
         git_status: Option<GitWorkspaceStatus>,
         git_branch: Option<String>,
     ) -> bool {
-        let changed = {
+        self.update_runtime_observations(
+            workspace_id,
+            Some((containers, bound_ports)),
+            Vec::new(),
+            git_status,
+            git_branch,
+        )
+        .await
+    }
+
+    /// An unavailable Docker sample retains the last Docker observations. The
+    /// local sample is independent and replaces the last local ports.
+    pub(crate) async fn update_runtime_observations(
+        &self,
+        workspace_id: WorkspaceId,
+        compose: Option<ComposeObservation>,
+        local_ports: Vec<PortMapping>,
+        git_status: Option<GitWorkspaceStatus>,
+        git_branch: Option<String>,
+    ) -> bool {
+        let (bound_ports, containers) = {
             let mut ws_map = self.workspaces.write().await;
             let Some(ws) = ws_map.get_mut(&workspace_id) else {
                 return false;
             };
+            let (containers, mut bound_ports) = compose.unwrap_or_else(|| {
+                let docker_ports = ws
+                    .bound_ports
+                    .iter()
+                    .filter(|port| port.source == PortSource::Docker)
+                    .cloned()
+                    .collect();
+                (ws.containers.clone(), docker_ports)
+            });
+            bound_ports.extend(local_ports);
             if ws.bound_ports == bound_ports
                 && ws.containers == containers
                 && ws.git_status == git_status
@@ -1107,25 +1140,23 @@ impl Registry {
             ws.containers = containers.clone();
             ws.git_status = git_status;
             ws.git_branch = git_branch.clone();
-            true
+            (bound_ports, containers)
         };
 
-        if changed {
-            self.record_action(
-                Some(workspace_id),
-                "workspace.runtime_updated",
-                daedalus_proto::actions::ActionOrigin::DaemonBackground,
-            )
-            .await;
-            let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
-                workspace_id,
-                bound_ports,
-                containers,
-                git_status,
-                git_branch,
-            });
-        }
-        changed
+        self.record_action(
+            Some(workspace_id),
+            "workspace.runtime_updated",
+            daedalus_proto::actions::ActionOrigin::DaemonBackground,
+        )
+        .await;
+        let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
+            workspace_id,
+            bound_ports,
+            containers,
+            git_status,
+            git_branch,
+        });
+        true
     }
 }
 
@@ -2168,6 +2199,68 @@ SHARED_KEY = "from_manifest"
     }
 
     #[tokio::test]
+    async fn same_checkout_compose_overrides_are_independent_across_restore() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let state_path = root.join("state.json");
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(root).unwrap(),
+                broadcast::channel(8).0,
+                Some(StateStore::new(state_path.clone())),
+            )
+        };
+        let base = root.join("compose.yml");
+        std::fs::write(&base, "services:\n  app:\n    ports:\n      - '18640:80'\n").unwrap();
+        let override_path = |workspace: &WorkspaceInfo| {
+            let files = &workspace.injected_env["COMPOSE_FILE"];
+            let sep = if cfg!(windows) { ';' } else { ':' };
+            let (compose, override_file) = files.rsplit_once(sep).unwrap();
+            assert_eq!(Path::new(compose), base);
+            PathBuf::from(override_file)
+        };
+        let registry = open_registry();
+        let first = registry
+            .create_workspace("first".into(), root.into(), HashMap::new())
+            .await
+            .unwrap();
+        let first_path = override_path(&first);
+        let first_yaml = std::fs::read_to_string(&first_path).unwrap();
+        let second = registry
+            .create_workspace("second".into(), root.into(), HashMap::new())
+            .await
+            .unwrap();
+        let second_path = override_path(&second);
+        assert_ne!(first_path, second_path);
+        assert_ne!(first.port_offset, second.port_offset);
+        assert_eq!(std::fs::read_to_string(&first_path).unwrap(), first_yaml);
+        let second_yaml = std::fs::read_to_string(&second_path).unwrap();
+        for (workspace, yaml) in [(&first, &first_yaml), (&second, &second_yaml)] {
+            assert!(yaml.contains(&format!("{}:80", 18640 + workspace.port_offset)));
+        }
+        drop(registry);
+        std::fs::remove_file(&first_path).unwrap();
+        std::fs::remove_file(&second_path).unwrap();
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 2);
+        let restored = registry.list_workspaces().await;
+        for (previous, path, yaml) in [
+            (first, first_path, first_yaml),
+            (second, second_path, second_yaml),
+        ] {
+            let workspace = restored
+                .iter()
+                .find(|entry| entry.id == previous.id)
+                .unwrap();
+            assert_eq!(override_path(workspace), path);
+            assert_eq!(workspace.port_offset, previous.port_offset);
+            assert_eq!(std::fs::read_to_string(path).unwrap(), yaml);
+        }
+    }
+
+    #[tokio::test]
     async fn failed_registration_preserves_the_existing_compose_override() {
         let dir = TempDir::new().unwrap();
         let state_path = dir.path().join("state.json");
@@ -2187,7 +2280,7 @@ SHARED_KEY = "from_manifest"
             .create_workspace("existing".into(), dir.path().into(), HashMap::new())
             .await
             .unwrap();
-        let override_path = dir.path().join(".daedalus/compose.override.yml");
+        let override_path = isolation::workspace_compose_override_path(dir.path(), first.id);
         let original = std::fs::read(&override_path).unwrap();
 
         std::fs::rename(&state_path, &backup).unwrap();
@@ -2217,8 +2310,9 @@ SHARED_KEY = "from_manifest"
             .unwrap();
         let previous = store.load().unwrap();
         let project = dir.path().join("project");
-        let override_path = project.join(".daedalus/compose.override.yml");
-        std::fs::create_dir_all(&override_path).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        let blocked_directory = project.join(".daedalus");
+        std::fs::write(&blocked_directory, "blocks the generated directory").unwrap();
         std::fs::write(project.join("compose.yml"), "services: {}\n").unwrap();
         let mut events = registry.subscribe_events();
 
@@ -2238,12 +2332,12 @@ SHARED_KEY = "from_manifest"
             Err(broadcast::error::TryRecvError::Empty)
         ));
 
-        std::fs::remove_dir(&override_path).unwrap();
-        registry
-            .create_workspace("retry".into(), project, HashMap::new())
+        std::fs::remove_file(&blocked_directory).unwrap();
+        let retry = registry
+            .create_workspace("retry".into(), project.clone(), HashMap::new())
             .await
             .unwrap();
-        assert!(override_path.is_file());
+        assert!(isolation::workspace_compose_override_path(&project, retry.id).is_file());
     }
 
     #[tokio::test]
