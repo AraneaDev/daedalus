@@ -49,7 +49,8 @@ impl Control {
                 Self::Confirm => {
                     state.connection == ConnectionState::Connected && modal.workspace_id.is_some()
                 }
-                Self::Compose | Self::Cancel => true,
+                Self::Compose => !modal.compose_teardown_unavailable,
+                Self::Cancel => true,
             }
     }
 
@@ -65,6 +66,9 @@ impl Control {
             return named(Role::Button, label);
         };
         let mut node = named(Role::CheckBox, label);
+        if matches!(self, Self::Compose) && modal.compose_teardown_unavailable {
+            node.set_description("Compose teardown is unavailable for this workspace.");
+        }
         node.set_toggled(if checked {
             Toggled::True
         } else {

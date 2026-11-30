@@ -21,8 +21,13 @@ __daedalus_urlencode() {
     done
 }
 
+# A user DEBUG trap owns preexec. Keep OSC 7 but omit our entire OSC 133 stream.
+__daedalus_capture_commands=0
+if [[ -z "$(trap -p DEBUG)" ]]; then
+    __daedalus_capture_commands=1
+fi
 __daedalus_in_cmd=1
-__daedalus_first_prompt=1
+__daedalus_command_started=0
 
 __daedalus_preexec() {
     case "$BASH_COMMAND" in
@@ -30,17 +35,17 @@ __daedalus_preexec() {
     esac
     if [ "$__daedalus_in_cmd" -eq 0 ]; then
         __daedalus_in_cmd=1
-        printf '\033]133;C\007'
+        printf '\033]133;C\007' && __daedalus_command_started=1
     fi
 }
 
 __daedalus_precmd_start() {
     local exit_code=$?
     __daedalus_in_cmd=1
-    if [ "$__daedalus_first_prompt" -eq 0 ]; then
+    if [ "$__daedalus_command_started" -eq 1 ]; then
+        __daedalus_command_started=0
         printf '\033]133;D;%d\007' "$exit_code"
     fi
-    __daedalus_first_prompt=0
     local encoded_pwd
     encoded_pwd="$(__daedalus_urlencode "$PWD")"
     printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$encoded_pwd"
@@ -51,7 +56,7 @@ __daedalus_precmd_end() {
     __daedalus_in_cmd=0
 }
 
-if [[ "$PS1" != *"133;A"* ]]; then
+if [[ "$__daedalus_capture_commands" -eq 1 && "$PS1" != *"133;A"* ]]; then
     PS1="\[\033]133;A\007\]${PS1}\[\033]133;B\007\]"
 fi
 
@@ -77,4 +82,6 @@ elif [ -n "${PROMPT_COMMAND:-}" ]; then
 else
     PROMPT_COMMAND=$'__daedalus_precmd_start\n__daedalus_precmd_end'
 fi
-trap '__daedalus_preexec' DEBUG
+if [ "$__daedalus_capture_commands" -eq 1 ]; then
+    trap '__daedalus_preexec' DEBUG
+fi

@@ -6,6 +6,7 @@ use daedalus_proto::{
 };
 use grid::Grid;
 use std::path::PathBuf;
+use unicode_width::UnicodeWidthChar;
 use vte::{Params, Parser, Perform};
 
 pub struct BuiltinVt {
@@ -16,6 +17,7 @@ pub struct BuiltinVt {
 struct PerformerState {
     grid: Grid,
     pending_events: Vec<SemanticEvent>,
+    last_graphic: Option<char>,
 }
 
 impl BuiltinVt {
@@ -25,6 +27,7 @@ impl BuiltinVt {
             state: PerformerState {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
                 pending_events: Vec::new(),
+                last_graphic: None,
             },
         }
     }
@@ -58,8 +61,16 @@ impl VtEngine for BuiltinVt {
         self.state.grid.scrollback_len()
     }
 
+    fn history_generation(&self) -> u64 {
+        self.state.grid.history_generation()
+    }
+
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
         self.state.grid.scrollback_window(offset_from_bottom, count)
+    }
+
+    fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
+        self.state.grid.history_offset_at(abs_row, count)
     }
 
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
@@ -74,8 +85,16 @@ impl VtEngine for BuiltinVt {
         self.state.grid.slice_plain_text(start_abs_row, end_abs_row)
     }
 
+    fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        self.state.grid.failure_output(start_abs_row, end_abs_row)
+    }
+
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String {
         self.state.grid.row_text_range(abs_row, start_col, None)
+    }
+
+    fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
+        self.state.grid.command_text_from(abs_row, start_col)
     }
 
     fn cursor(&self) -> CursorState {
@@ -93,6 +112,9 @@ impl VtEngine for BuiltinVt {
 
 impl Perform for PerformerState {
     fn print(&mut self, c: char) {
+        if c.width().is_some_and(|width| width > 0) {
+            self.last_graphic = Some(c);
+        }
         self.grid.put_char(c);
     }
 
@@ -115,7 +137,14 @@ impl Perform for PerformerState {
             ignore,
             action,
         );
-        if !ignore && intermediates.is_empty() {
+        if ignore || !matches!(intermediates, b"" | b"?") {
+            return;
+        }
+        if intermediates.is_empty() {
+            if action == 'm' {
+                self.apply_sgr(params);
+                return;
+            }
             let mut args = params.iter();
             let first = args.next();
             if args.next().is_none() {
@@ -136,11 +165,10 @@ impl Perform for PerformerState {
                 }
             }
         }
-        let mut flat: Vec<u16> = params.iter().map(|p| p[0]).collect();
+        let flat: Vec<u16> = params.iter().map(|p| p[0]).collect();
         let is_private = intermediates == b"?";
 
         match (is_private, action) {
-            (false, 'm') => self.apply_sgr(&flat),
             (false, 'H' | 'f') => {
                 let row = flat.first().copied().unwrap_or(1).max(1) - 1;
                 let col = flat.get(1).copied().unwrap_or(1).max(1) - 1;
@@ -156,6 +184,14 @@ impl Perform for PerformerState {
             (false, 'D') => self
                 .grid
                 .move_backward(flat.first().copied().unwrap_or(1).max(1)),
+            (false, 'b') => {
+                if let Some(graphic) = self.last_graphic {
+                    let count = flat.first().copied().unwrap_or(1).max(1);
+                    for _ in 0..count {
+                        self.grid.put_char(graphic);
+                    }
+                }
+            }
             (false, 'G') => {
                 let col = flat.first().copied().unwrap_or(1).max(1) - 1;
                 let row = self.grid.cursor().row;
@@ -193,19 +229,21 @@ impl Perform for PerformerState {
                     }
                 }
             }
-            _ => {
-                flat.clear();
-            }
+            _ => {}
         }
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-        crate::terminal_modes::reset_on_ris(
-            &mut self.grid.terminal_modes,
-            intermediates,
-            ignore,
-            byte,
-        );
+        if crate::terminal_modes::is_full_reset(intermediates, ignore, byte) {
+            self.grid.reset();
+            self.last_graphic = None;
+        } else if !ignore && intermediates.is_empty() {
+            match byte {
+                b'7' => self.grid.save_cursor(),
+                b'8' => self.grid.restore_cursor(),
+                _ => {}
+            }
+        }
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
@@ -264,14 +302,17 @@ impl Perform for PerformerState {
 }
 
 impl PerformerState {
-    fn apply_sgr(&mut self, params: &[u16]) {
+    fn apply_sgr(&mut self, params: &Params) {
         if params.is_empty() {
             self.grid.reset_pen();
             return;
         }
+        let params: Vec<_> = params.iter().collect();
         let mut i = 0;
         while i < params.len() {
-            match params[i] {
+            let group = params[i];
+            let code = group[0];
+            match code {
                 0 => self.grid.reset_pen(),
                 1 => self.grid.pen_flags_mut().insert(CellFlags::BOLD),
                 2 => self.grid.pen_flags_mut().insert(CellFlags::DIM),
@@ -287,39 +328,37 @@ impl PerformerState {
                 24 => self.grid.pen_flags_mut().remove(CellFlags::UNDERLINE),
                 27 => self.grid.pen_flags_mut().remove(CellFlags::INVERSE),
                 29 => self.grid.pen_flags_mut().remove(CellFlags::STRIKETHROUGH),
-                30..=37 => self.grid.set_pen_fg(Color::Indexed((params[i] - 30) as u8)),
+                30..=37 => self.grid.set_pen_fg(Color::Indexed((code - 30) as u8)),
                 39 => self.grid.set_pen_fg(Color::Default),
-                40..=47 => self.grid.set_pen_bg(Color::Indexed((params[i] - 40) as u8)),
+                40..=47 => self.grid.set_pen_bg(Color::Indexed((code - 40) as u8)),
                 49 => self.grid.set_pen_bg(Color::Default),
-                90..=97 => self
-                    .grid
-                    .set_pen_fg(Color::Indexed((params[i] - 90 + 8) as u8)),
-                100..=107 => self
-                    .grid
-                    .set_pen_bg(Color::Indexed((params[i] - 100 + 8) as u8)),
+                90..=97 => self.grid.set_pen_fg(Color::Indexed((code - 90 + 8) as u8)),
+                100..=107 => self.grid.set_pen_bg(Color::Indexed((code - 100 + 8) as u8)),
                 38 | 48 => {
-                    let is_fg = params[i] == 38;
-                    if let Some(&mode) = params.get(i + 1) {
-                        if mode == 5 && i + 2 < params.len() {
-                            let color = Color::Indexed(params[i + 2] as u8);
-                            if is_fg {
-                                self.grid.set_pen_fg(color);
-                            } else {
-                                self.grid.set_pen_bg(color);
+                    let color = if group.len() > 1 {
+                        sgr_color(&group[1..])
+                    } else {
+                        match &params[i + 1..] {
+                            [components @ [2 | 5, _, ..], ..] => {
+                                i += 1;
+                                sgr_color(components)
                             }
-                            i += 2;
-                        } else if mode == 2 && i + 4 < params.len() {
-                            let color = Color::Rgb(
-                                params[i + 2] as u8,
-                                params[i + 3] as u8,
-                                params[i + 4] as u8,
-                            );
-                            if is_fg {
-                                self.grid.set_pen_fg(color);
-                            } else {
-                                self.grid.set_pen_bg(color);
+                            [[5], [index], ..] => {
+                                i += 2;
+                                sgr_color(&[5, *index])
                             }
-                            i += 4;
+                            [[2], [red], [green], [blue], ..] => {
+                                i += 4;
+                                sgr_color(&[2, *red, *green, *blue])
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(color) = color {
+                        if code == 38 {
+                            self.grid.set_pen_fg(color);
+                        } else {
+                            self.grid.set_pen_bg(color);
                         }
                     }
                 }
@@ -327,6 +366,18 @@ impl PerformerState {
             }
             i += 1;
         }
+    }
+}
+
+fn sgr_color(components: &[u16]) -> Option<Color> {
+    match *components {
+        [5, index] => Some(Color::Indexed(u8::try_from(index).ok()?)),
+        [2, red, green, blue] | [2, _, red, green, blue] => Some(Color::Rgb(
+            u8::try_from(red).ok()?,
+            u8::try_from(green).ok()?,
+            u8::try_from(blue).ok()?,
+        )),
+        _ => None,
     }
 }
 

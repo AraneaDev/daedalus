@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+mod agent_bus;
 pub mod client_local;
 mod schema;
 use crate::{
@@ -154,6 +155,7 @@ define_actions! {
     TerminalSnapshot { pane_id: PaneId } => "terminal.snapshot", false;
     TerminalUpdates { pane_id: PaneId, after: Option<u64> } => "terminal.updates", false;
     TerminalScrollback { pane_id: PaneId, offset_from_bottom: usize, count: usize } => "terminal.scrollback", false;
+    TerminalScrollbackAt { pane_id: PaneId, abs_row: u64, history_generation: u64, count: usize } => "terminal.scrollback_at", false;
     SearchPane { pane_id: PaneId, query: String, case_sensitive: bool } => "terminal.search", false;
     FailureTrace { pane_id: PaneId } => "terminal.failure_trace", false;
     ForwardFailure { runner_pane_id: PaneId, agent_pane_id: PaneId } => "terminal.forward_failure", true;
@@ -192,6 +194,7 @@ define_actions! {
     AgentPlanApply { workspace_id: WorkspaceId, command: agent_plan::Command } => "agent.plan.apply", true;
     AgentSetApprovalMode { workspace_id: WorkspaceId, mode: ApprovalMode } => "agent.set_approval_mode", true;
     AgentDispatch { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String> } => "agent.dispatch", true;
+    AgentDispatchChecked { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String>, expected_mode: ApprovalMode } => "agent.dispatch_checked", true;
     AgentApprove { workspace_id: WorkspaceId, task: Uuid } => "agent.approve", true;
     AgentReject { workspace_id: WorkspaceId, task: Uuid } => "agent.reject", true;
     AgentClaim { workspace_id: WorkspaceId, name: String } => "agent.claim", true;
@@ -319,4 +322,19 @@ pub struct BoardSummary {
 pub struct SessionInspection {
     pub session_id: Uuid,
     pub origin: ActionOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_health: Option<crate::PersistenceHealth>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_inspection_accepts_older_responses_without_persistence_health() {
+        let legacy = serde_json::json!({"session_id": Uuid::nil(), "origin": "http"});
+        let decoded: SessionInspection = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(decoded.persistence_health, None);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+    }
 }

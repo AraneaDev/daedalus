@@ -307,6 +307,10 @@ pub struct Workspace<P> {
     pub project: ProjectInfo,
     #[serde(default)]
     pub setup: Option<Vec<crate::project::Assignment>>,
+    /// Whether the daemon can tear down this workspace's managed Compose project.
+    /// Older daemons omit this capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_teardown_available: Option<bool>,
 }
 
 impl<P> Workspace<P> {
@@ -330,6 +334,7 @@ impl<P> Workspace<P> {
             manifest: self.manifest,
             project: self.project,
             setup: self.setup,
+            compose_teardown_available: self.compose_teardown_available,
         }
     }
 
@@ -456,6 +461,9 @@ pub struct GridRow {
     pub links: Vec<LinkSpan>,
     #[serde(default)]
     pub wraps: bool,
+    /// First unused column at a soft wrap. Older producers omit the boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_column: Option<u16>,
     pub row_index: u16,
     pub abs_row: u64,
     pub cells: Vec<Cell>,
@@ -480,6 +488,8 @@ pub struct TerminalModes {
     pub mouse: MouseTracking,
     pub sgr_mouse: bool,
     pub bracketed_paste: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub application_cursor: bool,
 }
 
 impl TerminalModes {
@@ -540,12 +550,21 @@ pub struct GridDelta {
     pub activity: Option<TerminalActivity>,
 }
 
-/// A single substring match in a pane's scrollback/viewport history (`end_col` is exclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSpan {
+    pub abs_row: u64,
+    pub start_col: u16,
+    pub end_col: u16,
+}
+
+/// A logical substring match. The first and subsequent row spans use exclusive end columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchMatch {
     pub abs_row: u64,
     pub start_col: u16,
     pub end_col: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<SearchSpan>,
 }
 
 const BRACKETED_PASTE_FORBIDDEN: &[&[u8]] = &[b"\x1b[201~", b"\x1b[200~", b"\x9b201~", b"\x9b200~"];

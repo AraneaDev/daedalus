@@ -21,7 +21,7 @@ impl AppState {
             .flat_map(|ws| ws.panes.iter().copied())
             .collect();
         self.panes.retain(|id, _| live_panes.contains(id));
-        self.last_sent_sizes.retain(|id, _| live_panes.contains(id));
+        self.session_names.retain(|id, _| live_panes.contains(id));
         if self
             .search
             .as_ref()
@@ -38,14 +38,7 @@ impl AppState {
         self.workspaces = workspaces;
         self.spawning_workspaces
             .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
-        if self.close_modal.open
-            && self
-                .close_modal
-                .workspace_id
-                .is_none_or(|id| !self.workspaces.iter().any(|ws| ws.id == id))
-        {
-            self.close_modal.close();
-        }
+        self.refresh_close_compose_availability();
         let active = self
             .active_workspace_id
             .filter(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
@@ -62,7 +55,9 @@ impl AppState {
             self.failure_recipients = None;
             self.action_palette.close();
             self.agent_board.scope.retire();
-            self.active_workspace_id = None;
+            if self.active_workspace_id.take().is_some() {
+                self.retire_workspace_navigation();
+            }
             self.focused_role = PaneRole::Agent;
             if let Some(ws) = self.workspaces.first() {
                 self.select_workspace(ws.id);
@@ -75,6 +70,8 @@ impl AppState {
         let ws = self.cache_workspace(ws);
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
+        self.session_names
+            .retain(|id, _| self.panes.contains_key(id));
         let ws_id = ws.id;
         if let Some(existing) = self.workspaces.iter_mut().find(|item| item.id == ws_id) {
             *existing = ws;
@@ -82,7 +79,26 @@ impl AppState {
             self.workspaces.push(ws);
         }
         if self.active_workspace_id.is_none() {
+            self.retire_workspace_navigation();
             self.active_workspace_id = Some(ws_id);
+        }
+        self.refresh_close_compose_availability();
+    }
+
+    fn refresh_close_compose_availability(&mut self) {
+        if !self.close_modal.open {
+            return;
+        }
+        let active = self
+            .close_modal
+            .workspace_id
+            .and_then(|id| self.workspaces.iter().find(|ws| ws.id == id));
+        if let Some(workspace) = active {
+            self.close_modal.update_compose_availability(
+                super::CloseWorkspaceModalState::can_stop_compose(workspace),
+            );
+        } else {
+            self.close_modal.close();
         }
     }
 
@@ -133,5 +149,20 @@ impl AppState {
             self.select_role_pane(summary.workspace_id, summary.role, summary.id);
         }
         self.cache_pane(summary);
+    }
+
+    pub fn register_pane_preserving_tab(&mut self, summary: PaneSummary) {
+        let workspace = summary.workspace_id;
+        let role = summary.role;
+        if let Some(previous) = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.id == workspace)
+            .and_then(|ws| self.pane_id_in_workspace(ws, role))
+        {
+            // Remember the implicit last pane before a new pane changes that fallback.
+            self.select_role_pane(workspace, role, previous);
+        }
+        self.register_pane(summary, false);
     }
 }

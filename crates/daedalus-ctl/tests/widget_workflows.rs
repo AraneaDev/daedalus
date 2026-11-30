@@ -1121,19 +1121,35 @@ async fn terminal_editor_updates_a_definition_and_keeps_state_on_cancel() {
     let workspace = app.workspace(app.directory.path()).await;
     let id = workspace.as_str();
     let editor = app.file("editor");
+    let recorded = app.file("editor-path");
     let set_editor = |script: &str| {
+        let script = script.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"$DAEDALUS_TEST_DRAFT_PATH\"\n",
+            1,
+        );
         std::fs::write(&editor, script).unwrap();
         std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let assert_draft_removed = || {
+        let path = std::fs::read_to_string(&recorded).unwrap();
+        assert!(
+            !Path::new(&path).exists(),
+            "draft retained unexpectedly: {path}"
+        );
     };
     set_editor("#!/bin/sh\nprintf 'version = 1\\nname = \"Custom workspace\"\\n' > \"$1\"\n");
     let saved = output(
         app.command(&["workspace", "configure", "--edit", "--workspace", id])
             .env("VISUAL", &editor)
+            .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+            .env("TMPDIR", app.directory.path())
             .output()
             .await
             .unwrap(),
     );
     assert!(saved.contains("Custom workspace saved"));
+    assert_draft_removed();
 
     app.run(&["widget", "create", "edit-me", "--workspace", id])
         .await;
@@ -1144,24 +1160,309 @@ async fn terminal_editor_updates_a_definition_and_keeps_state_on_cancel() {
         app.command(&["widget", "edit", "edit-me", "--workspace", id, "--json"])
             .env_remove("VISUAL")
             .env("EDITOR", &editor)
+            .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+            .env("TMPDIR", app.directory.path())
             .output()
             .await
             .unwrap(),
     );
     assert!(saved.contains("Edited widget"));
+    assert_draft_removed();
     set_editor("#!/bin/sh\nexit 1\n");
     let cancelled = app
         .command(&["widget", "edit", "edit-me", "--workspace", id])
         .env("VISUAL", &editor)
+        .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+        .env("TMPDIR", app.directory.path())
         .output()
         .await
         .unwrap();
     assert!(!cancelled.status.success());
+    assert_draft_removed();
     assert!(String::from_utf8_lossy(&cancelled.stderr).contains("editor exited"));
     assert!(
         app.run(&["widget", "show", "edit-me", "--workspace", id])
             .await
             .contains("Edited widget")
     );
+    std::fs::write(
+        app.file(".daedalus-workspace.toml"),
+        "version = 1\nname = 'Shared baseline'\n",
+    )
+    .unwrap();
+    app.run(&["workspace", "import", "--repo", "--workspace", id])
+        .await;
+    set_editor("#!/bin/sh\nprintf 'version = 1\nname = \"Linked local edit\"\n' > \"$1\"\n");
+    let saved = output(
+        app.command(&[
+            "workspace",
+            "configure",
+            "--edit",
+            "--workspace",
+            id,
+            "--json",
+        ])
+        .env("VISUAL", &editor)
+        .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+        .env("TMPDIR", app.directory.path())
+        .output()
+        .await
+        .unwrap(),
+    );
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["repo_baseline"]["name"], "Shared baseline");
+    assert_eq!(saved["document"]["name"], "Linked local edit");
+    assert_draft_removed();
+    app.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_editor_validation_preserves_the_actual_draft() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = Workbench::start().await;
+    let workspace = app.workspace(app.directory.path()).await;
+    app.run(&["widget", "create", "edit-me", "--workspace", &workspace])
+        .await;
+    let editor = app.file("bad-editor");
+    let recorded = app.file("edited-path");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh\nprintf '%s' \"$1\" > \"$DAEDALUS_TEST_DRAFT_PATH\"\nprintf '[' > \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for args in [
+        vec![
+            "workspace",
+            "configure",
+            "--edit",
+            "--workspace",
+            &workspace,
+        ],
+        vec!["widget", "edit", "edit-me", "--workspace", &workspace],
+    ] {
+        let result = app
+            .command(&args)
+            .env("VISUAL", &editor)
+            .env("TMPDIR", app.directory.path())
+            .env("DAEDALUS_TEST_DRAFT_PATH", &recorded)
+            .output()
+            .await
+            .unwrap();
+        assert!(!result.status.success());
+        let draft = std::fs::read_to_string(&recorded).unwrap();
+        assert_eq!(
+            std::fs::read(&draft).expect("edited TOML must be recoverable"),
+            b"["
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .lines()
+                .any(|line| line == format!("Edited draft saved to {draft}"))
+        );
+        std::fs::remove_file(draft).unwrap();
+    }
+    app.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn full_configure_detects_an_inherited_setup_change_at_revision_zero() {
+    use daedalus_proto::transport::IpcStream;
+    use daedalus_proto::{
+        Assignment, ClientMessage, PaneRole, Request, ServerMessage, WorkspaceId, read_frame,
+        write_frame,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let app = Workbench::start().await;
+    let target = app.workspace(app.directory.path()).await;
+    let sibling = WorkspaceId(app.workspace(app.directory.path()).await.parse().unwrap());
+    let mut stream = IpcStream::connect(&app.socket).await.unwrap();
+    let update_setup = |id, name: &str| Request {
+        id,
+        payload: ClientMessage::SetProjectSetup {
+            workspace_id: sibling,
+            expected: None,
+            assignments: vec![Assignment {
+                id: "runner".into(),
+                name: name.into(),
+                role: PaneRole::Runner,
+                argv: vec!["fixture".into()],
+            }],
+        },
+    };
+    write_frame(&mut stream, &update_setup(1, "Old inherited"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_frame::<_, ServerMessage>(&mut stream).await.unwrap(),
+        Some(ServerMessage::Response {
+            id: 1,
+            result: Ok(_)
+        })
+    ));
+
+    let editor = app.file("held-editor");
+    let edited = app.file("edited-path");
+    let release = app.file("release-editor");
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+sed 's/name = "Widget suite"/name = "Changed name"/' "$1" > "$1.pending" || exit
+mv "$1.pending" "$1" || exit
+printf '%s' "$1" > "$DAEDALUS_TEST_DRAFT_PATH.pending"
+mv "$DAEDALUS_TEST_DRAFT_PATH.pending" "$DAEDALUS_TEST_DRAFT_PATH"
+for ignored in $(seq 1 300); do
+    if [ -e "$DAEDALUS_TEST_RELEASE_EDITOR" ]; then exit 0; fi
+    sleep 0.02
+done
+exit 2
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let configure = app
+        .command(&["workspace", "configure", "--edit", "--workspace", &target])
+        .env("VISUAL", &editor)
+        .env("TMPDIR", app.directory.path())
+        .env("DAEDALUS_TEST_DRAFT_PATH", &edited)
+        .env("DAEDALUS_TEST_RELEASE_EDITOR", &release)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !edited.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("editor must signal after changing only the name");
+    write_frame(&mut stream, &update_setup(2, "New inherited"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_frame::<_, ServerMessage>(&mut stream).await.unwrap(),
+        Some(ServerMessage::Response {
+            id: 2,
+            result: Ok(_)
+        })
+    ));
+    std::fs::write(&release, "").unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), configure.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !result.status.success(),
+        "configure accepted a stale inherited baseline"
+    );
+    let draft = std::fs::read_to_string(&edited).unwrap();
+    assert!(
+        std::fs::read_to_string(&draft)
+            .unwrap()
+            .contains("Changed name")
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .any(|line| line == format!("Edited draft saved to {draft}"))
+    );
+    let state: Value = serde_json::from_str(
+        &app.run(&["workspace", "configure", "--json", "--workspace", &target])
+            .await,
+    )
+    .unwrap();
+    assert_eq!(state["revision"], 0);
+    assert_eq!(state["document"]["name"], "Widget suite");
+    assert_eq!(state["document"]["assignments"][0]["name"], "New inherited");
+
+    std::fs::write(
+        &editor,
+        "#!/bin/sh\nsed 's/New inherited/Edited assignment/' \"$1\" > \"$1.pending\" || exit\nmv \"$1.pending\" \"$1\"\n",
+    ).unwrap();
+    let saved = output(
+        app.command(&[
+            "workspace",
+            "configure",
+            "--edit",
+            "--json",
+            "--workspace",
+            &target,
+        ])
+        .env("VISUAL", &editor)
+        .env("TMPDIR", app.directory.path())
+        .output()
+        .await
+        .unwrap(),
+    );
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        saved["document"]["assignments"][0]["name"],
+        "Edited assignment"
+    );
+    app.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_editor_accepts_quoted_arguments_blank_visual_and_literal_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = Workbench::start().await;
+    let workspace = app.workspace(app.directory.path()).await;
+    let editor = app.file("editor with spaces");
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = "--wait" ] && [ "$2" = "name with spaces; literal" ] || exit 4
+printf 'version = 1\nname = "Argument editor"\n' > "$3"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let command = format!(
+        "'{}' --wait \"name with spaces; literal\"",
+        editor.display()
+    );
+    let args = [
+        "workspace",
+        "configure",
+        "--edit",
+        "--workspace",
+        &workspace,
+    ];
+    let edited = output(
+        app.command(&args)
+            .env("VISUAL", "  ")
+            .env("EDITOR", command)
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(edited.contains("Argument editor saved"));
+
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+[ "$#" -eq 1 ] || exit 4
+printf 'version = 1\nname = "Literal editor"\n' > "$1"
+"#,
+    )
+    .unwrap();
+    let edited = output(
+        app.command(&args)
+            .env("VISUAL", &editor)
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(edited.contains("Literal editor saved"));
     app.finish().await;
 }

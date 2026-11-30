@@ -3,7 +3,7 @@ use daedalus_proto::workbench::{
     ConflictChoice, MergeConflict, PaneWidgets, WorkbenchState, WorkspaceImportPreview,
 };
 use daedalus_proto::{ClientMessage, ResponsePayload};
-use daedalus_ui::settings::Control;
+use daedalus_ui::settings::{Control, SettingsAction};
 use daedalus_ui::workspace_widgets::{self, WorkspaceWidgets};
 
 fn workbench_snapshot(revision: u64) -> daedalus_proto::workbench::WorkbenchState {
@@ -1118,6 +1118,78 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
 }
 
 #[test]
+fn delayed_widget_action_cannot_close_or_report_into_reopened_settings() {
+    use daedalus_proto::workbench::{
+        NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetInstance,
+    };
+
+    for reply_kind in ["pane", "error", "runner"] {
+        let mut ws = workspace("Widget navigation");
+        let id = ws.id;
+        let agent = ws.panes[0].id;
+        let runner = ws.panes[2].id;
+        let mut started = ws.panes[2].clone();
+        started.id = PaneId::new();
+        let started_id = started.id;
+        ws.panes[0].status = PaneStatus::Idle;
+        let mut w = modern_client(ws);
+        let mut state = workbench_snapshot(1);
+        state.document.widgets.push(WidgetInstance {
+            id: "terminal".into(),
+            name: "Terminal".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                actions: vec![NamedAction {
+                    id: "terminal".into(),
+                    label: "Terminal".into(),
+                    action: WidgetAction::Terminal {
+                        role: PaneRole::Runner,
+                    },
+                }],
+                ..Default::default()
+            }),
+        });
+        daemon_workbench_reply(
+            &mut w,
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(state)),
+        );
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+        apply_control(&mut w, Control::CustomViewAction(0));
+        let UiCommand::Workbench { operation, .. } = w.command() else {
+            panic!("expected a widget action");
+        };
+        w.app.handle_settings_action(SettingsAction::Cancel);
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+        let reply = match reply_kind {
+            "pane" => Ok(ResponsePayload::WidgetAction(WidgetActionResult::Pane(
+                runner,
+            ))),
+            "error" => Err("Older widget failure".into()),
+            "runner" => Ok(ResponsePayload::WidgetAction(
+                WidgetActionResult::RunnerStarted(started),
+            )),
+            _ => unreachable!(),
+        };
+        daemon_workbench_reply(&mut w, id, operation, reply);
+        assert!(w.app.state.settings.open, "reply: {reply_kind}");
+        assert!(w.app.state.settings.error.is_none(), "reply: {reply_kind}");
+        assert_eq!(w.app.state.focused_pane_id(), Some(agent));
+        if reply_kind == "runner" {
+            assert!(w.app.state.panes.contains_key(&started_id));
+            assert_eq!(w.app.state.pane_id_for_role(PaneRole::Runner), Some(runner));
+            assert!(
+                matches!(w.command(), UiCommand::RequestSnapshot { pane_id } if pane_id == started_id)
+            );
+        }
+    }
+}
+
+#[test]
 fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
     use daedalus_proto::StatusLevel;
     use daedalus_proto::workbench::{
@@ -1244,6 +1316,61 @@ fn modern_folder_updates_reload_authoritative_setups_for_each_workspace() {
 }
 
 #[test]
+fn late_import_creation_registers_without_closing_newer_settings() {
+    use daedalus_proto::workbench::WorkspaceCreationPreview;
+
+    let origin = workspace("Origin");
+    let origin_id = origin.id;
+    let other = workspace("Other");
+    let other_id = other.id;
+    let mut w = modern_client(origin.clone());
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![origin, other]));
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomSharing);
+    w.commands.try_iter().for_each(drop);
+    w.app.state.settings.custom.creation = Some(WorkspaceCreationPreview {
+        root_dir: w.root.path().join("imported"),
+        incoming: workbench_snapshot(0).document,
+        linked: false,
+    });
+    apply_control(&mut w, Control::CustomApplyImport);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected reviewed import creation");
+    };
+    assert!(matches!(
+        *request,
+        ClientMessage::ApplyWorkspaceCreation { .. }
+    ));
+    w.app.handle_settings_action(SettingsAction::Cancel);
+    w.app.activate_workspace(other_id);
+    w.app.open_workspace_settings();
+    assert!(w.app.state.settings.open);
+
+    let created = workspace("Imported");
+    let created_id = created.id;
+    daemon_workbench_reply(
+        &mut w,
+        origin_id,
+        operation,
+        Ok(ResponsePayload::WorkbenchCreated(created)),
+    );
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == created_id)
+    );
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert_eq!(w.app.state.settings.widget_workspace, Some(other_id));
+    assert!(w.app.state.settings.open);
+}
+
+#[test]
 fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
     use daedalus_proto::workbench::{WorkspaceCreationPreview, WorkspaceImportSource};
 
@@ -1347,9 +1474,18 @@ fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
         Ok(ResponsePayload::WorkspaceCreationPreview(preview.clone())),
     );
     apply_control(&mut w, Control::CustomApplyImport);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected reviewed creation");
+    };
+    assert!(matches!(
+        operation,
+        WorkbenchOperation::ImportCreation { .. }
+    ));
     assert!(
-        matches!(w.command(), UiCommand::Workbench { operation: WorkbenchOperation::Import, request, .. }
-        if matches!(request.as_ref(), ClientMessage::ApplyWorkspaceCreation { preview: sent } if sent == &preview))
+        matches!(request.as_ref(), ClientMessage::ApplyWorkspaceCreation { preview: sent } if sent == &preview)
     );
 
     let mut created = workspace("Shared workspace");
@@ -1358,7 +1494,7 @@ fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
     daemon_workbench_reply(
         &mut w,
         id,
-        WorkbenchOperation::Import,
+        operation,
         Ok(ResponsePayload::WorkbenchCreated(created)),
     );
     assert_eq!(w.app.state.active_workspace_id, Some(created_id));
@@ -2158,6 +2294,33 @@ fn selected_workspace_reads_repository_status_and_cached_widget_results() {
 }
 
 #[test]
+fn diagnostics_error_stays_in_the_originating_settings_visit() {
+    for reopen in [false, true] {
+        let ws = workspace("Diagnostics");
+        let workspace_id = ws.id;
+        let mut w = modern_client(ws);
+        w.commands.try_iter().for_each(drop);
+        apply_control(&mut w, Control::DiagnosticsPage);
+        let UiCommand::InspectDiagnostics { ticket, .. } = w.command() else {
+            panic!("expected diagnostics request");
+        };
+        if reopen {
+            w.app.handle_settings_action(SettingsAction::Cancel);
+            w.app.open_workspace_settings();
+        } else {
+            apply_control(&mut w, Control::AssignmentsPage);
+        }
+        assert!(w.app.state.settings.open);
+        w.app.handle_daemon_event(UiEvent::Diagnostics {
+            workspace_id,
+            ticket,
+            result: Box::new(Err("Late diagnostic error".into())),
+        });
+        assert!(w.app.state.settings.error.is_none());
+    }
+}
+
+#[test]
 fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
     use daedalus_proto::actions::ActionOrigin;
     use daedalus_proto::actions_v2::{
@@ -2222,6 +2385,7 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             session: Some(SessionInspection {
                 session_id: Uuid::new_v4(),
                 origin: ActionOrigin::HumanAuthenticated,
+                persistence_health: None,
             }),
         })),
     });
@@ -2389,4 +2553,288 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
             if matches!(*request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
                 state: AgentState::Idle, .. } if target == id && pane == agent)
     ));
+}
+
+#[test]
+fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
+    let mut workspace = workspace("Status retargeting");
+    let original = workspace.panes[0].id;
+    let mut new_agent = workspace.panes[0].clone();
+    new_agent.id = PaneId::new();
+    let replacement = new_agent.id;
+    workspace.panes.insert(0, new_agent);
+    let mut w = modern_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    apply_control(&mut w, Control::AgentStateChoice);
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusLabel, "Keep this draft");
+    let stale_submit = w.app.state.settings.activate(Control::SetAgentStatus);
+    assert!(matches!(stale_submit, SettingsAction::Workbench { .. }));
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: original });
+    assert!(!w.app.state.settings.enabled(Control::SetAgentStatus));
+    apply_control(&mut w, Control::SetAgentStatus);
+    w.app.handle_settings_action(stale_submit);
+    assert!(w.idle());
+    assert_eq!(
+        w.app.state.settings.value(Control::StatusLabel),
+        Some("Keep this draft")
+    );
+    apply_control(&mut w, Control::AgentStateChoice);
+    apply_control(&mut w, Control::SetAgentStatus);
+    assert!(matches!(
+        w.command(),
+        UiCommand::Workbench { request, .. }
+            if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == replacement)
+    ));
+}
+
+#[test]
+fn visible_diagnostics_discards_the_retired_report_and_refreshes_on_reconnect() {
+    use daedalus_proto::{actions::ActionOrigin, actions_v2::SessionInspection};
+    use daedalus_ui::bridge::DiagnosticReport;
+
+    let workspace = workspace("Diagnostic connection");
+    let workspace_id = workspace.id;
+    let mut w = modern_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    let UiCommand::InspectDiagnostics { ticket: old, .. } = w.command() else {
+        panic!("expected a diagnostic inspection");
+    };
+    let session_id = uuid::Uuid::new_v4();
+    let event = |ticket, daemon: &str| UiEvent::Diagnostics {
+        workspace_id,
+        ticket,
+        result: Box::new(Ok(DiagnosticReport {
+            daemon: daemon.to_owned(),
+            terminal: "fixture".into(),
+            isolation: "local".into(),
+            workspace: None,
+            session: Some(SessionInspection {
+                session_id,
+                origin: ActionOrigin::HumanAuthenticated,
+                persistence_health: None,
+            }),
+        })),
+    };
+    let lines = |w: &Workbench| w.app.state.settings.diagnostics.lines.join("\n");
+    w.app.handle_daemon_event(event(old, "retired daemon"));
+    assert!(lines(&w).contains("retired daemon"));
+    let focus = w.app.state.settings.focus;
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(!lines(&w).contains("retired daemon"));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let UiCommand::InspectDiagnostics {
+        workspace_id: current,
+        ticket,
+    } = w.command()
+    else {
+        panic!("visible Diagnostics should refresh after readiness");
+    };
+    assert_eq!(current, workspace_id);
+    assert_ne!(ticket, old);
+    assert_eq!(w.app.state.settings.focus, focus);
+    assert!(w.app.state.settings.open && w.app.state.settings.is_diagnostics_page());
+    w.app.handle_daemon_event(event(old, "retired daemon"));
+    assert!(!lines(&w).contains("retired daemon"));
+    w.app.handle_daemon_event(event(ticket, "current daemon"));
+    assert!(lines(&w).contains("current daemon"));
+    assert!(lines(&w).contains(&session_id.to_string()));
+}
+
+fn template_fixture(id: &str) -> daedalus_proto::workbench::WidgetTemplate {
+    daedalus_proto::workbench::WidgetTemplate {
+        id: id.into(),
+        name: id.into(),
+        definition: Default::default(),
+    }
+}
+
+fn open_template_import(w: &mut Workbench) {
+    apply_control(w, Control::CustomWidgetsPage);
+    apply_control(w, Control::CustomSharing);
+    let path = w.root.path().join("import.toml");
+    std::fs::write(&path, "template file").unwrap();
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomPath, &path.to_string_lossy());
+}
+
+#[test]
+fn template_decode_cannot_write_into_a_reopened_settings_visit() {
+    use daedalus_proto::workbench::WidgetLibrary;
+    let ws = workspace("Template visit");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    w.commands.try_iter().for_each(drop);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 0,
+            templates: vec![template_fixture("built-in")],
+        })),
+    );
+    open_template_import(&mut w);
+    apply_control(&mut w, Control::CustomImportTemplate);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected template decode");
+    };
+    assert!(matches!(
+        *request,
+        ClientMessage::DecodeWidgetTemplate { .. }
+    ));
+    apply_control(&mut w, Control::Cancel);
+    w.app.open_workspace_settings();
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::WidgetsPage);
+    w.app
+        .state
+        .settings
+        .set_value(Control::RunnerLabel, "New Settings visit");
+    assert!(w.app.state.settings.open);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation.clone(),
+        Ok(ResponsePayload::WidgetTemplate(template_fixture(
+            "old import",
+        ))),
+    );
+    assert!(w.idle(), "a dismissed import queued a library write");
+    assert!(w.app.state.settings.error.is_none());
+    daemon_workbench_reply(&mut w, id, operation, Err("old decode failed".into()));
+    assert!(w.app.state.settings.error.is_none());
+    assert_eq!(
+        w.app.state.settings.value(Control::RunnerLabel),
+        Some("New Settings visit")
+    );
+}
+
+#[test]
+fn template_import_requires_a_loaded_library_even_at_revision_zero() {
+    use daedalus_proto::workbench::WidgetLibrary;
+    let ws = workspace("Template library loading");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    w.commands.try_iter().for_each(drop);
+    open_template_import(&mut w);
+    assert!(!w.app.state.settings.enabled(Control::CustomImportTemplate));
+    apply_control(&mut w, Control::CustomImportTemplate);
+    assert!(w.idle());
+
+    let built_in = template_fixture("built-in");
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 0,
+            templates: vec![built_in.clone()],
+        })),
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomImportTemplate));
+    apply_control(&mut w, Control::CustomImportTemplate);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected template decode");
+    };
+    assert!(!w.app.state.settings.enabled(Control::CustomImportTemplate));
+    let imported = template_fixture("imported");
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetTemplate(imported.clone())),
+    );
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected template import commit");
+    };
+    let ClientMessage::UpdateWidgetTemplates {
+        revision,
+        templates,
+    } = *request
+    else {
+        panic!("expected library update");
+    };
+    assert_eq!(revision, 0);
+    assert_eq!(templates, vec![built_in, imported]);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates,
+        })),
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomImportTemplate));
+}
+
+#[test]
+fn saving_a_template_preserves_the_loaded_revision_zero_library() {
+    use daedalus_proto::workbench::WidgetLibrary;
+    let ws = workspace("Save a template");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    w.commands.try_iter().for_each(drop);
+    let mut snapshot = workbench_snapshot(1);
+    snapshot.document.widgets.push(timed_widget("Timer"));
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(snapshot)),
+    );
+    assert!(matches!(
+        w.command(),
+        UiCommand::Workbench { request, .. }
+            if matches!(*request, ClientMessage::GetWidgetResults { .. })
+    ));
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomEdit);
+    assert!(w.app.state.settings.custom.draft.is_some());
+    assert!(!w.app.state.settings.enabled(Control::CustomSaveTemplate));
+    apply_control(&mut w, Control::CustomSaveTemplate);
+    assert!(w.idle());
+
+    let built_in = template_fixture("built-in");
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 0,
+            templates: vec![built_in.clone()],
+        })),
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomSaveTemplate));
+    apply_control(&mut w, Control::CustomSaveTemplate);
+    let UiCommand::Workbench { request, .. } = w.command() else {
+        panic!("expected a template library update");
+    };
+    let ClientMessage::UpdateWidgetTemplates {
+        revision,
+        templates,
+    } = *request
+    else {
+        panic!("expected a template library update");
+    };
+    assert_eq!(revision, 0);
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[0], built_in);
+    assert_eq!(templates[1].name, "Timer");
 }

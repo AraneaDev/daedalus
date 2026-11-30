@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use daedalus_proto::{PaneRole, WorkspaceId};
+use daedalus_proto::{AgentState, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::action_feed::origin_label;
 use daedalus_ui::bridge::{DiagnosticReport, UiCommand};
 use daedalus_ui::state::ConnectionState;
@@ -36,6 +36,8 @@ impl DaedalusApp {
             .take_if(|pending| *pending == (workspace, ticket))
             .is_none()
             || self.state.settings.widget_workspace != Some(workspace)
+            || !self.state.settings.open
+            || !self.state.settings.is_diagnostics_page()
         {
             return;
         }
@@ -44,6 +46,23 @@ impl DaedalusApp {
             Err(message) => self.state.settings.error = Some(message),
         }
         self.update_diagnostics_rows();
+    }
+
+    pub(super) fn current_diagnostic_agent(&self) -> Option<(PaneId, AgentState)> {
+        let workspace = self.state.settings.widget_workspace?;
+        if self.state.active_workspace_id != Some(workspace) {
+            return None;
+        }
+        let pane = self.state.pane_for_role(PaneRole::Agent)?;
+        Some((
+            pane.summary.id,
+            pane.summary.agent_state.unwrap_or(AgentState::Idle),
+        ))
+    }
+
+    pub(super) fn sync_diagnostic_agent(&mut self) {
+        let target = self.current_diagnostic_agent();
+        self.state.settings.sync_diagnostic_agent(target);
     }
 
     pub(super) fn update_diagnostics_rows(&mut self) {
@@ -100,27 +119,7 @@ impl DaedalusApp {
         } else if self.state.connection == ConnectionState::Connected {
             lines.push("Waiting for daemon diagnostics…".into());
         }
-        if self.state.active_workspace_id == Some(id)
-            && let Some(pane) = self.state.pane_for_role(PaneRole::Agent)
-        {
-            let summary = &pane.summary;
-            if self
-                .state
-                .settings
-                .diagnostics
-                .agent
-                .is_none_or(|(pane, _)| pane != summary.id)
-            {
-                self.state.settings.diagnostics.agent = Some((
-                    summary.id,
-                    summary
-                        .agent_state
-                        .unwrap_or(daedalus_proto::AgentState::Idle),
-                ));
-            }
-        } else {
-            self.state.settings.diagnostics.agent = None;
-        }
+        self.sync_diagnostic_agent();
         let mut events = self.action_feed.rows(id).peekable();
         if events.peek().is_some() {
             lines.push(if self.action_feed.supported() {

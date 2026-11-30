@@ -18,11 +18,18 @@ snapshots change.
   condition, artifacts, sender and recipient before presenting approve, reject, cancel, or report
   actions. Wide views display details alongside tasks. Narrow views provide an in-board Back
   control.
-- Offer one **Claim next** per online recipient who has queued work and no active claim. Call
-  `agent.claim` with the participant name and display the returned task, including when another
-  client already claimed it or when the reply contains no task. Queue order is determined by the
-  daemon, including the order in which proposals are approved. Keep the full brief visible while
-  completing or blocking a claim, and send the result via `agent.finish`.
+- **Needs you** appears at the top of Tasks when there is an outstanding decision or recovery.
+  It links to standalone proposals, the exact managed revision awaiting approval, blocked or
+  interrupted managed attempts, offline participants with pending or claimed standalone work, and
+  retained write holds. Group standalone work by offline participant and show one recovery entry
+  when a managed write attempt already accounts for a hold. Back restores focus to the originating
+  control if it remains available, or to another available Tasks control if it has disappeared.
+- Offer one **Claim next** per online recipient who has queued work and no active claim. A managed
+  attempt can also hold the recipient. Use the daemon's board snapshot to explain that they must
+  finish or recover the managed task before claiming standalone work. Call `agent.claim` with the
+  participant name, display any returned task, and refresh eligibility after a race. The daemon
+  determines queue order, including the order in which proposals are approved. Keep the full brief
+  visible while completing or blocking a claim and send the result via `agent.finish`.
 - **Reconnect participant** sends `agent.join` with the original offline name and a currently
   eligible replacement pane. The daemon retains the participant's assignments. **Cancel and
   redispatch** confirms that the terminal process can continue, waits for a confirmed
@@ -40,7 +47,15 @@ snapshots change.
   inbox.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. The Tasks destination keeps plan
   review, history, and task recovery accessible alongside standalone work. Plans require approval
-  of the reviewed revision under either standalone dispatch policy.
+  of the reviewed revision under either standalone dispatch policy. If a plan refresh fails,
+  both clients show a warning and keep the last successful plan snapshot, including its
+  **Needs you** entries and current review. A successful refresh updates those entries.
+- **New goal** sits beside the standalone action in Tasks. **Add existing terminal** registers an
+  open, unbound Agent terminal with `agent.join`. Confirmed registration persists independently of
+  the goal. Restore the same draft and let the operator select the new participant's role. Keep
+  the draft through roster changes, competing goals, and recoverable submission errors. A
+  confirmed goal offers **Open lead terminal** and **Copy lead brief** with its workspace ID,
+  plan ID, and workspace-scoped `agent plan status` command.
 
 ## Refresh and writes
 
@@ -50,11 +65,19 @@ and policy. If the approval policy changed during composition, show the updated 
 operator to submit the saved draft again. A stale decision can be detected before writing, and races
 after the check can still be rejected by the daemon. Preserve editable fields on recoverable errors.
 
+When the daemon advertises checked dispatch, both clients include the reviewed approval mode.
+The daemon compares the mode in the same transaction that records the task. If it changed,
+keep the draft and show the updated mode for the operator's next submission.
+
 A valid write reply confirms the operation even when the following read fails. Show that the
 operation succeeded and the board needs refresh, retire the submitted action, and retain the next
 draft if cancellation already opened one. When the write itself lacks confirmation, show the
 uncertainty and let the operator check the latest state before retrying. Apply an asynchronous
 reply only while its workspace, selection, or form still matches.
+
+If a goal was saved and its Create reply was lost, a fresh plan read can confirm the submitted
+goal ID for the still-open draft in the same workspace. Show the lead handoff without submitting
+Create again. Keep the draft open if the read returns a different goal.
 
 ## Shared scenarios
 

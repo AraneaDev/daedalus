@@ -511,13 +511,14 @@ async fn dispatch(
                 resolved_import_preview_supported: true,
                 agent_launch_metadata_supported: true,
                 default_pane_fallback_supported: true,
+                bounded_scrollback_offsets_supported: true,
                 agent_board_supported: true,
                 action_api_version: Some(daedalus_proto::actions::VERSION),
                 action_v2_ids: daedalus_proto::actions_v2::action_ids()
                     .iter()
                     .map(|id| (*id).to_owned())
                     .collect(),
-                persistence_health: Some(registry.persistence_health().await),
+                persistence_health: Some(registry.persistence_health()),
                 home_dir: std::env::home_dir(),
             }))
         }

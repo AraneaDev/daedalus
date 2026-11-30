@@ -1,7 +1,12 @@
 use super::UiAction;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-pub(super) fn encode(key: &Key, text: Option<&str>, mods: ModifiersState) -> UiAction {
+pub(super) fn encode(
+    key: &Key,
+    text: Option<&str>,
+    mods: ModifiersState,
+    application_cursor: bool,
+) -> UiAction {
     let ctrl = mods.control_key();
     let shift = mods.shift_key();
     let alt = mods.alt_key();
@@ -43,12 +48,19 @@ pub(super) fn encode(key: &Key, text: Option<&str>, mods: ModifiersState) -> UiA
 
     // Standard XTerm VT named keys
     if let Key::Named(named) = key {
+        let application_cursor = application_cursor && mods.is_empty();
         let seq: Option<&'static [u8]> = match named {
             NamedKey::Enter => Some(b"\r"),
             NamedKey::Backspace => Some(b"\x7f"),
             NamedKey::Tab => Some(if shift { b"\x1b[Z" } else { b"\t" }),
             NamedKey::Escape => Some(b"\x1b"),
             NamedKey::Space => Some(b" "),
+            NamedKey::ArrowUp if application_cursor => Some(b"\x1bOA"),
+            NamedKey::ArrowDown if application_cursor => Some(b"\x1bOB"),
+            NamedKey::ArrowRight if application_cursor => Some(b"\x1bOC"),
+            NamedKey::ArrowLeft if application_cursor => Some(b"\x1bOD"),
+            NamedKey::Home if application_cursor => Some(b"\x1bOH"),
+            NamedKey::End if application_cursor => Some(b"\x1bOF"),
             NamedKey::ArrowUp => Some(if shift { b"\x1b[1;2A" } else { b"\x1b[A" }),
             NamedKey::ArrowDown => Some(if shift { b"\x1b[1;2B" } else { b"\x1b[B" }),
             NamedKey::ArrowRight => Some(if shift { b"\x1b[1;2C" } else { b"\x1b[C" }),

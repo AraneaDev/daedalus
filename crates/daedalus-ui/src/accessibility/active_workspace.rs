@@ -145,6 +145,10 @@ pub(super) fn append_active_workspace(
         nodes.push((id, terminal));
         focus = id;
     }
+    let focus = controls
+        .recap
+        .append(state, &mut workspace, nodes)
+        .unwrap_or(focus);
     nodes.push((WORKSPACE, workspace));
     focus
 }

@@ -1007,6 +1007,7 @@ mod tests {
                 dirty_rows: vec![GridRow {
                     links: Vec::new(),
                     wraps: false,
+                    wrap_column: None,
                     row_index: 0,
                     abs_row: 0,
                     cells: vec![Cell {

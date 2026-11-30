@@ -13,6 +13,7 @@ pub struct GhosttyVt {
     info: Info,
     limit: usize,
     first_primary: u64,
+    next_abs_row: u64,
     generation: u64,
     emitted: Option<GridSnapshot>,
     changed: bool,
@@ -30,6 +31,7 @@ impl GhosttyVt {
             info,
             limit: config.scrollback_limit,
             first_primary: 0,
+            next_abs_row: u64::from(info.rows),
             generation: 0,
             emitted: None,
             changed: true,
@@ -52,17 +54,39 @@ impl GhosttyVt {
         self.info.history.saturating_sub(self.limit)
     }
 
+    fn retained_row_range(&self, start_abs_row: u64, end_abs_row: u64) -> std::ops::Range<u64> {
+        let base = self.base();
+        let start = start_abs_row
+            .saturating_sub(base)
+            .max(self.first_visible_history() as u64);
+        let end = end_abs_row
+            .saturating_add(1)
+            .saturating_sub(base)
+            .min(self.total() as u64);
+        start..end
+    }
+
     fn row(&self, y: usize, index: usize) -> GridRow {
         let (wraps, links) = self.terminal.row_links(y as u32, self.info.cols);
         GridRow {
             links,
             wraps,
+            wrap_column: self.wrap_column(y as u32, wraps),
             row_index: index as u16,
             abs_row: self.base() + y as u64,
             cells: (0..self.info.cols)
                 .map(|x| self.terminal.cell(x, y as u32))
                 .collect(),
         }
+    }
+
+    fn wrap_column(&self, y: u32, wraps: bool) -> Option<u16> {
+        wraps.then(|| {
+            let last = self.info.cols.saturating_sub(1);
+            self.info
+                .cols
+                .saturating_sub(u16::from(self.terminal.is_wrap_padding(last, y)))
+        })
     }
 
     fn row_text(&self, y: usize, start_col: u16) -> String {
@@ -74,16 +98,19 @@ impl GhosttyVt {
         text
     }
 
-    fn feed_chunk(&mut self, bytes: &[u8]) {
+    fn feed_chunk(&mut self, bytes: &[u8], full_reset: bool) {
         // A tracked point moves upward in screen coordinates when Ghostty prunes
         // complete history pages. Preserve absolute row IDs across those evictions.
         let previous = self.info;
         // Use historical text when possible. Editing lines in the live screen
         // must not renumber prior commands or search results.
         let anchor = previous.history.saturating_sub(1) as u32;
-        let tracking = !previous.alternate && self.terminal.set_anchor(anchor);
+        let tracking = !full_reset && !previous.alternate && self.terminal.set_anchor(anchor);
         self.terminal.write(bytes);
         self.info = self.terminal.info();
+        if full_reset {
+            self.first_primary = self.next_abs_row;
+        }
         let mut cleared = false;
         if tracking {
             match self.terminal.anchor() {
@@ -96,21 +123,38 @@ impl GhosttyVt {
                 _ => {}
             }
         }
-        if cleared
+        if full_reset
+            || cleared
             || previous.alternate != self.info.alternate
             || previous.history > self.info.history
         {
             self.generation = self.generation.wrapping_add(1);
         }
+        self.remember_row_ids();
         self.changed = true;
+    }
+
+    fn remember_row_ids(&mut self) {
+        self.next_abs_row = self
+            .next_abs_row
+            .max(self.base().saturating_add(self.total() as u64));
     }
 }
 
 impl VtEngine for GhosttyVt {
     fn feed(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
-        self.modes.feed(bytes);
         for chunk in bytes.chunks(256) {
-            self.feed_chunk(chunk);
+            let mut start = 0;
+            for reset in self.modes.feed(chunk) {
+                if start < reset {
+                    self.feed_chunk(&chunk[start..reset], false);
+                }
+                self.feed_chunk(&chunk[reset..=reset], true);
+                start = reset + 1;
+            }
+            if start < chunk.len() {
+                self.feed_chunk(&chunk[start..], false);
+            }
         }
         self.terminal.take_events()
     }
@@ -118,6 +162,7 @@ impl VtEngine for GhosttyVt {
     fn resize(&mut self, cols: u16, rows: u16) {
         if self.terminal.resize(cols, rows) {
             self.info = self.terminal.info();
+            self.remember_row_ids();
             self.generation = self.generation.wrapping_add(1);
             self.changed = true;
         }
@@ -142,6 +187,7 @@ impl VtEngine for GhosttyVt {
     fn terminal_modes(&self) -> daedalus_proto::TerminalModes {
         let mut modes = self.modes.modes();
         modes.bracketed_paste = self.info.bracketed_paste;
+        modes.application_cursor = self.info.application_cursor;
         modes
     }
 
@@ -149,8 +195,13 @@ impl VtEngine for GhosttyVt {
         self.info.history.min(self.limit)
     }
 
+    fn history_generation(&self) -> u64 {
+        self.generation
+    }
+
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
-        let end = self.total() - offset_from_bottom.min(self.scrollback_len());
+        let oldest_page = self.scrollback_len() + usize::from(self.info.rows).saturating_sub(count);
+        let end = self.total() - offset_from_bottom.min(oldest_page);
         let start = end.saturating_sub(count).max(self.first_visible_history());
         (start..end)
             .enumerate()
@@ -158,10 +209,20 @@ impl VtEngine for GhosttyVt {
             .collect()
     }
 
+    fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
+        let y = usize::try_from(abs_row.checked_sub(self.base())?).ok()?;
+        let retained_start = self.first_visible_history();
+        crate::centered_history_offset(
+            y.checked_sub(retained_start)?,
+            self.total() - retained_start,
+            count,
+        )
+    }
+
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
         let rows = (self.first_visible_history()..self.total()).map(|y| {
             let row = self.row(y, 0);
-            (row.abs_row, row.cells)
+            (row.abs_row, row.wrap_column, row.cells)
         });
         search_rows(query, case_sensitive, rows)
     }
@@ -211,18 +272,10 @@ impl VtEngine for GhosttyVt {
     }
 
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String {
-        let base = self.base();
-        let start = start_abs_row
-            .saturating_sub(base)
-            .max(self.first_visible_history() as u64);
-        let end = end_abs_row
-            .saturating_add(1)
-            .saturating_sub(base)
-            .min(self.total() as u64);
         // Gather from the end to bound allocations on noisy, long-running commands.
         let mut lines = Vec::new();
         let mut len = 0;
-        for y in (start..end).rev() {
+        for y in self.retained_row_range(start_abs_row, end_abs_row).rev() {
             let line = self.row_text(y as usize, 0);
             if lines.is_empty() && line.is_empty() {
                 continue;
@@ -237,6 +290,19 @@ impl VtEngine for GhosttyVt {
         truncate_utf8_tail(lines.join("\n"), MAX_TRACE_BYTES)
     }
 
+    fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        let rows = self.retained_row_range(start_abs_row, end_abs_row);
+        let end_row = rows.end;
+        let rows = rows.rev().map(|row| {
+            let y = row as u32;
+            let (wraps, _) = self.terminal.row_flags(y);
+            let end = self.wrap_column(y, wraps).unwrap_or(self.info.cols);
+            let cells = (0..end).map(move |x| self.terminal.cell(x, y).text);
+            (wraps && row + 1 < end_row, cells)
+        });
+        crate::semantic::failure_output_tail(rows)
+    }
+
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String {
         if let Some(y) = abs_row.checked_sub(self.base())
             && (self.first_visible_history() as u64..self.total() as u64).contains(&y)
@@ -244,6 +310,24 @@ impl VtEngine for GhosttyVt {
             return self.row_text(y as usize, start_col);
         }
         String::new()
+    }
+
+    fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
+        let Some(start) = abs_row.checked_sub(self.base()) else {
+            return String::new();
+        };
+        if !(self.first_visible_history() as u64..self.total() as u64).contains(&start) {
+            return String::new();
+        }
+        let cursor = (self.info.history + usize::from(self.info.y)).max(start as usize);
+        let command_rows = (start as usize..=cursor).map(|y| {
+            let y = y as u32;
+            let (wraps, _) = self.terminal.row_flags(y);
+            let end = self.wrap_column(y, wraps).unwrap_or(self.info.cols);
+            let cells = (0..end).map(move |x| self.terminal.cell(x, y).text);
+            (wraps, cells)
+        });
+        crate::semantic::soft_wrapped_command_text(command_rows, start_col)
     }
 
     fn cursor(&self) -> CursorState {
@@ -282,7 +366,7 @@ mod tests {
             let pane = PaneId::new();
             vt.feed("one\r\ntwo\r\nthree\r\n\x1b[1;38;2;10;20;30m界e\u{301}\x1b[0m".as_bytes());
             assert_eq!(vt.scrollback_len(), 1);
-            let hit = vt.search("界", true)[0];
+            let hit = &vt.search("界", true)[0];
             assert_eq!((hit.abs_row, hit.start_col, hit.end_col), (3, 0, 2));
             let grid = vt.snapshot(pane, 1);
             let cells = &grid.rows_data[2].cells;
@@ -332,6 +416,31 @@ mod tests {
         assert_eq!(vt.scrollback_len(), 0);
         assert!(vt.snapshot(pane, 1).history_generation > before.history_generation);
         assert_eq!(vt.row_text_from(1999, 0), "line 1999");
+    }
+
+    #[test]
+    fn full_reset_retires_live_rows_without_scrollback() {
+        let mut vt = GhosttyVt::new(VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 20,
+        });
+        let pane = PaneId::new();
+        vt.feed(b"OLD");
+        let before = vt.snapshot(pane, 1);
+        let retired = before.rows_data[0].abs_row;
+        assert_eq!(before.scrollback_len, 0);
+        vt.feed(b"\x1b]2;public c title\x07");
+        assert_eq!(vt.history_generation(), before.history_generation);
+
+        vt.feed(b"\x1b");
+        vt.feed(b"cNEW");
+        let after = vt.snapshot(pane, 2);
+        assert_eq!(after.history_generation, before.history_generation + 1);
+        assert!(after.rows_data[0].abs_row > retired);
+        assert_eq!(vt.row_text_from(retired, 0), "");
+        assert_eq!(vt.history_offset_at(retired, 3), None);
+        assert_eq!(vt.row_text_from(after.rows_data[0].abs_row, 0), "NEW");
     }
 
     #[test]

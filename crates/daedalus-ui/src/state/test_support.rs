@@ -8,6 +8,7 @@ pub(super) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
     GridRow {
         links: Vec::new(),
         wraps: false,
+        wrap_column: None,
         row_index,
         abs_row,
         cells: text
@@ -62,6 +63,7 @@ pub(super) fn make_workspace_with_three_panes() -> (WorkspaceInfo, PaneId, PaneI
         panes: vec![agent, service, runner],
         port_offset: 0,
         compose_project_name: None,
+        compose_teardown_available: None,
         git_branch: None,
         git_status: None,
         bound_ports: Vec::new(),

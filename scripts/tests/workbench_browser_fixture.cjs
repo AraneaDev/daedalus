@@ -20,6 +20,14 @@ const row = (text, num, abs = num) => ({
   row_index: num, abs_row: abs, wraps: false,
   cells: Array.from(text, (text) => ({ text, fg: "Default", bg: "Default", flags: "", width: 1 })),
 });
+function recordFixtureActivity(state, workspace, kind) {
+  const entries = state.activity.get(workspace) ?? [];
+  entries.push({ seq: entries.length + 1, at_ms: entries.length + 1, kind });
+  state.activity.set(workspace, entries);
+}
+function fixtureAgentOutput(pane = fixture.pane, row = 12) {
+  return { AgentOutput: { pane_id: pane, abs_row: row, pane_seq: 1, history_generation: 0 } };
+}
 const coloredRow = (index) => {
   const line = row("Claude-style background", index, index + 12);
   for (const cell of line.cells) cell.bg = { Rgb: [39, 51, 68] };
@@ -57,17 +65,21 @@ const mutates = new Set([
 ]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function start(t, workspace = userWorkspace) {
+async function start(t, workspace = userWorkspace, configurePage) {
   const calls = [];
   const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
   const state = {
     settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
     library: { revision: 2, templates: [] }, board: emptyAgentBoard(), agentBoards: new Map(),
     plans: { lead: null, active: null, history: [], write_holds: [] },
-    workspace, appliedCreation: null, statusChanges: 0, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
+    workspace, appliedCreation: null, activity: new Map(), owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
   const paneOutput = new Map([
     [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
   ]);
+  const numberedRows = (start, end) => Array.from({ length: end - start }, (_, index) => {
+    const abs = start + index;
+    return row(abs === state.tallTerminal.match ? "Needle" : "Row " + abs, index, abs);
+  });
   const addPane = (id, role, { cols, rows }) => {
     const pane = { ...userWorkspace.panes[0], id, role, cols, rows, cwd: state.workspace.root_dir };
     state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
@@ -79,6 +91,10 @@ async function start(t, workspace = userWorkspace) {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/workbench.js": ["workbench.js", "text/javascript"],
+      "/workbench-terminal-input.js": ["workbench-terminal-input.js", "text/javascript"],
+      "/workbench-setup.js": ["workbench-setup.js", "text/javascript"],
+      "/workbench-split-layout.js": ["workbench-split-layout.js", "text/javascript"],
+      "/workbench-widget-surfaces.js": ["workbench-widget-surfaces.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
       "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
@@ -102,11 +118,14 @@ async function start(t, workspace = userWorkspace) {
       return;
     }
     if (path === "/api/v2/actions") {
-      send({ version: 2, actions: [] });
+      const actions = [];
+      if (state.checkedDispatch) actions.push({ id: "agent.dispatch_checked" });
+      if (state.anchoredHistory) actions.push({ id: "terminal.scrollback_at" });
+      send({ version: 2, actions });
       return;
     }
     if (path === "/api/v2/events") {
-      send({ cursor: fixture.cursor, gap: Boolean(state.eventGap), events: [] });
+      send({ cursor: state.daemonCursor ?? fixture.cursor, gap: Boolean(state.eventGap), events: [] });
       state.eventGap = false;
       return;
     }
@@ -155,7 +174,15 @@ async function start(t, workspace = userWorkspace) {
       }
       try {
         // Capture replies before the delivery hook simulates a slow connection.
-        result = structuredClone(agentBoardReply(board, workspace, data));
+        let boardRequest = data;
+        if (data.action === "agent.dispatch_checked") {
+          if (data.expected_mode !== board.mode) {
+            fail("The approval policy changed. Review the draft and submit again.");
+            return;
+          }
+          boardRequest = { ...data, action: "agent.dispatch" };
+        }
+        result = structuredClone(agentBoardReply(board, workspace, boardRequest));
       } catch (error) {
         fail(error.message);
         return;
@@ -278,31 +305,47 @@ async function start(t, workspace = userWorkspace) {
           ...state.workspace.external_statuses,
           { source: data.source, label: data.label, level: data.level, detail: data.detail, updated_at_ms: 1 },
         ] };
-        state.statusChanges++;
+        recordFixtureActivity(state, data.workspace_id, { External: { level: data.level } });
         result = { type: "rpc", value: "Ok" };
         break;
       case "status.clear":
         state.workspace = { ...state.workspace, external_statuses: state.workspace.external_statuses.filter(({ source }) => data.source && data.source !== source) };
-        state.statusChanges++;
+        recordFixtureActivity(state, data.workspace_id, "ExternalCleared");
         result = { type: "rpc", value: "Ok" };
         break;
       case "status.set_agent":
         state.workspace = { ...state.workspace, panes: state.workspace.panes.map((pane) => pane.id === data.pane_id ? { ...pane, agent_state: data.state } : pane) };
-        state.statusChanges++;
+        recordFixtureActivity(state, state.workspace.id, { Agent: { pane_id: data.pane_id, state: data.state } });
         result = { type: "rpc", value: "Ok" };
         break;
-      case "workspace.activity":
+      case "workspace.activity": {
+        const entries = state.activity.get(data.workspace_id) ?? [];
+        const cursor = { epoch: fixture.workspace, seq: entries.at(-1)?.seq ?? 0 };
+        const gap = Boolean(data.after && (data.after.epoch !== cursor.epoch || data.after.seq > cursor.seq));
         result = rpc("Activity", {
-          workspace_id: state.workspace.id, cursor: { epoch: fixture.workspace, seq: state.statusChanges }, gap: false,
-          entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: { pane_id: fixture.pane, abs_row: 12, pane_seq: 1, history_generation: 0 } } }],
+          workspace_id: data.workspace_id, cursor, gap,
+          entries: data.after ? entries.filter((entry) => gap || entry.seq > data.after.seq) : [],
         });
         break;
+      }
       case "agent.plan.get":
+        if (state.planReadError) {
+          send({ error: { code: "io_error", message: state.planReadError } }, 500);
+          return;
+        }
         if (state.planUnsupported) {
           send({ error: { code: "invalid_request", message: "Unknown action agent.plan.get" } }, 400);
           return;
         }
-        result = rpc("AgentPlan", { board: { participants: state.board.participants, ...state.plans }, claim: null, revision: null });
+        result = rpc("AgentPlan", { board: {
+          participants: data.workspace_id === fixture.workspace ? state.board.participants :
+            state.agentBoards.get(data.workspace_id)?.participants ?? [],
+          ...state.plans,
+        }, claim: null, revision: null });
+        if (state.afterPlanRead) {
+          result = structuredClone(result);
+          await state.afterPlanRead();
+        }
         break;
       case "agent.plan.apply": {
         const command = data.command;
@@ -313,10 +356,11 @@ async function start(t, workspace = userWorkspace) {
         }
         if (command.kind === "create") {
           const { plan_id: id, goal, lead, team } = command;
-          state.plans.active = {
+          state.plans.active = state.nextCreatePlan ?? {
             id, goal, lead, team, status: "waiting_for_plan", revision: 0,
             approval: null, feedback: null, cancellation_reason: null, tasks: [],
           };
+          state.nextCreatePlan = null;
         } else if (["approve", "send_back", "cancel"].includes(command.kind) && command.revision !== plan.revision) {
           send({ error: { code: "invalid_request", message: "Current revision is " + plan.revision } }, 400);
           return;
@@ -351,16 +395,20 @@ async function start(t, workspace = userWorkspace) {
         });
         break;
       }
-      case "workspace.list": result = rpc("Workspaces", state.workspaces ?? (state.workspace ? [state.workspace] : [])); break;
+      case "workspace.list":
+        result = rpc("Workspaces", state.workspaces ?? (state.workspace ? [state.workspace] : []));
+        if (state.beforeWorkspaceList) await state.beforeWorkspaceList(response);
+        break;
       case "workspace.state":
+        if (state.beforeWorkspaceState) await state.beforeWorkspaceState(response);
         result = rpc("WorkspaceResolved", state.workspaces?.find(({ id }) => id === data.workspace_id) ?? state.workspace);
         break;
       case "session.inspect":
-        result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated" } };
+        result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated", persistence_health: state.persistenceHealth } };
         break;
       case "workspace.inspect":
         result = { type: "workspace", value: {
-          workspace: state.workspace, workbench_revision: 12,
+          workspace: state.workspace, workbench_revision: state.workbenchRevision ?? 12,
           board: { orchestrator: null, approval_mode: "required", participants: 0, proposals: 0, tasks: 0 },
         } };
         break;
@@ -423,14 +471,30 @@ async function start(t, workspace = userWorkspace) {
       }
       case "terminal.updates": {
         const value = { ...fixture.terminal.result.value, resize_owner: state.owner };
+        if (state.tallTerminal) {
+          const { rows, scrollback } = state.tallTerminal;
+          if (data.after == null) value.snapshot = {
+            ...snapshot, pane_id: data.pane_id, rows, scrollback_len: scrollback,
+            cursor: { ...snapshot.cursor, row: state.tallTerminal.cursorRow ?? snapshot.cursor.row },
+            rows_data: numberedRows(scrollback, scrollback + rows),
+          };
+          else if (state.tallTerminal.liveTarget && data.after === snapshot.seq) value.deltas = [{ ...delta,
+            dirty_rows: [row("Fresh live row", rows - 1, state.tallTerminal.liveTarget)],
+          }];
+          result = { type: "terminal", value };
+          break;
+        }
         const output = paneOutput.get(data.pane_id);
+        const terminalModes = state.applicationCursor == null ? snapshot.terminal_modes :
+          { ...snapshot.terminal_modes, application_cursor: state.applicationCursor };
         const activeSnapshot = {
-          ...snapshot, pane_id: data.pane_id,
+          ...snapshot, pane_id: data.pane_id, terminal_modes: terminalModes,
           rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
         };
+        if (state.copyRows) activeSnapshot.rows_data = state.copyRows;
         if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
         else if (data.after == null && !state.snapshotFallback) value.snapshot = activeSnapshot;
-        else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [delta];
+        else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [{ ...delta, terminal_modes: terminalModes }];
         result = { type: "terminal", value };
         break;
       }
@@ -451,16 +515,48 @@ async function start(t, workspace = userWorkspace) {
         result = { type: "resize_owner", value: { owner: state.owner } };
         break;
       case "terminal.search":
+        if (state.tallTerminal) {
+          const { scrollback, match } = state.tallTerminal;
+          result = rpc("SearchMatches", { pane_id: data.pane_id, total_scrollback: scrollback,
+            matches: [{ abs_row: match, start_col: 0, end_col: 6 }] });
+          break;
+        }
         result = rpc("SearchMatches", { pane_id: fixture.pane, total_scrollback: 12, matches: [
           { abs_row: 3, start_col: 0, end_col: 7 }, { abs_row: 13, start_col: 0, end_col: 7 },
         ] });
         break;
       case "terminal.scrollback":
+        if (state.anchoredHistory) {
+          result = rpc("ScrollbackRows", { pane_id: data.pane_id, total_scrollback: 114,
+            rows: numberedRows(92, 96) });
+          break;
+        }
+        if (state.tallTerminal) {
+          const { rows, scrollback } = state.tallTerminal;
+          const limit = scrollback + Math.max(0, rows - data.count);
+          const end = scrollback + rows - Math.min(data.offset_from_bottom, limit);
+          result = rpc("ScrollbackRows", { pane_id: data.pane_id, total_scrollback: scrollback,
+            rows: numberedRows(Math.max(0, end - data.count), end) });
+          break;
+        }
         result = rpc("ScrollbackRows", {
           pane_id: fixture.pane, total_scrollback: 12,
           rows: [row("Earlier row", 0, 3), row("Older output", 1, 4), row("", 2, 5), row("", 3, 6)],
         });
         break;
+      case "terminal.scrollback_at": {
+        const { target, missing, live, movesToHistory } = state.anchoredHistory;
+        const found = data.abs_row === target && data.history_generation === 0 && !missing;
+        if (found && live) {
+          state.tallTerminal.liveTarget = movesToHistory ? target + 1 : target;
+          if (movesToHistory) state.anchoredHistory.live = false;
+        }
+        result = rpc("ScrollbackAt", { pane_id: data.pane_id, history_generation: 0, total_scrollback: 114,
+          offset_from_bottom: found ? live ? 0 : 3 : null,
+          rows: found ? [row("Row 112", 0, 112), row("Row 113", 1, 113), row("Needle", 2, target), row("Row 114", 3, 114)] : [],
+        });
+        break;
+      }
       case "terminal.failure_trace":
         result = rpc("FailureTrace", {
           pane_id: secondPane, command: "run-check", exit_code: 4, cwd: state.workspace.root_dir,
@@ -486,7 +582,8 @@ async function start(t, workspace = userWorkspace) {
       case "terminal.resize": result = { type: "rpc", value: "Ok" }; break;
       default: send({ error: { code: "invalid_request", message: data.action + " is unsupported in this fixture" } }, 400); return;
     }
-    send({ result, cursor: fixture.cursor });
+    if (state.beforeActionReply) await state.beforeActionReply(data);
+    send({ result, cursor: state.daemonCursor ?? fixture.cursor });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -496,6 +593,7 @@ async function start(t, workspace = userWorkspace) {
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await configurePage?.(page, state);
   await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
   return { page, calls, state, errors };
 }
@@ -504,6 +602,259 @@ async function poll(fn) {
   for (let i = 0; i < 100 && !fn(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
   assert(fn());
 }
+
+test("Split restores focus by pane identity when Agent names change or a pane closes", async (t) => {
+  const workspace = { ...userWorkspace, panes: [userWorkspace.panes[1], ...[fixture.pane, spawnedPane, replacementPane].map((id) => ({
+    ...userWorkspace.panes[0], id,
+  }))] };
+  const { page, state } = await start(t, workspace);
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const focus = (id) => page.locator(`#split-terminals [data-pane="${id}"] button`);
+  await focus(spawnedPane).focus();
+  state.workspace = { ...workspace, panes: workspace.panes.filter(({ id }) => id !== fixture.pane) };
+  await page.evaluate(async () => { await refreshWorkspace(true); renderSplitLayout(); });
+  assert.equal(await focus(spawnedPane).getAttribute("aria-label"), "Focus Agent terminal");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#pane-id").textContent(), spawnedPane);
+
+  await focus(replacementPane).focus();
+  state.workspace = { ...state.workspace, panes: state.workspace.panes.filter(({ id }) => id !== replacementPane) };
+  await page.evaluate(async () => { await refreshWorkspace(true); renderSplitLayout(); });
+  assert(await page.getByRole("button", { name: "Focus", exact: true }).evaluate((node) => node === document.activeElement));
+});
+
+for (const action of ["workspace.list", "workspace.state"]) {
+  test(`a recovered ${action} clears its connection notice and leaves operation errors`, async (t) => {
+    const { page, state } = await start(t);
+    await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+    await page.route(`**/api/v2/actions/${action}`, (route) => route.abort(), { times: 1 });
+    await page.evaluate(() => refreshWorkspace(true));
+    const warning = page.getByText("Cannot reach the daemon. Check that it is running, then refresh.", { exact: true });
+    await warning.waitFor();
+    await page.evaluate(() => announce("Project action failed.", true));
+    assert.equal(await warning.count(), 1);
+    state.workspace = { ...userWorkspace, name: "Recovered workspace" };
+    await page.evaluate(() => refreshWorkspace(true));
+    await page.getByRole("heading", { name: "Recovered workspace" }).waitFor();
+    assert.equal(await warning.count(), 0);
+    await page.getByTestId("workbench-status").getByText("Project action failed.").waitFor();
+  });
+}
+
+async function openDiagnostics(page) {
+  await page.getByRole("button", { name: "Launch and workspace actions" }).click();
+  await page.getByRole("button", { name: "Diagnostics", exact: true }).click();
+  return page.getByRole("dialog", { name: "Diagnostics" });
+}
+
+for (const outcome of ["success", "failure"]) {
+  test(`a delayed Diagnostics ${outcome} cannot publish into a reopened dialog`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page, state } = await start(t);
+    let awaiting = false;
+    await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      const headers = { ...response.headers(), "x-fixture-held": "true" };
+      if (outcome === "success") await route.fulfill({ response, headers });
+      else await route.fulfill({ status: 500, headers: { "x-fixture-held": "true" },
+        json: { error: { code: "io_error", message: "Older Diagnostics failed." } } });
+    }, { times: 1 });
+    const dialog = await openDiagnostics(page);
+    await poll(() => awaiting);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    state.workbenchRevision = 42;
+    await openDiagnostics(page);
+    await dialog.getByText("Workbench revision · 42").waitFor();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    assert.equal(await dialog.getByText("Workbench revision · 42").count(), 1);
+    assert.equal(await dialog.getByText("Older Diagnostics failed.").count(), 0);
+  });
+}
+
+for (const action of ["session.inspect", "workspace.inspect"]) {
+  test(`a delayed Diagnostics ${action} cannot display the previous daemon epoch`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page, state } = await start(t, userWorkspace, (_, state) => {
+      state.persistenceHealth = "TemporarySnapshotRejected";
+    });
+    const warning = "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.";
+    const notice = page.locator("#persistence-status").getByText(warning, { exact: true });
+    await notice.waitFor();
+    let pending = false;
+    await page.route(`**/api/v2/actions/${action}`, async (route) => {
+      const response = await route.fetch();
+      pending = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+    const dialog = await openDiagnostics(page);
+    await poll(() => pending);
+    state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+    state.persistenceHealth = "Durable";
+    state.workbenchRevision = 42;
+    await page.evaluate(() => refreshAll());
+    await notice.waitFor({ state: "hidden" });
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert.equal(await dialog.getByText(warning, { exact: true }).count(), 0);
+    assert.equal(await dialog.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+    await dialog.getByText("The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.").waitFor();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await openDiagnostics(page);
+    await dialog.getByText("Workspace changes are saved.", { exact: true }).waitFor();
+    await dialog.getByText("Workbench revision · 42", { exact: true }).waitFor();
+  });
+}
+
+test("Diagnostics rejects mixed reply epochs before the event feed observes a reconnect", async (t) => {
+  const { page } = await start(t);
+  await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.cursor.epoch = "77777777-7777-4777-8777-777777777777";
+    await route.fulfill({ response, json: body });
+  }, { times: 1 });
+  const dialog = await openDiagnostics(page);
+  await dialog.getByText("The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.").waitFor();
+  assert.equal(await dialog.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+});
+
+test("persistence warning survives operation notices and clears on a healthy daemon epoch", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    state.persistenceHealth = "TemporarySnapshotRejected";
+  });
+  const notice = page.locator("#persistence-status");
+  const warning = "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.";
+  await notice.getByText(warning, { exact: true }).waitFor();
+  assert.equal(await notice.getAttribute("role"), "status");
+  await page.evaluate(() => announce("Independent operation failed.", true));
+  await notice.getByText(warning, { exact: true }).waitFor();
+  const dialog = await openDiagnostics(page);
+  await dialog.getByText(warning, { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  const inspections = () => calls.filter(({ request }) => request.action === "session.inspect").length;
+  const previousInspections = inspections();
+  await page.evaluate(async () => { await refreshAll(); await refreshAll(); });
+  assert.equal(inspections(), previousInspections);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.persistenceHealth = "Durable";
+  await page.evaluate(() => refreshAll());
+  await notice.getByText(warning, { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(inspections(), previousInspections + 1);
+  await page.getByTestId("workbench-status").getByText("Independent operation failed.").waitFor();
+});
+
+test("a daemon that omits persistence health settles after one session inspection", async (t) => {
+  const { page, calls } = await start(t);
+  const count = () => calls.filter(({ request }) => request.action === "session.inspect").length;
+  await poll(() => count() === 1);
+  await page.evaluate(async () => { await refreshAll(); await refreshAll(); });
+  assert.equal(count(), 1);
+  assert.equal(await page.locator("#persistence-status").textContent(), "");
+  const dialog = await openDiagnostics(page);
+  await dialog.getByText("Workbench revision · 12", { exact: true }).waitFor();
+});
+
+test("an older persistence inspection cannot publish after a healthy reconnect", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  const { page, state } = await start(t, userWorkspace, async (page, state) => {
+    state.persistenceHealth = "TemporarySnapshotRejected";
+    await page.route("**/api/v2/actions/session.inspect", async (route) => {
+      const response = await route.fetch();
+      pending = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+  });
+  await poll(() => pending);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.persistenceHealth = "NotConfigured";
+  const current = page.waitForResponse((response) => response.url().endsWith("/session.inspect") && !response.headers()["x-fixture-held"]);
+  await page.evaluate(() => refreshAll());
+  await afterBrowserReply(page, await current);
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await page.locator("#persistence-status").textContent(), "");
+});
+
+for (const action of ["workspace.recent", "worktree.list"]) {
+  for (const outcome of ["success", "failure"]) {
+    test(`an older ${action} ${outcome} cannot overwrite a reopened dialog`, async (t) => {
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      t.after(release);
+      const { page } = await start(t);
+      const recent = action === "workspace.recent";
+      const opener = recent ? page.getByRole("button", { name: "New workspace" }) : page.locator("#quick-worktrees");
+      const dialog = page.getByRole("dialog", { name: recent ? "New workspace" : "Worktrees" });
+      let pending = false;
+      await page.route(`**/api/v2/actions/${action}`, async (route) => {
+        pending = true;
+        await held;
+        const headers = { "x-fixture-held": "true" };
+        if (outcome === "failure") {
+          await route.fulfill({ headers, status: 500, json: { error: { code: "io_error", message: "Old directory request failed." } } });
+        } else {
+          const stale = recent ? rpc("RecentProjects", [{ name: "Old project", root_dir: "/fixture/old", has_setup: false }]) :
+            rpc("Worktrees", [{ path: "/fixture/old", branch: "old-branch", head: "abc", is_primary: false, is_detached: false }]);
+          await route.fulfill({ headers, json: { result: stale, cursor: fixture.cursor } });
+        }
+      }, { times: 1 });
+      await opener.click();
+      await poll(() => pending);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await opener.click();
+      const current = dialog.getByRole("button", { name: recent ? userWorkspace.name : /main · Primary checkout/ });
+      await current.waitFor();
+      const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+      release();
+      await afterBrowserReply(page, await late);
+      assert.equal(await current.count(), 1);
+      assert.equal(await dialog.getByText(/Old project|old-branch|Old directory request failed/).count(), 0);
+    });
+  }
+}
+
+test("Use template updates while the workspace baseline loads and when Settings is reopened", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.library = { revision: 2, templates: [{ id: "health", name: "Health", definition: { display: { elements: [] } } }] };
+  });
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  for (let visit = 0; visit < 2; visit++) {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    await page.route("**/api/v2/actions/settings.get", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await settings.getByRole("button", { name: "Templates", exact: true }).click();
+    const use = settings.getByRole("button", { name: "Use template" });
+    await use.waitFor();
+    assert(await use.isDisabled());
+    release();
+    await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
+    assert(await use.isEnabled());
+    await settings.getByRole("button", { name: "Close" }).click();
+  }
+});
 
 test("the terminal fills the desktop work area and fits the PTY it controls", async (t) => {
   const { page, calls } = await start(t);
@@ -540,6 +891,306 @@ test("ANSI backgrounds paint to the boundary of neighboring terminal rows", asyn
     assert.equal(run.bottom, run.rowBottom);
   }
   assert.equal(bounds[0].bottom, bounds[1].top);
+});
+
+for (const rejectEveryAttempt of [false, true]) {
+  test(`an owned resize retries unchanged dimensions with a bounded allowance (${rejectEveryAttempt ? "failure" : "recovery"})`, async (t) => {
+    const { page, calls } = await start(t);
+    let attempts = 0;
+    await page.route("**/api/v2/actions/terminal.resize", async (route) => {
+      const response = await route.fetch();
+      if (++attempts === 1 || rejectEveryAttempt) {
+        await route.fulfill({ status: 400, json: { error: { code: "io_error", message: "Resize failed." } } });
+      } else {
+        await route.fulfill({ response });
+      }
+    });
+    await page.getByRole("button", { name: "Take control of size" }).click();
+    const resizes = () => calls.filter(({ request }) => request.action === "terminal.resize").map(({ request }) => request);
+    await poll(() => resizes().length === 2);
+    assert.deepEqual(resizes()[0], resizes()[1]);
+    // Another observer notification for the same geometry cannot restart the retry budget.
+    await page.evaluate(() => scheduleResize());
+    await page.waitForTimeout(400);
+    assert.equal(resizes().length, 2);
+  });
+}
+
+test("losing resize ownership suppresses the pending failure and retry", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls, state } = await start(t);
+  await page.route("**/api/v2/actions/terminal.resize", async (route) => {
+    await route.fetch();
+    await held;
+    await route.fulfill({ status: 400, json: { error: { code: "io_error", message: "Old resize failed." } } });
+  });
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  const resizes = () => calls.filter(({ request }) => request.action === "terminal.resize");
+  await poll(() => resizes().length === 1);
+  state.owner = "77777777-7777-4777-8777-777777777777";
+  await page.getByText(/Size controlled by another session/).waitFor();
+  const failed = page.waitForResponse((response) => response.url().endsWith("/terminal.resize"));
+  release();
+  await afterBrowserReply(page, await failed);
+  assert.equal(await page.locator("#status").textContent(), "");
+  await page.evaluate(() => scheduleResize());
+  await page.waitForTimeout(400);
+  assert.equal(resizes().length, 1);
+});
+
+test("owned resize flights are independent across panes and ordered on return", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t);
+  const resizes = () => calls.filter(({ request }) => request.action === "terminal.resize").map(({ request }) => request);
+  await page.setViewportSize({ width: 1700, height: 950 });
+  await page.route("**/api/v2/actions/terminal.resize", async (route) => {
+    const first = resizes().length === 0;
+    const response = await route.fetch();
+    if (first) await held;
+    await route.fulfill({ response });
+  });
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  await poll(() => resizes().length === 1);
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await poll(() => resizes().some(({ pane_id }) => pane_id === secondPane));
+  await page.setViewportSize({ width: 1440, height: 820 });
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  await page.evaluate(() => resizeOwnedTerminal());
+  assert.equal(resizes().filter(({ pane_id }) => pane_id === fixture.pane).length, 1);
+  release();
+  await poll(() => resizes().filter(({ pane_id }) => pane_id === fixture.pane).length === 2);
+  const [older, newer] = resizes().filter(({ pane_id }) => pane_id === fixture.pane);
+  assert(newer.cols < older.cols && newer.rows < older.rows);
+});
+
+for (const heldAction of ["terminal.updates", "terminal.snapshot"]) {
+  test(`a held ${heldAction} reply cannot delay reads for a newly selected pane`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let firstHeld = false;
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      state.snapshotFallback = heldAction === "terminal.snapshot";
+      await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+        const request = route.request().postDataJSON().request;
+        assert.equal(request.pane_id, fixture.pane);
+        const response = await route.fetch();
+        firstHeld = true;
+        await held;
+        await route.fulfill({ response });
+      }, { times: 1 });
+    });
+    await poll(() => firstHeld);
+    await page.getByRole("button", { name: "Runner", exact: true }).click();
+    await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+    assert(calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
+    const previousReply = page.waitForResponse((response) => response.url().endsWith(`/${heldAction}`) &&
+      response.request().postDataJSON()?.request.pane_id === fixture.pane);
+    release();
+    await afterBrowserReply(page, await previousReply);
+    assert.equal(await page.getByTestId("terminal-output").getByText("Fallback snapshot").count(), 0);
+    assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  });
+}
+
+test("input availability follows exited, live and unselected panes immediately", async (t) => {
+  const workspace = { ...userWorkspace, panes: [userWorkspace.panes[0], {
+    ...userWorkspace.panes[1], status: { exited: { code: 0 } },
+  }] };
+  const { page, calls, state } = await start(t, workspace);
+  const live = page.getByRole("button", { name: "Agent", exact: true });
+  const exited = page.getByRole("button", { name: "Runner · exited", exact: true });
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  await exited.click();
+  assert.equal(await capture.getAttribute("readonly"), "");
+  await live.click();
+  assert.equal(await capture.getAttribute("readonly"), null);
+  await capture.press("a");
+  await exited.click();
+  assert.equal(await capture.getAttribute("readonly"), "");
+  await capture.press("b");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().length >= 1);
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "a"]]);
+  state.workspace = userWorkspace;
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await capture.getAttribute("readonly"), null);
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  state.workspace = { ...workspace, panes: [] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#terminal-capture").getAttribute("readonly"), "");
+});
+
+async function selectTerminalRange(page, surface, start, end, reverse = false) {
+  await page.locator(surface).evaluate((output, { start, end, reverse }) => {
+    const boundary = ([index, offset]) => {
+      const walker = document.createTreeWalker(output.children[index], NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (offset <= node.length) return [node, offset];
+        offset -= node.length;
+      }
+      throw new Error("The terminal selection fixture has an invalid offset.");
+    };
+    const first = boundary(start);
+    const last = boundary(end);
+    getSelection().setBaseAndExtent(...(reverse ? [...last, ...first] : [...first, ...last]));
+  }, { start, end, reverse });
+}
+
+function terminalClipboardEvent(surface) {
+  return surface.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Untouched");
+    const event = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData });
+    node.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, text: clipboardData.getData("text/plain") };
+  });
+}
+
+test("terminal Copy normalizes soft wraps through DOM, keyboard, and menu", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [
+      { ...row("path/   ", 0, 12), wraps: true, wrap_column: 5 },
+      row("file ", 1, 13), row("next", 2, 14), row("unused", 3, 15),
+    ];
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("next", { exact: true }).waitFor();
+  const expected = "path/file \nnext";
+  await selectTerminalRange(page, "#screen", [0, 0], [2, 4]);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: expected });
+
+  await page.getByRole("textbox", { name: "Interactive terminal" }).focus();
+  await selectTerminalRange(page, "#screen", [0, 0], [2, 4]);
+  await page.keyboard.press("Control+c");
+  await page.getByTestId("workbench-status").getByText("Terminal selection copied.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+
+  await page.evaluate(() => navigator.clipboard.writeText("Untouched"));
+  await selectTerminalRange(page, "#screen", [0, 0], [2, 4]);
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Copy selection" }).click();
+  await page.waitForFunction(async (text) => await navigator.clipboard.readText() === text, expected);
+});
+
+test("terminal Copy honors UTF-16 cell offsets, legacy padding, and independent Split selections", async (t) => {
+  const wide = "👩‍💻";
+  const first = row("x     ", 0, 12);
+  first.wraps = true;
+  first.wrap_column = 4;
+  first.cells[1] = { ...first.cells[1], text: wide, width: 2 };
+  first.cells[2] = { ...first.cells[2], text: "", width: 0 };
+  const next = row("file  ", 1, 13);
+  next.wraps = true;
+  const third = row("Z ", 2, 14);
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [first, next, third, row("tail", 3, 15)];
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("tail", { exact: true }).waitFor();
+  await selectTerminalRange(page, "#screen", [0, 1], [3, 2], true);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: wide + " file  Z \nta" });
+  await selectTerminalRange(page, "#screen", [0, 3], [0, 1 + wide.length]);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: wide.slice(2) });
+  await selectTerminalRange(page, "#screen", [0, 2 + wide.length], [0, 4 + wide.length]);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: "" });
+
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const passive = page.getByRole("region", { name: "Runner terminal" }).locator("pre");
+  await passive.getByText("tail", { exact: true }).waitFor();
+  await selectTerminalRange(page, "#split-terminals pre", [0, 1], [3, 2]);
+  assert.deepEqual(await terminalClipboardEvent(passive), { prevented: true, text: wide + " file  Z \nta" });
+  await passive.evaluate((node) => {
+    const first = document.querySelector("#screen .terminal-cells").firstChild;
+    const last = node.querySelector(".terminal-cells").firstChild;
+    getSelection().setBaseAndExtent(first, 0, last, last.length);
+  });
+  assert.deepEqual(await terminalClipboardEvent(passive), { prevented: false, text: "Untouched" });
+
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const query = page.getByLabel("Find terminal text");
+  await query.fill("query text");
+  await query.selectText();
+  await selectTerminalRange(page, "#screen", [1, 0], [1, 4]);
+  assert.deepEqual(await terminalClipboardEvent(query), { prevented: false, text: "Untouched" });
+});
+
+test("terminal cursor keys honor application mode in snapshots and deltas", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => { state.applicationCursor = true; });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text").waitFor();
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  const bytes = () => calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .map(({ request }) => Buffer.from(request.data).toString()).join("");
+  for (const key of ["ArrowUp", "ArrowDown", "ArrowRight", "ArrowLeft", "Home", "End",
+    "Shift+ArrowUp", "Control+Home", "Alt+End"]) await capture.press(key);
+  const application = "\x1bOA\x1bOB\x1bOC\x1bOD\x1bOH\x1bOF\x1b[1;2A\x1b[1;5H\x1b[1;3F";
+  await poll(() => bytes().length >= application.length);
+  assert.equal(bytes(), application);
+  state.applicationCursor = false;
+  state.sendDelta = true;
+  await output.getByText("Delta arrived").waitFor();
+  for (const key of ["ArrowUp", "Home", "End"]) await capture.press(key);
+  const normal = "\x1b[A\x1b[H\x1b[F";
+  await poll(() => bytes().length >= application.length + normal.length);
+  assert.equal(bytes(), application + normal);
+});
+
+test("an exited terminal keeps keyboard Find, Copy, and history review without PTY writes", async (t) => {
+  const workspace = structuredClone(userWorkspace);
+  workspace.panes[1].status = { exited: { code: 0 } };
+  const { page, calls } = await start(t, workspace);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-" + secondPane).click();
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text").waitFor();
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  assert(await capture.evaluate((node) => node.readOnly));
+  const find = page.getByLabel("Find terminal text");
+  for (const key of ["Control+f", "Meta+f"]) {
+    await capture.press(key);
+    assert(await find.isVisible());
+    await find.press("Escape");
+    assert(!await find.isVisible());
+  }
+
+  await capture.focus();
+  await output.getByText("Rendered live row", { exact: true }).evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await page.keyboard.press("Control+c");
+  await page.getByTestId("workbench-status").getByText("Terminal selection copied.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Rendered live row");
+  await page.evaluate(() => getSelection().removeAllRanges());
+
+  await capture.press("Shift+PageUp");
+  await output.getByText("Earlier row", { exact: true }).waitFor();
+  const history = calls.find(({ request }) => request.action === "terminal.scrollback");
+  assert.equal(history.request.pane_id, secondPane);
+  await capture.press("Shift+PageDown");
+  await output.getByText("Initial text").waitFor();
+  await capture.press("x");
+  await capture.press("Enter");
+  await capture.press("ArrowUp");
+  await capture.press("Control+c");
+  await capture.evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "attempted paste");
+    node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data, cancelable: true }));
+  });
+  await page.waitForTimeout(75);
+  assert(!calls.some(({ request }) => ["terminal.input", "terminal.send_bytes", "terminal.paste"].includes(request.action)));
 });
 
 test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
@@ -589,6 +1240,229 @@ test("a passive browser applies daemon terminal updates and sends ordered PTY in
   assert.deepEqual(errors, []);
 });
 
+test("a held write cannot delay another pane's input or interrupt", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/terminal.input", async (route) => {
+    const request = route.request().postDataJSON().request;
+    const response = await route.fetch();
+    if (request.pane_id === fixture.pane) await held;
+    await route.fulfill({ response });
+  });
+  const writes = () => calls.filter(({ request }) =>
+    ["terminal.input", "terminal.send_bytes"].includes(request.action)).map(({ request }) => request);
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.press("a");
+  await poll(() => writes().length === 1);
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
+  await input.press("b");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Interrupt process" }).click();
+  await poll(() => writes().length === 3);
+  assert.deepEqual(writes().map(({ pane_id, text, data }) => [pane_id, text ?? data]),
+    [[fixture.pane, "a"], [secondPane, "b"], [secondPane, [3]]]);
+});
+
+test("Send with Enter follows queued interactive terminal input", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  let releaseFirst;
+  const firstReply = new Promise((resolve) => { releaseFirst = resolve; });
+  t.after(releaseFirst);
+  await page.route("**/api/v2/actions/terminal.input", async (route) => {
+    const response = await route.fetch();
+    if (route.request().postDataJSON().request.text === "a") await firstReply;
+    await route.fulfill({ response });
+  });
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await input.press("a");
+  await poll(() => writes().length === 1);
+  await input.press("b");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const dialog = page.getByRole("dialog", { name: "Terminal actions" });
+  await dialog.getByLabel("Terminal input").fill("modal");
+  await dialog.getByRole("button", { name: "Send with Enter" }).click();
+  releaseFirst();
+  await poll(() => writes().length === 3);
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(writes().map(({ text, submit }) => [text, submit]),
+    [["a", false], ["b", false], ["modal", true]]);
+});
+
+test("Send with Enter keeps its draft when earlier terminal input is unconfirmed", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  let releaseFirst;
+  const firstReply = new Promise((resolve) => { releaseFirst = resolve; });
+  t.after(releaseFirst);
+  await page.route("**/api/v2/actions/terminal.input", async (route) => {
+    const response = await route.fetch();
+    if (route.request().postDataJSON().request.text === "a") {
+      await firstReply;
+      await route.abort("failed");
+    } else await route.fulfill({ response });
+  });
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input");
+  await input.press("a");
+  await poll(() => writes().length === 1);
+  await input.press("b");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const dialog = page.getByRole("dialog", { name: "Terminal actions" });
+  const draft = dialog.getByLabel("Terminal input");
+  await draft.fill("modal");
+  const send = dialog.getByRole("button", { name: "Send with Enter" });
+  await send.click();
+  releaseFirst();
+  await dialog.getByText("Earlier terminal input could not be confirmed. Review the terminal before sending again.").waitFor();
+  assert.equal(await draft.inputValue(), "modal");
+  assert.equal(writes().length, 2);
+  assert.deepEqual(writes()[0], writes()[1]);
+  await send.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(writes().length, 3);
+  assert.deepEqual(writes()[2].request, {
+    action: "terminal.input", pane_id: fixture.pane, text: "modal", submit: true,
+  });
+});
+
+test("delayed terminal Paste is scoped to the workspace and pane visit", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.clipboard, "readText", {
+        value: () => new Promise((resolve) => { window.finishPaste = resolve; }),
+      });
+    });
+  });
+  await page.locator("#pane-id").getByText(fixture.pane, { exact: true }).waitFor();
+  const paste = async () => {
+    await page.getByRole("button", { name: "Terminal actions" }).click();
+    await page.getByRole("button", { name: "Paste from clipboard" }).click();
+    await page.waitForFunction(() => typeof window.finishPaste === "function");
+  };
+  await paste();
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.evaluate(() => {
+    window.finishPaste("abandoned clipboard text");
+    delete window.finishPaste;
+  });
+  await paste();
+  await page.evaluate(() => window.finishPaste("clipboard text for this visit"));
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.paste").map(({ request }) => request);
+  await poll(() => writes().some(({ text }) => text === "clipboard text for this visit"));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "clipboard text for this visit"]]);
+});
+
+test("replacing a terminal during trusted Chromium IME preserves ordinary input", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.focus();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  await input.press("b");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().some(({ pane_id, text }) => pane_id === secondPane && text === "b"));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[secondPane, "b"]]);
+});
+
+test("a trusted Chromium IME commit cannot reach a newer visit to the same terminal", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.evaluate((node) => {
+    window.terminalInputEvents = [];
+    for (const type of ["compositionend", "input"]) {
+      node.addEventListener(type, ({ data, inputType, isComposing, isTrusted }) => {
+        window.terminalInputEvents.push({ type, data, inputType, isComposing, isTrusted });
+      });
+    }
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await input.focus();
+  await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[0]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#pane-id").textContent(), fixture.pane);
+  await input.press("b");
+  // Blink still routes the composition commit to the original range after ordinary typing.
+  await cdp.send("Input.insertText", { text: "漢字" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().some(({ text }) => text.includes("b")));
+  const events = await page.evaluate(() => window.terminalInputEvents);
+  assert(events.some(({ type, data, inputType, isComposing, isTrusted }) =>
+    type === "input" && data === "漢字" && inputType === "insertCompositionText" && isComposing && isTrusted),
+    JSON.stringify(events));
+  assert(events.some(({ type, data }) => type === "compositionend" && data === "漢字"), JSON.stringify(events));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "b"]]);
+  await cdp.send("Input.imeSetComposition", { text: "新", selectionStart: 1, selectionEnd: 1 });
+  await cdp.send("Input.insertText", { text: "新規" });
+  await poll(() => writes().some(({ text }) => text.includes("新規")));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "b"], [fixture.pane, "新規"]]);
+});
+
+test("a native deletion after a pane change cannot send old composition text", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.evaluate((node) => {
+    node.addEventListener("input", (event) => {
+      if (event.inputType === "deleteContentBackward") {
+        window.terminalDeletion = { data: event.data, trusted: event.isTrusted, composing: event.isComposing, value: node.value };
+      }
+    }, { capture: true });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await input.focus();
+  await cdp.send("Input.imeSetComposition", { text: "漢字", selectionStart: 2, selectionEnd: 2 });
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Unidentified", commands: ["deleteBackward"] });
+  assert.deepEqual(await page.evaluate(() => window.terminalDeletion),
+    { data: null, trusted: true, composing: false, value: "漢" });
+  await input.press("b");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().some(({ text }) => text.includes("b")));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[secondPane, "b"]]);
+});
+
+test("Send with Enter preserves an edit made while the submitted draft is pending", async (t) => {
+  const { page, state, calls } = await start(t);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.beforeActionReply = ({ action, text }) => action === "terminal.input" && text === "first draft" ? held : undefined;
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const dialog = page.getByRole("dialog", { name: "Terminal actions" });
+  const draft = dialog.getByLabel("Terminal input");
+  const send = dialog.getByRole("button", { name: "Send with Enter" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await draft.fill("first draft");
+  await send.click();
+  await poll(() => writes().length === 1);
+  await draft.fill("new draft");
+  release();
+  await page.waitForFunction(() => !document.getElementById("terminal-menu").dataset.busy);
+  assert.equal(await dialog.count(), 1);
+  assert.equal(await draft.inputValue(), "new draft");
+  await send.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(writes().map(({ text, submit }) => [text, submit]), [["first draft", true], ["new draft", true]]);
+});
+
 test("terminal search moves between history and live rows without sending input", async (t) => {
   const { page, calls, state } = await start(t);
   state.sendDelta = true;
@@ -604,17 +1478,669 @@ test("terminal search moves between history and live rows without sending input"
   assert(history.request.offset_from_bottom > 0 && history.request.count <= 200);
 });
 
+for (const [heldAction, change] of [["terminal.search", "query"], ["terminal.search", "case"],
+  ["terminal.scrollback", "Escape"], ["terminal.scrollback", "query"]]) {
+  test(`Find ignores a held ${heldAction} reply after changing ${change}`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let awaiting = false;
+    const { page, calls } = await start(t, userWorkspace, async (page) => {
+      await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+        const response = await route.fetch();
+        awaiting = true;
+        await held;
+        await route.fulfill({ response });
+      });
+    });
+    const output = page.getByTestId("terminal-output");
+    await output.getByText("Initial text").waitFor();
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    const query = page.getByLabel("Find terminal text");
+    await query.fill("Earlier");
+    await page.getByRole("button", { name: "Search terminal" }).click();
+    await poll(() => awaiting);
+    if (change === "query") await query.fill("Replacement");
+    else if (change === "case") await page.getByLabel("Match case").check();
+    else await query.press("Escape");
+    const pending = page.waitForResponse((response) => response.url().endsWith(`/${heldAction}`));
+    release();
+    await afterBrowserReply(page, await pending);
+    if (heldAction === "terminal.search") assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+    assert.equal(await output.getByText("Initial text").count(), 1);
+    assert.equal(await output.locator(".terminal-match").count(), 0);
+    assert.equal(await page.locator("#search-result").textContent(), "");
+  });
+}
+
+test("editing Find leaves a pending manual history page active", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.scrollback", async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      await route.fulfill({ response });
+    });
+  });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByRole("button", { name: "Older output" }).click();
+  await poll(() => awaiting);
+  await page.getByLabel("Find terminal text").fill("Replacement");
+  release();
+  await page.getByTestId("terminal-output").getByText("Earlier row").waitFor();
+});
+
+test("a held Find reply cannot replace a newer manual history page", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.tallTerminal = { rows: 400, scrollback: 350, match: 240 };
+    await page.route("**/api/v2/actions/terminal.search", async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      await route.fulfill({ response });
+    });
+  });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await poll(() => awaiting);
+  await page.getByRole("button", { name: "Older output" }).click();
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 350", { exact: true }).waitFor({ state: "attached" });
+  const reply = page.waitForResponse((response) => response.url().endsWith("/terminal.search"));
+  release();
+  await afterBrowserReply(page, await reply);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.scrollback")
+    .map(({ request }) => request.offset_from_bottom), [200]);
+  assert.equal(await output.getByText("Row 350", { exact: true }).count(), 1);
+  assert.equal(await page.locator("#search-result").textContent(), "");
+});
+
+test("Find highlights every row of a wrapped result and counts it once", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.search", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.result.value.SearchMatches.matches = [{ abs_row: 12, start_col: 8, end_col: 12,
+        continuations: [{ abs_row: 13, start_col: 0, end_col: 8 }] }];
+      await route.fulfill({ response, json: body });
+    });
+  });
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("textRendered");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await page.locator("#search-result").getByText("1 match · row 13").waitFor();
+  assert.deepEqual(await page.getByTestId("terminal-output").locator(".terminal-match").allTextContents(), ["text", "Rendered"]);
+  assert(await page.getByRole("button", { name: "Next match" }).isDisabled());
+});
+
+test("passive Split keeps focus as its link moves and falls back only when the link disappears", async (t) => {
+  let step = 0;
+  const href = "https://example.test/document";
+  const docs = (index) => ({ ...row("Docs", index, 13), links: [{ start: 0, end: 4, url: href }] });
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      if (request.pane_id !== secondPane) return route.fulfill({ response });
+      const body = await response.json();
+      if (request.after == null) {
+        body.result.value.snapshot.rows_data[1] = docs(1);
+      } else if (step > 0 && request.after === snapshot.seq) {
+        body.result.value.deltas = [{ ...delta, dirty_rows: [row("Changed passive row", 0, 12)] }];
+      } else if (step > 1 && request.after === delta.seq) {
+        body.result.value.deltas = [{ ...delta, seq: delta.seq + 1, dirty_rows: [
+          docs(0), { ...row("Same URL", 1, 14), links: [{ start: 0, end: 8, url: href }] },
+          row("Scrolled row", 2, 15), row("New bottom row", 3, 16),
+        ] }];
+      } else if (step > 2 && request.after === delta.seq + 1) {
+        body.result.value.deltas = [{ ...delta, seq: delta.seq + 2, dirty_rows: [row("Link removed", 0, 13)] }];
+      }
+      await route.fulfill({ response, json: body });
+    });
+  });
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const passive = page.getByRole("region", { name: "Runner terminal" }).locator("pre");
+  const link = passive.getByRole("link", { name: "Docs" });
+  await link.focus();
+  const focused = await link.elementHandle();
+  step = 1;
+  await passive.getByText("Changed passive row").waitFor();
+  assert(await focused.evaluate((node) => node === document.activeElement && node.isConnected));
+  step = 2;
+  await passive.getByRole("link", { name: "Same URL" }).waitFor();
+  assert(await link.evaluate((node) => node === document.activeElement));
+  assert(!(await focused.evaluate((node) => node.isConnected)));
+  step = 3;
+  await passive.getByText("Link removed").waitFor();
+  assert(await passive.evaluate((node) => node === document.activeElement));
+});
+
+test("a healthy passive Split card keeps refreshing during another card's held read", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const service = { ...userWorkspace.panes[0], role: "service", id: spawnedPane };
+  const { page, state } = await start(t, { ...userWorkspace, panes: [...userWorkspace.panes, service] });
+  let pending = false;
+  await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+    const request = route.request().postDataJSON().request;
+    if (pending || request.pane_id !== secondPane) return route.continue();
+    pending = true;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    const healthy = page.getByRole("region", { name: "Service terminal" });
+    await healthy.getByText("Started runner output").waitFor();
+    await poll(() => pending);
+    state.sendDelta = true;
+    await healthy.getByText("Delta arrived").waitFor();
+    assert.equal(await page.getByRole("region", { name: "Runner terminal" }).getByText("Loading terminal…").count(), 1);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("browser history pages and scrolls without gaps in a tall terminal", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 240, scrollback: 600 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 600", { exact: true }).waitFor({ state: "attached" });
+  const history = () => calls.filter(({ request }) => request.action === "terminal.scrollback").map(({ request }) => request);
+
+  await page.getByRole("button", { name: "Older output" }).click();
+  await poll(() => history().length === 1);
+  assert.deepEqual([history()[0].offset_from_bottom, history()[0].count], [200, 200]);
+  await output.getByText("Row 440", { exact: true }).waitFor({ state: "attached" });
+  await output.getByText("Row 639", { exact: true }).waitFor({ state: "attached" });
+
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("Shift+PageUp");
+  await poll(() => history().length === 2);
+  assert.deepEqual([history()[1].offset_from_bottom, history()[1].count], [400, 200]);
+  await output.getByText("Row 240", { exact: true }).waitFor({ state: "attached" });
+  await output.getByText("Row 439", { exact: true }).waitFor({ state: "attached" });
+
+  const viewport = page.locator("#terminal-viewport");
+  await viewport.evaluate((node) => { node.scrollTop = 0; });
+  await viewport.dispatchEvent("wheel", { deltaY: -8000, deltaMode: 0, cancelable: true });
+  await poll(() => history().length === 3);
+  assert.deepEqual([history()[2].offset_from_bottom, history()[2].count], [600, 200]);
+  await output.getByText("Row 40", { exact: true }).waitFor({ state: "attached" });
+  await output.getByText("Row 239", { exact: true }).waitFor({ state: "attached" });
+});
+
+for (const transition of ["Live output", "terminal input"]) {
+  test(`${transition} reveals the cursor when returning from a tall terminal's history`, async (t) => {
+    const { page, calls } = await start(t, userWorkspace, (_, state) => {
+      state.tallTerminal = { rows: 100, scrollback: 200, cursorRow: 98 };
+    });
+    await page.setViewportSize({ width: 1200, height: 760 });
+    const output = page.getByTestId("terminal-output");
+    const cursor = output.locator(".terminal-cursor");
+    await cursor.waitFor({ state: "attached" });
+    const viewport = page.locator("#terminal-viewport");
+    await viewport.evaluate((node) => {
+      node.style.flex = "0 0 300px";
+      node.style.overflowAnchor = "none";
+      node.scrollTop = 0;
+    });
+    assert(await cursor.evaluate((node) => node.getBoundingClientRect().top >
+      document.getElementById("terminal-viewport").getBoundingClientRect().bottom));
+    const meta = page.locator("#terminal-meta");
+    await page.getByRole("button", { name: "Older output" }).click();
+    await meta.getByText(/History/).waitFor();
+    await viewport.evaluate((node) => { node.scrollTop = 0; });
+    if (transition === "Live output") await page.getByRole("button", { name: transition }).click();
+    else {
+      await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+      await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
+    }
+    await cursor.waitFor({ state: "attached" });
+    await page.waitForFunction(() => {
+      const node = document.querySelector("#screen .terminal-cursor");
+      if (!node) return false;
+      const view = document.getElementById("terminal-viewport");
+      const top = view.getBoundingClientRect().top + view.clientTop;
+      const cursorBounds = node.getBoundingClientRect();
+      return cursorBounds.top >= top - 1 && cursorBounds.bottom <= top + view.clientHeight + 1;
+    });
+    await viewport.evaluate((node) => { node.scrollTop = 0; });
+    await page.evaluate(() => pollTerminal());
+    assert.equal(await viewport.evaluate((node) => node.scrollTop), 0);
+  });
+}
+
+test("browser history reaches the oldest retained output below a taller live grid", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 300, scrollback: 100 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 100", { exact: true }).waitFor({ state: "attached" });
+  const older = page.getByRole("button", { name: "Older output" });
+  await older.click();
+  const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
+  await poll(() => Boolean(history()));
+  assert.deepEqual([history().offset_from_bottom, history().count], [200, 200]);
+  await output.getByText("Row 0", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await older.isDisabled(), true);
+  await page.getByRole("button", { name: "Live output" }).click();
+  await output.getByText("Row 399", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await older.isEnabled(), true);
+});
+
+test("browser history centers a search match inside the bounded page of a tall terminal", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 400, scrollback: 350, match: 240 };
+  });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
+  await poll(() => Boolean(history()));
+  assert.deepEqual([history().offset_from_bottom, history().count], [409, 200]);
+  const match = page.getByTestId("terminal-output").locator(".terminal-match");
+  await match.waitFor({ state: "attached" });
+  assert.equal(await match.textContent(), "Needle");
+});
+
+for (const action of ["Find", "Activity", "missing Activity row"]) {
+  test(`${action} resolves reordered physical history through the anchored read`, async (t) => {
+    const target = action === "Find" ? 103 : 150;
+    const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+      state.tallTerminal = { rows: 4, scrollback: 114, match: target };
+      state.anchoredHistory = { target, missing: action === "missing Activity row" };
+    });
+    const output = page.getByTestId("terminal-output");
+    await output.getByText("Row 117", { exact: true }).waitFor();
+    if (action === "Find") {
+      await page.getByRole("button", { name: "Find", exact: true }).click();
+      await page.getByLabel("Find terminal text").fill("Needle");
+      await page.getByRole("button", { name: "Search terminal" }).click();
+    } else {
+      await page.getByRole("button", { name: "Activity", exact: true }).click();
+      const activity = page.getByRole("dialog", { name: "Workspace activity" });
+      await activity.getByText("This workspace has no recorded activity.").waitFor();
+      recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, target));
+      await activity.getByRole("button", { name: "Check for new activity" }).click();
+      await activity.getByRole("button", { name: "View recorded output" }).click();
+    }
+    const anchored = () => calls.find(({ request }) => request.action === "terminal.scrollback_at")?.request;
+    await poll(() => anchored());
+    assert.deepEqual(anchored(), { action: "terminal.scrollback_at", pane_id: fixture.pane, abs_row: target, history_generation: 0, count: 4 });
+    assert.equal(calls.find(({ request }) => request === anchored()).request_id, null);
+    assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+    if (state.anchoredHistory.missing) {
+      await page.getByTestId("workbench-status").getByText("The terminal no longer retains that output.").waitFor();
+      assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
+    } else {
+      await output.getByText("Needle", { exact: true }).waitFor();
+      if (action === "Find") assert.equal(await output.locator(".terminal-match").textContent(), "Needle");
+      assert.equal(await page.evaluate(() => terminal.historyOffset), 3);
+    }
+  });
+}
+
+test("an anchored row reported as live waits for a fresh terminal viewport", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114 };
+    state.anchoredHistory = { target: 118, live: true };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  let pending = false;
+  await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const previous = page.evaluate(() => pollTerminal());
+  await poll(() => pending);
+  const anchored = page.waitForResponse((response) => response.url().endsWith("/terminal.scrollback_at"));
+  const showing = page.evaluate(async () => {
+    const located = await showTerminalRow(118);
+    return { located, row: screen.querySelector('[data-row="118"]')?.textContent, history: terminal.history };
+  });
+  await poll(() => calls.some(({ request }) => request.action === "terminal.scrollback_at"));
+  await afterBrowserReply(page, await anchored);
+  release();
+  await previous;
+  assert.deepEqual(await showing, { located: true, row: "Fresh live row", history: null });
+});
+
+test("a transient capability discovery failure does not substitute legacy history arithmetic", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 103 };
+    state.anchoredHistory = { target: 103 };
+  });
+  await page.route("**/api/v2/actions", (route) => route.fulfill({ status: 503,
+    json: { error: { code: "io_error", message: "Action catalog temporarily unavailable." } },
+  }), { times: 1 });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  const search = page.getByRole("button", { name: "Search terminal" });
+  await search.click();
+  await page.getByTestId("workbench-status").getByText("Action catalog temporarily unavailable.").waitFor();
+  assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
+  assert(!calls.some(({ request }) => request.action.startsWith("terminal.scrollback")));
+  await search.click();
+  await output.getByText("Needle", { exact: true }).waitFor();
+  assert(calls.some(({ request }) => request.action === "terminal.scrollback_at"));
+  assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+});
+
+test("an anchored Find row moving from live into history is re-resolved once", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 118 };
+    state.anchoredHistory = { target: 118, live: true, movesToHistory: true };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await output.locator(".terminal-match").getByText("Needle", { exact: true }).waitFor();
+  const reads = calls.filter(({ request }) => request.action === "terminal.scrollback_at").map(({ request }) => request);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(reads[0], reads[1]);
+  assert.deepEqual(await page.evaluate(() => ({ live: terminal.grid.rows_data.at(-1).abs_row, offset: terminal.historyOffset })),
+    { live: 119, offset: 3 });
+});
+
+test("an anchored Find reply cannot reveal a row after the query changes", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 103 };
+    state.anchoredHistory = { target: 103 };
+    await page.route("**/api/v2/actions/terminal.scrollback_at", async (route) => {
+      const response = await route.fetch();
+      pending = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const query = page.getByLabel("Find terminal text");
+  await query.fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await poll(() => pending);
+  await query.fill("Replacement query");
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
+  assert.equal(await output.getByText("Needle", { exact: true }).count(), 0);
+});
+
+test("Activity opens the retained row inside a bounded page of a tall terminal", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 400, scrollback: 400, recorded: 399 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 799", { exact: true }).waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await activity.getByText("This workspace has no recorded activity.").waitFor();
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 399));
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await activity.getByRole("button", { name: "View recorded output" }).click();
+  const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
+  await poll(() => Boolean(history()));
+  assert.deepEqual([history().offset_from_bottom, history().count], [300, 200]);
+  await output.getByText("Row 399", { exact: true }).waitFor({ state: "attached" });
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector("#terminal-viewport").getBoundingClientRect();
+    const row = document.querySelector('#screen [data-row="399"]').getBoundingClientRect();
+    return row.top >= viewport.top && row.bottom <= viewport.bottom;
+  });
+});
+
+test("Activity replays only new entries when each workspace is reopened", async (t) => {
+  const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    state.workspaces = [userWorkspace, second];
+    recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
+  });
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  const close = activity.getByRole("button", { name: "Close", exact: true });
+  const empty = activity.getByText("This workspace has no recorded activity.");
+  await poll(() => calls.some(({ request }) => request.action === "workspace.activity" && request.after === null));
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 4 } });
+  await open.click();
+  await activity.getByText(/Bound ports · 4/).waitFor();
+  assert.equal(await activity.getByText(/Bound ports · 1/).count(), 0);
+  await close.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+
+  await page.getByTestId("workspace-" + second.id).click();
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  await open.click();
+  await empty.waitFor();
+  await close.click();
+  recordFixtureActivity(state, second.id, { Ports: { bound: 3 } });
+
+  await page.getByTestId("workspace-" + fixture.workspace).click();
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await open.click();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  assert.equal(await activity.getByText(/Bound ports · [13]/).count(), 0);
+  await close.click();
+  await open.click();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  assert.equal(await activity.getByRole("listitem").count(), 2);
+  await close.click();
+  await page.getByTestId("workspace-" + second.id).click();
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  await open.click();
+  await activity.getByText(/Bound ports · 3/).waitFor();
+  const reads = calls.filter(({ request }) => request.action === "workspace.activity").map(({ request }) => request);
+  assert.deepEqual(reads.map(({ workspace_id, after }) => [workspace_id, after?.seq ?? null]),
+    [[fixture.workspace, null], [fixture.workspace, 1], [second.id, null], [second.id, 0],
+      [fixture.workspace, 2], [fixture.workspace, 3], [second.id, 0]]);
+});
+
+test("a delayed Activity page cannot replace the replay from a reopened dialog", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let delayed = false;
+  const { page, calls, state } = await start(t);
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  const close = activity.getByRole("button", { name: "Close", exact: true });
+  await open.click();
+  await activity.getByText("This workspace has no recorded activity.").waitFor();
+  await close.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
+  await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+    const hold = !delayed;
+    const response = await route.fetch();
+    if (hold) {
+      delayed = true;
+      await held;
+      await route.fulfill({ response, headers: { "x-fixture-held": "true" } });
+    } else await route.fulfill({ response });
+  });
+  await open.click();
+  await poll(() => delayed);
+  await close.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+  await open.click();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 5);
+  assert.equal(calls.findLast(({ request }) => request.action === "workspace.activity").request.after.seq, 2);
+  assert.equal(await activity.getByRole("listitem").count(), 2);
+});
+
+for (const failure of ["request failure", "wrong workspace"]) {
+  test(`Activity retries the observation watermark after a ${failure}`, async (t) => {
+    let completed = 0;
+    const { page, calls, state } = await start(t, userWorkspace, async (page, state) => {
+      recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
+      await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+        const response = await route.fetch();
+        if (completed === 0 && failure === "request failure") {
+          await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Activity unavailable." } } });
+        } else if (completed === 0) {
+          const body = await response.json();
+          body.result.value.Activity.workspace_id = "77777777-7777-4777-8777-777777777777";
+          await route.fulfill({ response, json: body });
+        } else await route.fulfill({ response });
+        completed++;
+      });
+    });
+    await poll(() => completed === 1);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.evaluate(() => refreshWorkspace(true));
+    await poll(() => completed === 2);
+    recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    const activity = page.getByRole("dialog", { name: "Workspace activity" });
+    await activity.getByText(/Bound ports · 2/).waitFor();
+    assert.equal(await activity.getByText(/Bound ports · 1/).count(), 0);
+    const reads = calls.filter(({ request }) => request.action === "workspace.activity");
+    assert.deepEqual(reads.map(({ request }) => request.after?.seq ?? null), [null, null, 1]);
+  });
+}
+
+test("an Activity baseline is shared with overlapping workspace observations and dialog opens", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let attempted = 0;
+  let rejected = false;
+  const { page, calls, state } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      if (request.after === null) {
+        if (++attempted === 1) {
+          await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Activity unavailable." } } });
+          rejected = true;
+          return;
+        }
+        if (attempted === 2) await held;
+      }
+      await route.fulfill({ response });
+    });
+  });
+  await poll(() => rejected);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await open.click();
+  await poll(() => attempted === 2);
+  await page.evaluate(() => refreshWorkspace(true));
+  await activity.getByRole("button", { name: "Close", exact: true }).click();
+  await open.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+  release();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "workspace.activity")
+    .map(({ request }) => request.after?.seq ?? null), [null, null, 0]);
+});
+
+test("a deferred Activity jump cannot apply on a later terminal visit", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let claimed = false;
+  let pending = false;
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  await page.getByTestId("terminal-" + secondPane).click();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await activity.getByText("This workspace has no recorded activity.").waitFor();
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 3));
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+    const request = route.request().postDataJSON().request;
+    if (claimed || request.pane_id !== fixture.pane || request.after !== null) return route.continue();
+    claimed = true;
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  });
+  try {
+    await activity.getByRole("button", { name: "View recorded output" }).click();
+    await poll(() => pending);
+    await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/terminal.updates") &&
+        response.request().postDataJSON()?.request.pane_id === secondPane),
+      page.getByTestId("terminal-" + secondPane).click(),
+    ]);
+    await page.getByTestId("terminal-" + fixture.pane).click();
+    await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
-  const { page, calls } = await start(t, null);
-  await page.getByRole("button", { name: "New workspace" }).click();
+  const { page, calls, errors } = await start(t, null, async (page) => {
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (...args) => {
+        window.setupReadyAtFirstFetch ??= typeof window.askWorkspace === "function";
+        return originalFetch(...args);
+      };
+    });
+    await page.route("**/workbench-setup.js", async (route) => {
+      await page.waitForFunction(() => typeof window.refreshAll === "function");
+      await route.continue();
+    });
+  });
+  const scripts = await page.locator("script[defer][src]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("src")));
+  assert(scripts.indexOf("/workbench-setup.js") > scripts.indexOf("/workbench.js"));
+  assert.equal(await page.evaluate(() => window.setupReadyAtFirstFetch), true);
+  await page.getByTestId("open-commands").click();
+  await page.getByTestId("command-palette").getByRole("button", { name: "New workspace", exact: true }).click();
   await page.getByRole("dialog", { name: "New workspace" }).getByRole("button", { name: "Fixture project" }).click();
   await page.getByRole("button", { name: "Review setup" }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
-  await review.getByLabel("Development server arguments").inputValue().then((value) => assert.equal(value, "--address\none two"));
+  assert.equal(await review.getByLabel("Development server argument 1", { exact: true }).inputValue(), "--address");
+  assert.equal(await review.getByLabel("Development server argument 2", { exact: true }).inputValue(), "one two");
   await review.getByLabel("Start tests").check();
   await review.getByRole("button", { name: "Save and launch" }).click();
   await review.getByText(/changed since you reviewed/).waitFor();
-  await review.getByRole("button", { name: "Load current setup" }).click();
+  const loadBaseline = review.getByRole("button", { name: "Load current setup" });
+  assert(await loadBaseline.evaluate((node) => node === document.activeElement));
+  await loadBaseline.click();
   await review.getByLabel("Start tests").check();
   await review.getByRole("button", { name: "Save and launch" }).click();
   await review.getByText(/spawn failed/i).waitFor();
@@ -627,6 +2153,7 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(retry.request.launch, [failed.id]);
   assert.equal(retry.request.action, "setup.launch_reviewed");
   assert.equal(calls.filter(({ request }) => request.action === "workspace.create_manual").length, 1);
+  assert.deepEqual(errors, []);
 });
 
 test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {
@@ -664,6 +2191,66 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   assert(data.compose_down && data.remove_worktree && data.force_remove_worktree);
 });
 
+for (const initiallyAvailable of [false, true]) {
+  test(`an unavailable Compose teardown leaves ordinary close available (${initiallyAvailable ? "after refresh" : "at open"})`, async (t) => {
+    const workspace = { ...userWorkspace, compose_project_name: "external-demo", compose_teardown_available: initiallyAvailable };
+    const { page, calls, state } = await start(t, workspace);
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Close workspace" }).click();
+    const close = page.getByRole("dialog", { name: "Close workspace?" });
+    const teardown = close.getByLabel("Stop Compose services");
+    if (initiallyAvailable) {
+      await teardown.check();
+      state.workspace = { ...workspace, compose_teardown_available: false };
+      await page.evaluate(() => refreshWorkspace(true));
+    }
+    assert.equal(await teardown.isVisible(), false);
+    assert.equal(await teardown.isChecked(), false);
+    await close.getByRole("button", { name: "Close workspace" }).click();
+    await page.getByText("No open workspaces.", { exact: false }).waitFor();
+    assert.equal(calls.find(({ request }) => request.action === "workspace.close").request.compose_down, false);
+  });
+}
+
+for (const outcome of ["trace", "empty", "error"]) {
+  test(`an older Runner failure ${outcome} cannot update a reopened inspection`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let pending = false;
+    const { page } = await start(t);
+    await page.getByTestId("terminal-" + secondPane).click();
+    await page.route("**/api/v2/actions/terminal.failure_trace", async (route) => {
+      pending = true;
+      await held;
+      const headers = { "x-fixture-held": "true" };
+      if (outcome === "error") {
+        await route.fulfill({ headers, status: 500, json: { error: { code: "io_error", message: "Old failure inspection error." } } });
+        return;
+      }
+      const trace = outcome === "trace" ? { output: "Retired failure trace", command: "old-command", exit_code: 9 } : null;
+      await route.fulfill({ headers, json: { result: rpc("FailureTrace", trace), cursor: fixture.cursor } });
+    }, { times: 1 });
+    const inspect = async () => {
+      await page.getByRole("button", { name: "Terminal actions" }).click();
+      await page.getByRole("button", { name: "Inspect runner failure" }).click();
+    };
+    const dialog = page.locator("#failure-dialog");
+    const choices = dialog.locator("#failure-agent option");
+    await inspect();
+    await poll(() => pending);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await inspect();
+    await dialog.getByText("Expected marker was absent", { exact: false }).waitFor();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    assert.match(await dialog.locator("#failure-output").textContent(), /Expected marker was absent/);
+    assert.equal(await dialog.locator("#failure-status").textContent(), "Exit code 4");
+    assert.deepEqual(await choices.evaluateAll((nodes) => nodes.map((node) => node.value)), [fixture.pane]);
+  });
+}
+
 test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
   const { page, calls } = await start(t);
   await page.getByRole("button", { name: "Runner" }).click();
@@ -694,6 +2281,107 @@ test("an ambiguous write reconciles workspace state and reuses its mutation ID",
   const after = calls.findLastIndex(({ request }) => request.action === "terminal.input");
   assert.deepEqual(calls[before], calls[after]);
   assert(calls.slice(before + 1, after).some(({ request }) => request.action === "workspace.state"));
+});
+
+test("an older workspace poll cannot undo a successful write recovery or its subsequent terminal choice", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  const older = page.evaluate(() => refreshWorkspace(true));
+  await poll(() => pending);
+  state.workspace = { ...userWorkspace, panes: [...userWorkspace.panes, {
+    ...userWorkspace.panes[0], id: spawnedPane, role: "service",
+  }] };
+  state.failResponse = true;
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+  const choices = page.getByTestId("terminal-" + spawnedPane);
+  await choices.click();
+  await poll(() => calls.filter(({ request }) => request.action === "terminal.input").length === 2);
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  await older;
+  assert.equal(await choices.count(), 1);
+  assert.equal(await choices.getAttribute("aria-current"), "true");
+});
+
+test("an older workspace list cannot undo the recovery sidebar while the newer state read is pending", async (t) => {
+  let releaseList;
+  let releaseState;
+  const holdList = new Promise((resolve) => { releaseList = resolve; });
+  const holdState = new Promise((resolve) => { releaseState = resolve; });
+  t.after(releaseList);
+  t.after(releaseState);
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  let oldListPending = false;
+  let recoveryStatePending = false;
+  state.beforeWorkspaceList = async (response) => {
+    state.beforeWorkspaceList = null;
+    oldListPending = true;
+    await holdList;
+    response.setHeader("x-fixture-held", "list");
+  };
+  const older = page.evaluate(() => refreshWorkspace(true));
+  await poll(() => oldListPending);
+  const other = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Discovered during recovery", panes: [] };
+  state.workspaces = [userWorkspace, other];
+  state.beforeWorkspaceState = async (response) => {
+    state.beforeWorkspaceState = null;
+    recoveryStatePending = true;
+    await holdState;
+    response.setHeader("x-fixture-held", "state");
+  };
+  state.failResponse = true;
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+  const discovered = page.getByTestId("workspace-" + other.id);
+  await discovered.waitFor();
+  await poll(() => recoveryStatePending);
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "list");
+  releaseList();
+  await afterBrowserReply(page, await delayed);
+  await older;
+  const visibleDuringRecovery = await discovered.count();
+  const stateReply = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "state");
+  releaseState();
+  await afterBrowserReply(page, await stateReply);
+  assert.equal(visibleDuringRecovery, 1);
+  await poll(() => calls.filter(({ request }) => request.action === "terminal.input").length === 2);
+  assert.equal(await discovered.count(), 1);
+});
+
+test("write recovery does not replay when its workspace state read fails", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  let recovering = false;
+  let rejected = false;
+  let writes = 0;
+  await page.route("**/api/v2/actions/terminal.input", (route) => {
+    writes++;
+    recovering = true;
+    return route.fulfill({ status: 502, json: { error: { code: "io_error", message: "Write confirmation lost." } } });
+  });
+  await page.route("**/api/v2/actions/workspace.state", (route) => {
+    if (!recovering || rejected) return route.continue();
+    rejected = true;
+    return route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Workspace read failed." } } });
+  });
+  try {
+    await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+    await page.getByTestId("workbench-status").getByText("Write confirmation lost.").waitFor();
+    assert(rejected);
+    assert.equal(writes, 1);
+    assert.equal(calls.filter(({ request }) => request.action === "terminal.input").length, 0);
+  } finally { await page.unrouteAll({ behavior: "wait" }); }
 });
 
 test("settings preserve a stale draft and widget preview and create use the reviewed revision", async (t) => {
@@ -737,7 +2425,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
     { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';
   await sharing.getByLabel("Workspace TOML file").setInputFiles({
-    name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from(contents),
+    name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + contents),
   });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
@@ -755,6 +2443,68 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await sharing.getByRole("button", { name: "Export workspace TOML" }).click();
   assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
 });
+
+for (const conflict of [false, true]) {
+  test(`a delayed Sharing ${conflict ? "conflict" : "success"} cannot adopt settings in the replacement workspace`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let submitted;
+    const { page, state } = await start(t);
+    await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+    await page.route("**/api/v2/actions/sharing.apply_import", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const key = conflict ? "WorkbenchConflict" : "Workbench";
+      submitted = request.workspace_id;
+      await held;
+      await route.fulfill({ headers: { "x-fixture-held": "true" }, json: {
+        cursor: fixture.cursor, result: rpc(key, { revision: 8, document: { ...request.incoming } }),
+      } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Sharing", exact: true }).click();
+    const sharing = page.getByRole("dialog", { name: "Sharing" });
+    await sharing.getByLabel("Workspace TOML file").setInputFiles({
+      name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Imported project"\n'),
+    });
+    await sharing.getByRole("button", { name: "Preview import" }).click();
+    await sharing.getByRole("radio", { name: "Use incoming" }).check();
+    await sharing.getByRole("button", { name: "Review resolutions" }).click();
+    const apply = sharing.getByRole("button", { name: "Apply reviewed import" });
+    await apply.click();
+    await poll(() => submitted === fixture.workspace);
+    state.workspace = { ...userWorkspace, id: spawnedPane, name: "Replacement workspace", panes: [] };
+    state.settings = { revision: 2, document: { ...state.settings.document, name: "Replacement settings" } };
+    await page.evaluate(() => refreshWorkspace(true));
+    await page.locator("#workspace-name").getByText("Replacement workspace").waitFor();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    const dialogFeedback = await page.locator("#sharing-status").textContent();
+    await sharing.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Save shared settings" }).waitFor();
+    assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Replacement settings");
+    assert.equal(dialogFeedback, "");
+  });
+}
+
+for (const template of [false, true]) {
+  test(`malformed UTF-8 stops a ${template ? "template" : "workspace"} TOML import before the daemon request`, async (t) => {
+    const { page, calls } = await start(t);
+    const file = {
+      name: "bad.toml", mimeType: "application/toml",
+      buffer: Buffer.concat([Buffer.from('version = 1\nname = "Bad '), Buffer.from([0xff]), Buffer.from('"\n')]),
+    };
+    await page.getByRole("button", { name: template ? "Settings" : "Sharing", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: template ? "Settings" : "Sharing" });
+    if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
+    await dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file").setInputFiles(file);
+    await dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" }).click();
+    await dialog.getByText("The selected file is not UTF-8.", { exact: true }).waitFor();
+    assert(!calls.some(({ request }) => request.action === (template ? "widget.template.decode" : "sharing.preview_import")));
+  });
+}
 
 test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
@@ -815,6 +2565,551 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   assert.equal(calls.find(({ request }) => request.action === "agent.finish").request.name, "worker");
 });
 
+function setupAttentionFixture(state) {
+  const proposal = {
+    id: "10300000-0000-4000-8000-000000000001", from: "lead", to: "worker",
+    goal: "Inspect standalone patch", done_when: "Find the original patch", artifacts: [], claimed: false,
+  };
+  const plan = {
+    id: "10300000-0000-4000-8000-000000000002", lead: "lead", team: ["worker"],
+    goal: "Prepare release", status: "awaiting_approval", revision: 4,
+    approval: null, feedback: null, cancellation_reason: null,
+    tasks: [{
+      spec: { id: "build", assignee: "worker", goal: "Build release", access: "write",
+        done_when: "Release checks pass", dependencies: [], expected_outputs: [] },
+      status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+    }, {
+      spec: { id: "publish", assignee: "lead", goal: "Publish release", access: "read",
+        done_when: "Published", dependencies: ["build"], expected_outputs: [] },
+      status: "waiting_on_prerequisites", attempts: [], recoveries: [],
+    }],
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "worker", pane: secondPane, online: false },
+  ];
+  state.board.proposals = [proposal];
+  state.board.tasks = [
+    { ...proposal, id: "10300000-0000-4000-8000-000000000003", goal: "Queue a patch" },
+    { ...proposal, id: "10300000-0000-4000-8000-000000000004", goal: "Apply a patch", claimed: true },
+  ];
+  state.plans.active = plan;
+  return { proposal, plan };
+}
+
+async function refreshAttentionFixture(page) {
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+}
+
+test("Agent Board explains managed claim blockers and keeps standalone work queued", async (t) => {
+  const { page, state, calls } = await start(t);
+  state.board.participants = [{ name: "worker", pane: fixture.pane, online: true }];
+  state.board.tasks = [{
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "worker",
+    goal: "Check the output", done_when: "Record checks", artifacts: [], claimed: false,
+  }];
+  state.board.managed_busy = ["worker"];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const controls = board.locator("#board-claim-controls");
+  const blocked = controls.getByText("worker has a managed task to finish or recover.", { exact: true });
+  const claim = controls.getByRole("button", { name: "Claim next · worker", exact: true });
+  const claimCalls = () => calls.filter(({ request }) => request.action === "agent.claim");
+  await blocked.waitFor({ timeout: 3000 });
+  assert.equal(await claim.count(), 0);
+
+  delete state.board.managed_busy;
+  await refreshAttentionFixture(page);
+  await claim.waitFor();
+  state.board.managed_busy = ["worker"];
+  await claim.click();
+  await blocked.waitFor();
+  assert.equal(claimCalls().length, 0);
+
+  delete state.board.managed_busy;
+  await refreshAttentionFixture(page);
+  await claim.waitFor();
+  state.agentBeforeRequest = ({ action }) => {
+    if (action === "agent.claim") state.board.managed_busy = ["worker"];
+  };
+  await claim.click();
+  await board.getByText("No standalone task is ready to claim for worker.", { exact: true }).waitFor();
+  await blocked.waitFor();
+  assert.equal(claimCalls().length, 1);
+  assert.equal(state.board.tasks[0].claimed, false);
+
+  delete state.board.managed_busy;
+  state.agentBeforeRequest = null;
+  await refreshAttentionFixture(page);
+  await claim.click();
+  await board.getByText("Claimed Check the output.", { exact: true }).waitFor();
+  assert.equal(claimCalls().length, 2);
+});
+
+test("Agent Board routes Needs you items to existing reviews", async (t) => {
+  const { page, calls, state } = await start(t);
+  const { plan } = setupAttentionFixture(state);
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  const taskReview = attention.getByRole("button", { name: "Review task" });
+  const revisionReview = attention.getByRole("button", { name: "Review revision" });
+  const reconnect = attention.getByRole("button", { name: "Reconnect participant" });
+  await taskReview.click({ timeout: 3000 });
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByText("Find the original patch", { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Back to Tasks" }).click();
+  assert(await taskReview.evaluate((button) => button === document.activeElement));
+
+  await revisionReview.click();
+  const goalPlan = board.getByRole("region", { name: "Goal plan" });
+  await goalPlan.getByRole("button", { name: "Approve revision 4" }).waitFor();
+  await goalPlan.getByText("Release checks pass", { exact: true }).waitFor();
+  await goalPlan.getByRole("button", { name: "Hide plan details" }).click();
+  assert(await revisionReview.evaluate((button) => button === document.activeElement));
+
+  assert.equal(await reconnect.count(), 1);
+  await attention.getByText("2 active assignments", { exact: false }).waitFor();
+  await reconnect.click();
+  const reconnectForm = board.getByRole("region", { name: "Reconnect participant" });
+  await reconnectForm.getByText(/Connect worker/).waitFor();
+  state.board.tasks.pop();
+  await refreshAttentionFixture(page);
+  await page.locator("#board-attention-list").getByText("Offline · 1 active assignment", { exact: true }).waitFor({ state: "attached" });
+  await reconnectForm.getByRole("button", { name: "Back", exact: true }).click();
+  assert(await reconnect.evaluate((button) => button === document.activeElement));
+
+  plan.status = "running";
+  plan.tasks[0].status = "interrupted";
+  plan.tasks[0].attempts = [{ id: "10300000-0000-4000-8000-000000000005", assignee: "worker",
+    pane: secondPane, outcome: null, result: null }];
+  state.plans.write_holds = [{ pane: secondPane, can_confirm: true }, { pane: spawnedPane, can_confirm: true }];
+  await refreshAttentionFixture(page);
+  const recovery = attention.getByRole("button", { name: "Review recovery" });
+  await recovery.waitFor();
+  assert.equal(await recovery.count(), 1);
+  assert.equal(await attention.getByRole("button", { name: "Confirm terminal stopped" }).count(), 1);
+  assert.equal(await attention.getByText("Publish release", { exact: true }).count(), 0);
+  await recovery.click();
+  await goalPlan.getByText(/Confirm that it stopped before recovering this task/).waitFor();
+  const recoveryDetails = goalPlan.getByRole("button", { name: "Task details · Build release" });
+  assert(await recoveryDetails.evaluate((button) => button === document.activeElement));
+  await recoveryDetails.click();
+  assert(await recovery.evaluate((button) => button === document.activeElement));
+
+  await recovery.click();
+  const publishDetails = goalPlan.getByRole("button", { name: "Task details · Publish release" });
+  await publishDetails.click();
+  await goalPlan.getByText("Published", { exact: true }).waitFor();
+  plan.tasks[0].status = "done";
+  state.plans.write_holds.shift();
+  await refreshAttentionFixture(page);
+  await recovery.waitFor({ state: "hidden" });
+  assert.equal(await publishDetails.getAttribute("aria-expanded"), "true");
+  assert(await publishDetails.evaluate((button) => button === document.activeElement));
+
+  await attention.getByRole("button", { name: "Confirm terminal stopped" }).click();
+  const confirm = board.getByRole("region", { name: "Confirm terminal stopped" });
+  await confirm.getByText("Confirm that the write process in terminal " + spawnedPane + " has stopped.").waitFor();
+  await confirm.getByRole("button", { name: "Back", exact: true }).click();
+  assert(await attention.getByRole("button", { name: "Confirm terminal stopped" })
+    .evaluate((button) => button === document.activeElement));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(!calls.some(({ request }) => request.action === "agent.plan.apply" || request.action === "agent.join"));
+
+  state.plans.write_holds[0] = { pane: fixture.pane, can_confirm: false };
+  await refreshAttentionFixture(page);
+  await attention.getByRole("button", { name: "Open terminal" }).click();
+  await board.waitFor({ state: "hidden" });
+  assert(await page.locator("#terminals-view").isVisible());
+});
+
+test("Agent Board keeps attention focus during live changes", async (t) => {
+  const { page, state } = await start(t);
+  const { proposal, plan } = setupAttentionFixture(state);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  const revision = attention.getByRole("button", { name: "Review revision" });
+  const taskReview = attention.getByRole("button", { name: "Review task" });
+  await revision.waitFor({ timeout: 3000 });
+  await board.getByLabel("Participant filter").selectOption("lead");
+  await taskReview.waitFor();
+
+  await revision.focus();
+  state.board.proposals = [{ ...proposal, goal: "Inspect updated standalone patch" }];
+  await refreshAttentionFixture(page);
+  await attention.getByText("Inspect updated standalone patch", { exact: true }).waitFor();
+  assert(await revision.evaluate((button) => button === document.activeElement));
+
+  plan.revision = 5;
+  await refreshAttentionFixture(page);
+  await attention.getByText(/Revision 5/).waitFor();
+  assert.equal(await revision.evaluate((button) => button === document.activeElement), false);
+  assert(await attention.getByRole("button", { name: "Reconnect participant" })
+    .evaluate((button) => button === document.activeElement));
+  await revision.click();
+  await board.getByRole("button", { name: "Approve revision 5" }).waitFor();
+  await board.getByRole("button", { name: "Hide plan details" }).click();
+  assert(await revision.evaluate((button) => button === document.activeElement));
+
+  await taskReview.click();
+  await board.getByRole("region", { name: "Task details" }).getByText("Find the original patch").waitFor();
+  state.board.proposals = [];
+  state.board.tasks = [];
+  state.plans.active = null;
+  await refreshAttentionFixture(page);
+  await attention.waitFor({ state: "hidden" });
+  await board.getByRole("button", { name: "Back to Tasks" }).click();
+  assert(await board.getByRole("button", { name: "Tasks", exact: true })
+    .evaluate((button) => button === document.activeElement));
+});
+
+test("Agent Board retains managed attention and focus during a failed plan refresh", async (t) => {
+  const { page, state, calls } = await start(t);
+  const { plan } = setupAttentionFixture(state);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  const revision = attention.getByRole("button", { name: "Review revision", exact: true });
+  const collapse = board.getByRole("button", { name: "Hide plan details", exact: true });
+  await revision.click();
+  assert(await collapse.evaluate((button) => button === document.activeElement));
+
+  state.planReadError = "Plan read failed";
+  plan.revision = 5;
+  await refreshAttentionFixture(page);
+  const warning = board.getByText("Could not refresh goal plans · Plan read failed", { exact: true });
+  await warning.waitFor();
+  assert(await revision.isVisible());
+  assert(await attention.getByText(/Revision 4 awaits approval/).isVisible());
+  assert(await attention.getByRole("button", { name: "Review task", exact: true }).isVisible());
+  assert(await collapse.evaluate((button) => button === document.activeElement));
+  await board.getByRole("button", { name: "Approve revision 4", exact: true }).click();
+  await board.locator("#board-status").getByText("Plan read failed", { exact: true }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.plan.apply"));
+  await collapse.click();
+  assert(await revision.evaluate((button) => button === document.activeElement));
+
+  state.planReadError = "";
+  await refreshAttentionFixture(page);
+  await attention.getByText(/Revision 5 awaits approval/).waitFor();
+  await warning.waitFor({ state: "hidden" });
+  await revision.click();
+  await board.getByRole("button", { name: "Approve revision 5", exact: true }).waitFor();
+});
+
+test("Agent Board refreshes goal draft options once per workspace event", async (t) => {
+  const { page, state } = await start(t);
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  await draft.getByLabel("Goal", { exact: true }).fill("Prepare the release");
+  const calls = await page.evaluate(() => {
+    const operation = boardView.operation;
+    const refreshOptions = operation.refreshOptions;
+    let calls = 0;
+    operation.refreshOptions = () => {
+      calls++;
+      refreshOptions();
+    };
+    try {
+      document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: activeWorkspace }));
+      return calls;
+    } finally {
+      operation.refreshOptions = refreshOptions;
+    }
+  });
+  assert.equal(calls, 1);
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare the release");
+});
+
+test("Agent Board registers an existing terminal from a goal draft", async (t) => {
+  const workspace = { ...userWorkspace, panes: [
+    ...userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })),
+    { ...userWorkspace.panes[0], id: spawnedPane, launch_preset: "Spare" },
+  ] };
+  const { page, calls, state } = await start(t, workspace);
+  await page.setViewportSize({ width: 320, height: 780 });
+  state.board.participants = [
+    { name: "planner", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
+  state.plans.lead = "planner";
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const tasks = board.getByRole("region", { name: "Tasks", exact: true });
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click({ timeout: 3000 });
+  await draft.getByLabel("Goal", { exact: true }).fill("Prepare release notes");
+  await draft.getByRole("checkbox", { name: "reviewer" }).check();
+  await draft.getByRole("button", { name: "Add existing terminal" }).click({ timeout: 3000 });
+  await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
+  await registration.getByLabel("Participant name").fill("writer");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  state.agentBeforeRequest = ({ action }) => action === "agent.join" ? "Registration failed temporarily" : null;
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await registration.getByText("Registration failed temporarily", { exact: true }).waitFor();
+  assert.equal(await registration.getByLabel("Participant name").inputValue(), "writer");
+  assert.equal(await registration.getByLabel("Agent terminal").inputValue(), spawnedPane);
+  await registration.getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare release notes");
+  assert.equal(await draft.getByLabel("Lead", { exact: true }).inputValue(), "planner");
+  assert(await draft.getByRole("checkbox", { name: "reviewer" }).isChecked());
+
+  let rejectBoardRead = false;
+  state.agentBeforeRequest = ({ action }) => action === "agent.board" && rejectBoardRead ? "Board refresh failed" : null;
+  state.agentAfterRequest = ({ action }) => { if (action === "agent.join") rejectBoardRead = true; };
+  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
+  await registration.getByLabel("Participant name").fill("writer");
+  let releasePlanRead;
+  const oldPlanRead = new Promise((resolve) => { releasePlanRead = resolve; });
+  t.after(releasePlanRead);
+  let oldPlanRequested = false;
+  state.afterPlanRead = async () => {
+    if (oldPlanRequested) return;
+    oldPlanRequested = true;
+    await oldPlanRead;
+  };
+  await refreshAttentionFixture(page);
+  await poll(() => oldPlanRequested);
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await board.getByText(/Participant registered.*could not refresh/).waitFor();
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare release notes");
+  assert.equal(await draft.getByLabel("Lead", { exact: true }).inputValue(), "planner");
+  assert(await draft.getByRole("checkbox", { name: "reviewer" }).isChecked());
+  assert.equal(await draft.getByRole("checkbox", { name: "writer" }).count(), 0);
+  releasePlanRead();
+  const writerChoice = draft.getByRole("checkbox", { name: "writer" });
+  await writerChoice.waitFor({ timeout: 3000 });
+  assert.equal(await writerChoice.isChecked(), false);
+  assert.equal(calls.filter(({ request }) => request.command?.kind === "create").length, 0);
+  assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 2);
+  assert.equal(state.board.participants.filter(({ name }) => name === "writer").length, 1);
+  rejectBoardRead = false;
+  await board.getByRole("button", { name: "Refresh board" }).click();
+  await board.getByText("Board refreshed. Check the current assignments before taking another action.").waitFor();
+  await draft.getByRole("button", { name: "Back", exact: true }).click();
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  await board.getByRole("heading", { name: "writer", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  await draft.getByLabel("Goal", { exact: true }).fill("Prepare release notes");
+  await draft.getByLabel("Lead", { exact: true }).selectOption("writer");
+  await draft.getByRole("checkbox", { name: "reviewer" }).check();
+  await draft.getByRole("button", { name: "Create goal" }).click();
+
+  const leadBrief = tasks.getByRole("button", { name: "Copy lead brief" });
+  await leadBrief.waitFor();
+  const created = calls.find(({ request }) => request.command?.kind === "create").request;
+  assert.match(created.command.plan_id, uuid);
+  assert.deepEqual(created.command.team, ["reviewer"]);
+  assert.equal(created.command.lead, "writer");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Prepare release notes");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await leadBrief.click();
+  await board.getByText("Lead brief copied.", { exact: true }).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert(copied.includes("Prepare release notes"));
+  assert(copied.includes(created.command.plan_id));
+  assert(copied.includes("daedalus-ctl agent plan status --workspace " + fixture.workspace));
+  await tasks.getByRole("button", { name: "Open lead terminal" }).click();
+  await board.waitFor({ state: "hidden" });
+  await poll(() => calls.some(({ request }) => request.pane_id === spawnedPane && request.action === "terminal.updates"));
+});
+
+test("Agent Board retains a goal draft when its roster or active goal changes", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const nextWorkspace = { ...workspace, id: "10300000-0000-4000-8000-000000000006", name: "Other workspace",
+    panes: [{ ...workspace.panes[0], id: spawnedPane, workspace_id: "10300000-0000-4000-8000-000000000006" }] };
+  state.workspaces = [workspace, nextWorkspace];
+  let releaseJoin;
+  const joinPending = new Promise((resolve) => { releaseJoin = resolve; });
+  t.after(releaseJoin);
+  state.agentAfterRequest = async ({ action, workspace_id }) => {
+    if (action === "agent.join" && workspace_id === fixture.workspace) await joinPending;
+  };
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const newGoal = board.getByRole("button", { name: "New goal", exact: true });
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+  await newGoal.click({ timeout: 3000 });
+  await draft.getByLabel("Goal", { exact: true }).fill("Original draft");
+  assert(await newGoal.isVisible());
+  await newGoal.evaluate((button) => button.click());
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Original draft");
+  await draft.getByRole("button", { name: "Add existing terminal" }).click({ timeout: 3000 });
+  await registration.getByLabel("Agent terminal").selectOption(fixture.pane);
+  await registration.getByLabel("Participant name").fill("original-lead");
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await poll(() => state.board.participants.some(({ name }) => name === "original-lead"));
+  assert(await newGoal.isVisible());
+  await newGoal.evaluate((button) => button.click());
+  assert.equal(await registration.getByLabel("Participant name").inputValue(), "original-lead");
+  const reply = page.waitForResponse((response) => response.url().endsWith("/agent.join"));
+  await page.getByTestId("workspace-" + nextWorkspace.id).click();
+  await board.getByText("Other workspace", { exact: true }).waitFor();
+  await newGoal.click();
+  const goal = draft.getByLabel("Goal", { exact: true });
+  const lead = draft.getByLabel("Lead", { exact: true });
+  await goal.fill("Different workspace draft");
+  releaseJoin();
+  await reply;
+  assert.equal(await goal.inputValue(), "Different workspace draft");
+  assert.equal(await lead.inputValue(), "");
+  assert.equal(await draft.getByRole("option", { name: "original-lead" }).count(), 0);
+  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await registration.getByLabel("Agent terminal").selectOption(spawnedPane);
+  await registration.getByLabel("Participant name").fill("other-lead");
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await draft.getByRole("option", { name: "other-lead", exact: true }).waitFor({ state: "attached" });
+  assert.equal(await goal.inputValue(), "Different workspace draft");
+  assert.equal(await lead.inputValue(), "");
+  assert(await draft.getByRole("button", { name: "Create goal" }).isDisabled());
+  await lead.selectOption("other-lead");
+  assert(await draft.getByRole("button", { name: "Create goal" }).isEnabled());
+
+  await page.getByTestId("workspace-" + workspace.id).click();
+  await board.getByText(workspace.name, { exact: true }).waitFor();
+  await newGoal.click();
+  await goal.fill("Draft through concurrent changes");
+  await draft.getByRole("button", { name: "Add existing terminal" }).click();
+  await registration.getByLabel("Agent terminal").selectOption(secondPane);
+  await registration.getByLabel("Participant name").fill("new-lead");
+  await registration.getByRole("button", { name: "Register participant" }).click();
+  await draft.getByRole("option", { name: "new-lead", exact: true }).waitFor({ state: "attached" });
+  assert.equal(await lead.inputValue(), "original-lead");
+  await lead.selectOption("new-lead");
+  await draft.getByRole("checkbox", { name: "original-lead" }).check();
+  state.board.participants.find(({ name }) => name === "new-lead").online = false;
+  await refreshAttentionFixture(page);
+  await draft.getByText("new-lead is offline. Update your goal roles to continue.", { exact: true }).waitFor();
+  assert.equal(await lead.inputValue(), "new-lead");
+  assert(await draft.getByRole("checkbox", { name: "original-lead" }).isChecked());
+  const submit = draft.getByRole("button", { name: "Create goal" });
+  assert.equal(await submit.isDisabled(), true);
+
+  state.board.participants.find(({ name }) => name === "new-lead").online = true;
+  state.plans.active = {
+    id: "10300000-0000-4000-8000-000000000007", goal: "Competing goal", status: "waiting_for_plan",
+    lead: "original-lead", team: [], revision: 0, tasks: [],
+  };
+  await refreshAttentionFixture(page);
+  await draft.getByText(/another goal is active/i).waitFor();
+  assert.equal(await goal.inputValue(), "Draft through concurrent changes");
+  assert.equal(await submit.isDisabled(), true);
+  assert.equal(calls.filter(({ request }) => request.command?.kind === "create").length, 0);
+
+  const competingPlan = state.plans.active;
+  state.plans.active = null;
+  state.nextCreatePlan = competingPlan;
+  await refreshAttentionFixture(page);
+  await draft.getByText(/another goal is active/i).waitFor({ state: "hidden" });
+  await submit.click();
+  await draft.getByText(/another goal is active/i).waitFor();
+  assert.equal(await goal.inputValue(), "Draft through concurrent changes");
+  assert.equal(await lead.inputValue(), "new-lead");
+  assert(await draft.getByRole("checkbox", { name: "original-lead" }).isChecked());
+  assert.equal(await board.getByRole("button", { name: "Copy lead brief" }).count(), 0);
+
+  state.plans.active = null;
+  await refreshAttentionFixture(page);
+  await draft.getByText(/another goal is active/i).waitFor({ state: "hidden" });
+  await submit.click();
+  await board.getByRole("button", { name: "Copy lead brief" }).waitFor();
+  const planIds = calls.filter(({ request }) => request.command?.kind === "create").map(({ request }) => request.command.plan_id);
+  assert.equal(planIds.length, 2);
+  assert.equal(planIds[0], planIds[1]);
+});
+
+for (const scenario of ["matching goal", "competing goal", "replaced draft", "registration before loss", "registration after loss"]) {
+  test(`Agent Board refreshes a goal after a lost Create reply with a ${scenario}`, async (t) => {
+    const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+    const { page, state, calls } = await start(t, workspace);
+    state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+    const nested = scenario.startsWith("registration");
+    let allowReplyLoss;
+    const delivery = new Promise((resolve) => { allowReplyLoss = resolve; });
+    t.after(allowReplyLoss);
+    let committedGoal;
+    await page.route("**/api/v2/actions/agent.plan.apply", async (route) => {
+      const response = await route.fetch();
+      assert(response.ok());
+      committedGoal = state.plans.active;
+      // Keep the committed goal out of reads until the test publishes its chosen snapshot.
+      state.plans.active = null;
+      if (scenario === "registration before loss") await delivery;
+      await route.abort("failed");
+    });
+    await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+    const board = page.getByRole("region", { name: "Agent Board", exact: true });
+    const newGoal = board.getByRole("button", { name: "New goal", exact: true });
+    const draft = board.getByRole("region", { name: "New goal", exact: true });
+    const goal = draft.getByLabel("Goal", { exact: true });
+    const submit = draft.getByRole("button", { name: "Create goal", exact: true });
+    const brief = board.getByRole("button", { name: "Copy lead brief", exact: true });
+    const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+    const registrationName = registration.getByLabel("Participant name", { exact: true });
+    const register = draft.getByRole("button", { name: "Add existing terminal", exact: true });
+    await newGoal.click();
+    await goal.fill("Prepare handoff after a lost reply");
+    await submit.click();
+    if (scenario === "registration before loss") {
+      await poll(() => Boolean(committedGoal));
+      await register.click();
+      allowReplyLoss();
+    }
+    await board.getByText(/daemon did not confirm the action/i).waitFor();
+    if (scenario === "registration after loss") await register.click();
+    if (nested) await registrationName.fill("Keep this registration open");
+    const creates = () => calls.filter(({ request }) => request.command?.kind === "create");
+    assert.equal(creates().length, 1);
+    assert.equal(creates()[0].request.command.plan_id, committedGoal.id);
+
+    if (scenario === "replaced draft") {
+      await draft.getByRole("button", { name: "Back", exact: true }).click();
+      await newGoal.click();
+      await goal.fill("Keep this replacement draft");
+    }
+    state.plans.active = scenario === "competing goal"
+      ? { ...committedGoal, id: "10300000-0000-4000-8000-000000000020", goal: "A different goal" }
+      : committedGoal;
+    if (scenario === "registration before loss") await refreshAttentionFixture(page);
+    else await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+
+    if (nested) {
+      await board.getByRole("heading", { name: committedGoal.goal, exact: true, includeHidden: true }).waitFor({ state: "attached" });
+      assert.equal(await registrationName.inputValue(), "Keep this registration open");
+      assert.equal(await brief.count(), 0);
+      await registration.getByRole("button", { name: "Back", exact: true }).click();
+    }
+    if (scenario === "matching goal" || nested) {
+      await draft.waitFor({ state: "hidden", timeout: 3000 });
+      await brief.waitFor();
+      assert(await board.getByRole("button", { name: "Open lead terminal", exact: true }).isVisible());
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), committedGoal.goal);
+      if (scenario === "registration before loss") await board.getByText("Goal submitted.", { exact: true }).waitFor({ timeout: 3000 });
+      await refreshAttentionFixture(page);
+      assert.equal(await brief.count(), 1);
+    } else {
+      await draft.getByText(/another goal is active/i).waitFor();
+      assert.equal(await goal.inputValue(), scenario === "replaced draft" ? "Keep this replacement draft" : committedGoal.goal);
+      assert(await submit.isDisabled());
+      assert.equal(await brief.count(), 0);
+    }
+    assert.equal(creates().length, 1);
+  });
+}
+
 test("Agent Board keeps standalone coordination available when the daemon lacks goal plans", async (t) => {
   const { page, calls, state } = await start(t);
   state.planUnsupported = true;
@@ -823,9 +3118,7 @@ test("Agent Board keeps standalone coordination available when the daemon lacks 
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByText(/Goal plans unavailable/).waitFor();
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
   assert.equal(await board.getByRole("button", { name: "New goal" }).isDisabled(), true);
-  await board.getByRole("button", { name: "Tasks", exact: true }).click();
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
   const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
   await dispatch.getByLabel("Recipient").selectOption("lead");
@@ -847,8 +3140,7 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   state.plans.lead = "planner";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
-  await board.getByRole("button", { name: "New goal" }).click({ timeout: 3000 });
+  await board.getByRole("region", { name: "Tasks", exact: true }).getByRole("button", { name: "New goal" }).click({ timeout: 3000 });
   const create = board.getByRole("region", { name: "New goal", exact: true });
   await create.getByLabel("Goal", { exact: true }).fill("Prepare a verified patch");
   assert.equal(await create.getByLabel("Lead", { exact: true }).inputValue(), "planner");
@@ -874,7 +3166,13 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   };
   Object.assign(state.plans.active, { revision: 1, status: "awaiting_approval", tasks: [build, review] });
   state.eventGap = true;
-  await board.getByRole("button", { name: "Review revision 1" }).click();
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  await attention.getByRole("button", { name: "Review revision", exact: true }).click();
+  assert(await board.getByRole("button", { name: "Open lead terminal", exact: true }).isVisible());
+  const planDetails = board.getByRole("button", { name: "Hide plan details", exact: true });
+  assert(await planDetails.evaluate((button) => button === document.activeElement));
+  await planDetails.click();
+  await board.getByRole("button", { name: "Review revision 1", exact: true }).click();
   await board.getByText("Patch commit", { exact: true }).waitFor();
   await board.getByText("Record verdict", { exact: true }).waitFor();
   assert.equal(await board.getByText("Read-only", { exact: false }).count(), 1);
@@ -997,6 +3295,7 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByLabel("Level").selectOption("ok");
   await status.getByLabel("Label", { exact: true }).fill("Verified");
   await status.getByLabel("Detail").fill("Checks passed");
+  await status.getByLabel("Agent terminal").selectOption(fixture.pane);
   await status.getByRole("button", { name: "Publish status" }).click();
   await status.getByText("Status published.").waitFor();
   await status.getByLabel("Agent state").selectOption("thinking");
@@ -1007,16 +3306,164 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const activity = page.getByRole("dialog", { name: "Workspace activity" });
-  await activity.getByRole("button", { name: "View recorded output", exact: true }).waitFor();
+  await activity.getByText(/External status cleared/).waitFor();
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput());
   await activity.getByRole("button", { name: "Check for new activity" }).click();
-  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 2);
+  await activity.getByRole("button", { name: "View recorded output", exact: true }).waitFor();
+  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 3);
   const history = calls.filter(({ request }) => request.action === "workspace.activity");
-  assert.deepEqual(history[1].request.after, { epoch: fixture.workspace, seq: 3 });
+  assert.deepEqual(history[2].request.after, { epoch: fixture.workspace, seq: 3 });
   const writes = calls.filter(({ request }) => request.action.startsWith("status.")).map(({ request }) => request);
   assert.deepEqual(writes.map(({ action }) => action), ["status.publish", "status.set_agent", "status.clear"]);
   assert.equal(writes[0].detail, "Checks passed");
   assert.equal(writes[1].pane_id, fixture.pane);
   assert.equal(writes[2].source, "ci");
+});
+
+test("a delayed Agent preflight cannot publish into a reopened status form", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let delayed = false;
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls } = await start(t, workspace);
+  const open = async () => {
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Manage status" }).click();
+  };
+  await open();
+  const status = page.getByRole("dialog", { name: "Manage status" });
+  const picker = status.getByLabel("Agent terminal");
+  const submit = status.getByRole("button", { name: "Set agent state" });
+  await picker.selectOption(secondPane);
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    const response = await route.fetch();
+    if (!delayed) {
+      delayed = true;
+      await held;
+      await route.fulfill({ response, headers: { "x-fixture-held": "true" } });
+    } else await route.fulfill({ response });
+  });
+  await submit.click();
+  await poll(() => delayed);
+  // Simulate dialog retirement while a preflight is pending.
+  await status.evaluate((dialog) => dialog.close());
+  await open();
+  await picker.selectOption(fixture.pane);
+  assert(await submit.isDisabled());
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  await page.waitForFunction(() => !document.querySelector("#submit-agent-state").disabled);
+  assert.equal(await picker.inputValue(), fixture.pane);
+  assert(!calls.some(({ request }) => request.action === "status.set_agent"));
+  await submit.click();
+  await status.getByText("Agent state updated.").waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "status.set_agent")
+    .map(({ request }) => request.pane_id), [fixture.pane]);
+});
+
+for (const refreshBeforeSubmit of [false, true]) {
+  test(`Manage status requires a new Agent choice after the selected terminal exits (${refreshBeforeSubmit ? "refresh" : "submit"})`, async (t) => {
+    const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+    const { page, calls, state } = await start(t, workspace);
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Manage status" }).click();
+    const status = page.getByRole("dialog", { name: "Manage status" });
+    const picker = status.getByLabel("Agent terminal");
+    const submit = status.getByRole("button", { name: "Set agent state" });
+    await picker.selectOption(secondPane);
+    await status.getByLabel("Agent state").selectOption("thinking");
+    state.workspace = { ...workspace, panes: workspace.panes.map((pane) =>
+      pane.id === secondPane ? { ...pane, status: { Exited: { exit_code: 0 } } } : pane) };
+    if (refreshBeforeSubmit) await page.evaluate(() => refreshWorkspace(true));
+    else {
+      await submit.click();
+      await status.getByText("Select an available agent terminal.", { exact: true }).waitFor();
+    }
+    assert(await submit.isDisabled());
+    assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+    assert(!calls.some(({ request }) => request.action === "status.set_agent"));
+    state.workspace = workspace;
+    await page.evaluate(() => refreshWorkspace(true));
+    assert(await submit.isDisabled());
+    assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+    await picker.selectOption(fixture.pane);
+    await submit.click();
+    await status.getByText("Agent state updated.").waitFor();
+    assert.deepEqual(calls.filter(({ request }) => request.action === "status.set_agent")
+      .map(({ request }) => request.pane_id), [fixture.pane]);
+  });
+}
+
+test("participant registration keeps an Agent unavailable after another participant binds it", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const picker = board.getByLabel("Agent terminal");
+  const submit = board.getByRole("button", { name: "Register participant" });
+  await board.getByLabel("Participant name").fill("reviewed-worker");
+  await picker.selectOption(secondPane);
+  state.board.participants = [{ name: "other", pane: secondPane, online: true }];
+  await board.getByRole("button", { name: "Refresh board" }).click();
+  await board.getByRole("heading", { name: "other", exact: true }).waitFor();
+  assert(await submit.isDisabled());
+  assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+  // Exercise preflight even if a synthetic submission bypasses the required select.
+  await submit.evaluate((control) => control.form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true })));
+  await board.getByText("Choose an open, unbound Agent terminal.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.join"));
+  await picker.selectOption(fixture.pane);
+  await submit.click();
+  await board.getByRole("heading", { name: "reviewed-worker", exact: true }).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.join")
+    .map(({ request }) => request.pane), [fixture.pane]);
+});
+
+test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
+  const assignments = [
+    { id: "empty", name: "Empty argument", role: "runner", argv: ["cargo", ""] },
+    { id: "multiline", name: "Multiline argument", role: "service", argv: ["node", "one\ntwo", "raw\r\nline"] },
+  ];
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+  state.settings.document.assignments = assignments;
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("New workspace name");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  assert.deepEqual(state.settings.document.assignments, assignments);
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Review saved setup" }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByRole("button", { name: "Save and launch" }).click();
+  await poll(() => state.launches === 1);
+  assert.deepEqual(calls.find(({ request }) => request.action === "setup.save_and_launch").request.assignments, assignments);
+  await review.getByRole("button", { name: "Load current setup" }).click();
+  await review.getByLabel("Development server argument 1", { exact: true }).fill("new\nvalue");
+  await review.getByRole("group", { name: "Development server" }).getByRole("button", { name: "Add argument" }).click();
+  await review.getByRole("button", { name: "Save and launch" }).click();
+  await poll(() => state.launches === 2);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "setup.save_and_launch").at(-1).request.assignments[1].argv,
+    ["node", "new\nvalue", "raw\r\nline", ""]);
+});
+
+test("selecting an executable preset replaces a normalized saved executable", async (t) => {
+  const assignments = [{ id: "agent", name: "Saved agent", role: "agent", argv: ["co\ndex", "--check"] }];
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+  state.settings.document.assignments = assignments;
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  assert.equal(await settings.getByLabel("Executable", { exact: true }).inputValue(), "codex");
+  await settings.getByLabel("Executable preset").selectOption("codex");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await poll(() => state.launches === 1);
+  assert.deepEqual(calls.find(({ request }) => request.action === "setup.save_and_launch").request.assignments[0].argv,
+    ["codex", "--check"]);
 });
 
 test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {
@@ -1066,6 +3513,10 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
 
 test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {
   const { page, calls } = await start(t);
+  const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("src")));
+  const splitScript = scripts.indexOf("/workbench-split-layout.js");
+  assert(splitScript > scripts.indexOf("/workbench.js") && splitScript < scripts.indexOf("/workbench-settings.js"));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -1094,6 +3545,76 @@ test("split layout and font preference survive a reload and passive panes stay p
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
+test("split divider geometry and writes stay with their workspace during a conflict", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const secondId = "77777777-7777-4777-8777-777777777777";
+  const second = {
+    ...userWorkspace, id: secondId, name: "Other workspace",
+    panes: [spawnedPane, replacementPane].map((id, i) => ({ ...userWorkspace.panes[i], id, workspace_id: secondId })),
+  };
+  const columns = new Map([[fixture.workspace, 600], [secondId, 700]]);
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.workspaces = [userWorkspace, second];
+    await page.route("**/api/v2/actions/settings.get", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      const body = await response.json();
+      const layout = body.result.value.Workbench.document.layout;
+      Object.assign(layout, { split_view: true, splits: { column: columns.get(request.workspace_id) } });
+      await route.fulfill({ response, json: body });
+    });
+    await page.route("**/api/v2/actions/settings.update", async (route) => {
+      const request = route.request().postDataJSON().request;
+      if (request.workspace_id === secondId) {
+        columns.set(secondId, request.document.layout.splits.column);
+        await route.fulfill({ json: { result: rpc("Workbench", {
+          revision: request.revision + 1, document: request.document,
+        }), cursor: fixture.cursor } });
+        return;
+      }
+      const response = await route.fetch();
+      const body = await response.json();
+      const document = { ...request.document, layout: { split_view: true, splits: { column: 650 } } };
+      body.result = rpc("WorkbenchConflict", { revision: 4, document });
+      await held;
+      columns.set(fixture.workspace, 650);
+      await route.fulfill({ response, json: body });
+    });
+  });
+  const divider = page.getByRole("separator", { name: "Terminal column width" });
+  const width = (percent) => page.waitForFunction((value) =>
+    document.querySelector("#terminal-divider").getAttribute("aria-valuenow") === value, String(percent));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await divider.waitFor();
+  await width(60);
+  await divider.press("ArrowRight");
+  await width(62);
+  await poll(() => calls.some(({ request }) => request.action === "settings.update" && request.workspace_id === fixture.workspace));
+
+  await page.getByTestId("workspace-" + secondId).click();
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  await divider.waitFor();
+  assert.equal(await divider.getAttribute("aria-valuenow"), "70");
+  const saved = page.waitForResponse((response) => response.url().endsWith("/settings.update") &&
+    response.request().postDataJSON().request.workspace_id === secondId);
+  await divider.press("ArrowRight");
+  const result = await saved;
+  assert.equal(result.request().postDataJSON().request.document.layout.splits.column, 720);
+  assert.equal(await divider.getAttribute("aria-valuenow"), "72");
+
+  const conflict = page.waitForResponse((response) => response.url().endsWith("/settings.update") &&
+    response.request().postDataJSON().request.workspace_id === fixture.workspace);
+  release();
+  await afterBrowserReply(page, await conflict);
+  assert.equal(await divider.getAttribute("aria-valuenow"), "72");
+  assert(!await page.locator("#status").textContent());
+  await page.getByTestId("workspace-" + fixture.workspace).click();
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await width(65);
+});
+
 test("Agent Board permits custom registration and reads persisted inbox and timeline events", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls } = await start(t, workspace);
@@ -1101,6 +3622,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByLabel("Participant name").fill("custom-lead");
+  await board.getByLabel("Agent terminal").selectOption(fixture.pane);
   await board.getByRole("button", { name: "Register participant" }).click();
   await board.getByRole("heading", { name: "custom-lead" }).waitFor();
   await board.getByLabel("Participant name").fill("reviewer");
@@ -1135,6 +3657,132 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
 });
 
+async function afterBrowserReply(page, response) {
+  await response.finished();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+for (const outcome of ["success", "failure"]) {
+  test(`a delayed Settings read ${outcome} cannot replace a reopened draft`, async (t) => {
+    const { page, calls, state } = await start(t);
+    await poll(() => calls.some(({ request }) => request.action === "settings.get"));
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let requests = 0;
+    await page.route("**/api/v2/actions/settings.get", async (route) => {
+      const sequence = ++requests;
+      const response = await route.fetch();
+      if (sequence !== 1) return route.fulfill({ response });
+      await held;
+      const headers = { "x-fixture-delayed": "true" };
+      if (outcome === "failure") {
+        await route.fulfill({ status: 400, headers, json: { error: { code: "invalid_request", message: "Old read failed." } } });
+      } else {
+        await route.fulfill({ response, headers });
+      }
+    });
+    const open = page.getByRole("button", { name: "Settings", exact: true });
+    await open.click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByText("Loading workspace settings…").waitFor();
+    await poll(() => requests === 1 && calls.filter(({ request }) => request.action === "settings.get").length >= 2);
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+    state.settings = { revision: 4, document: { ...state.settings.document, name: "Newer baseline" } };
+    await open.click();
+    await page.waitForFunction(() => document.querySelector("#settings-workspace-name").value === "Newer baseline");
+    const name = settings.getByLabel("Workspace name");
+    await name.fill("Unsaved new draft");
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-delayed"] === "true");
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert.equal(await name.inputValue(), "Unsaved new draft");
+    assert.equal(await settings.locator("#settings-status").textContent(), "");
+    await settings.getByRole("button", { name: "Save shared settings" }).click();
+    await settings.getByText("Shared settings saved.").waitFor();
+    const { request } = calls.find(({ request }) => request.action === "settings.update");
+    assert.equal(request.revision, 4);
+    assert.equal(request.document.name, "Unsaved new draft");
+  });
+}
+
+for (const outcome of ["output", "pane", "failure"]) {
+  test(`a delayed widget ${outcome} cannot take over newer Settings`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      state.workspaces = [userWorkspace, second];
+      state.settings.document.widgets = [{
+        id: "fixture", name: "First check", pinned: true, definition: {
+          sources: [], rules: [], actions: [{ id: "check", label: "Check first worktree", kind: "diff" }],
+          display: { elements: [{ kind: "button", action: "check" }] },
+        },
+      }];
+      await page.route("**/api/v2/actions/widget.activate", async (route) => {
+        const response = await route.fetch();
+        await held;
+        if (outcome === "failure") {
+          await route.fulfill({ status: 400, json: { error: { code: "invalid_request", message: "Old widget failed." } } });
+        } else if (outcome === "pane") {
+          await route.fulfill({ response, json: { result: rpc("WidgetAction", { Pane: spawnedPane }), cursor: fixture.cursor } });
+        } else {
+          await route.fulfill({ response });
+        }
+      });
+    });
+    const open = page.getByRole("button", { name: "Settings", exact: true });
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (outcome === "failure") {
+      await open.click();
+      await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+      await settings.getByRole("button", { name: "Check first worktree" }).click();
+      await settings.getByRole("button", { name: "Close", exact: true }).click();
+    } else {
+      await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: "Check first worktree" }).click();
+      await page.getByTestId("workspace-" + second.id).click();
+      await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+    }
+    await poll(() => calls.some(({ request }) => request.action === "widget.activate" && request.workspace_id === fixture.workspace));
+    await open.click();
+    await settings.getByLabel("Workspace name").fill("Keep these edits");
+    const delayed = page.waitForResponse((response) => response.url().endsWith("/widget.activate"));
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert(await settings.isVisible());
+    assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Keep these edits");
+    assert.equal(await settings.locator("#settings-status").textContent(), "");
+    assert(!await page.getByRole("dialog", { name: "Widget result" }).isVisible());
+  });
+}
+
+test("a widget pane result selects the new pane in the initiating Settings view", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [{
+      id: "fixture", name: "Launch check", definition: {
+        sources: [], rules: [],
+        actions: [{ id: "check", label: "Start check", kind: "diff" }],
+        display: { elements: [{ kind: "button", action: "check" }] },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.activate", async (route) => {
+      const response = await route.fetch();
+      const pane = { ...userWorkspace.panes[1], id: spawnedPane };
+      state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
+      await route.fulfill({ response, json: { result: rpc("WidgetAction", { RunnerStarted: pane }), cursor: fixture.cursor } });
+    });
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Start check" }).click();
+  await settings.waitFor({ state: "hidden" });
+  await page.getByTestId("terminal-output").getByText("Started runner output", { exact: false }).waitFor();
+  assert(calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === spawnedPane));
+});
+
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
   const { page, calls, state } = await start(t);
   state.library.templates = [{
@@ -1160,16 +3808,85 @@ test("template instantiation keeps the reference and separates displayed and oth
   const result = page.getByRole("dialog", { name: "Widget result" });
   await result.getByText(/Declared action performed/).waitFor();
   await result.getByRole("button", { name: "Close", exact: true }).click();
+  await page.waitForFunction(() => document.activeElement.id === "open-settings");
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const text = await pinned.textContent();
   assert(text.indexOf("First element") < text.indexOf("Show result"));
   assert(text.indexOf("Show result") < text.indexOf("Last element"));
-  await pinned.getByRole("button", { name: "Show result" }).click();
+  const action = pinned.getByRole("button", { name: "Show result" });
+  await action.click();
   await result.getByText(/Action performed/).waitFor();
-  assert.equal(calls.find(({ request }) => request.action === "widget.create").request.widget.template, "health");
-  assert.equal(calls.find(({ request }) => request.action === "widget.invoke").request.revision, 5);
-  assert.equal(calls.find(({ request }) => request.action === "widget.activate").request.action_id, "visible");
+  await result.getByRole("button", { name: "Close", exact: true }).click();
+  assert(await action.evaluate((control) => document.activeElement === control));
+  const { widget } = calls.find(({ request }) => request.action === "widget.create").request;
+  assert.equal(widget.template, "health");
+  const direct = calls.find(({ request }) => request.action === "widget.invoke").request;
+  const { cols, rows, ...activation } = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual(direct, {
+    action: "widget.invoke", workspace_id: fixture.workspace, widget: widget.id, revision: 5, action_id: "other",
+  });
+  assert.deepEqual(activation, { ...direct, action: "widget.activate", action_id: "visible" });
+  assert(Number.isInteger(cols) && Number.isInteger(rows));
+  const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("src")));
+  const surfaces = scripts.indexOf("/workbench-widget-surfaces.js");
+  assert(surfaces > scripts.indexOf("/workbench.js") && surfaces < scripts.indexOf("/workbench-settings.js"));
 });
+
+test("Cargo pane shortcuts launch and select a runner in the current workspace", async (t) => {
+  const workspace = { ...userWorkspace, project: { ...userWorkspace.project, tools: ["Cargo"] } };
+  const { page, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Cargo Test", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cargo Check", exact: true }).click();
+  await page.getByTestId("terminal-output").getByText("Started runner output", { exact: false }).waitFor();
+  const { cols, rows, ...spawn } = calls.find(({ request }) => request.action === "terminal.spawn").request;
+  assert.deepEqual(spawn, {
+    action: "terminal.spawn", workspace_id: workspace.id, role: "runner", command: ["cargo", "check"], shell: null, env: {},
+  });
+  assert(Number.isInteger(cols) && Number.isInteger(rows));
+});
+
+for (const kind of ["Cargo", "saved"]) {
+  test(`a delayed ${kind} runner launch preserves newer browser navigation and Find`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const keep = kind === "Cargo" ? secondPane : fixture.pane;
+    const launched = kind === "Cargo" ? spawnedPane : secondPane;
+    const action = kind === "Cargo" ? "terminal.spawn" : "setup.launch_runner";
+    const workspace = {
+      ...userWorkspace, project: { ...userWorkspace.project, tools: ["Cargo"] },
+      panes: kind === "Cargo" ? userWorkspace.panes : userWorkspace.panes.slice(0, 1),
+      setup: [{ id: "tests", name: "Unit tests", role: "runner", argv: ["test", "--unit"] }],
+    };
+    const { page, calls } = await start(t, workspace, async (page) => {
+      await page.route("**/api/v2/actions/" + action, async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      });
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (kind === "Cargo") {
+      await page.getByRole("button", { name: "Cargo Check", exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Workspace actions" }).click();
+      await page.getByRole("button", { name: "Run saved tests · Unit tests" }).click();
+    }
+    await poll(() => calls.some(({ request }) => request.action === action));
+    if (kind === "Cargo") await page.getByTestId("terminal-" + keep).click();
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    const find = page.getByLabel("Find terminal text");
+    await find.fill("Preserve my query");
+    const refreshed = page.waitForResponse((response) => response.url().endsWith("/workspace.state"));
+    release();
+    await afterBrowserReply(page, await refreshed);
+    await page.getByTestId("terminal-" + launched).waitFor();
+    assert.equal(await find.inputValue(), "Preserve my query");
+    assert.equal(await page.getByTestId("terminal-" + keep).getAttribute("aria-current"), "true");
+    assert(await find.evaluate((input) => document.activeElement === input));
+  });
+}
 
 test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
@@ -1292,6 +4009,50 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   assert.equal(state.board.tasks[0].claimed, false);
   assert.deepEqual(state.board.tasks[0].artifacts, task.artifacts);
 });
+
+for (const [prior, current, priorLabel, currentLabel] of [
+  ["require_approval", "auto_start", "Propose task", "Dispatch task"],
+  ["auto_start", "require_approval", "Dispatch task", "Propose task"],
+]) {
+  test(`Agent Board checked dispatch preserves the draft when policy changes from ${prior}`, async (t) => {
+    const { page, state, calls } = await start(t);
+    state.checkedDispatch = true;
+    state.board.mode = prior;
+    state.board.orchestrator = "lead";
+    state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+    let changeMode = true;
+    state.agentBeforeRequest = ({ action }) => {
+      if (changeMode && (action === "agent.dispatch" || action === "agent.dispatch_checked")) {
+        state.board.mode = current;
+        changeMode = false;
+      }
+    };
+
+    await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+    const board = page.getByRole("region", { name: "Agent Board", exact: true });
+    await board.getByRole("button", { name: priorLabel, exact: true }).click();
+    const draft = board.locator("#board-operation");
+    await draft.getByLabel("Recipient").selectOption("lead");
+    await draft.getByLabel("Goal", { exact: true }).fill("Inspect the reviewed change");
+    await draft.getByLabel("Done when").fill("Record the result");
+    await draft.getByRole("button", { name: priorLabel, exact: true }).click();
+    await draft.getByText("The approval policy changed. Review the draft and submit again.", { exact: true }).waitFor({ timeout: 3000 });
+    const retry = draft.getByRole("button", { name: currentLabel, exact: true });
+    await retry.waitFor();
+    assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Inspect the reviewed change");
+    assert.equal(await draft.getByLabel("Done when").inputValue(), "Record the result");
+    assert.equal(await draft.getByLabel("Recipient").inputValue(), "lead");
+    assert.equal(state.board.tasks.length + state.board.proposals.length, 0);
+
+    await retry.click();
+    await draft.waitFor({ state: "hidden", timeout: 3000 });
+    assert.equal(state.board[current === "auto_start" ? "tasks" : "proposals"].length, 1);
+    const dispatches = calls.map(({ request }) => request).filter(({ action }) => action.startsWith("agent.dispatch"));
+    assert.deepEqual(dispatches.map(({ action, expected_mode }) => [action, expected_mode]), [
+      ["agent.dispatch_checked", prior], ["agent.dispatch_checked", current],
+    ]);
+  });
+}
 
 test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
   const { page, calls, state } = await start(t);
@@ -1582,6 +4343,442 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
     { action: "terminal.preview_image", workspace_id: fixture.workspace, path: "reports/plot.png" });
 });
 
+for (const replace of [false, true]) {
+  test(`${replace ? "Replace agent" : "Add terminal"} preserves a tab chosen during its membership refresh`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page } = await start(t, structuredClone(userWorkspace));
+    let committed = false;
+    let pending = false;
+    await page.route(`**/api/v2/actions/${replace ? "terminal.replace_agent" : "terminal.spawn"}`, async (route) => {
+      const response = await route.fetch();
+      committed = true;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.route("**/api/v2/actions/workspace.state", async (route) => {
+      if (!committed || pending) return route.continue();
+      pending = true;
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    });
+    try {
+      if (replace) {
+        await page.getByRole("button", { name: "Terminal actions" }).click();
+        await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+      } else await page.getByRole("button", { name: "Add terminal", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: replace ? "Replace agent" : "Add terminal" });
+      await dialog.getByRole("button", { name: "Start terminal" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await poll(() => pending);
+      const runner = page.getByTestId("terminal-" + secondPane);
+      await runner.click();
+      const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+      release();
+      await afterBrowserReply(page, await delayed);
+      await page.getByText(replace ? "Agent replaced." : "Terminal started.").waitFor();
+      assert.equal(await runner.getAttribute("aria-current"), "true");
+      await page.getByTestId("terminal-" + (replace ? replacementPane : spawnedPane)).waitFor();
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+}
+
+test("terminal dialogs reject changed saved choices until the assignment is reviewed again", async (t) => {
+  const original = { id: "saved-agent", name: "Reviewed agent", role: "agent", argv: ["codex", "--old"] };
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: [original] });
+  const writes = (action) => calls.filter(({ request }) => request.action === action).map(({ request }) => request);
+  async function publish(assignment) {
+    state.workspace = { ...state.workspace, setup: [assignment] };
+    await page.evaluate(() => window.refreshWorkspace(true));
+  }
+  async function reopen(replace) {
+    if (replace) {
+      await page.getByRole("button", { name: "Terminal actions" }).click();
+      await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Add terminal", exact: true }).click();
+    }
+    return page.getByRole("dialog", { name: replace ? "Replace agent" : "Add terminal" });
+  }
+
+  for (const replace of [false, true]) {
+    const action = replace ? "terminal.replace_agent" : "terminal.spawn";
+    await publish(original);
+    if (replace) await page.getByRole("button", { name: "Agent", exact: true }).click();
+    let dialog = await reopen(replace);
+    await dialog.getByLabel("Launch preset").selectOption({ label: "Reviewed agent · Saved" });
+    const updated = { ...original, name: "Changed terminal", role: "service", argv: ["node", "serve"] };
+    await publish(updated);
+    await dialog.getByRole("button", { name: "Start terminal" }).click();
+    await dialog.getByText("This saved assignment changed. Reopen the terminal dialog.").waitFor();
+    assert.deepEqual(writes(action), []);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    const reviewed = replace ? { ...updated, role: "agent" } : updated;
+    await publish(reviewed);
+    dialog = await reopen(replace);
+    await dialog.getByLabel("Launch preset").selectOption({ label: "Changed terminal · Saved" });
+    await dialog.getByRole("button", { name: "Start terminal" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(writes(action).map(({ command }) => command), [reviewed.argv]);
+    if (!replace) assert.equal(writes(action)[0].role, "service");
+  }
+});
+
+for (const scenario of ["manual refresh and unrelated results", "new definitions", "a reselected workspace"]) {
+  test(`a stale automatic widget result preserves ${scenario}`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let reads = 0;
+    const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      if (scenario === "a reselected workspace") state.workspaces = [userWorkspace, second];
+      const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
+      state.settings.document.widgets = [
+        { id: "health", name: "Health", pinned: true, definition },
+        { id: "quality", name: "Quality", pinned: true, definition },
+      ];
+      await page.route("**/api/v2/actions/widget.results", async (route) => {
+        const sequence = ++reads;
+        const response = await route.fetch();
+        const body = await response.json();
+        body.result.value.WidgetResults = body.result.value.WidgetResults.map(({ id, result }) => ({
+          id,
+          result: { ...result, label: sequence === 1 ? (id === "health" ? "Old health" : "Cached quality") : "Current automatic result" },
+        }));
+        if (sequence === 1) await held;
+        await route.fulfill({ response, headers: { "x-fixture-read": String(sequence) }, json: body });
+      });
+    });
+    await poll(() => reads === 1 && calls.some(({ request }) => request.action === "widget.results"));
+    if (scenario === "a reselected workspace") {
+      await page.getByTestId("workspace-" + second.id).click();
+      await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+      await page.getByTestId("workspace-" + fixture.workspace).click();
+      await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+    }
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+    const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
+    const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+    const fresh = scenario === "manual refresh and unrelated results" ? "Checks just refreshed" : "Current automatic result";
+    if (scenario === "new definitions") {
+      await health.getByRole("button", { name: "Edit widget" }).click();
+      const editor = page.getByRole("dialog", { name: "Edit widget" });
+      await editor.getByLabel("Widget name").fill("Build health");
+      await editor.getByRole("button", { name: "Save widget" }).click();
+      await settings.getByText("Widget saved.").waitFor();
+      await settings.getByRole("button", { name: "Refresh widget list" }).click();
+    } else if (scenario === "manual refresh and unrelated results") {
+      await health.getByRole("button", { name: "Refresh result" }).click();
+    }
+    await settings.getByText(fresh, { exact: false }).first().waitFor();
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-read"] === "1");
+    release();
+    await afterBrowserReply(page, await delayed);
+    const currentHealth = cards.filter({ has: page.getByRole("heading", { name: scenario === "new definitions" ? "Build health" : "Health", exact: true }) });
+    assert.match(await currentHealth.textContent(), new RegExp(fresh));
+    assert(!await settings.getByText("Old health", { exact: false }).count());
+    const pinned = page.getByRole("region", { name: "Pinned widgets", includeHidden: true });
+    assert.match(await pinned.textContent(), new RegExp(fresh));
+    if (scenario === "manual refresh and unrelated results") {
+      const quality = cards.filter({ has: page.getByRole("heading", { name: "Quality", exact: true }) });
+      assert.match(await quality.textContent(), /Cached quality/);
+    }
+  });
+}
+
+for (const change of ["close", "change section"]) {
+  test(`Save as template cannot open an editor after ${change === "close" ? "closing Settings" : "changing Settings section"}`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let pending = false;
+    const { page } = await start(t, userWorkspace, async (page, state) => {
+      state.settings.document.widgets = [{ id: "health", name: "Health", pinned: false, definition: {
+        sources: [], rules: [], actions: [], display: { elements: [] },
+      } }];
+      await page.route("**/api/v2/actions/widget.template.list", async (route) => {
+        const response = await route.fetch();
+        pending = true;
+        await held;
+        await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+      }, { times: 1 });
+    });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+    await settings.getByRole("button", { name: "Save as template" }).click();
+    await poll(() => pending);
+    await settings.getByRole("button", { name: change === "close" ? "Close" : "Preferences", exact: true }).click();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    assert(!await page.locator("#widget-editor").evaluate((node) => node.open));
+    if (change !== "close") assert(await settings.isVisible());
+  });
+}
+
+test("Templates adopts a lower revision after daemon reconnect while an older library read is held", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const old = { id: "old-template", name: "Previous daemon template", definition: { display: { elements: [] } } };
+  const replacement = { ...old, id: "replacement-template", name: "Current daemon template" };
+  const { page, state } = await start(t, userWorkspace, (_, state) => {
+    state.library = { revision: 20, templates: [old] };
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const templates = settings.getByRole("button", { name: "Templates", exact: true });
+  await templates.click();
+  await settings.getByRole("heading", { name: old.name }).waitFor();
+  let pending = false;
+  await page.route("**/api/v2/actions/widget.template.list", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  await templates.click();
+  await poll(() => pending);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.library = { revision: 1, templates: [replacement] };
+  await page.evaluate(() => refreshAll());
+  await templates.click();
+  await settings.getByRole("heading", { name: replacement.name }).waitFor();
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await settings.getByRole("heading", { name: replacement.name }).count(), 1);
+  assert.equal(await settings.getByRole("heading", { name: old.name }).count(), 0);
+});
+
+for (const inFlight of [false, true]) {
+  test(`a template editor keeps its draft when the daemon changes ${inFlight ? "during" : "before"} save`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const template = { id: "old-template", name: "Previous daemon template", definition: { display: { elements: [] } } };
+    let writes = 0;
+    const { page, state } = await start(t, userWorkspace, async (page, state) => {
+      state.library = { revision: 20, templates: [template] };
+      await page.route("**/api/v2/actions/widget.template.update", async (route) => {
+        const request = route.request().postDataJSON().request;
+        writes++;
+        if (inFlight) await held;
+        await route.fulfill({ headers: { "x-fixture-held": "true" }, json: {
+          cursor: fixture.cursor, result: rpc("WidgetLibrary", { revision: 21, templates: request.templates }),
+        } });
+      }, { times: 1 });
+    });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Templates", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit template" }).click();
+    const editor = page.getByRole("dialog", { name: "Edit template" });
+    const draft = editor.getByLabel("Widget name");
+    await draft.fill("Unsaved draft");
+    const save = editor.getByRole("button", { name: "Save template" });
+    if (inFlight) {
+      await save.click();
+      await poll(() => writes === 1);
+    }
+    state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+    state.library = { revision: 1, templates: [{ ...template, name: "Current daemon template" }] };
+    await page.evaluate(() => refreshAll());
+    if (inFlight) release();
+    else await save.click();
+    await editor.getByText("The daemon reconnected. Reopen the template editor to continue.").waitFor();
+    assert.equal(writes, inFlight ? 1 : 0);
+    assert.equal(await draft.inputValue(), "Unsaved draft");
+    await editor.getByRole("button", { name: "Back to Settings" }).click();
+    await settings.getByRole("heading", { name: "Current daemon template" }).waitFor();
+  });
+}
+
+for (const trigger of ["library refresh", "baseline adoption"]) {
+  test(`template Remove focus stays with its template during ${trigger}`, async (t) => {
+    const first = { id: "first-template", name: "First template", definition: { display: { elements: [] } } };
+    const second = { ...first, id: "second-template", name: "Second template" };
+    const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+      state.library = { revision: 2, templates: [first, second] };
+    });
+    await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+    await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    if (trigger === "baseline adoption") {
+      await page.route("**/api/v2/actions/settings.get", async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      }, { times: 1 });
+    }
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const tab = settings.getByRole("button", { name: "Templates", exact: true });
+    await tab.click();
+    const card = settings.locator("#template-settings-list article").filter({ hasText: second.name });
+    const remove = card.getByRole("button", { name: "Remove template" });
+    await remove.focus();
+    if (trigger === "baseline adoption") {
+      release();
+      await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
+    } else {
+      state.library = { revision: 3, templates: [first, second] };
+      await page.evaluate(() => refreshLibrary());
+    }
+    assert(await remove.evaluate((node) => node === document.activeElement));
+    state.library = { revision: 4, templates: [first] };
+    await page.evaluate(() => refreshLibrary());
+    assert(await tab.evaluate((node) => node === document.activeElement));
+    assert(!calls.some(({ request }) => request.action === "widget.template.update"));
+  });
+}
+
+test("template library reads and writes still accept replies without an epoch", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.library = { revision: 2, templates: [{
+      id: "legacy-template", name: "Legacy template", definition: { display: { elements: [] } },
+    }] };
+    for (const action of ["list", "update"]) {
+      await page.route(`**/api/v2/actions/widget.template.${action}`, async (route) => {
+        const response = await route.fetch();
+        const { result } = await response.json();
+        await route.fulfill({ response, json: { result } });
+      }, { times: 1 });
+    }
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await settings.getByRole("heading", { name: "Legacy template" }).waitFor();
+  await settings.getByRole("button", { name: "Edit template" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit template" });
+  await editor.getByLabel("Widget name").fill("Updated legacy template");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await settings.getByRole("heading", { name: "Updated legacy template" }).waitFor();
+});
+
+test("workbench preserves exact signed and unsigned settings integers in unrelated and widget editor saves", async (t) => {
+  const exactMax = "9007199254740993";
+  const signedMin = "-9223372036854775808";
+  const largeRevision = "18446744073709551613";
+  const stringRule = { field: { source: "build", field: "name" }, condition: { kind: "equals", value: signedMin }, level: "warn" };
+  const document = {
+    version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [],
+    widgets: [{ id: "health", name: "Health", pinned: true, definition: {
+      sources: [], actions: [], rules: [stringRule, {
+        field: { source: "build", field: "count" }, condition: { kind: "greater_than", value: "SIGNED_FIXTURE" }, level: "warn",
+      }], display: { elements: [{ kind: "progress", source: "build", field: "count", label: "Count", max: "MAX_FIXTURE" }] },
+    } }],
+  };
+  const fixtureDocument = JSON.stringify(document).replace('"SIGNED_FIXTURE"', signedMin).replace('"MAX_FIXTURE"', exactMax);
+  const reply = (revision, documentValue = fixtureDocument) =>
+    `{"cursor":${JSON.stringify(fixture.cursor)},"result":{"type":"rpc","value":{"Workbench":{"revision":${revision},"document":${documentValue}}}}}`;
+  let sentSettings;
+  let sentWidget;
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/settings.get", (route) => route.fulfill({ contentType: "application/json", body: reply(largeRevision) }));
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "health", result: {
+        label: "Healthy", level: "ok", details: [], element_values: { build: { count: exactMax } },
+      } }]),
+    } }));
+    await page.route("**/api/v2/actions/settings.update", async (route) => {
+      sentSettings = route.request().postData();
+      await route.fulfill({ contentType: "application/json", body: reply("18446744073709551614", fixtureDocument.replace("Fixture project", "Renamed project")) });
+    }, { times: 1 });
+    await page.route("**/api/v2/actions/widget.update", async (route) => {
+      sentWidget = route.request().postData();
+      await route.fulfill({ contentType: "application/json", body: reply("18446744073709551615") });
+    }, { times: 1 });
+  });
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  await pinned.getByText("Count · " + exactMax).waitFor();
+  assert.equal(await pinned.getByRole("progressbar", { name: "Count" }).evaluate((node) => node.value / node.max), 1);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("Renamed project");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await poll(() => sentSettings);
+  assert.match(sentSettings, new RegExp('"max":' + exactMax + '[,}]'));
+  assert.match(sentSettings, new RegExp('"revision":' + largeRevision + '[,}]'));
+  assert.match(sentSettings, new RegExp('"value":' + signedMin + '[,}]'));
+  assert.match(sentSettings, new RegExp('"value":"' + signedMin + '"'));
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  assert.equal(await editor.getByLabel("Maximum").inputValue(), exactMax);
+  await editor.getByLabel("Maximum").fill("9223372036854775807");
+  await editor.getByText("Sources, rules and actions", { exact: true }).click();
+  const rules = editor.getByLabel("Rules (JSON)");
+  const rawRules = await rules.inputValue();
+  assert.match(rawRules, new RegExp('"value":\\s*' + signedMin));
+  await rules.fill(`[{${exactMax}: "unquoted key"}]`);
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await editor.getByText("Rules must be a JSON array.").waitFor();
+  assert.equal(sentWidget, undefined);
+  await rules.fill(rawRules);
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await poll(() => sentWidget);
+  assert.match(sentWidget, /"max":9223372036854775807[,}]/);
+  assert.match(sentWidget, /"revision":18446744073709551614[,}]/);
+  assert.match(sentWidget, new RegExp('"value":' + signedMin + '[,}]'));
+});
+
+for (const kind of ["new widget", "widget", "template"]) {
+  test(`saving a ${kind} preserves later editor changes and advances its reviewed revision`, async (t) => {
+    const { page, calls, state } = await start(t);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
+    const old = { id: "health", name: "Health", definition };
+    const template = kind === "template";
+    const existing = kind !== "new widget";
+    if (template) state.library.templates = [old];
+    else if (existing) state.settings.document.widgets = [{ ...old, pinned: false }];
+    const firstAction = template ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+    state.beforeActionReply = (data) => {
+      const submitted = template ? data.templates?.[0] : data.widget;
+      return data.action === firstAction && submitted?.name === "Submitted name" ? held : undefined;
+    };
+    const revision = template ? state.library.revision : state.settings.revision;
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: template ? "Templates" : "Widgets", exact: true }).click();
+    const noun = template ? "template" : "widget";
+    await settings.getByRole("button", { name: existing ? "Edit " + noun : "New widget", exact: true }).click();
+    const editor = page.locator("#widget-editor");
+    const name = editor.getByLabel("Widget name");
+    const save = editor.getByRole("button", { name: "Save " + noun });
+    const writes = () => calls.filter(({ request }) => [firstAction, "widget.update"].includes(request.action)).map(({ request }) => request);
+    await name.fill("Submitted name");
+    await save.click();
+    await poll(() => writes().length === 1);
+    await name.fill("Later edit");
+    release();
+    await page.waitForFunction(() => !document.getElementById("widget-editor").dataset.busy);
+    assert.equal(await editor.evaluate((node) => node.open), true);
+    assert.equal(await name.inputValue(), "Later edit");
+    assert.equal(await editor.getByLabel("Widget ID").evaluate((node) => node.readOnly), true);
+    await save.click();
+    await settings.getByText(template ? "Template saved." : "Widget saved.").waitFor();
+    assert.deepEqual(writes().map((request) => [request.action, request.revision, (template ? request.templates[0] : request.widget).name]),
+      [[firstAction, revision, "Submitted name"], [template ? firstAction : "widget.update", revision + 1, "Later edit"]]);
+  });
+}
+
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);
   const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
@@ -1646,7 +4843,7 @@ test("template controls decode a local file, commit the reviewed definition and 
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   await settings.getByLabel("Template TOML file").setInputFiles({
-    name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from(templateToml),
+    name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + templateToml),
   });
   await settings.getByRole("button", { name: "Review template file" }).click();
   const editor = page.getByRole("dialog", { name: "New template" });

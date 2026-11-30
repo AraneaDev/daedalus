@@ -1,16 +1,29 @@
 use super::{DaedalusApp, play_notification_ping};
 use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
-    bridge::{UiCommand, UiEvent},
+    bridge::{PaneSelection, UiCommand, UiEvent},
     state::ConnectionState,
 };
 
+mod snapshot_recovery;
+pub(crate) use snapshot_recovery::LiveSnapshotRetry;
+
 impl DaedalusApp {
     fn on_daemon_connected(&mut self) {
-        if self.state.connection == ConnectionState::Reconnecting {
+        let previous = self.state.connection;
+        if previous == ConnectionState::Reconnecting {
             self.state.workbench = None;
         }
         self.state.connection = ConnectionState::Connected;
+        if previous != ConnectionState::Connected {
+            self.run_pane_search();
+            if self.state.active_overlay() == Some(daedalus_ui::state::ActiveOverlay::Settings)
+                && self.state.settings.is_diagnostics_page()
+                && self.state.settings.widget_workspace == self.state.active_workspace_id
+            {
+                self.refresh_diagnostics();
+            }
+        }
         if self.state.workspace_list_loaded {
             self.refresh_inactive_layout_saves();
             self.ensure_active_workspace_panes();
@@ -19,6 +32,8 @@ impl DaedalusApp {
     }
 
     fn on_daemon_disconnected(&mut self) {
+        self.deferred_snapshot_needed.clear();
+        self.live_snapshot_retries.clear();
         self.state.local_prompt = None;
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
@@ -54,6 +69,8 @@ impl DaedalusApp {
         board.refresh_at = None;
         board.plans.disconnected();
         self.state.pending_image_preview = None;
+        self.cancel_find_anchor();
+        self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
         self.seeding_workbench.clear();
         self.watched_workbench = None;
@@ -65,9 +82,14 @@ impl DaedalusApp {
             self.state.settings.error =
                 Some("Connection lost. Run the preview again when reconnected.".into());
         }
+        if self.state.settings.custom.interrupt_template_import() && self.state.settings.open {
+            self.state.settings.error =
+                Some("Connection lost. Check the template library before trying again.".into());
+        }
         self.history.connection(false);
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
+        self.diagnostic_report = None;
         self.runner_failure_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
         self.update_diagnostics_rows();
@@ -78,15 +100,13 @@ impl DaedalusApp {
             Some("Connection lost. Check the workspace list before retrying.".into()),
         );
         self.state.close_modal.submitting = false;
-        self.state.last_sent_sizes.clear();
+        self.resize_requests.clear();
         if self.state.worktree_modal.discovery_pending {
             self.state.worktree_modal.discovery_pending = false;
             self.state.worktree_modal.discovery_error = Some("Reconnect to list worktrees.".into());
         }
-        if let Some(search) = self.state.search.as_mut()
-            && !search.query.is_empty()
-        {
-            search.error = Some("Reconnect to search this terminal.".into());
+        if let Some(search) = self.state.search.as_mut() {
+            search.disconnected();
         }
         self.state.spawning_workspaces.clear();
         self.schedule_resize_flush();
@@ -122,19 +142,20 @@ impl DaedalusApp {
                 self.receive_agent_board(workspace_id, ticket, *result);
             }
             UiEvent::AgentPlanCapability(supported) => {
-                self.state.agent_board.plans_supported = supported;
+                let panel = &mut self.state.agent_board;
+                panel.plans_supported = supported;
                 if !supported {
-                    self.state.agent_board.plans = Default::default();
-                    if self
-                        .state
-                        .agent_board
-                        .editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.kind.is_plan())
-                    {
-                        self.state.agent_board.editor = None;
-                        self.state.agent_board.focused = None;
+                    panel.plans = Default::default();
+                    panel.suspended_goal = None;
+                    if let Some(editor) = &mut panel.editor {
+                        if editor.kind.is_plan() {
+                            panel.editor = None;
+                            panel.focused = None;
+                        } else {
+                            editor.goal_parent = None;
+                        }
                     }
+                    panel.sync_attention_focus();
                 }
             }
             UiEvent::AgentPlan {
@@ -182,8 +203,18 @@ impl DaedalusApp {
                 self.receive_diagnostics(workspace_id, ticket, *result);
             }
             UiEvent::JournalCapability(supported) => self.history.connection(supported),
+            UiEvent::AnchoredScrollbackCapability(supported) => {
+                self.anchored_scrollback_supported = supported;
+            }
             UiEvent::TerminalResizeOwnershipCapability(supported) => {
                 self.state.terminal_resize_ownership = supported;
+            }
+            UiEvent::TerminalResizeFinished {
+                pane_id,
+                ticket,
+                outcome,
+            } => {
+                self.terminal_resize_finished(pane_id, ticket, outcome);
             }
             UiEvent::WorktreeDiscoveryCapability(supported) => {
                 self.state.worktree_discovery_supported = supported;
@@ -346,15 +377,32 @@ impl DaedalusApp {
                 summary,
                 select_tab,
             } => {
-                self.state.register_pane(summary, select_tab);
+                match select_tab {
+                    PaneSelection::Unspecified => self.state.register_pane(summary, false),
+                    PaneSelection::Select => self.state.register_pane(summary, true),
+                    PaneSelection::IfCurrent(navigation)
+                        if self
+                            .state
+                            .launch_selection_is_current(summary.workspace_id, navigation) =>
+                    {
+                        self.state.register_pane(summary, true);
+                    }
+                    PaneSelection::Preserve | PaneSelection::IfCurrent(_) => {
+                        self.state.register_pane_preserving_tab(summary);
+                    }
+                }
                 self.schedule_resize_flush();
             }
             UiEvent::AssignmentStarted {
                 workspace_id,
                 pane_id,
                 assignment,
-            } => self.assignment_started(workspace_id, pane_id, assignment),
+                navigation,
+            } => self.assignment_started(workspace_id, pane_id, assignment, navigation),
             UiEvent::PaneClosed { pane_id } => {
+                self.resize_requests.remove(&pane_id);
+                self.deferred_snapshot_needed.remove(&pane_id);
+                self.live_snapshot_retries.remove(&pane_id);
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);
                 self.schedule_resize_flush();
@@ -362,11 +410,20 @@ impl DaedalusApp {
             UiEvent::Snapshot(snapshot) => {
                 let pane_id = snapshot.pane_id;
                 if let Some(pane_id) = self.state.apply_grid_snapshot(snapshot) {
-                    self.send_command(UiCommand::RequestSnapshot { pane_id });
+                    self.request_recovery_snapshot(pane_id);
                 } else {
+                    self.deferred_snapshot_needed.remove(&pane_id);
                     self.request_scrollback_if_needed(pane_id);
                 }
             }
+            UiEvent::RecoveredSnapshot { pane_id, snapshot } => {
+                self.apply_recovered_snapshot(pane_id, snapshot);
+            }
+            UiEvent::DeferredSnapshot {
+                pane_id,
+                snapshot,
+                retry_on_visible,
+            } => self.apply_deferred_snapshot(pane_id, snapshot, retry_on_visible),
             UiEvent::ScrollbackLoaded {
                 pane_id,
                 generation,
@@ -376,6 +433,28 @@ impl DaedalusApp {
                 if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                     pane.apply_scrollback(generation, total_scrollback, rows);
                 }
+            }
+            UiEvent::ScrollbackFailed {
+                pane_id,
+                generation,
+                message,
+            } => {
+                let visible = self.state.panes.get(&pane_id).is_some_and(|pane| {
+                    self.state.pane_id_for_role(pane.summary.role) == Some(pane_id)
+                });
+                if let Some(pane) = self.state.panes.get_mut(&pane_id)
+                    && pane.fail_scrollback(generation)
+                    && visible
+                {
+                    self.show_toast(message, true);
+                }
+            }
+            UiEvent::ScrollbackAt {
+                pane_id,
+                ticket,
+                result,
+            } => {
+                self.complete_find_anchor(pane_id, ticket, result);
             }
             UiEvent::SearchFailed {
                 pane_id,
@@ -443,9 +522,14 @@ impl DaedalusApp {
         }
         self.state.recap.select(self.state.active_workspace_id);
         if previous_workspace != self.state.active_workspace_id {
+            self.sync_bridge_workspace();
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
+        if self.state.settings.open {
+            self.sync_diagnostic_agent();
+        }
+        self.pointer.retire_selection_gestures(&self.state);
         self.flush_due_resizes(false);
         self.request_redraw();
     }
@@ -467,6 +551,11 @@ impl DaedalusApp {
         }
         self.restore_session_names(&workspaces);
         self.state.set_workspaces(workspaces);
+        self.resize_requests
+            .retain(|pane_id, _| self.state.panes.contains_key(pane_id));
+        self.deferred_snapshot_needed
+            .retain(|pane_id| self.state.panes.contains_key(pane_id));
+        self.retire_inactive_snapshot_retries();
         self.prune_layout_saves();
         self.reconcile_setup_installer();
         if initialize {
@@ -477,7 +566,7 @@ impl DaedalusApp {
             self.ensure_active_workspace_panes();
         }
         for pane_id in new_panes {
-            self.send_command(UiCommand::RequestSnapshot { pane_id });
+            self.request_recovery_snapshot(pane_id);
         }
         self.schedule_resize_flush();
     }
@@ -541,9 +630,7 @@ impl DaedalusApp {
             _ => None,
         };
         if let Some(resync_pane_id) = self.state.apply_server_event(server_event) {
-            self.send_command(UiCommand::RequestSnapshot {
-                pane_id: resync_pane_id,
-            });
+            self.request_recovery_snapshot(resync_pane_id);
         }
         self.sync_history_visit();
         if let Some(id) = watch_attention

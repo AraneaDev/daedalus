@@ -235,8 +235,9 @@ fn pane_title(state: &AppState, role: PaneRole, pane_state: Option<&PaneViewStat
         .unwrap_or_default();
 
     let scroll_suffix = pane_state
-        .filter(|p| p.scroll_offset > 0)
-        .map(|p| format!("  [SCROLL -{}]", p.scroll_offset))
+        .map(PaneViewState::visible_scroll_distance)
+        .filter(|distance| *distance > 0)
+        .map(|distance| format!("  [SCROLL -{distance}]"))
         .unwrap_or_default();
 
     let label = pane_state

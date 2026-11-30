@@ -194,33 +194,47 @@ pub fn descendant_pids_including_roots(roots: &[u32]) -> HashSet<u32> {
     if roots.is_empty() {
         return HashSet::new();
     }
+    LinuxProcessTree::capture().descendants_including_roots(roots)
+}
 
-    let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
-    if let Ok(stats) = proc_stats() {
-        for (pid, ppid) in stats.filter_map(|stat| parse_proc_stat_pid_ppid(&stat)) {
-            children_by_ppid.entry(ppid).or_default().push(pid);
+#[cfg(target_os = "linux")]
+pub(crate) struct LinuxProcessTree {
+    children_by_ppid: HashMap<u32, Vec<u32>>,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxProcessTree {
+    pub(crate) fn capture() -> Self {
+        let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
+        if let Ok(stats) = proc_stats() {
+            for (pid, ppid) in stats.filter_map(|stat| parse_proc_stat_pid_ppid(&stat)) {
+                children_by_ppid.entry(ppid).or_default().push(pid);
+            }
         }
+        Self { children_by_ppid }
     }
 
-    let mut collected = HashSet::new();
-    let mut queue = VecDeque::new();
-    for &root in roots {
-        if root > 0 && collected.insert(root) {
-            queue.push_back(root);
+    pub(crate) fn descendants_including_roots(&self, roots: &[u32]) -> HashSet<u32> {
+        let mut collected = HashSet::new();
+        let mut queue = VecDeque::new();
+        for &root in roots {
+            if root > 0 && collected.insert(root) {
+                queue.push_back(root);
+            }
         }
-    }
 
-    while let Some(pid) = queue.pop_front() {
-        if let Some(children) = children_by_ppid.get(&pid) {
-            for &child in children {
-                if collected.insert(child) {
-                    queue.push_back(child);
+        while let Some(pid) = queue.pop_front() {
+            if let Some(children) = self.children_by_ppid.get(&pid) {
+                for &child in children {
+                    if collected.insert(child) {
+                        queue.push_back(child);
+                    }
                 }
             }
         }
-    }
 
-    collected
+        collected
+    }
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]

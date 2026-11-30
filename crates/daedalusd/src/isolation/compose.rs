@@ -1,9 +1,11 @@
+use crate::process::tree::ProcessTree;
 use noyalib::compat::serde_yaml::{self, Mapping, Sequence, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
 
 const COMPOSE_FILENAMES: [&str; 4] = [
     "compose.yml",
@@ -49,66 +51,109 @@ fn compose_down(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn docker compose: {e}"))?;
+    // The synchronous cleanup seam can be used by Tokio blocking workers or
+    // directly by tests. Drive cancellable pipe reads without nesting runtimes.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::Builder::new()
+            .spawn(move || capture_compose(cmd, timeout))
+            .map_err(|error| format!("failed to start docker compose capture: {error}"))?
+            .join()
+            .map_err(|_| "docker compose capture thread panicked".to_string())?;
+    }
+    capture_compose(cmd, timeout)
+}
 
-    let stdout_handle = child.stdout.take().map(spawn_reader);
-    let stderr_handle = child.stderr.take().map(spawn_reader);
+fn capture_compose(cmd: std::process::Command, timeout: Duration) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("failed to start docker compose capture: {error}"))?;
+    let result = runtime.block_on(wait_for_compose(cmd.into(), timeout));
+    // Windows wraps synchronous pipes in blocking tasks. Do not wait on a
+    // canceled pipe read if a helper still holds its write end.
+    runtime.shutdown_background();
+    result
+}
 
-    let deadline = Instant::now() + timeout;
-    let mut poll_interval = Duration::from_millis(2);
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
-                    return Err(format!("docker compose down timed out after {timeout:?}"));
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(poll_interval.min(remaining));
-                poll_interval = (poll_interval * 2).min(Duration::from_millis(25));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("failed waiting for docker compose: {e}"));
-            }
-        }
+async fn wait_for_compose(
+    mut command: tokio::process::Command,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (mut child, tree) = ProcessTree::spawn(command.kill_on_drop(true))
+        .await
+        .map_err(|error| format!("failed to spawn docker compose: {error}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("docker compose stdout not captured")?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or("docker compose stderr not captured")?;
+    let mut diagnostic = Vec::new();
+    let execution = async {
+        // Reap the direct child after both pipes close. If a helper still has
+        // a pipe open, the original process group remains identifiable.
+        tokio::try_join!(
+            async { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await },
+            read_compose_diagnostic(&mut stderr, &mut diagnostic),
+        )?;
+        child.wait().await
     };
+    let reason = match tokio::time::timeout_at(deadline, execution).await {
+        Ok(Ok(status)) => {
+            tree.complete();
+            if status.success() {
+                return Ok(());
+            }
+            return Err(compose_error(
+                format!("docker compose down failed ({status})"),
+                &diagnostic,
+            ));
+        }
+        Ok(Err(error)) => format!("failed to collect docker compose output: {error}"),
+        Err(_) => format!("docker compose down timed out after {timeout:?}"),
+    };
+    drop(stdout);
+    drop(stderr);
+    drop(tree);
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
+    Err(compose_error(reason, &diagnostic))
+}
 
-    let _ = stdout_handle.and_then(|h| h.join().ok());
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+const COMPOSE_DIAGNOSTIC_LIMIT: usize = 64 * 1024;
 
-    if status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&stderr_bytes);
-        Err(format!(
-            "docker compose down failed ({status}): {}",
-            stderr.trim()
-        ))
+async fn read_compose_diagnostic(
+    mut stderr: impl tokio::io::AsyncRead + Unpin,
+    diagnostic: &mut Vec<u8>,
+) -> io::Result<()> {
+    let mut buffer = [0; 4096];
+    loop {
+        let read = stderr.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        // Keep a truncation sentinel byte and drain the rest to avoid blocking
+        // the subprocess on a full stderr pipe.
+        let remaining = (COMPOSE_DIAGNOSTIC_LIMIT + 1).saturating_sub(diagnostic.len());
+        diagnostic.extend_from_slice(&buffer[..read.min(remaining)]);
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
-    })
+fn compose_error(mut reason: String, diagnostic: &[u8]) -> String {
+    let truncated = diagnostic.len() > COMPOSE_DIAGNOSTIC_LIMIT;
+    let diagnostic =
+        String::from_utf8_lossy(&diagnostic[..diagnostic.len().min(COMPOSE_DIAGNOSTIC_LIMIT)]);
+    if !diagnostic.trim().is_empty() {
+        reason.push_str(": ");
+        reason.push_str(diagnostic.trim());
+    }
+    if truncated {
+        reason.push_str(" [diagnostic truncated]");
+    }
+    reason
 }
 
 pub(crate) fn find_compose_file(root_dir: &Path) -> Option<PathBuf> {
@@ -119,7 +164,7 @@ pub(crate) fn find_compose_file(root_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Sanitizes a workspace name and slot index into a Compose v2 project name (`[a-z0-9_-]`).
-pub(super) fn sanitize_compose_project(name: &str, slot_index: u16) -> String {
+pub(crate) fn sanitize_compose_project(name: &str, slot_index: u16) -> String {
     let mapped: String = name
         .chars()
         .map(|c| {
@@ -525,6 +570,26 @@ mod tests {
             run_compose_down(&dir.path().join("missing"), "test")
                 .unwrap_err()
                 .contains("failed to spawn")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compose_deadline_covers_inherited_output_after_root_exits() {
+        let dir = tempdir().unwrap();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "echo 'fixture diagnostic' >&2; sleep 2 & exit 17"]);
+        let start = std::time::Instant::now();
+        let error =
+            compose_down(cmd, dir.path(), "fixture", Duration::from_millis(80)).unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+        assert!(
+            error.contains("timed out") && error.contains("fixture diagnostic"),
+            "{error}"
         );
     }
 

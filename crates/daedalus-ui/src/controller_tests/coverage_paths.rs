@@ -169,6 +169,7 @@ fn pointer_drag_selects_cells_from_a_visible_terminal_row() {
         row_index: 0,
         abs_row: 42,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: "selected"
             .chars()
@@ -213,6 +214,7 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
         row_index: 0,
         abs_row: 0,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: "hello"
             .chars()

@@ -4,7 +4,7 @@
 
 typedef struct {
     uint16_t cols, rows, x, y;
-    bool visible, alternate, bracketed_paste;
+    bool visible, alternate, bracketed_paste, application_cursor;
     size_t history;
 } DdInfo;
 
@@ -114,6 +114,9 @@ void dd_ghostty_info(DdTerminal *t, DdInfo *i) {
     GhosttyTerminalModeConfig bracketed_paste = {.mode = GHOSTTY_MODE_BRACKETED_PASTE};
     ghostty_terminal_get(t->vt, GHOSTTY_TERMINAL_DATA_MODE, &bracketed_paste);
     i->bracketed_paste = bracketed_paste.value;
+    GhosttyTerminalModeConfig application_cursor = {.mode = GHOSTTY_MODE_CURSOR_KEYS};
+    ghostty_terminal_get(t->vt, GHOSTTY_TERMINAL_DATA_MODE, &application_cursor);
+    i->application_cursor = application_cursor.value;
     ghostty_terminal_get(t->vt, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &i->history);
 }
 
@@ -178,6 +181,17 @@ bool dd_ghostty_cell(DdTerminal *t, uint16_t x, uint32_t y, DdCell *out) {
         return ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, out->scalars) == GHOSTTY_SUCCESS;
     }
     return r == GHOSTTY_SUCCESS;
+}
+
+bool dd_ghostty_wrap_padding(DdTerminal *t, uint16_t x, uint32_t y) {
+    GhosttyGridRef ref = {0};
+    GhosttyPoint p = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = x, .y = y}};
+    GhosttyCell cell;
+    GhosttyCellWide wide;
+    return ghostty_terminal_grid_ref(t->vt, p, &ref) == GHOSTTY_SUCCESS &&
+        ghostty_grid_ref_cell(&ref, &cell) == GHOSTTY_SUCCESS &&
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
+        wide == GHOSTTY_CELL_WIDE_SPACER_HEAD;
 }
 
 void dd_ghostty_row_flags(DdTerminal *t, uint32_t y, bool *wrap, bool *links) {

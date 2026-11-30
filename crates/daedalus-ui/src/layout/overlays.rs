@@ -6,6 +6,8 @@ pub(crate) const PICKER_HEADER_LOGICAL_HEIGHT: f32 = 50.0;
 const PICKER_ITEM_LOGICAL_HEIGHT: f32 = 36.0;
 const PICKER_ITEM_LOGICAL_GAP: f32 = 4.0;
 const PICKER_PAD_LOGICAL: f32 = 12.0;
+const PICKER_MIN_LOGICAL_HEIGHT: f32 =
+    PICKER_HEADER_LOGICAL_HEIGHT + PICKER_ITEM_LOGICAL_HEIGHT + PICKER_PAD_LOGICAL;
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
 const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 226.0;
@@ -34,7 +36,7 @@ pub(crate) fn sanitize_scale(scale_factor: f32) -> f32 {
 
 /// Computes the centered physical-pixel rectangle of the Agent preset picker modal.
 pub fn picker_modal_rect(window_w: f32, window_h: f32, scale_factor: f32) -> Rect {
-    picker_rect_for_rows(window_w, window_h, scale_factor, AgentPreset::ALL.len())
+    preset_picker_layout(window_w, window_h, scale_factor, 0).0
 }
 
 pub fn action_palette_layout(
@@ -67,14 +69,17 @@ pub fn preset_picker_layout(
 }
 
 fn picker_rect_for_rows(window_w: f32, window_h: f32, scale_factor: f32, rows: usize) -> Rect {
-    let s = sanitize_scale(scale_factor);
+    let s = scale_factor.min(window_h.max(0.0) / PICKER_MIN_LOGICAL_HEIGHT);
     let item_count = rows as f32;
-    let modal_w = (PICKER_MODAL_LOGICAL_WIDTH * s).min((window_w - 24.0 * s).max(120.0));
-    let modal_h = (PICKER_HEADER_LOGICAL_HEIGHT
+    let modal_w = (PICKER_MODAL_LOGICAL_WIDTH * s)
+        .min((window_w - 24.0 * s).max(120.0))
+        .min(window_w.max(0.0));
+    let modal_h = ((PICKER_HEADER_LOGICAL_HEIGHT
         + item_count * PICKER_ITEM_LOGICAL_HEIGHT
         + (item_count - 1.0).max(0.0) * PICKER_ITEM_LOGICAL_GAP
         + PICKER_PAD_LOGICAL)
-        * s;
+        * s)
+        .min(window_h.max(0.0));
     let x = ((window_w - modal_w) * 0.5).max(0.0);
     let y = ((window_h - modal_h) * 0.5).max(0.0);
     Rect::new(x, y, modal_w, modal_h)
@@ -85,9 +90,16 @@ pub fn picker_row_stride(scale_factor: f32) -> f32 {
     (PICKER_ITEM_LOGICAL_HEIGHT + PICKER_ITEM_LOGICAL_GAP) * sanitize_scale(scale_factor)
 }
 
+/// Scale chooser controls together when a full-size first row cannot fit.
+pub fn picker_content_scale(modal: Rect, scale_factor: f32) -> f32 {
+    sanitize_scale(scale_factor)
+        .min(modal.height / PICKER_MIN_LOGICAL_HEIGHT)
+        .min(modal.width / 120.0)
+}
+
 /// Computes the physical-pixel rectangle of item `index` inside the Agent preset picker modal.
 pub fn picker_item_rect(modal: Rect, index: usize, scale_factor: f32) -> Rect {
-    let s = sanitize_scale(scale_factor);
+    let s = picker_content_scale(modal, scale_factor);
     let pad = PICKER_PAD_LOGICAL * s;
     let x = modal.x + pad;
     let w = (modal.width - 2.0 * pad).max(0.0);
@@ -360,6 +372,20 @@ pub fn local_action_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chooser_keeps_an_interactive_row_inside_a_very_short_viewport() {
+        let (width, height, scale) = (300., 96., 2.);
+        for (modal, visible) in [
+            preset_picker_layout(width, height, scale, 3),
+            action_palette_layout(width, height, scale, 50, 49),
+        ] {
+            let row = picker_item_rect(modal, 0, scale);
+            assert_eq!(visible.len(), 1);
+            assert!(modal.bottom() <= height && modal.right() <= width);
+            assert!(row.height >= 24. && row.bottom() <= height && row.right() <= width);
+        }
+    }
 
     #[test]
     fn action_palette_scrolls_last_action_into_view_at_high_dpi() {

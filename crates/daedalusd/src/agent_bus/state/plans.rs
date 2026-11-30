@@ -59,27 +59,23 @@ impl Plans {
             && (panes.stopped.contains(&pane) || self.stopped.contains(&pane))
     }
 
+    fn tracked_writer_panes(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.cancelled_writers.iter().copied().chain(
+            self.active
+                .iter()
+                .flat_map(|plan| plan.tasks.iter())
+                .filter_map(running_writer),
+        )
+    }
+
     fn holds(&self, panes: &PaneAvailability) -> HashSet<PaneId> {
-        self.cancelled_writers
-            .iter()
-            .copied()
-            .chain(
-                self.active
-                    .iter()
-                    .flat_map(|plan| plan.tasks.iter())
-                    .filter_map(running_writer),
-            )
+        self.tracked_writer_panes()
             .filter(|&pane| !self.known_stopped(pane, panes))
             .collect()
     }
 
     fn tracks_writer(&self, pane: PaneId) -> bool {
-        self.cancelled_writers.contains(&pane)
-            || self
-                .active
-                .iter()
-                .flat_map(|plan| &plan.tasks)
-                .any(|task| running_writer(task) == Some(pane))
+        self.tracked_writer_panes().any(|tracked| tracked == pane)
     }
 
     fn close(&mut self) {
@@ -143,6 +139,10 @@ impl Plans {
 }
 
 impl State {
+    pub(in crate::agent_bus) fn tracked_writer_panes(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.plans.tracked_writer_panes()
+    }
+
     pub(in crate::agent_bus) fn plan_read(&self, panes: &PaneAvailability) -> Reply {
         let revision = self.plans.active.as_ref().map(|plan| plan.revision);
         self.plan_reply(revision, None, panes)

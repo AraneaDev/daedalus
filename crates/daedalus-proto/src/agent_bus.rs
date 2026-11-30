@@ -100,6 +100,9 @@ pub struct Board {
     pub mode: ApprovalMode,
     pub proposals: Vec<Task>,
     pub tasks: Vec<Task>,
+    /// Participants whose persisted managed attempt prevents a standalone claim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_busy: Vec<String>,
     /// Recent workspace events in chronological order.
     pub recent: Vec<Event>,
 }
@@ -193,4 +196,30 @@ pub enum Reply {
     Timeline {
         page: EventPage,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_agent_board_payload_defaults_to_no_managed_occupancy() {
+        let payload = serde_json::json!({
+            "kind": "board",
+            "orchestrator": null,
+            "participants": [],
+            "mode": "require_approval",
+            "proposals": [],
+            "tasks": [],
+            "recent": []
+        });
+        let reply = Reply::Board(Board::default());
+        assert_eq!(
+            serde_json::from_value::<Reply>(payload.clone()).unwrap(),
+            reply
+        );
+        let encoded = rmp_serde::to_vec_named(&payload).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Reply>(&encoded).unwrap(), reply);
+        assert_eq!(serde_json::to_value(reply).unwrap(), payload);
+    }
 }

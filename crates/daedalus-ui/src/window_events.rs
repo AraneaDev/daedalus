@@ -1,7 +1,7 @@
 use super::{AppEvent, DaedalusApp, EventLoopProxySink, TOAST_TTL, WheelScroll, accessibility};
 use daedalus_ui::bridge::{DaemonBridge, UiCommand};
 use daedalus_ui::input::{KeyRepeatGuard, UiAction};
-use daedalus_ui::renderer::{GpuRenderer, RenderError};
+use daedalus_ui::renderer::{FrameStatus, GpuRenderer, RenderError};
 use daedalus_ui::state::ActiveOverlay;
 use daedalus_ui::theme::Theme;
 use std::sync::Arc;
@@ -88,7 +88,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             }
         };
 
-        let sink = Arc::new(EventLoopProxySink(proxy.clone()));
+        let sink = Arc::new(EventLoopProxySink {
+            proxy: proxy.clone(),
+            active_workspace: Arc::clone(&self.bridge_active_workspace),
+        });
         let bridge = DaemonBridge::start(self.config.clone(), sink);
 
         window.set_visible(true);
@@ -122,6 +125,9 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                         }
                         accesskit_winit::WindowEvent::ActionRequested(request) => {
                             if self.accessibility_active {
+                                if self.handle_recap_accessibility(&request) {
+                                    return;
+                                }
                                 if self.state.active_overlay().is_none()
                                     && let Some(action) =
                                         self.compute_current_layout().as_ref().and_then(|layout| {
@@ -283,7 +289,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.commit_text(text),
-            WindowEvent::CursorLeft { .. } => self.update_link_hover(None),
+            WindowEvent::CursorLeft { .. } => self.leave_pointer(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_cursor_moved(position.x as f32, position.y as f32);
             }
@@ -311,26 +317,26 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 self.expire_toast_if_due(Instant::now());
                 self.flush_due_resizes(false);
 
-                let Some(layout) = self.compute_current_layout() else {
+                let Some(metrics) = self.viewport_metrics() else {
                     return;
                 };
+                let layout = self.layout_for(metrics);
+                self.refresh_pointer_feedback(&layout, metrics);
                 let Some(renderer) = self.renderer.as_mut() else {
                     return;
                 };
 
-                match renderer.render(&mut self.state, &layout) {
-                    Ok(true) => {
-                        if renderer.recap_visible() {
-                            self.history.presented();
-                        }
-                        self.record_painted_widget_footer(&layout);
-                        self.pointer.painted_agent_board = self
-                            .state
-                            .active_workspace_id
-                            .zip(layout.agent_board.clone());
-                    }
-                    Ok(false) => {}
-                    Err(RenderError::Reconfigure) => {
+                let frame = renderer.render(&mut self.state, &layout);
+                let presented = matches!(
+                    frame,
+                    Ok(FrameStatus::Presented | FrameStatus::PresentedSuboptimal)
+                );
+                if presented && renderer.recap_visible(self.state.active_workspace_id) {
+                    self.history.presented();
+                }
+                match frame {
+                    Ok(FrameStatus::Presented | FrameStatus::Occluded) => {}
+                    Ok(FrameStatus::PresentedSuboptimal) | Err(RenderError::Reconfigure) => {
                         if let Some(window) = self.window.as_ref() {
                             let size = window.inner_size();
                             if size.width > 0 && size.height > 0 {
@@ -349,6 +355,13 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     Err(RenderError::Validation) => {
                         warn!("wgpu surface validation error");
                     }
+                }
+                if presented {
+                    self.record_painted_widget_footer(&layout);
+                    self.pointer.painted_agent_board = self
+                        .state
+                        .active_workspace_id
+                        .zip(layout.agent_board.clone());
                 }
             }
             _ => {}
@@ -374,28 +387,36 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 .received(token, Err("Daemon unavailable.".into()));
         }
 
-        let search_bar = if self.accessibility_active
-            && self.state.active_overlay() == Some(ActiveOverlay::Search)
-        {
-            self.search_bar_bounds()
-        } else {
-            None
-        };
-        let layout = if self.accessibility_active && self.state.active_overlay().is_none() {
-            self.compute_current_layout()
-        } else {
-            None
-        };
+        let overlay = self.state.active_overlay();
+        let layout =
+            if self.accessibility_active && matches!(overlay, None | Some(ActiveOverlay::Search)) {
+                self.compute_current_layout()
+            } else {
+                None
+            };
         if self.accessibility_active
             && let Some(adapter) = &mut self.accessibility
             && let Some(window) = &self.window
         {
             let size = window.inner_size();
+            let scale = window.scale_factor() as f32;
+            let search_bar = layout.as_ref().and_then(|layout| {
+                if overlay == Some(ActiveOverlay::Search) {
+                    layout.terminal_search_bar(&self.state, scale)
+                } else {
+                    None
+                }
+            });
+            let recap_targets = self.renderer.as_ref().map_or(&[][..], |renderer| {
+                renderer.recap_targets(self.state.active_workspace_id)
+            });
+            self.terminal_controls
+                .register_recap(&self.state, recap_targets);
             let tree = accessibility::workbench_tree_with_layout(
                 &self.state,
                 size.width as f32,
                 size.height as f32,
-                window.scale_factor() as f32,
+                scale,
                 &mut self.terminal_controls,
                 search_bar,
                 layout.as_ref(),
@@ -410,6 +431,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         let now = Instant::now();
         self.expire_toast_if_due(now);
         self.flush_due_resizes(false);
+        self.retry_due_snapshots(now);
 
         let toast_deadline = self
             .state
@@ -430,6 +452,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .chain(self.action_feed.deadline())
             .chain(self.widget_refresh_at)
             .chain(self.agent_board_deadline())
+            .chain(self.snapshot_retry_deadline())
             .min()
         {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));

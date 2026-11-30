@@ -13,6 +13,7 @@ All successful replies include an event cursor.
 | `agent.cancel` | Write | `from`, `task`, `workspace_id` | `AgentBus` |
 | `agent.claim` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.dispatch` | Write | `artifacts`, `done_when`, `from`, `goal`, `to`, `workspace_id` | `AgentBus` |
+| `agent.dispatch_checked` | Write | `artifacts`, `done_when`, `expected_mode`, `from`, `goal`, `to`, `workspace_id` | `AgentBus` |
 | `agent.finish` | Write | `name`, `outcome`, `result`, `task`, `workspace_id` | `AgentBus` |
 | `agent.inbox` | Read | `after`, `name`, `workspace_id` | `AgentBus` |
 | `agent.join` | Write | `name`, `pane`, `workspace_id` | `AgentBus` |
@@ -60,6 +61,7 @@ All successful replies include an event cursor.
 | `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |
 | `terminal.resize` | Write | `cols`, `pane_id`, `rows` | `Ok` |
 | `terminal.scrollback` | Read | `count`, `offset_from_bottom`, `pane_id` | `ScrollbackRows` |
+| `terminal.scrollback_at` | Read | `abs_row`, `count`, `history_generation`, `pane_id` | `ScrollbackAt` |
 | `terminal.search` | Read | `case_sensitive`, `pane_id`, `query` | `SearchMatches` |
 | `terminal.send_bytes` | Write | `data`, `pane_id` | `Ok` |
 | `terminal.snapshot` | Read | `pane_id` | `Snapshot` |

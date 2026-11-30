@@ -1,7 +1,7 @@
 use daedalus_proto::workbench::{
     CommandOutput, NamedAction, NamedSource, RefreshPolicy, WidgetAction, WidgetDefinition,
-    WidgetElement, WidgetField, WidgetInstance, WidgetResult, WidgetSource, WidgetStyle,
-    WorkbenchState, WorkspaceCommand, WorkspaceDocument,
+    WidgetElement, WidgetField, WidgetInstance, WidgetLibrary, WidgetResult, WidgetSource,
+    WidgetStyle, WorkbenchState, WorkspaceCommand, WorkspaceDocument,
 };
 use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
 use daedalus_ui::settings::{Control::*, SettingsAction, SettingsDialog};
@@ -201,6 +201,9 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.activate(CustomApplyDefinition);
     dialog.set_value(CustomName, "Build");
 
+    dialog
+        .custom
+        .accept_template_library(WidgetLibrary::default());
     let SettingsAction::Workbench { request, .. } = dialog.activate(CustomSaveTemplate) else {
         panic!("expected the template library update")
     };
@@ -347,6 +350,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
             "status": "light"
         })
     );
+    dialog
+        .custom
+        .accept_template_library(WidgetLibrary::default());
     let SettingsAction::Workbench { request, .. } = dialog.activate(CustomSaveTemplate) else {
         panic!("expected a template library update")
     };
@@ -355,7 +361,10 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     };
     assert_eq!(templates[0].definition, definition);
 
-    dialog.custom.library.templates = templates;
+    dialog.custom.accept_template_library(WidgetLibrary {
+        revision: 1,
+        templates,
+    });
     dialog.activate(CustomBack);
     dialog.activate(CustomNew);
     dialog.activate(CustomTemplate);

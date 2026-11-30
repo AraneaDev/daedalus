@@ -14,7 +14,7 @@ if not set -q __daedalus_fish_initialized
     end
 
     function __daedalus_prompt --on-event fish_prompt
-        set -l encoded_pwd (string replace -a -- '%' '%25' $PWD | string replace -a -- ' ' '%20')
+        set -l encoded_pwd (string escape --style=url -- "$PWD")
         set -l host $hostname
         if test -z "$host"
             set host localhost

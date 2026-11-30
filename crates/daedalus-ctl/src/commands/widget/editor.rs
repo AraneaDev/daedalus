@@ -26,13 +26,18 @@ pub(super) async fn edit(
             .unwrap_or_default(),
     };
     let text = encode(client, template).await?;
-    let draft = decode_text(client, edit_text(&text)?).await?;
-    Change::Edit {
-        id,
-        draft: Some(draft),
-        name: None,
-        display: Default::default(),
+    let edited = edit_text(&text)?;
+    let saved = async {
+        let draft = decode_text(client, edited.text()?).await?;
+        Change::Edit {
+            id,
+            draft: Some(draft),
+            name: None,
+            display: Default::default(),
+        }
+        .save_at(client, workspace, state, selection.json)
+        .await
     }
-    .save_at(client, workspace, state, selection.json)
-    .await
+    .await;
+    edited.finish(saved)
 }

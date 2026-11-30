@@ -1,7 +1,12 @@
 use super::{PersistenceWriteState, Registry, WorkspaceRecord, rejected_snapshot};
+use crate::isolation::{
+    COMPOSE_PROJECT_NAME_ENV, available_compose_project, find_compose_file,
+    sanitize_compose_project,
+};
+use crate::manifest;
 use crate::persistence::{PersistedState, PersistedWorkspace};
-use daedalus_proto::WorkspaceId;
-use std::collections::{HashMap, HashSet};
+use daedalus_proto::{WorkspaceId, strip_windows_verbatim_prefix};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use tracing::{info, warn};
@@ -43,8 +48,8 @@ impl RestoreBatch {
             return;
         }
 
-        let root_status = root_is_directory(&entry.root_dir).await;
-        if matches!(root_status, Ok(false)) {
+        let root_status = root_availability(&entry.root_dir).await;
+        if matches!(root_status, Ok(RootAvailability::Missing)) {
             info!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(),
                 "skipping persisted workspace whose root_dir no longer exists");
             self.needs_resave = true;
@@ -61,16 +66,30 @@ impl RestoreBatch {
         self.needs_resave |= entry.slot_index != slot;
         entry.slot_index = slot;
 
-        if let Err(error) = root_status {
-            warn!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(), %error,
-                "could not inspect persisted workspace root; deferring");
-            self.deferred.push(entry);
-            return;
+        match root_status {
+            Ok(RootAvailability::Available | RootAvailability::Missing) => {}
+            Ok(RootAvailability::DanglingAlias) => {
+                warn!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(),
+                    "registered workspace alias has no available checkout; deferring");
+                self.needs_resave |= !entry.awaiting_checkout_target;
+                entry.awaiting_checkout_target = true;
+                self.deferred.push(entry);
+                return;
+            }
+            Err(error) => {
+                warn!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(), %error,
+                    "could not inspect persisted workspace root; deferring");
+                self.deferred.push(entry);
+                return;
+            }
         }
 
         match prepare_restored_workspace(&entry, HashMap::new(), self.reserved_ports.clone()).await
         {
             Ok(record) => {
+                self.needs_resave |= entry.awaiting_checkout_target
+                    || entry.registered_checkout_root.is_none()
+                        && record.registered_checkout_root.is_some();
                 self.reserved_ports
                     .extend(record.reserved_ports.iter().copied());
                 self.ready.push(record);
@@ -90,8 +109,15 @@ async fn prepare_restored_workspace(
     reserved_ports: HashSet<u16>,
 ) -> Result<WorkspaceRecord, daedalus_proto::ProtoError> {
     use daedalus_proto::ProtoError;
-    let mut record =
-        Registry::prepare_registered_workspace(entry, environment, reserved_ports).await?;
+    // Restore planned these identities together before preparing any workspace.
+    let mut record = Registry::prepare_registered_workspace(
+        entry,
+        environment,
+        reserved_ports,
+        &HashSet::new(),
+        false,
+    )
+    .await?;
     if record.pending_compose_override.is_none() {
         return Ok(record);
     }
@@ -105,19 +131,103 @@ async fn prepare_restored_workspace(
     .map_err(|error| ProtoError::Internal(format!("Workspace restoration task failed: {error}")))?
 }
 
-async fn root_is_directory(root: &Path) -> io::Result<bool> {
+enum RootAvailability {
+    Available,
+    Missing,
+    DanglingAlias,
+}
+
+fn root_not_found(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+async fn root_availability(root: &Path) -> io::Result<RootAvailability> {
     match tokio::fs::metadata(root).await {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
+        Ok(metadata) if metadata.is_dir() => Ok(RootAvailability::Available),
+        Ok(_) => Ok(RootAvailability::Missing),
+        Err(error) if root_not_found(&error) => match tokio::fs::symlink_metadata(root).await {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Ok(RootAvailability::DanglingAlias)
+            }
+            Ok(metadata) if metadata.is_dir() => Ok(RootAvailability::Available),
+            Ok(_) => Ok(RootAvailability::Missing),
+            Err(error) if root_not_found(&error) => Ok(RootAvailability::Missing),
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     }
+}
+
+fn plan_compose_projects(
+    mut entries: Vec<PersistedWorkspace>,
+    active: HashMap<WorkspaceId, Option<String>>,
+    mut retired: BTreeSet<String>,
+) -> (Vec<PersistedWorkspace>, BTreeSet<String>, bool) {
+    let original_retired_count = retired.len();
+    let mut owners: HashMap<_, _> = active
+        .iter()
+        .filter_map(|(id, name)| Some((name.as_ref()?.clone(), *id)))
+        .collect();
+    let proposals: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            if active.contains_key(&entry.id) {
+                return None;
+            }
+            let can_inspect = entry.root_dir.is_absolute()
+                && entry.awaiting_registered_checkout().is_none_or(|expected| {
+                    std::fs::canonicalize(&entry.root_dir)
+                        .map(strip_windows_verbatim_prefix)
+                        .is_ok_and(|path| path == expected)
+                });
+            let external = entry.compose_project_override.clone().or_else(|| {
+                if !can_inspect {
+                    return None;
+                }
+                manifest::load_project_manifest(&entry.root_dir)?
+                    .env
+                    .remove(COMPOSE_PROJECT_NAME_ENV)
+            });
+            if let Some(label) = &external
+                && !label.is_empty()
+            {
+                retired.insert(label.clone());
+            }
+            let preferred = entry.compose_project_name.clone().or_else(|| {
+                (external.is_none() && can_inspect && find_compose_file(&entry.root_dir).is_some())
+                    .then(|| sanitize_compose_project(&entry.name, entry.slot_index))
+            })?;
+            if owners
+                .insert(preferred.clone(), entry.id)
+                .is_some_and(|owner| owner != entry.id)
+            {
+                // A shared historical label cannot identify which registration
+                // owns a running container. Leave that project alone.
+                retired.insert(preferred.clone());
+            }
+            Some(preferred)
+        })
+        .collect();
+    let mut reserved: HashSet<_> = owners.into_keys().chain(retired.iter().cloned()).collect();
+    let mut changed = retired.len() != original_retired_count;
+    for (entry, preferred) in entries.iter_mut().zip(proposals) {
+        let Some(preferred) = preferred else { continue };
+        let project = if retired.contains(&preferred) {
+            let new_name = available_compose_project(preferred.clone(), entry.id, &reserved);
+            warn!(workspace_id = %entry.id, retired_project = %preferred, project = %new_name,
+                "old Compose project is reserved for shared or external use; containers were left untouched");
+            new_name
+        } else {
+            preferred
+        };
+        reserved.insert(project.clone());
+        changed |= entry.compose_project_name.as_ref() != Some(&project);
+        entry.compose_project_name = Some(project);
+    }
+    (entries, retired, changed)
 }
 
 impl Registry {
@@ -142,9 +252,17 @@ impl Registry {
 
         let root_dir = root_dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let canonical = std::fs::canonicalize(root_dir).ok()?;
+            let canonical = strip_windows_verbatim_prefix(std::fs::canonicalize(root_dir).ok()?);
             candidates.into_iter().find(|entry| {
-                std::fs::canonicalize(&entry.root_dir).is_ok_and(|path| path == canonical)
+                if entry
+                    .awaiting_registered_checkout()
+                    .is_some_and(|expected| expected != canonical)
+                {
+                    return false;
+                }
+                std::fs::canonicalize(&entry.root_dir)
+                    .map(strip_windows_verbatim_prefix)
+                    .is_ok_and(|path| path == canonical)
             })
         })
         .await
@@ -177,7 +295,7 @@ impl Registry {
                 Ok(snapshot)
             }
             Err(err) => {
-                *mode = PersistenceWriteState::Rejected;
+                mode.reject(&self.snapshot_rejected);
                 Err(io::Error::new(
                     err.kind(),
                     format!("failed to load {}: {err}", path.display()),
@@ -197,13 +315,33 @@ impl Registry {
         self.load_project_lists(&mut state).await;
         state.workspaces.sort_by_key(|ws| ws.slot_index);
 
-        let mut batch = {
+        let (mut batch, active) = {
             let workspaces = self.workspaces.read().await;
-            RestoreBatch::new(&workspaces)
+            let active = workspaces
+                .iter()
+                .map(|(id, record)| (*id, record.compose_project_identity.clone()))
+                .collect();
+            (RestoreBatch::new(&workspaces), active)
         };
-        for entry in state.workspaces {
+        let (entries, mut retired_projects, changed_projects) =
+            tokio::task::spawn_blocking(move || {
+                plan_compose_projects(state.workspaces, active, state.retired_compose_projects)
+            })
+            .await
+            .map_err(io::Error::other)?;
+        batch.needs_resave |= changed_projects;
+        for entry in entries {
             batch.add(entry).await;
         }
+        // Keep ownership conservative if the manifest changed after the planning pass.
+        for record in &batch.ready {
+            if let Some(label) = &record.external_compose_project
+                && !label.is_empty()
+            {
+                batch.needs_resave |= retired_projects.insert(label.clone());
+            }
+        }
+        *self.retired_compose_projects.write().await = retired_projects;
 
         let count = batch.ready.len();
         {

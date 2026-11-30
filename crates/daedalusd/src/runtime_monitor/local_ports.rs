@@ -1,4 +1,6 @@
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(target_os = "linux")]
+use crate::process::inventory::LinuxProcessTree;
+#[cfg(all(test, unix))]
 use crate::process::inventory::descendant_pids_including_roots;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 use crate::process::inventory::descendant_pids_with_comms;
@@ -199,64 +201,101 @@ pub fn discover_local_ports_for_roots(root_pids: &[u32]) -> Vec<PortMapping> {
     if root_pids.is_empty() {
         return Vec::new();
     }
+    LinuxPortInventory::capture()
+        .map(|inventory| inventory.ports_for_roots(root_pids))
+        .unwrap_or_default()
+}
 
-    let mut inode_to_port = HashMap::new();
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            for (inode, port) in parse_proc_net_tcp(&content) {
-                inode_to_port.entry(inode).or_insert(port);
-            }
-        }
+/// Samples all workspace root sets from one Linux host inventory.
+#[cfg(target_os = "linux")]
+pub(super) fn discover_local_ports_for_batch(root_sets: &[Vec<u32>]) -> Vec<Vec<PortMapping>> {
+    if root_sets.iter().all(Vec::is_empty) {
+        return vec![Vec::new(); root_sets.len()];
     }
-    if inode_to_port.is_empty() {
-        return Vec::new();
-    }
-
-    let mut pids: Vec<u32> = descendant_pids_including_roots(root_pids)
-        .into_iter()
-        .collect();
-    pids.sort_unstable();
-
-    let mut by_port: BTreeMap<u16, Option<String>> = BTreeMap::new();
-    for pid in pids {
-        let Ok(fd_entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-            continue;
-        };
-        let mut comm_cache: Option<Option<String>> = None;
-        for entry in fd_entries.flatten() {
-            let Ok(target) = std::fs::read_link(entry.path()) else {
-                continue;
-            };
-            let Some(inode) = parse_socket_inode(&target) else {
-                continue;
-            };
-            let Some(&host_port) = inode_to_port.get(&inode) else {
-                continue;
-            };
-            let service = comm_cache
-                .get_or_insert_with(|| read_process_comm(pid))
-                .clone();
-            match by_port.get_mut(&host_port) {
-                Some(existing) if existing.is_none() && service.is_some() => {
-                    *existing = service;
-                }
-                Some(_) => {}
-                None => {
-                    by_port.insert(host_port, service);
-                }
-            }
-        }
-    }
-
-    by_port
-        .into_iter()
-        .map(|(host_port, service)| PortMapping {
-            host_port,
-            container_port: None,
-            service,
-            source: PortSource::LocalProcess,
-        })
+    let Some(inventory) = LinuxPortInventory::capture() else {
+        return vec![Vec::new(); root_sets.len()];
+    };
+    root_sets
+        .iter()
+        .map(|roots| inventory.ports_for_roots(roots))
         .collect()
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxPortInventory {
+    inode_to_port: HashMap<u64, u16>,
+    processes: LinuxProcessTree,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxPortInventory {
+    fn capture() -> Option<Self> {
+        let mut inode_to_port = HashMap::new();
+        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                for (inode, port) in parse_proc_net_tcp(&content) {
+                    inode_to_port.entry(inode).or_insert(port);
+                }
+            }
+        }
+        if inode_to_port.is_empty() {
+            return None;
+        }
+        Some(Self {
+            inode_to_port,
+            processes: LinuxProcessTree::capture(),
+        })
+    }
+
+    fn ports_for_roots(&self, root_pids: &[u32]) -> Vec<PortMapping> {
+        let mut pids: Vec<u32> = self
+            .processes
+            .descendants_including_roots(root_pids)
+            .into_iter()
+            .collect();
+        pids.sort_unstable();
+
+        let mut by_port: BTreeMap<u16, Option<String>> = BTreeMap::new();
+        for pid in pids {
+            let Ok(fd_entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+                continue;
+            };
+            let mut comm_cache: Option<Option<String>> = None;
+            for entry in fd_entries.flatten() {
+                let Ok(target) = std::fs::read_link(entry.path()) else {
+                    continue;
+                };
+                let Some(inode) = parse_socket_inode(&target) else {
+                    continue;
+                };
+                let Some(&host_port) = self.inode_to_port.get(&inode) else {
+                    continue;
+                };
+                let service = comm_cache
+                    .get_or_insert_with(|| read_process_comm(pid))
+                    .clone();
+                match by_port.get_mut(&host_port) {
+                    Some(existing) if existing.is_none() && service.is_some() => {
+                        *existing = service;
+                    }
+                    Some(_) => {}
+                    None => {
+                        by_port.insert(host_port, service);
+                    }
+                }
+            }
+        }
+
+        by_port
+            .into_iter()
+            .map(|(host_port, service)| PortMapping {
+                host_port,
+                container_port: None,
+                service,
+                source: PortSource::LocalProcess,
+            })
+            .collect()
+    }
 }
 
 /// Discovers local TCP listening ports bound by processes in the subtrees rooted at `root_pids`

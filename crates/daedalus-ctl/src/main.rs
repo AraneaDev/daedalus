@@ -166,7 +166,7 @@ enum WorkspaceAction {
         compose_down: bool,
         #[arg(long)]
         remove_worktree: bool,
-        #[arg(long)]
+        #[arg(long, requires = "remove_worktree")]
         force: bool,
     },
 }
@@ -655,10 +655,21 @@ mod tests {
     }
 
     #[test]
+    fn force_close_requires_worktree_removal() {
+        let id_str = Uuid::new_v4().to_string();
+        let invalid =
+            Cli::try_parse_from(["daedalus-ctl", "workspace", "close", &id_str, "--force"])
+                .unwrap_err();
+        assert_eq!(
+            invalid.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
     fn parses_v0_0_3_cli_subcommands_and_presets() {
         let id = Uuid::new_v4();
         let id_str = id.to_string();
-
         let ws_close = Cli::try_parse_from([
             "daedalus-ctl",
             "workspace",

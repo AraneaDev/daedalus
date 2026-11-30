@@ -1,5 +1,5 @@
 use super::Registry;
-use crate::pane_actor::PaneHandle;
+use crate::pane_actor::{PaneHandle, terminal_grid_dimensions};
 use daedalus_proto::{
     Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
 };
@@ -356,12 +356,15 @@ impl Registry {
                     .and_then(daedalus_proto::canonical_agent_preset),
             )
         };
+        let (cols, rows) = terminal_grid_dimensions(cols, rows)?;
         merged_env.extend(pane_env);
 
         let pane_id = PaneId::new();
-        let launch = self
-            .shell_integration
-            .build_launch_spec(command.as_deref(), shell.as_deref());
+        let launch = self.shell_integration.build_launch_spec_with_env(
+            command.as_deref(),
+            shell.as_deref(),
+            &merged_env,
+        );
 
         let mut spawned = self
             .supervisor

@@ -1,6 +1,6 @@
 use super::*;
 use daedalus_proto::{PaneStatus, PaneSummary, SetupInspection, WorkspaceInfo};
-use daedalus_ui::bridge::WorkbenchOperation;
+use daedalus_ui::bridge::{PaneSelection, WorkbenchOperation};
 use daedalus_ui::setup_review::SetupAction;
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 use std::sync::mpsc::{Receiver, channel};
@@ -402,6 +402,7 @@ fn workspace(name: &str) -> WorkspaceInfo {
         injected_env: Default::default(),
         port_offset: 0,
         compose_project_name: None,
+        compose_teardown_available: None,
         git_branch: None,
         git_status: None,
         bound_ports: vec![],
@@ -409,6 +410,84 @@ fn workspace(name: &str) -> WorkspaceInfo {
         external_statuses: vec![],
         manifest: None,
     }
+}
+
+#[test]
+fn installer_resume_and_finish_preserve_the_current_workspace_and_settings() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    w.begin_review();
+    w.app
+        .handle_setup_action(SetupAction::Install(vec!["installer".into()]));
+    let UiCommand::CreateManualWorkspace { session, .. } = w.command() else {
+        panic!("expected setup creation");
+    };
+    let install_workspace = workspace("Installer workspace");
+    let workspace_id = install_workspace.id;
+    let pane_id = install_workspace.panes[2].id;
+    w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
+        session,
+        workspace: install_workspace.clone(),
+    });
+    assert!(matches!(w.command(), UiCommand::InstallSetupTool { .. }));
+    w.app.handle_daemon_event(UiEvent::SetupInstallerStarted {
+        workspace_id,
+        pane_id,
+    });
+    assert!(w.app.setup_installer_is_running());
+
+    let other = workspace("Other");
+    let other_id = other.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![
+            install_workspace.clone(),
+            other.clone(),
+        ]));
+    w.app.activate_workspace(other_id);
+    w.app.open_workspace_settings();
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![install_workspace, other]));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(w.app.setup_installer_is_running());
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert!(w.app.state.settings.open);
+
+    w.commands.try_iter().for_each(drop);
+    w.app
+        .handle_daemon_event(UiEvent::SetupInstallerFinished(pane_id, Some(7)));
+    let UiCommand::InspectSetup { session, .. } = w.command() else {
+        panic!("expected a background setup check");
+    };
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    w.app.activate_workspace(workspace_id);
+    assert_eq!(w.app.state.active_workspace_id, Some(workspace_id));
+    assert!(
+        !w.app.state.setup_review.open,
+        "a pending background check must leave the terminal usable"
+    );
+    let focused_pane = w.app.state.focused_pane_id().unwrap();
+    w.app.commit_text("stay in the terminal".into());
+    assert!(
+        matches!(w.command(), UiCommand::SendTerminalText { pane_id, text }
+            if pane_id == focused_pane && text == "stay in the terminal")
+    );
+
+    w.app.open_workspace_settings();
+    w.app.handle_daemon_event(UiEvent::SetupInspected {
+        session,
+        result: Ok(inspection()),
+    });
+    assert_eq!(w.app.state.active_workspace_id, Some(workspace_id));
+    assert!(w.app.state.settings.open);
+    assert!(!w.app.state.setup_review.open);
+    assert!(w.app.state.setup_review.feedback.contains("exited 7"));
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    w.app.activate_workspace(workspace_id);
+    assert!(w.app.state.setup_review.open);
+    assert!(w.app.state.setup_review.feedback.contains("exited 7"));
 }
 
 #[test]
@@ -601,6 +680,108 @@ fn review_revisit_preserves_tool_commands_and_disconnect_clears_pending_creation
 }
 
 #[test]
+fn find_submits_the_current_query_after_initial_hydration() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connecting;
+    let ws = workspace("Search during startup");
+    let pane_id = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app
+        .handle_ui_action(UiAction::SearchText("during startup".into()));
+    w.app
+        .handle_ui_action(UiAction::SearchSetQuery("current query".into()));
+    w.app.handle_ui_action(UiAction::SearchNext);
+    assert!(w.app.state.search.as_ref().unwrap().error.is_some());
+    assert!(w.idle());
+
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(matches!(
+        w.command(),
+        UiCommand::SearchPane { pane_id: target, query, .. }
+            if target == pane_id && query == "current query"
+    ));
+    assert!(w.app.state.search.as_ref().unwrap().error.is_none());
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(w.idle());
+}
+
+#[test]
+fn find_retries_the_retained_query_when_the_bridge_reconnects() {
+    let mut w = Workbench::new();
+    let ws = workspace("Search");
+    let pane_id = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app
+        .handle_ui_action(UiAction::SearchText("retained".into()));
+    let UiCommand::SearchPane {
+        generation: interrupted,
+        ..
+    } = w.command()
+    else {
+        panic!("expected the original search");
+    };
+
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    let bridge = w.app.bridge.take();
+    w.app.handle_ui_action(UiAction::SearchNext);
+    assert!(w.app.state.search.as_ref().unwrap().error.is_some());
+    assert!(w.idle());
+
+    w.app.bridge = bridge;
+    w.app
+        .handle_daemon_event(UiEvent::Snapshot(daedalus_proto::GridSnapshot {
+            pane_id,
+            seq: 1,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: Vec::new(),
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: None,
+            insight: None,
+        }));
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let UiCommand::SearchPane {
+        pane_id: target,
+        query,
+        generation,
+        ..
+    } = w.command()
+    else {
+        panic!("expected the retained query after reconnect");
+    };
+    assert_eq!(target, pane_id);
+    assert_eq!(query, "retained");
+    assert_ne!(interrupted, generation);
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id,
+        generation,
+        matches: Vec::new(),
+        total_scrollback: 0,
+    });
+    assert_eq!(
+        w.app
+            .state
+            .search
+            .as_ref()
+            .unwrap()
+            .result_label()
+            .as_deref(),
+        Some("No matches")
+    );
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(w.idle());
+}
+
+#[test]
 fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_session() {
     use daedalus_proto::{GridRow, GridSnapshot, SearchMatch};
     let mut w = Workbench::new();
@@ -622,6 +803,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
             .map(|n| GridRow {
                 links: Vec::new(),
                 wraps: false,
+                wrap_column: None,
                 row_index: n,
                 abs_row: 100 + u64::from(n),
                 cells: vec![],
@@ -661,6 +843,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         matches: [101, 5]
             .into_iter()
             .map(|abs_row| SearchMatch {
+                continuations: Vec::new(),
                 abs_row,
                 start_col: 0,
                 end_col: 4,
@@ -677,6 +860,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         generation,
         offset_from_bottom,
         count,
+        ..
     } = w.command()
     else {
         panic!("expected history request")
@@ -835,7 +1019,7 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     second.launch_preset = Some("claude".into());
     w.app.handle_daemon_event(UiEvent::PaneSpawned {
         summary: second,
-        select_tab: true,
+        select_tab: PaneSelection::Select,
     });
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
     let choices = w.app.state.failure_recipients.take().unwrap();
@@ -903,14 +1087,25 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
         entry.id.clone(),
     ));
     assert!(!w.app.state.settings.open);
-    assert!(
-        matches!(w.command(), UiCommand::LaunchAssignment { workspace_id, assignment, cols, rows, ..}
-            if workspace_id == id && assignment == entry && (cols, rows) == (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS))
-    );
+    let UiCommand::LaunchAssignment {
+        workspace_id,
+        assignment,
+        cols,
+        rows,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("expected runner launch");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(assignment, entry);
+    assert_eq!((cols, rows), (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
     w.app.handle_daemon_event(UiEvent::AssignmentStarted {
         workspace_id: id,
         pane_id: runner,
         assignment: entry.clone(),
+        navigation,
     });
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     assert_eq!(assignments::load_bindings(id).unwrap()[&runner], entry.id);
@@ -1040,6 +1235,7 @@ fn clicked_links_follow_the_scrollback_view_and_remote_host_boundary() {
         row_index: 0,
         abs_row: 0,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: text
             .chars()
@@ -1302,6 +1498,81 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
 }
 
 #[test]
+fn resize_retries_once_and_ignores_superseded_geometry() {
+    use daedalus_ui::bridge::TerminalResizeOutcome;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Sizing");
+    let pane_id = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    let mut metrics = ViewportMetrics {
+        size: (900, 600).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let failure = |ticket| UiEvent::TerminalResizeFinished {
+        pane_id,
+        ticket,
+        outcome: TerminalResizeOutcome::Failed {
+            retryable: true,
+            message: "PTY resize refused".into(),
+        },
+    };
+    let request = |w: &Workbench| {
+        let UiCommand::ResizePane {
+            pane_id: pane,
+            cols,
+            rows,
+            ticket,
+        } = w.command()
+        else {
+            panic!("expected a resize command");
+        };
+        assert_eq!(pane, pane_id);
+        (ticket, (cols, rows))
+    };
+
+    w.app.resize_panes(&layout);
+    let (first, target) = request(&w);
+    w.app.resize_panes(&layout);
+    assert!(w.idle());
+    w.app.handle_daemon_event(failure(first));
+    w.app.resize_panes(&layout);
+    let (retry, retried) = request(&w);
+    assert_ne!(first, retry);
+    assert_eq!(retried, target);
+
+    w.app.handle_daemon_event(failure(first));
+    w.app.resize_panes(&layout);
+    assert!(w.idle());
+    w.app.handle_daemon_event(failure(retry));
+    w.app.resize_panes(&layout);
+    assert!(w.idle());
+
+    metrics.size.height += 120;
+    let newer = w.app.layout_for(metrics);
+    w.app.resize_panes(&newer);
+    let (old, old_target) = request(&w);
+    metrics.size.height += 120;
+    let latest = w.app.layout_for(metrics);
+    w.app.resize_panes(&latest);
+    assert!(w.idle());
+    w.app.handle_daemon_event(failure(old));
+    w.app.resize_panes(&latest);
+    let (new, new_target) = request(&w);
+    assert_ne!(new_target, old_target);
+    w.app.handle_daemon_event(UiEvent::TerminalResizeFinished {
+        pane_id,
+        ticket: new,
+        outcome: TerminalResizeOutcome::Confirmed,
+    });
+    w.app.resize_panes(&latest);
+    assert!(w.idle());
+}
+
+#[test]
 fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_rows() {
     use daedalus_proto::{GridRow, GridSnapshot};
     use daedalus_ui::selection::{CellPos, Selection};
@@ -1319,11 +1590,11 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
     let agent = layout.pane(PaneRole::Agent).unwrap();
     let transport = w.app.bridge.take();
     w.app.resize_panes(&layout);
-    assert!(w.app.state.last_sent_sizes.is_empty());
+    assert!(w.app.resize_requests.is_empty());
     w.app.bridge = transport;
     w.app.resize_panes(&layout);
     assert!(
-        matches!(w.command(), UiCommand::ResizePane { pane_id, rows, cols}
+        matches!(w.command(), UiCommand::ResizePane { pane_id, rows, cols, ..}
             if pane_id == pane && (cols, rows) == (agent.cols, agent.rows))
     );
     w.app.resize_panes(&layout);
@@ -1343,6 +1614,7 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
             .map(|row| GridRow {
                 links: Vec::new(),
                 wraps: false,
+                wrap_column: None,
                 row_index: row,
                 abs_row: 50 + u64::from(row),
                 cells: vec![],
@@ -1363,7 +1635,7 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
     w.app.handle_ui_action(UiAction::SendBytes(vec![b'x']));
     assert!(w.app.state.panes[&pane].selection.is_none());
     w.app.handle_daemon_event(UiEvent::Disconnected);
-    assert!(w.app.state.last_sent_sizes.is_empty());
+    assert!(w.app.resize_requests.is_empty());
 }
 
 #[test]
@@ -1404,6 +1676,7 @@ fn terminal_mouse_reports_live_clicks_and_shift_preserves_selection() {
         rows_data: vec![GridRow {
             links: Vec::new(),
             wraps: false,
+            wrap_column: None,
             row_index: 0,
             abs_row: 0,
             cells: vec![],
@@ -1598,6 +1871,7 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
             dirty_rows: vec![GridRow {
                 links: Vec::new(),
                 wraps: false,
+                wrap_column: None,
                 row_index: 0,
                 abs_row: 0,
                 cells: vec![],
@@ -1613,7 +1887,7 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
         .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::ResyncRequired {
             pane_id: agent,
         }));
-    assert!(matches!(w.command(), UiCommand::RequestSnapshot { pane_id} if pane_id == agent));
+    assert!(matches!(w.command(), UiCommand::RecoverSnapshot { pane_id} if pane_id == agent));
     w.app
         .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::CommandFinished {
             pane_id: runner,
@@ -2314,7 +2588,7 @@ fn reopen_with_setup_creates_and_launches_agents_only() {
     // The setup only arrives on the workspace the daemon creates.
     let ws = reopen_first(&mut w, Some(stored_setup()));
     assert!(!w.app.state.workspace_form.open);
-    let UiCommand::LaunchStoredSetup(workspace_id) = w.command() else {
+    let UiCommand::LaunchStoredSetup { workspace_id, .. } = w.command() else {
         panic!("expected a launch without saving setup")
     };
     assert_eq!(workspace_id, ws.id);
@@ -2324,6 +2598,71 @@ fn reopen_with_setup_creates_and_launches_agents_only() {
     });
     assert_eq!(w.app.state.active_workspace_id, Some(ws.id));
     assert!(!w.app.state.setup_review.open);
+}
+
+#[test]
+fn dismissed_recent_reopen_registers_the_workspace_without_launching_or_selecting_it() {
+    for setup in [Some(stored_setup()), None] {
+        use daedalus_ui::workspace_form::Control;
+        let mut w = Workbench::new();
+        start_screen_with_recent(&mut w, true);
+        let current = workspace("Current");
+        let current_id = current.id;
+        w.app
+            .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![current]));
+        w.commands.try_iter().for_each(drop);
+        w.app.state.workspace_form.set_focus(Control::Recent(0));
+        w.app.workspace_form_key(&Key::Named(NamedKey::Enter));
+        let UiCommand::CreateManualWorkspace { session, .. } = w.command() else {
+            panic!("expected workspace creation");
+        };
+        w.app.workspace_form_key(&Key::Named(NamedKey::Escape));
+        w.app.open_workspace_settings();
+        assert!(w.app.state.settings.open);
+        w.commands.try_iter().for_each(drop);
+
+        let mut created = workspace("Project");
+        let new_id = created.id;
+        created.setup = setup;
+        w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
+            session,
+            workspace: created,
+        });
+        assert!(
+            w.app
+                .state
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.id == new_id)
+        );
+        assert_eq!(w.app.state.active_workspace_id, Some(current_id));
+        assert!(w.app.state.settings.open);
+        assert!(w.idle());
+    }
+}
+
+#[test]
+fn recent_setup_reply_preserves_navigation_after_a_current_reopen() {
+    let mut w = Workbench::new();
+    start_screen_with_recent(&mut w, true);
+    let reopened = reopen_first(&mut w, Some(stored_setup()));
+    let UiCommand::LaunchStoredSetup { workspace_id, .. } = w.command() else {
+        panic!("expected reviewed launch");
+    };
+    assert_eq!(workspace_id, reopened.id);
+    let other = workspace("Other");
+    let other_id = other.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![reopened, other]));
+    w.app.activate_workspace(other_id);
+    w.app.open_workspace_settings();
+    assert!(w.app.state.settings.open);
+    w.app.handle_daemon_event(UiEvent::SetupApplied {
+        workspace_id,
+        error: None,
+    });
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert!(w.app.state.settings.open);
 }
 
 #[test]
@@ -2414,7 +2753,7 @@ fn reopen_failures_are_reported_where_the_user_is() {
         session,
         workspace: ws.clone(),
     });
-    assert!(matches!(w.command(), UiCommand::LaunchStoredSetup(_)));
+    assert!(matches!(w.command(), UiCommand::LaunchStoredSetup { .. }));
     w.app.handle_daemon_event(UiEvent::SetupApplied {
         workspace_id: ws.id,
         error: Some("agent missing".into()),
@@ -2447,6 +2786,10 @@ fn reopen_dismissed_then_form_reopened(
     w.app.handle_workspace_form(WorkspaceFormAction::Cancel);
     w.app.handle_ui_action(UiAction::NewWorkspace);
     assert!(w.app.state.workspace_form.open);
+    w.app
+        .state
+        .workspace_form
+        .set_value(Control::Folder, "/newer");
     let mut ws = workspace("Project");
     ws.setup = setup;
     w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
@@ -2457,37 +2800,47 @@ fn reopen_dismissed_then_form_reopened(
 }
 
 #[test]
-fn dismissed_reopen_still_applies_the_stored_setup() {
+fn dismissed_reopen_with_setup_leaves_the_newer_form_and_skips_launch() {
+    use daedalus_ui::workspace_form::Control;
     let mut w = Workbench::new();
     start_screen_with_recent(&mut w, true);
     let ws = reopen_dismissed_then_form_reopened(&mut w, Some(stored_setup()));
-    let applied = std::iter::from_fn(|| w.commands.try_recv().ok())
-        .find(|command| matches!(command, UiCommand::LaunchStoredSetup(_)));
-    let Some(UiCommand::LaunchStoredSetup(workspace_id)) = applied else {
-        panic!("the created workspace must get its setup")
-    };
-    assert_eq!(workspace_id, ws.id);
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == ws.id)
+    );
+    assert!(w.app.state.workspace_form.open);
+    assert_eq!(
+        w.app.state.workspace_form.value(Control::Folder),
+        Some("/newer")
+    );
+    assert!(w.idle());
 }
 
 #[test]
-fn dismissed_reopen_without_setup_still_reviews_the_workspace() {
+fn dismissed_reopen_without_setup_does_not_reuse_the_newer_form() {
+    use daedalus_ui::workspace_form::Control;
     let mut w = Workbench::new();
     start_screen_with_recent(&mut w, true);
     let ws = reopen_dismissed_then_form_reopened(&mut w, None);
-    let inspect = std::iter::from_fn(|| w.commands.try_recv().ok())
-        .find(|command| matches!(command, UiCommand::InspectSetup { .. }));
-    let Some(UiCommand::InspectSetup {
-        session, root_dir, ..
-    }) = inspect
-    else {
-        panic!("the created workspace must be reviewed, not left empty")
-    };
-    assert_eq!(root_dir, ws.root_dir);
-    w.app.handle_daemon_event(UiEvent::SetupInspected {
-        session,
-        result: Ok(inspection()),
-    });
-    assert!(w.app.state.setup_review.open);
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == ws.id)
+    );
+    assert!(w.app.state.workspace_form.open);
+    assert!(!w.app.state.workspace_form.submitting());
+    assert_eq!(
+        w.app.state.workspace_form.value(Control::Folder),
+        Some("/newer")
+    );
+    assert!(!w.app.state.setup_review.open);
+    assert!(w.idle());
 }
 
 #[test]
@@ -2645,8 +2998,12 @@ fn native_workspace_selection_disambiguates_names_restores_focus_and_rejects_sta
     );
 }
 
-#[test]
-fn image_preview_button_does_not_report_terminal_motion() {
+fn image_preview_mouse_fixture() -> (
+    Workbench,
+    PaneId,
+    ViewportMetrics,
+    daedalus_ui::layout::Rect,
+) {
     use daedalus_proto::{Cell, GridRow, MouseTracking};
     use daedalus_ui::selection::{CellPos, Selection};
 
@@ -2656,6 +3013,8 @@ fn image_preview_button_does_not_report_terminal_motion() {
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
     let view = w.app.state.panes.get_mut(&pane).unwrap();
+    view.summary.cols = 200;
+    view.scrollback_len = 100;
     view.terminal_modes.mouse = MouseTracking::Any;
     view.terminal_modes.sgr_mouse = true;
     view.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(8, 0)));
@@ -2663,6 +3022,7 @@ fn image_preview_button_does_not_report_terminal_motion() {
         row_index: 0,
         abs_row: 0,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: "image.png"
             .chars()
@@ -2682,12 +3042,151 @@ fn image_preview_button_does_not_report_terminal_motion() {
         .layout_for(metrics)
         .preview_button(&w.app.state, 1.)
         .unwrap();
+    (w, pane, metrics, button)
+}
+
+#[test]
+fn image_preview_button_does_not_report_terminal_motion() {
+    let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
     w.app
         .move_pointer(button.x + 2., button.y + 2., Some(metrics));
     assert!(w.idle(), "the image button sent terminal input");
     w.app
         .move_pointer(button.x - 10., button.y + 2., Some(metrics));
     assert!(matches!(w.command(), UiCommand::SendInput { pane_id, .. } if pane_id == pane));
+}
+
+#[test]
+fn image_preview_button_wheel_keeps_local_scrollback() {
+    let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
+    w.app.pointer.position = (button.x + 2., button.y + 2.);
+    w.app
+        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., 1.));
+    assert!(
+        matches!(
+            w.command(),
+            UiCommand::RequestScrollback { pane_id, .. } if pane_id == pane
+        ),
+        "the image Preview button forwarded wheel input to the terminal application"
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
+    use daedalus_proto::{GridRow, GridSnapshot, SearchMatch};
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Tall terminal history");
+    let pane = ws.panes[0].id;
+    ws.panes[0].cols = 120;
+    ws.panes[0].rows = 400;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index: u16, abs_row: u64| GridRow {
+        row_index: index,
+        abs_row,
+        wraps: false,
+        wrap_column: None,
+        links: vec![],
+        cells: vec![],
+    };
+    w.app.handle_daemon_event(UiEvent::Snapshot(GridSnapshot {
+        pane_id: pane,
+        seq: 1,
+        cols: 120,
+        rows: 400,
+        cursor: Default::default(),
+        rows_data: (0..400).map(|i| row(i, 100 + u64::from(i))).collect(),
+        scrollback_len: 100,
+        history_generation: 0,
+        terminal_modes: Default::default(),
+        activity: None,
+        insight: None,
+    }));
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app
+        .handle_ui_action(UiAction::SearchText("needle".into()));
+    let UiCommand::SearchPane { generation, .. } = w.command() else {
+        panic!("expected search");
+    };
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id: pane,
+        generation,
+        total_scrollback: 100,
+        matches: vec![SearchMatch {
+            continuations: Vec::new(),
+            abs_row: 0,
+            start_col: 0,
+            end_col: 6,
+        }],
+    });
+    let load_history = |w: &mut Workbench, requested, applied, first| {
+        let UiCommand::RequestScrollback {
+            pane_id,
+            generation,
+            offset_from_bottom,
+            count,
+            ..
+        } = w.command()
+        else {
+            panic!("expected a bounded history request");
+        };
+        assert_eq!((pane_id, offset_from_bottom, count), (pane, requested, 256));
+        w.app.handle_daemon_event(UiEvent::ScrollbackLoaded {
+            pane_id,
+            generation,
+            total_scrollback: 100,
+            rows: (0..256).map(|i| row(i, first + u64::from(i))).collect(),
+        });
+        let view = &w.app.state.panes[&pane];
+        assert_eq!(
+            (view.scroll_offset, view.visible_rows()[0].abs_row),
+            (applied, first)
+        );
+    };
+    load_history(&mut w, 244, 244, 0);
+    w.app.scroll_pane(pane, -1, Some(400));
+    load_history(&mut w, 243, 243, 1);
+    w.app.handle_ui_action(UiAction::ScrollPageUp);
+    load_history(&mut w, 498, 244, 0);
+    w.app.handle_ui_action(UiAction::ScrollPageDown);
+    let view = &w.app.state.panes[&pane];
+    assert_eq!(
+        (view.scroll_offset, view.visible_rows()[0].abs_row),
+        (0, 100)
+    );
+
+    w.app
+        .state
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .set_rendered_rows(40);
+    w.app
+        .handle_ui_action(UiAction::SearchSetQuery("another needle".into()));
+    let UiCommand::SearchPane { generation, .. } = w.command() else {
+        panic!("expected search for offscreen live content");
+    };
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id: pane,
+        generation,
+        total_scrollback: 100,
+        matches: vec![SearchMatch {
+            continuations: Vec::new(),
+            abs_row: 300,
+            start_col: 0,
+            end_col: 6,
+        }],
+    });
+    let view = &w.app.state.panes[&pane];
+    assert!(!view.follows_live());
+    assert_eq!(view.visible_rows().len(), 40);
+    assert_eq!(view.visible_rows()[20].abs_row, 300);
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    let view = &w.app.state.panes[&pane];
+    assert!(view.follows_live());
+    assert_eq!(view.visible_rows()[0].abs_row, 100);
 }
 
 #[test]
@@ -2711,6 +3210,7 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         row_index: 0,
         abs_row: 3,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: "image.png"
             .chars()
@@ -2811,6 +3311,40 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         (4, 4, Some(selection))
     );
     assert!(w.idle());
+}
+
+#[test]
+fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
+    use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::selection::{CellPos, Selection};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Wrapped preview");
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index, wraps, text: &str| GridRow {
+        row_index: index,
+        abs_row: u64::from(index) * 2,
+        wraps,
+        wrap_column: None,
+        links: vec![],
+        cells: text
+            .chars()
+            .map(|ch| Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let view = w.app.state.panes.get_mut(&pane).unwrap();
+    view.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(5, 2)));
+    view.viewport_rows = vec![row(0, true, "reports/ima"), row(1, false, "ge.png   ")];
+    assert_eq!(
+        w.app.state.selected_png_path().as_deref(),
+        Some("reports/image.png")
+    );
+    w.app.state.panes.get_mut(&pane).unwrap().viewport_rows[0].wraps = false;
+    assert!(w.app.state.selected_png_path().is_none());
 }
 
 #[test]
@@ -2918,6 +3452,7 @@ fn cargo_bar_runs_on_the_selected_workspace_without_taking_agent_focus() {
         let UiCommand::LaunchAssignment {
             workspace_id,
             assignment,
+            navigation,
             ..
         } = w.command()
         else {
@@ -2932,12 +3467,13 @@ fn cargo_bar_runs_on_the_selected_workspace_without_taking_agent_focus() {
         let pane = runner.id;
         w.app.handle_daemon_event(UiEvent::PaneSpawned {
             summary: runner,
-            select_tab: false,
+            select_tab: PaneSelection::Preserve,
         });
         w.app.handle_daemon_event(UiEvent::AssignmentStarted {
             workspace_id: id,
             pane_id: pane,
             assignment,
+            navigation,
         });
 
         assert_eq!(w.app.state.focused_pane_id(), Some(agent));
@@ -3046,4 +3582,999 @@ fn temporary_persistence_warning_clears_on_healthy_or_legacy_reconnect() {
             health == Some(TemporarySnapshotRejected)
         );
     }
+}
+
+#[test]
+fn accessibility_can_choose_send_and_cancel_failure_recipients() {
+    use accesskit::{Action, ActionRequest, TreeId};
+
+    let mut ws = workspace("Failure recipients");
+    let workspace_id = ws.id;
+    let original_agent = ws.panes[0].id;
+    let runner = ws.panes[2].id;
+    ws.panes[2].has_failure_trace = true;
+    let mut alternate = ws.panes[0].clone();
+    alternate.id = PaneId::new();
+    let chosen = alternate.id;
+    ws.panes.push(alternate);
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, original_agent);
+    w.app.state.session_names.insert(chosen, "Reviewer".into());
+    w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
+    let mut controls = accessibility::TerminalControls::default();
+    let request =
+        |app: &DaedalusApp, controls: &mut accessibility::TerminalControls, label: &str, action| {
+            let tree = accessibility::workbench_tree(&app.state, 960., 640., 1., controls);
+            let (target_node, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) && node.supports_action(action))
+                .expect("actionable recipient control");
+            ActionRequest {
+                target_node: *target_node,
+                target_tree: TreeId::ROOT,
+                action,
+                data: None,
+            }
+        };
+    let old = request(&w.app, &mut controls, "Cancel", Action::Click);
+    let cancel = controls.choice_action(&mut w.app.state, &old).unwrap();
+    w.app.handle_ui_action(cancel);
+    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.idle());
+
+    w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
+    let reviewer = w.app.state.failure_recipient_label(chosen);
+    let focus = request(&w.app, &mut controls, &reviewer, Action::Focus);
+    assert!(controls.choice_action(&mut w.app.state, &old).is_none());
+    let focus = controls.choice_action(&mut w.app.state, &focus).unwrap();
+    w.app.handle_ui_action(focus);
+    assert_eq!(w.app.state.focused_pane_id(), Some(original_agent));
+    assert!(w.idle());
+    let send = request(&w.app, &mut controls, "Send failure", Action::Click);
+    let action = controls.choice_action(&mut w.app.state, &send).unwrap();
+    w.app.handle_ui_action(action);
+    assert!(
+        matches!(w.command(), UiCommand::ForwardRunnerFailureToAgent { runner_pane_id, agent_pane_id }
+        if (runner_pane_id, agent_pane_id) == (runner, chosen))
+    );
+    assert_eq!(w.app.state.focused_pane_id(), Some(chosen));
+}
+
+#[test]
+fn find_reports_a_match_entirely_beyond_the_passive_pane_width() {
+    use daedalus_proto::SearchMatch;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Wide passive pane");
+    ws.panes[0].cols = 120;
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.toggle_search(pane_id);
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let mut layout = w.app.layout_for(metrics);
+    layout
+        .panes
+        .iter_mut()
+        .find(|pane| pane.role == PaneRole::Agent)
+        .unwrap()
+        .cols = 40;
+    let bar = layout.terminal_search_bar(&w.app.state, 1.);
+    let mut controls = accessibility::TerminalControls::default();
+    for (start_col, expected) in [(90, "Off-screen"), (38, "(1/1)")] {
+        let search = w.app.state.search.as_mut().unwrap();
+        search.set_query("needle".into());
+        search.set_results(
+            0,
+            vec![SearchMatch {
+                continuations: Vec::new(),
+                abs_row: 0,
+                start_col,
+                end_col: start_col + 6,
+            }],
+        );
+        let tree = accessibility::workbench_tree_with_layout(
+            &w.app.state,
+            960.,
+            640.,
+            1.,
+            &mut controls,
+            bar,
+            Some(&layout),
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(expected))
+        );
+    }
+}
+
+#[test]
+fn close_uses_authoritative_compose_availability_on_open_and_submit() {
+    use accesskit::Action;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("External Compose");
+    let id = ws.id;
+    ws.compose_project_name = Some("external".into());
+    ws.compose_teardown_available = Some(false);
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.open_close_modal_for_workspace(id);
+    assert!(!w.app.state.close_modal.compose_down);
+    w.app.handle_ui_action(UiAction::CloseModalToggleCompose);
+    assert!(!w.app.state.close_modal.compose_down);
+
+    let mut controls = accessibility::TerminalControls::default();
+    let rendered = accessibility::workbench_tree(&w.app.state, 960., 640., 1., &mut controls);
+    let compose = rendered
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Stop Docker Compose"));
+    assert!(
+        compose.is_none_or(|(_, node)| node.is_disabled() && !node.supports_action(Action::Click))
+    );
+
+    w.app.state.close_modal.close();
+    ws.compose_teardown_available = None;
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.open_close_modal_for_workspace(id);
+    assert!(w.app.state.close_modal.compose_down);
+
+    ws.compose_teardown_available = Some(false);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.confirm_close_workspace();
+    assert!(
+        matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
+    );
+}
+
+#[test]
+fn covering_surfaces_preserve_unread_terminal_attention() {
+    use daedalus_proto::{GridDelta, GridSnapshot, ServerEvent, types::TerminalActivity};
+
+    for surface in ["terminal", "board", "recipients", "local"] {
+        let mut w = Workbench::new();
+        let mut ws = workspace("Unread");
+        let pane_id = ws.panes[0].id;
+        ws.panes[2].has_failure_trace = true;
+        let mut other_agent = ws.panes[0].clone();
+        other_agent.id = PaneId::new();
+        ws.panes.push(other_agent);
+        w.app.state.set_workspaces(vec![ws]);
+        w.app.state.select_session(
+            w.app.state.active_workspace_id.unwrap(),
+            PaneRole::Agent,
+            pane_id,
+        );
+        w.app.focused = true;
+        let activity = |attention_seq| {
+            Some(TerminalActivity {
+                title: "Test agent".into(),
+                attention_seq,
+            })
+        };
+        w.app.handle_daemon_event(UiEvent::Snapshot(GridSnapshot {
+            pane_id,
+            seq: 1,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: vec![],
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: activity(0),
+            insight: None,
+        }));
+        match surface {
+            "board" => w.app.open_agent_board(),
+            "recipients" => w.app.handle_ui_action(UiAction::ForwardFailureToAgent),
+            "local" => {
+                use daedalus_proto::actions::ActionOrigin;
+                use daedalus_proto::actions_v2::{ActionRequest, client_local::Prompt};
+                w.app.state.local_prompt = Some(Box::new(Prompt {
+                    approval_id: uuid::Uuid::new_v4(),
+                    requester: ActionOrigin::DaemonRpc,
+                    request: ActionRequest::ClipboardReadText {},
+                    expires_in_ms: 1000,
+                }));
+            }
+            _ => {}
+        }
+        w.app
+            .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+                pane_id,
+                seq: 2,
+                cols: 80,
+                rows: 24,
+                cursor: Default::default(),
+                dirty_rows: vec![],
+                history_generation: 0,
+                scrollback_len: None,
+                terminal_modes: Default::default(),
+                activity: activity(1),
+                insight: None,
+            })));
+        assert_eq!(
+            w.app.state.panes[&pane_id].unread_attention,
+            surface != "terminal",
+            "{surface}"
+        );
+    }
+}
+
+#[test]
+fn external_pane_membership_prunes_removed_session_names() {
+    let mut w = Workbench::new();
+    let ws = workspace("Remote close");
+    let old = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    w.app
+        .state
+        .session_names
+        .insert(old, "Old bound agent".into());
+    let mut current = ws;
+    current.panes.remove(0);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![current]));
+    assert!(!w.app.state.panes.contains_key(&old));
+    assert!(!w.app.state.session_names.contains_key(&old));
+}
+
+#[test]
+fn advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies() {
+    use daedalus_proto::{GridRow, SearchMatch};
+    use daedalus_ui::bridge::AnchoredScrollback;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Anchored Find");
+    let pane_id = workspace.panes[0].id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app
+        .handle_daemon_event(UiEvent::AnchoredScrollbackCapability(true));
+    w.app.state.toggle_search(pane_id);
+    let search = w.app.state.search.as_mut().unwrap();
+    search.set_query("needle".into());
+    let generation = search.generation;
+    let view = w.app.state.panes.get_mut(&pane_id).unwrap();
+    view.viewport_rows.push(GridRow {
+        abs_row: 9000,
+        ..test_grid_row()
+    });
+    let hit = SearchMatch {
+        abs_row: 103,
+        start_col: 0,
+        end_col: 1,
+        continuations: Vec::new(),
+    };
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id,
+        generation,
+        total_scrollback: 1000,
+        matches: vec![hit.clone()],
+    });
+    let UiCommand::RequestScrollbackAt {
+        pane_id: source,
+        ticket: stale,
+        abs_row: 103,
+        history_generation: 0,
+        count,
+    } = w.command()
+    else {
+        panic!("history Find must request an anchored page");
+    };
+    assert_eq!(source, pane_id);
+    assert_eq!(count, w.app.state.panes[&pane_id].history_page_rows());
+    let page = |offset_from_bottom| AnchoredScrollback {
+        history_generation: 0,
+        total_scrollback: 1000,
+        offset_from_bottom,
+        rows: vec![GridRow {
+            abs_row: 103,
+            ..test_grid_row()
+        }],
+    };
+
+    let search = w.app.state.search.as_mut().unwrap();
+    search.set_query("new query".into());
+    let generation = search.generation;
+    w.app.handle_daemon_event(UiEvent::ScrollbackAt {
+        pane_id,
+        ticket: stale,
+        result: Ok(page(Some(44))),
+    });
+    assert!(w.app.state.panes[&pane_id].follows_live());
+
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id,
+        generation,
+        total_scrollback: 1000,
+        matches: vec![hit],
+    });
+    let UiCommand::RequestScrollbackAt { ticket, .. } = w.command() else {
+        panic!("current query must request its own anchor");
+    };
+    assert_ne!(ticket, stale);
+    w.app.handle_daemon_event(UiEvent::ScrollbackAt {
+        pane_id,
+        ticket,
+        result: Ok(page(Some(87))),
+    });
+    let view = &w.app.state.panes[&pane_id];
+    assert_eq!((view.scroll_offset, view.requested_scroll_offset), (87, 87));
+    assert_eq!(view.visible_rows()[0].abs_row, 103);
+    assert!(w.idle());
+
+    fn test_grid_row() -> GridRow {
+        GridRow {
+            abs_row: 0,
+            row_index: 0,
+            cells: Vec::new(),
+            links: Vec::new(),
+            wraps: false,
+            wrap_column: None,
+        }
+    }
+}
+
+#[test]
+fn anchored_find_survives_a_deferred_snapshot_and_refreshes_for_resize() {
+    use daedalus_proto::{GridDelta, GridRow, GridSnapshot, SearchMatch, ServerEvent};
+    use daedalus_ui::bridge::AnchoredScrollback;
+
+    for resize in [false, true] {
+        let mut w = Workbench::new();
+        let workspace = workspace("Anchored Find while hydrating");
+        let pane_id = workspace.panes[0].id;
+        let (cols, rows) = (workspace.panes[0].cols, workspace.panes[0].rows);
+        w.app.state.set_workspaces(vec![workspace]);
+        w.app
+            .handle_daemon_event(UiEvent::AnchoredScrollbackCapability(true));
+        let row = |abs_row| GridRow {
+            abs_row,
+            row_index: 0,
+            wraps: false,
+            wrap_column: None,
+            links: Vec::new(),
+            cells: Vec::new(),
+        };
+        w.app.state.toggle_search(pane_id);
+        w.app
+            .handle_ui_action(UiAction::SearchText("needle".into()));
+        let UiCommand::SearchPane { generation, .. } = w.command() else {
+            panic!("expected Search request");
+        };
+        w.app.handle_daemon_event(UiEvent::SearchResults {
+            pane_id,
+            generation,
+            total_scrollback: 100,
+            matches: vec![SearchMatch {
+                abs_row: 103,
+                start_col: 0,
+                end_col: 1,
+                continuations: Vec::new(),
+            }],
+        });
+        let UiCommand::RequestScrollbackAt { ticket, count, .. } = w.command() else {
+            panic!("expected initial Find anchor");
+        };
+        assert_eq!(count, usize::from(rows));
+
+        w.app.handle_daemon_event(UiEvent::DeferredSnapshot {
+            pane_id,
+            snapshot: Some(GridSnapshot {
+                pane_id,
+                seq: 1,
+                cols,
+                rows,
+                cursor: Default::default(),
+                rows_data: vec![row(700)],
+                scrollback_len: 100,
+                history_generation: 0,
+                terminal_modes: Default::default(),
+                activity: None,
+                insight: None,
+            }),
+            retry_on_visible: true,
+        });
+        let revised_rows = rows - 1;
+        if resize {
+            w.app
+                .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+                    pane_id,
+                    seq: 2,
+                    cols,
+                    rows: revised_rows,
+                    cursor: Default::default(),
+                    dirty_rows: vec![row(720)],
+                    scrollback_len: Some(100),
+                    history_generation: 0,
+                    terminal_modes: Default::default(),
+                    activity: None,
+                    insight: None,
+                })));
+        }
+
+        let reply = |ticket, offset| UiEvent::ScrollbackAt {
+            pane_id,
+            ticket,
+            result: Ok(AnchoredScrollback {
+                history_generation: 0,
+                total_scrollback: 100,
+                offset_from_bottom: Some(offset),
+                rows: vec![row(103)],
+            }),
+        };
+        w.app.handle_daemon_event(reply(ticket, 78));
+        let active_offset = if resize {
+            assert!(w.app.state.panes[&pane_id].follows_live());
+            let UiCommand::RequestScrollbackAt {
+                ticket: revised_ticket,
+                abs_row: 103,
+                history_generation: 0,
+                count,
+                ..
+            } = w.command()
+            else {
+                panic!("expected a refreshed Find anchor after resize");
+            };
+            assert_ne!(revised_ticket, ticket);
+            assert_eq!(count, usize::from(revised_rows));
+            w.app.handle_daemon_event(reply(revised_ticket, 79));
+            79
+        } else {
+            78
+        };
+        let view = &w.app.state.panes[&pane_id];
+        assert_eq!(
+            (view.scroll_offset, view.visible_rows()[0].abs_row),
+            (active_offset, 103)
+        );
+        assert!(w.idle());
+    }
+}
+
+#[test]
+fn exited_terminal_preserves_history_and_selection_when_input_is_attempted() {
+    use daedalus_proto::PaneStatus;
+    use daedalus_ui::selection::{CellPos, Selection};
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Review exited runner");
+    let pane_id = ws.panes[2].id;
+    ws.panes[2].status = PaneStatus::Exited { code: Some(3) };
+    let workspace_id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Runner, pane_id);
+    let selection = Selection::new(CellPos::new(0, 20), CellPos::new(1, 20));
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.scroll_offset = 7;
+    pane.requested_scroll_offset = 7;
+    pane.selection = Some(selection);
+
+    w.app.handle_ui_action(UiAction::SendBytes(b"a".to_vec()));
+    w.app.commit_text("日本語".into());
+    w.app
+        .send_focused_terminal_input(|pane_id| UiCommand::Paste {
+            pane_id,
+            data: b"paste".to_vec(),
+        });
+
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
+    let pane = &w.app.state.panes[&pane_id];
+    assert_eq!(
+        (
+            pane.scroll_offset,
+            pane.requested_scroll_offset,
+            pane.selection
+        ),
+        (7, 7, Some(selection))
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn terminal_gestures_retire_when_the_screen_generation_or_tab_changes() {
+    use daedalus_proto::{Cell, GridDelta, GridRow, ServerEvent};
+    use daedalus_ui::selection::{CellPos, Selection};
+
+    for screen_switch in [false, true] {
+        let mut w = Workbench::new();
+        let mut ws = workspace("Selection");
+        let first = ws.panes[0].id;
+        let other = PaneId::new();
+        let mut new_agent = ws.panes[0].clone();
+        new_agent.id = other;
+        ws.panes.push(new_agent);
+        let workspace = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .state
+            .select_session(workspace, PaneRole::Agent, first);
+        let row = |text: &str| GridRow {
+            row_index: 0,
+            abs_row: 0,
+            wraps: false,
+            wrap_column: None,
+            links: Vec::new(),
+            cells: text
+                .chars()
+                .map(|ch| Cell {
+                    text: ch.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        w.app
+            .state
+            .panes
+            .get_mut(&first)
+            .unwrap()
+            .viewport_rows
+            .push(row("old"));
+        let metrics = ViewportMetrics {
+            size: (960, 640).into(),
+            scale_factor: 1.,
+            cell: (8., 16.),
+        };
+        let area = w
+            .app
+            .layout_for(metrics)
+            .pane(PaneRole::Agent)
+            .unwrap()
+            .viewport;
+        w.app.pointer.position = (area.x + 1., area.y + 1.);
+        w.app.click_at(metrics);
+        w.app.move_pointer(area.x + 9., area.y + 1., Some(metrics));
+        let selection = Selection::new(CellPos::new(0, 0), CellPos::new(1, 0));
+        assert_eq!(w.app.state.panes[&first].selection, Some(selection));
+
+        if screen_switch {
+            let pane = &w.app.state.panes[&first];
+            w.app
+                .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+                    pane_id: first,
+                    seq: 1,
+                    cols: pane.summary.cols,
+                    rows: pane.summary.rows,
+                    cursor: Default::default(),
+                    dirty_rows: vec![row("new")],
+                    scrollback_len: Some(0),
+                    history_generation: 1,
+                    terminal_modes: Default::default(),
+                    activity: None,
+                    insight: None,
+                })));
+        } else {
+            w.app.activate_session(HitTarget::SelectSession(other));
+            assert_eq!(w.app.state.focused_pane_id(), Some(other));
+        }
+        w.app.move_pointer(area.x + 17., area.y + 1., Some(metrics));
+        assert_eq!(
+            w.app.state.panes[&first].selection,
+            (!screen_switch).then_some(selection)
+        );
+        assert!(w.app.state.panes[&other].selection.is_none());
+        if screen_switch {
+            // The same physical click on the new screen begins a new gesture.
+            w.app.pointer.position = (area.x + 1., area.y + 1.);
+            w.app.click_at(metrics);
+            assert!(w.app.state.panes[&first].selection.is_none());
+        }
+    }
+}
+
+#[test]
+fn rejected_terminal_input_preserves_history_and_selection() {
+    use daedalus_ui::selection::{CellPos, Selection};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Disconnected terminal");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let selection = Selection::new(CellPos::new(1, 7), CellPos::new(6, 7));
+    let view = w.app.state.panes.get_mut(&pane_id).unwrap();
+    view.selection = Some(selection);
+    view.scroll_offset = 7;
+    view.requested_scroll_offset = 7;
+    w.app.bridge = Some(Box::new(|_| false));
+    w.app
+        .handle_ui_action(UiAction::SendBytes(b"test".to_vec()));
+    let view = &w.app.state.panes[&pane_id];
+    assert_eq!((view.scroll_offset, view.selection), (7, Some(selection)));
+    w.app.bridge = Some(Box::new(|_| true));
+    w.app
+        .handle_ui_action(UiAction::SendBytes(b"test".to_vec()));
+    let view = &w.app.state.panes[&pane_id];
+    assert_eq!((view.scroll_offset, view.selection), (0, None));
+}
+
+#[test]
+fn vanished_recap_focus_does_not_consume_terminal_ime_or_keypresses() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Recap");
+    let pane_id = ws.panes[0].id;
+    let closed = ws.panes[2].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    let row = daedalus_ui::recap::RecapEntry {
+        pane: Some(closed),
+        label: "Runner finished".into(),
+    };
+    w.app.state.recap.keyboard_row = Some(row.clone());
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: closed });
+    w.app.commit_text("日本語".into());
+    assert!(
+        matches!(w.command(), UiCommand::SendTerminalText { pane_id: target, text }
+        if target == pane_id && text == "日本語")
+    );
+
+    w.app.state.recap.keyboard_row = Some(row);
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::KeyA),
+        &Key::Character("a".into()),
+        Some("a"),
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id: target, data }
+        if target == pane_id && data == b"a")
+    );
+    assert!(w.app.state.recap.keyboard_row.is_none());
+}
+
+#[test]
+fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
+    use accesskit::{Action, ActionRequest, Role, TreeId};
+    use daedalus_proto::{ActivityCursor, ActivityEntry, ActivityKind, ActivityPage};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Recap activity");
+    let workspace_id = ws.id;
+    let pane_id = ws.panes[2].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.recap.select(Some(workspace_id));
+    w.app.state.recap.focus(true);
+    w.app.state.recap.journal(
+        &ActivityPage {
+            workspace_id,
+            cursor: ActivityCursor {
+                epoch: workspace_id,
+                seq: 2,
+            },
+            gap: false,
+            entries: vec![
+                ActivityEntry {
+                    seq: 1,
+                    at_ms: 1,
+                    kind: ActivityKind::Command {
+                        pane_id,
+                        role: PaneRole::Runner,
+                        exit_code: 1,
+                    },
+                },
+                ActivityEntry {
+                    seq: 2,
+                    at_ms: 2,
+                    kind: ActivityKind::Git,
+                },
+            ],
+        },
+        false,
+        false,
+        &w.app.state.panes,
+    );
+    let row = w
+        .app
+        .state
+        .recap_rows(w.app.state.active_workspace().unwrap())
+        .into_iter()
+        .find(|row| row.pane == Some(pane_id))
+        .unwrap();
+    let (width, height, scale) = (1200., 800., 1.);
+    w.app.state.zoomed = false;
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: (width as u32, height as u32).into(),
+        scale_factor: scale,
+        cell: (8., 16.),
+    });
+    let divider = layout.dividers(scale)[0].divider;
+    w.app.focus_divider(Some(divider));
+    w.app.terminal_controls.register_recap(
+        &w.app.state,
+        &[(
+            daedalus_ui::layout::Rect::new(5., 5., 200., 30.),
+            row.clone(),
+        )],
+    );
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        width,
+        height,
+        scale,
+        &mut w.app.terminal_controls,
+        None,
+        Some(&layout),
+    );
+    let (node_id, control) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(row.label.as_str()) && node.role() == Role::Button)
+        .expect("actionable rendered recap row");
+    let node_id = *node_id;
+    assert_ne!(node_id, tree.focus);
+    assert!(control.supports_action(Action::Click));
+    assert!(
+        tree.nodes
+            .iter()
+            .all(|(_, node)| node.label() != Some("Git state changed")
+                || !node.supports_action(Action::Click))
+    );
+    let mut request = ActionRequest {
+        target_tree: TreeId::ROOT,
+        target_node: node_id,
+        action: Action::Focus,
+        data: None,
+    };
+    assert!(w.app.handle_recap_accessibility(&request));
+    assert_eq!(w.app.state.focused_divider, None);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        width,
+        height,
+        scale,
+        &mut w.app.terminal_controls,
+        None,
+        Some(&layout),
+    );
+    assert_eq!(tree.focus, node_id);
+    request.action = Action::Click;
+    assert!(w.app.handle_recap_accessibility(&request));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
+    w.app.state.remove_session(pane_id);
+    assert!(!w.app.handle_recap_accessibility(&request));
+}
+
+#[test]
+fn wheel_reports_live_terminal_cell_and_shift_keeps_native_history() {
+    use daedalus_proto::MouseTracking;
+    let mut w = Workbench::new();
+    let workspace = workspace("Wheel reporting");
+    let pane_id = workspace.panes[0].id;
+    w.app.state.set_workspaces(vec![workspace]);
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.terminal_modes.mouse = MouseTracking::Drag;
+    pane.terminal_modes.sgr_mouse = true;
+    pane.scrollback_len = 100;
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let viewport = w
+        .app
+        .layout_for(metrics)
+        .pane(PaneRole::Agent)
+        .unwrap()
+        .viewport;
+    w.app.pointer.position = (viewport.x + 18., viewport.y + 50.);
+    let wheel = MouseScrollDelta::LineDelta(0., 1.);
+    w.app.scroll_at(Some(metrics), wheel);
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id: id, data } if id == pane_id && data == b"\x1b[<64;3;4M")
+    );
+    assert!(w.app.state.panes[&pane_id].follows_live());
+    w.app.modifiers = ModifiersState::SHIFT;
+    w.app.scroll_at(Some(metrics), wheel);
+    assert!(
+        matches!(w.command(), UiCommand::RequestScrollback { pane_id: id, .. } if id == pane_id)
+    );
+}
+
+#[test]
+fn cursor_mode_changes_plain_navigation_at_the_focused_pane_only() {
+    use winit::keyboard::KeyCode;
+    let mut w = Workbench::new();
+    let workspace = workspace("Cursor key modes");
+    let agent = workspace.panes[0].id;
+    let service = workspace.panes[1].id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app
+        .state
+        .panes
+        .get_mut(&agent)
+        .unwrap()
+        .terminal_modes
+        .application_cursor = true;
+    for (code, key, expected) in [
+        (KeyCode::ArrowUp, NamedKey::ArrowUp, b"\x1bOA"),
+        (KeyCode::ArrowDown, NamedKey::ArrowDown, b"\x1bOB"),
+        (KeyCode::ArrowRight, NamedKey::ArrowRight, b"\x1bOC"),
+        (KeyCode::ArrowLeft, NamedKey::ArrowLeft, b"\x1bOD"),
+        (KeyCode::Home, NamedKey::Home, b"\x1bOH"),
+        (KeyCode::End, NamedKey::End, b"\x1bOF"),
+    ] {
+        w.app
+            .key_pressed(code.into(), &Key::Named(key), None, false);
+        assert!(
+            matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == agent && data == expected)
+        );
+    }
+    w.app.modifiers = ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::ArrowUp.into(),
+        &Key::Named(NamedKey::ArrowUp),
+        None,
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == agent && data == b"\x1b[1;2A")
+    );
+    w.app.modifiers = ModifiersState::empty();
+    w.app.activate_session(HitTarget::SelectSession(service));
+    w.app.key_pressed(
+        KeyCode::ArrowUp.into(),
+        &Key::Named(NamedKey::ArrowUp),
+        None,
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == service && data == b"\x1b[A")
+    );
+}
+
+#[test]
+fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
+    use daedalus_proto::{Cell, GridRow};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Wrapped word");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index, abs_row, text: &str, wrap_column: Option<u16>| GridRow {
+        row_index: index,
+        abs_row,
+        wraps: wrap_column.is_some(),
+        wrap_column,
+        links: vec![],
+        cells: text
+            .chars()
+            .map(|ch| Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    w.app.state.panes.get_mut(&pane_id).unwrap().viewport_rows = vec![
+        row(0, 31, "reports/ima ", Some(11)),
+        row(1, 35, "ge.png next", None),
+        row(2, 36, "unrelated.png", None),
+    ];
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let area = layout.pane(PaneRole::Agent).unwrap().viewport;
+    w.app.pointer.position = (area.x + 1., area.y + 17.);
+    for _ in 0..2 {
+        w.app.click_at(metrics);
+        w.app.handle_left_mouse_up();
+    }
+    assert_eq!(
+        w.app.state.selected_png_path().as_deref(),
+        Some("reports/image.png")
+    );
+    w.app.handle_ui_action(UiAction::PreviewImage);
+    assert!(
+        matches!(w.command(), UiCommand::PreviewImage { pane_id: id, path, .. } if id == pane_id && path == "reports/image.png")
+    );
+
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.viewport_rows[0].wrap_column = None;
+    pane.viewport_rows[0].wraps = false;
+    for _ in 0..2 {
+        w.app.click_at(metrics);
+        w.app.handle_left_mouse_up();
+    }
+    assert_eq!(w.app.state.selected_png_path().as_deref(), Some("ge.png"));
+}
+
+#[test]
+fn stationary_hover_tracks_a_terminal_link_update_without_sending_pty_motion() {
+    use daedalus_proto::{
+        Cell, GridDelta, GridRow, MouseTracking, ServerEvent, TerminalModes, types::LinkSpan,
+    };
+    use daedalus_ui::links::DetectedLink;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Stationary link");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |url: &str| GridRow {
+        abs_row: 20,
+        row_index: 0,
+        wraps: false,
+        wrap_column: None,
+        links: vec![LinkSpan {
+            start: 0,
+            end: 1,
+            url: url.into(),
+        }],
+        cells: vec![Cell {
+            text: "link".into(),
+            ..Default::default()
+        }],
+    };
+    let modes = TerminalModes {
+        mouse: MouseTracking::Any,
+        sgr_mouse: true,
+        ..Default::default()
+    };
+    let first = "https://first.example/path";
+    let second = "https://second.example/path";
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.terminal_modes = modes;
+    pane.viewport_rows.push(row(first));
+    let (cols, rows) = (pane.summary.cols, pane.summary.rows);
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let area = layout.pane(PaneRole::Agent).unwrap().viewport;
+    w.app.move_pointer(area.x + 2., area.y + 2., Some(metrics));
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(first));
+    assert!(matches!(w.command(), UiCommand::SendInput { pane_id: id, .. } if id == pane_id));
+
+    let update = |seq, url| {
+        UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+            pane_id,
+            seq,
+            cols,
+            rows,
+            cursor: Default::default(),
+            dirty_rows: vec![row(url)],
+            history_generation: 0,
+            scrollback_len: None,
+            terminal_modes: modes,
+            activity: None,
+            insight: None,
+        }))
+    };
+    w.app.handle_daemon_event(update(1, second));
+    assert_eq!(
+        w.app.clicked_link(PaneRole::Agent, 0, 0),
+        Some(DetectedLink::Url(second.into()))
+    );
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(first));
+    assert_eq!(w.app.reviewed_clicked_link(PaneRole::Agent, 0, 0), None);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(second));
+    assert_eq!(
+        w.app.reviewed_clicked_link(PaneRole::Agent, 0, 0),
+        Some(DetectedLink::Url(second.into()))
+    );
+    w.app.handle_daemon_event(update(2, first));
+    w.app.refresh_pointer_feedback(&layout, metrics);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(first));
+    w.app.leave_pointer();
+    w.app.refresh_pointer_feedback(&layout, metrics);
+    assert!(w.app.pointer.hovered_url.is_none());
+    assert!(w.idle(), "refreshing hover sent mouse motion to the PTY");
 }

@@ -2,13 +2,16 @@
 
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
-const browserSettings = { workspace: null, baseline: null, conflict: null, library: null, section: "shared", launch: null };
+const browserSettings = { workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0, launch: null };
 const settingsTabs = ["preferences", "shared", "widgets", "templates"];
-const splitBoundary = { min: 25, max: 75, initial: 55 };
-let widgetResults = new Map();
+let widgetResultCache;
 let editorState;
+let editorOpening = 0;
+let templateLibrary = { epoch: null, library: null, read: null };
+const templateReconnectMessage = "The daemon reconnected. Reopen the template editor to continue.";
 let surfaceRequest = 0;
 let surfaceWorkspace = null;
+let surfaceWorkspaceGeneration = -1;
 let surfaceLastRead = 0;
 
 function valueOf(id) { return byId(id).value; }
@@ -35,12 +38,33 @@ function labeledArea(parent, id, label, value = "", rows = 2) {
 function loadSettingsState(workspace) {
   return actionRpc("settings.get", { workspace_id: workspace }, "Workbench");
 }
+function cachedSettingsState(workspace) {
+  return sharedStates.get(workspace);
+}
 function recordSettings(workspace, state) {
-  if ((sharedStates.get(workspace)?.revision ?? -1) > state.revision) return;
+  const previous = sharedStates.get(workspace);
+  if ((previous?.revision ?? -1) > state.revision) return;
   sharedStates.set(workspace, state);
-  if (workspace === workspaceId) renderWorkspaceSurfaces();
+  if (workspace !== workspaceId) return;
+  if (previous && previous.revision !== state.revision) {
+    const { results, orders } = currentWidgetResultCache();
+    const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
+    for (const widget of previous.document.widgets) {
+      const current = widgets.get(widget.id);
+      if (!current || current.name !== widget.name ||
+          stringifyWorkbenchJson(currentDefinition(previous.document, widget)) !== stringifyWorkbenchJson(currentDefinition(state.document, current))) {
+        results.delete(widget.id);
+        orders.delete(widget.id);
+      }
+    }
+  }
+  renderWorkspaceSurfaces();
 }
 function settingsStatus(text) { byId("settings-status").textContent = text; }
+
+const widgetSurfaces = createWidgetSurfaces({
+  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus, currentWidgetSettingsView,
+});
 
 function readBrowserPreference(key, fallback) {
   return storageGet(localStorage, "daedalus.browser." + key) ?? fallback;
@@ -79,6 +103,7 @@ on("preference-activity", "change", () => {
 });
 
 function showSettingsSection(section) {
+  if (browserSettings.section !== section) browserSettings.sectionGeneration++;
   browserSettings.section = section;
   for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section || (name === "shared" && !browserSettings.baseline);
   for (const control of byId("settings-sections").querySelectorAll("button")) {
@@ -87,15 +112,34 @@ function showSettingsSection(section) {
   }
   byId("load-settings-current").hidden = !browserSettings.conflict || !["shared", "widgets"].includes(section);
   if (section === "widgets") renderWidgetSettings();
-  if (section === "templates") void refreshLibrary();
+  if (section === "templates") {
+    renderLibrary();
+    void refreshLibrary();
+  }
 }
 for (const control of byId("settings-sections").querySelectorAll("button")) {
   control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
 }
 
+function isCurrentSettingsView(view) {
+  return byId("settings").open && browserSettings.view === view &&
+    view.workspace === workspaceId && view.generation === workspaceGeneration;
+}
+
+function captureSettingsSection() {
+  const { view, sectionGeneration } = browserSettings;
+  return () => view && isCurrentSettingsView(view) && browserSettings.sectionGeneration === sectionGeneration;
+}
+
+function currentWidgetSettingsView() {
+  const view = browserSettings.view;
+  return view && browserSettings.section === "widgets" && isCurrentSettingsView(view) ? view : null;
+}
+
 async function showSettings() {
   const workspace = workspaceId;
-  Object.assign(browserSettings, { workspace, baseline: null, conflict: null, launch: null });
+  const view = { workspace, generation: workspaceGeneration };
+  Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null });
   byId("settings-save").disabled = true;
   byId("settings-save-launch").disabled = true;
   byId("new-widget").disabled = true;
@@ -110,10 +154,13 @@ async function showSettings() {
   if (!workspace) return;
   try {
     const state = await loadSettingsState(workspace);
-    if (!byId("settings").open || browserSettings.workspace !== workspace) return;
-    replaceSettingsDraft(state);
+    if (!isCurrentSettingsView(view)) return;
+    recordSettings(workspace, state);
+    replaceSettingsDraft(cachedSettingsState(workspace));
     settingsStatus("");
-  } catch (error) { settingsStatus(error.message); }
+  } catch (error) {
+    if (isCurrentSettingsView(view)) settingsStatus(error.message);
+  }
 }
 on("open-settings", "click", () => void showSettings());
 
@@ -136,6 +183,7 @@ function replaceSettingsDraft(state) {
   (doc.assignments ?? []).forEach((assignment) => addSettingsAssignment(assignment));
   populatePaneWidgetSettings(doc.pane_widgets);
   renderWidgetSettings();
+  if (browserSettings.section === "templates") renderLibrary();
 }
 on("load-settings-current", "click", () => {
   if (!browserSettings.conflict) return;
@@ -159,14 +207,14 @@ function addSettingsAssignment(assignment = {}) {
   labeledInput(field, "Role", identity + "-role", role);
   const executable = textInput();
   executable.required = true;
-  executable.value = assignment.argv?.[0] ?? "";
+  const executableValue = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   labeledInput(field, "Executable", identity + "-executable", executable);
   const preset = selectOptions([["", "Custom executable"], ["codex", "Codex"], ["claude", "Claude"], ["agy", "Antigravity"], ["cargo", "Cargo"]], "");
   preset.addEventListener("change", () => {
-    if (preset.value) executable.value = preset.value;
+    if (preset.value) executableValue.set(preset.value);
   });
   labeledInput(field, "Executable preset", identity + "-preset", preset);
-  const args = labeledArea(field, identity + "-arguments", "Arguments, one per line", assignment.argv?.slice(1).join("\n"));
+  const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1));
   const launch = element("input");
   launch.type = "checkbox";
   const label = element("label");
@@ -179,7 +227,7 @@ function addSettingsAssignment(assignment = {}) {
     byId("new-settings-assignment").focus();
   }));
   field.append(controls);
-  field.inputs = { name, role, executable, args, launch };
+  field.inputs = { name, role, readExecutable: executableValue.read, args, launch };
   container.append(field);
   return name;
 }
@@ -236,10 +284,10 @@ function buildSettingsDraft() {
     value && (typeof value !== "object" || Object.values(value).some((item) => item !== null)))) document.pane_widgets = paneWidgets;
   const launch = [];
   document.assignments = [...byId("assignment-settings").children].map((field) => {
-    const { name, role, executable, args, launch: selected } = field.inputs;
+    const { name, role, readExecutable, args, launch: selected } = field.inputs;
     const id = field.dataset.id;
     if (selected.checked) launch.push(id);
-    return { id, name: name.value.trim(), role: role.value, argv: [executable.value.trim(), ...argumentLines(args.value)] };
+    return { id, name: name.value.trim(), role: role.value, argv: [readExecutable(), ...args.read()] };
   });
   return { document, launch };
 }
@@ -275,7 +323,7 @@ on("shared-settings-form", "submit", (event) => {
     let expected = { assignments: browserSettings.reviewedSetup };
     document.assignments = baseline.document.assignments;
     const setupChanged = JSON.stringify(assignments) !== JSON.stringify(document.assignments);
-    if (JSON.stringify(document) !== JSON.stringify(baseline.document) || (!setupChanged && !starting.length)) {
+    if (stringifyWorkbenchJson(document) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
       const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document, scope: null });
       const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
       if (!state) return;
@@ -380,7 +428,7 @@ function currentDefinition(document, widget) {
   return widget.definition ?? document.templates.find(({ id }) => id === widget.template)?.definition;
 }
 
-function stableList(parent, signature, render, selector = "button, input, select, a[href], summary") {
+function stableList(parent, signature, render, selector = "button, input, select, a[href], summary", focusFallback = parent) {
   if (parent.dataset.signature === signature) return;
   const active = document.activeElement;
   const focused = parent.contains(active) && active.matches(selector);
@@ -395,12 +443,15 @@ function stableList(parent, signature, render, selector = "button, input, select
   if (focusedKey) {
     const replacement = [...parent.querySelectorAll(selector)]
       .find((control) => !control.disabled && key(control) === focusedKey);
-    if (replacement) replacement.focus({ preventScroll: true });
-    else {
-      parent.tabIndex = -1;
-      parent.focus({ preventScroll: true });
-    }
+    if (!replacement && focusFallback === parent) parent.tabIndex = -1;
+    (replacement ?? focusFallback).focus({ preventScroll: true });
   }
+}
+
+function displayedWidgetActions(display = {}) {
+  const actions = (display.elements ?? []).filter(({ kind }) => kind === "button").map(({ action }) => action);
+  if (display.primary_action) actions.push(display.primary_action);
+  return new Set(actions);
 }
 
 function renderWidgetSettings() {
@@ -412,13 +463,16 @@ function renderWidgetSettings() {
     return;
   }
   const widgets = state.document.widgets;
-  const signature = JSON.stringify([state.revision, widgets, [...widgetResults]]);
+  const cache = currentWidgetResultCache();
+  const results = browserSettings.workspace === cache.workspace &&
+    cachedSettingsState(cache.workspace)?.revision === state.revision ? cache.results : null;
+  const signature = stringifyWorkbenchJson([state.revision, widgets, results ? [...results] : []]);
   stableList(parent, signature, () => widgets.length ? widgets.map((widget, index) => {
     const card = element("article");
     card.dataset.focusGroup = widget.id;
     card.append(element("h3", widget.name));
     card.append(element("p", widget.id + (widget.pinned ? " · Pinned" : "")));
-    card.append(renderWidgetResult(widgetResults.get(widget.id)));
+    card.append(renderWidgetResult(results?.get(widget.id)));
     const controls = element("div");
     controls.className = "controls";
     const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
@@ -435,9 +489,18 @@ function renderWidgetSettings() {
       earlier, later,
       button("Refresh result", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const workspace = currentSettingsWorkspace();
-        const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
-        adoptWidgetResults(workspace, results, false);
-        settingsStatus("Widget result refreshed.");
+        const view = browserSettings.view;
+        const read = beginWidgetResultRead(workspace, browserSettings.baseline, widget.id);
+        if (!read) throw new Error("Widget definitions changed. Refresh the widget list first.");
+        read.cache.manual = read;
+        try {
+          const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
+          if (adoptWidgetResults(read, results, false) && isCurrentSettingsView(view)) settingsStatus("Widget result refreshed.");
+        } catch (error) {
+          if (isCurrentSettingsView(view)) throw error;
+        } finally {
+          if (read.cache.manual === read) read.cache.manual = null;
+        }
       }), "widget.refresh"),
       button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update"),
       button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove"),
@@ -450,9 +513,9 @@ function renderWidgetSettings() {
       list.className = "button-list";
       for (const action of definition.actions) {
         if (displayed.has(action.id)) {
-          controls.append(button(action.label, () => void invokeWidget(widget, state.revision, action.id, browserSettings.workspace), "widget.activate"));
+          controls.append(button(action.label, () => void widgetSurfaces.invokeWidget(widget.id, state.revision, action.id, browserSettings.workspace), "widget.activate"));
         } else {
-          list.append(button(action.label, () => void invokeWidget(widget, state.revision, action.id, browserSettings.workspace, true), "widget.invoke"));
+          list.append(button(action.label, () => void widgetSurfaces.invokeWidget(widget.id, state.revision, action.id, browserSettings.workspace, true), "widget.invoke"));
         }
       }
       if (list.children.length) {
@@ -480,42 +543,45 @@ on("new-widget", "click", () => openWidgetEditor("widget"));
 on("load-widget-results", "click", (event) => {
   void inDialog("settings", "settings-status", event.currentTarget, async () => {
     const target = currentSettingsWorkspace();
+    const view = browserSettings.view;
     const state = await loadSettingsState(target);
-    if (state.revision !== browserSettings.baseline.revision) {
-      browserSettings.conflict = state;
-      recordSettings(target, state);
+    if (!isCurrentSettingsView(view)) return;
+    recordSettings(target, state);
+    const reviewed = cachedSettingsState(target);
+    if (reviewed.revision !== browserSettings.baseline.revision) {
+      browserSettings.conflict = reviewed;
       byId("load-settings-current").hidden = false;
       settingsStatus("Workspace settings changed. Load current settings to review the new widgets.");
       return;
     }
-    await readWidgetResults(target);
-    settingsStatus("Widget results loaded.");
+    if (await readWidgetResults(target, reviewed) && isCurrentSettingsView(view)) settingsStatus("Widget results loaded.");
   });
 });
 
 function emptyDefinition() {
   return { sources: [], rules: [], actions: [], display: { summary: [], details: [], elements: [] } };
 }
-async function openWidgetEditor(kind, item, definition = item?.definition) {
+async function openWidgetEditor(kind, item, definition = item?.definition, isCurrent = captureSettingsSection()) {
+  if (!isCurrent()) return;
+  const opening = ++editorOpening;
+  const connection = kind === "template" ? currentLibraryConnection() : null;
+  const canOpen = () => opening === editorOpening && isCurrent() && (!connection || libraryConnectionIsCurrent(connection));
   let baseline = browserSettings.baseline;
   if (kind === "template") {
     try {
-      browserSettings.library ??= await readLibrary();
-      baseline = browserSettings.library;
+      baseline = connection.library ?? await readLibrary(connection);
     } catch (error) {
-      settingsStatus(error.message);
+      if (canOpen()) settingsStatus(error.message);
       return;
     }
+    if (!baseline || !canOpen()) return;
   }
   const existing = kind === "template" ? baseline?.templates.some(({ id }) => id === item?.id) : Boolean(item?.id);
   editorState = {
     kind, item, existing, originalId: existing ? item.id : null,
-    workspace: browserSettings.workspace, revision: baseline?.revision, conflict: null,
+    workspace: browserSettings.workspace, revision: baseline?.revision, conflict: null, connection,
   };
-  const title = kind === "template" ? "template" : "widget";
-  byId("widget-editor-heading").textContent = (existing ? "Edit " : "New ") + title;
-  byId("save-widget-editor").textContent = "Save " + title;
-  byId("save-widget-editor").dataset.agentAction = kind === "template" ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+  updateEditorMode();
   byId("widget-pinned-label").hidden = kind === "template";
   byId("preview-widget-editor").disabled = !editorState.workspace;
   byId("preview-widget-editor").title = editorState.workspace ? "" : "Open a workspace to preview a widget.";
@@ -526,12 +592,18 @@ async function openWidgetEditor(kind, item, definition = item?.definition) {
   if (byId("settings").open) swapDialog("settings", "widget-editor");
   else showDialog("widget-editor");
 }
+function updateEditorMode() {
+  const { kind, existing } = editorState;
+  byId("widget-editor-heading").textContent = (existing ? "Edit " : "New ") + kind;
+  byId("save-widget-editor").textContent = "Save " + kind;
+  byId("save-widget-editor").dataset.agentAction = kind === "template" ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+  byId("widget-id").readOnly = existing;
+}
 function populateEditor(item, defined) {
   const definition = defined ?? emptyDefinition();
   const { display = {}, sources = [], rules = [], actions = [] } = definition;
   const appearance = display.appearance ?? {};
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
-  byId("widget-id").readOnly = editorState.existing;
   setValue("widget-name", item?.name ?? "");
   byId("widget-pinned").checked = Boolean(item?.pinned);
   setValue("widget-style", display.style ?? "badge");
@@ -544,7 +616,7 @@ function populateEditor(item, defined) {
   setValue("widget-status-option", appearance.status ?? "light_and_text");
   for (const [id, value] of Object.entries({
     sources, rules, actions, summary: display.summary ?? [], details: display.details ?? [],
-  })) setValue("widget-" + id, JSON.stringify(value, null, 2));
+  })) setValue("widget-" + id, stringifyWorkbenchJson(value, 2));
   byId("widget-elements").replaceChildren();
   (display.elements ?? []).forEach((entry) => addWidgetElement(entry));
 }
@@ -602,7 +674,7 @@ function addWidgetElement(entry = { kind: "label" }) {
     }
     group.elementData = () => ({
       kind: type.value,
-      ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.type === "number" ? Number(input.value) : input.value.trim() || null])),
+      ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, key === "max" ? readProgressMaximum(input.value) : input.value.trim() || null])),
     });
   }
   type.addEventListener("change", () => renderFields({}));
@@ -622,9 +694,22 @@ function updateElementOrder() {
 }
 on("add-widget-element", "click", () => addWidgetElement().focus());
 
+function readProgressMaximum(value) {
+  const invalid = "Progress maximum must be an integer from 1 to 9223372036854775807.";
+  const decimal = /^(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(value);
+  if (!decimal) throw new Error(invalid);
+  const [, whole, fraction = "", exponent = 0] = decimal;
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const length = digits.length + Number(exponent) - fraction.length;
+  if (!digits || length < 1 || length > 19 || /[1-9]/.test(digits.slice(length))) throw new Error(invalid);
+  const maximum = BigInt(digits.padEnd(length, "0").slice(0, length));
+  if (maximum > 9223372036854775807n) throw new Error(invalid);
+  return maximum <= Number.MAX_SAFE_INTEGER ? Number(maximum) : maximum;
+}
+
 function readJsonArray(id, label) {
   try {
-    const value = JSON.parse(valueOf(id));
+    const value = parseWorkbenchJson(valueOf(id));
     if (Array.isArray(value)) return value;
   } catch { /* The label below locates the invalid field. */ }
   throw new Error(label + " must be a JSON array.");
@@ -663,27 +748,41 @@ on("preview-widget-editor", "click", (event) => {
 function returnToSettings() {
   swapDialog("widget-editor", "settings");
   if (browserSettings.section === "widgets") renderWidgetSettings();
-  if (browserSettings.section === "templates") renderLibrary();
+  if (browserSettings.section === "templates") {
+    renderLibrary();
+    if (!currentLibraryConnection().library) void refreshLibrary();
+  }
 }
 on("back-widget-editor", "click", () => {
   if (!byId("widget-editor").dataset.busy) returnToSettings();
 });
+function editorDraft() {
+  // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
+  return JSON.stringify([...byId("widget-form").querySelectorAll("input, select, textarea")].map((field) =>
+    field.type === "checkbox" ? field.checked : [field.value, field.validity.badInput]));
+}
 on("widget-form", "submit", (event) => {
   event.preventDefault();
   void inDialog("widget-editor", "widget-editor-status", event.submitter, async () => {
     const previous = editorState;
     if (previous.conflict) throw new Error("Load the current definition before saving.");
     if (previous.workspace !== workspaceId) throw new Error("The workspace changed. Reopen Settings.");
+    const generation = workspaceGeneration;
+    const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === workspaceGeneration;
+    const submitted = editorDraft();
     const item = { id: valueOf("widget-id").trim(), name: valueOf("widget-name").trim(), definition: editorDefinition() };
     if (!item.name || !item.id) throw new Error("Enter a name and ID.");
+    let saved;
     if (previous.kind === "template") {
-      const templates = [...browserSettings.library.templates.filter(({ id }) => id !== item.id), item];
-      const result = await execute("widget.template.update", { revision: previous.revision, templates });
-      if (result.WidgetLibraryConflict) {
-        markEditorConflict(result.WidgetLibraryConflict);
+      const { connection } = previous;
+      const templates = [...connection.library.templates.filter(({ id }) => id !== item.id), item];
+      const { library, conflict, committed } = await updateLibrary(connection, previous.revision, templates);
+      if (!isCurrent()) return;
+      if (conflict) {
+        markEditorConflict(library);
         return;
       }
-      browserSettings.library = rpc(result, "WidgetLibrary");
+      saved = committed;
     } else {
       const widget = { ...item, pinned: byId("widget-pinned").checked };
       if (previous.item?.template) widget.template = previous.item.template;
@@ -692,14 +791,27 @@ on("widget-form", "submit", (event) => {
       });
       if (result.WorkbenchConflict) {
         recordSettings(previous.workspace, result.WorkbenchConflict);
-        markEditorConflict(result.WorkbenchConflict);
+        if (isCurrent()) markEditorConflict(result.WorkbenchConflict);
         return;
       }
-      browserSettings.baseline = rpc(result, "Workbench");
-      recordSettings(previous.workspace, browserSettings.baseline);
+      saved = rpc(result, "Workbench");
+      recordSettings(previous.workspace, saved);
+      if (!isCurrent()) return;
+      browserSettings.baseline = saved;
+    }
+    const message = previous.kind === "template" ? "Template saved." : "Widget saved.";
+    if (editorDraft() !== submitted) {
+      const entries = previous.kind === "template" ? saved.templates : saved.document.widgets;
+      const current = item.id === valueOf("widget-id").trim() ? entries.find(({ id }) => id === item.id) : undefined;
+      editorState = {
+        ...previous, item: current, existing: Boolean(current), originalId: current?.id ?? null, revision: saved.revision,
+      };
+      updateEditorMode();
+      byId("widget-editor-status").textContent = message + " Your newer edits are still in this draft.";
+      return;
     }
     returnToSettings();
-    settingsStatus(previous.kind === "template" ? "Template saved." : "Widget saved.");
+    settingsStatus(message);
   });
 });
 function markEditorConflict(state) {
@@ -708,69 +820,135 @@ function markEditorConflict(state) {
   byId("widget-editor-status").textContent = "The saved definitions changed. Your draft is available until you load the current definition.";
 }
 on("widget-editor-reload", "click", () => {
-  const conflict = editorState.conflict;
+  let conflict = editorState.conflict;
   if (!conflict) return;
   const editorKind = editorState.kind;
+  if (editorKind === "template") {
+    conflict = recordLibrary(editorState.connection, conflict);
+    if (!conflict) {
+      byId("widget-editor-status").textContent = templateReconnectMessage;
+      return;
+    }
+  }
+  else browserSettings.baseline = conflict;
   const entries = editorKind === "template" ? conflict.templates : conflict.document.widgets;
   const item = entries.find(({ id }) => id === editorState.originalId);
-  if (editorKind === "template") browserSettings.library = conflict;
-  else browserSettings.baseline = conflict;
   editorState = { ...editorState, item, existing: Boolean(item), revision: conflict.revision, conflict: null };
+  updateEditorMode();
   if (item) populateEditor(item, editorKind === "template" ? item.definition : currentDefinition(conflict.document, item));
-  else byId("widget-id").readOnly = false;
   byId("widget-editor-reload").hidden = true;
   byId("widget-editor-status").textContent = item ? "Current definition loaded." : "The original definition is unavailable. Saving creates a new definition.";
 });
 
-async function readLibrary() { return actionRpc("widget.template.list", {}, "WidgetLibrary"); }
-async function refreshLibrary() {
-  try {
-    browserSettings.library = await readLibrary();
-    renderLibrary();
-  } catch (error) { settingsStatus(error.message); }
+function currentLibraryConnection() {
+  const epoch = eventCursor?.epoch;
+  if (epoch && templateLibrary.epoch !== epoch) {
+    if (templateLibrary.epoch) templateLibrary = { epoch, library: null, read: null };
+    else templateLibrary.epoch = epoch;
+  }
+  return templateLibrary;
 }
+
+function libraryConnectionIsCurrent(connection, replyEpoch) {
+  return connection === currentLibraryConnection() && (!replyEpoch || !connection.epoch || replyEpoch === connection.epoch);
+}
+
+function recordLibrary(connection, library, replyEpoch) {
+  if (!libraryConnectionIsCurrent(connection, replyEpoch)) return null;
+  if (replyEpoch && !connection.epoch) connection.epoch = replyEpoch;
+  if (!connection.library || connection.library.revision <= library.revision) connection.library = library;
+  return connection.library;
+}
+
+function readLibrary(connection) {
+  connection.read ??= execute("widget.template.list", {}, { includeEpoch: true })
+    .then(({ value, epoch }) => recordLibrary(connection, rpc(value, "WidgetLibrary"), epoch))
+    .finally(() => { connection.read = null; });
+  return connection.read;
+}
+
+async function updateLibrary(connection, revision, templates, reconnectMessage = templateReconnectMessage) {
+  if (!libraryConnectionIsCurrent(connection)) throw new Error(reconnectMessage);
+  let reply;
+  try {
+    reply = await execute("widget.template.update", { revision, templates }, { includeEpoch: true });
+  } catch (error) {
+    if (!libraryConnectionIsCurrent(connection)) throw new Error(reconnectMessage);
+    throw error;
+  }
+  if (!libraryConnectionIsCurrent(connection, reply.epoch)) throw new Error(reconnectMessage);
+  const conflict = reply.value.WidgetLibraryConflict;
+  const committed = conflict ? null : rpc(reply.value, "WidgetLibrary");
+  const library = recordLibrary(connection, conflict ?? committed, reply.epoch);
+  return { library, conflict, committed };
+}
+async function refreshLibrary() {
+  const isCurrent = captureSettingsSection();
+  const connection = currentLibraryConnection();
+  try {
+    if (await readLibrary(connection) && isCurrent() && libraryConnectionIsCurrent(connection)) renderLibrary();
+  } catch (error) {
+    if (isCurrent() && libraryConnectionIsCurrent(connection)) settingsStatus(error.message);
+  }
+}
+function templateAction(key, label, run, action) {
+  const control = button(label, run, action);
+  control.dataset.focusKey = key;
+  return control;
+}
+
 function renderLibrary() {
   const parent = byId("template-settings-list");
-  const templates = browserSettings.library?.templates ?? [];
-  const signature = JSON.stringify([browserSettings.library?.revision, templates, browserSettings.workspace]);
+  const templatesTab = byId("settings-sections").querySelector('[data-settings-section="templates"]');
+  const connection = currentLibraryConnection();
+  const templates = connection.library?.templates ?? [];
+  const canInstantiate = Boolean(browserSettings.workspace && browserSettings.baseline);
+  const signature = stringifyWorkbenchJson([connection.epoch, connection.library?.revision, templates, browserSettings.workspace, canInstantiate]);
   stableList(parent, signature, () => templates.length ? templates.map((template) => {
     const card = element("article");
+    card.dataset.focusGroup = template.id;
     card.append(element("h3", template.name), element("p", template.id));
     const controls = element("div");
     controls.className = "controls";
-    const instantiate = button("Use template", (event) => widgetOperation("widget.create", {
+    const instantiate = templateAction("use", "Use template", (event) => widgetOperation("widget.create", {
       widget: { id: crypto.randomUUID(), name: template.name, pinned: false, template: template.id },
     }, event.currentTarget, "Template added to the workspace."), "widget.create");
-    instantiate.disabled = !browserSettings.workspace || !browserSettings.baseline;
+    instantiate.disabled = !canInstantiate;
     controls.append(
       instantiate,
-      button("Edit template", () => openWidgetEditor("template", template), "widget.template.update"),
-      button("Export template TOML", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
+      templateAction("edit", "Edit template", () => openWidgetEditor("template", template), "widget.template.update"),
+      templateAction("export", "Export template TOML", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const text = await actionRpc("widget.template.encode", { template }, "WorkbenchToml");
         downloadToml(text, "daedalus-widget-template.toml");
       }), "widget.template.encode"),
-      button("Remove template", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
-        const library = browserSettings.library;
+      templateAction("remove", "Remove template", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
+        const library = connection.library;
         const templates = library.templates.filter(({ id }) => id !== template.id);
-        const reply = await execute("widget.template.update", { revision: library.revision, templates });
-        browserSettings.library = reply.WidgetLibraryConflict ?? rpc(reply, "WidgetLibrary");
+        const { conflict } = await updateLibrary(connection, library.revision, templates,
+          "The daemon reconnected. Review the current template library before removing a template.");
         renderLibrary();
-        settingsStatus(reply.WidgetLibraryConflict ? "The library changed. Review current templates before removing one." : "Template removed.");
+        settingsStatus(conflict ? "The library changed. Review current templates before removing one." : "Template removed.");
       }), "widget.template.update"),
     );
     card.append(controls);
     return card;
-  }) : [element("p", "No widget templates are available.")]);
+  }) : [element("p", "No widget templates are available.")], "button", templatesTab);
 }
 on("new-template", "click", () => {
   void inDialog("settings", "settings-status", null, () => openWidgetEditor("template"));
 });
 on("template-import-form", "submit", (event) => {
   event.preventDefault();
+  const isCurrent = captureSettingsSection();
   void inDialog("settings", "settings-status", event.submitter, async () => {
-    const text = await readTomlFile(byId("template-file"), "Choose a template file first.");
-    const template = await actionRpc("widget.template.decode", { text }, "WidgetTemplate");
-    await openWidgetEditor("template", template);
+    try {
+      const text = await readTomlFile(byId("template-file"), "Choose a template file first.");
+      if (!isCurrent()) return;
+      const template = await actionRpc("widget.template.decode", { text }, "WidgetTemplate");
+      await openWidgetEditor("template", template, template.definition, isCurrent);
+    } catch (error) {
+      if (isCurrent()) throw error;
+    }
   });
 });
 
@@ -790,24 +968,52 @@ function downloadToml(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function adoptWidgetResults(workspace, results, replace) {
-  if (workspace !== workspaceId) return;
-  if (replace) widgetResults = new Map();
-  for (const { id, result } of results) widgetResults.set(id, result);
-  renderWorkspaceSurfaces();
-  if (byId("settings").open && browserSettings.workspace === workspace && browserSettings.section === "widgets") renderWidgetSettings();
+function currentWidgetResultCache() {
+  if (widgetResultCache?.workspace !== workspaceId || widgetResultCache?.generation !== workspaceGeneration) {
+    widgetResultCache = {
+      workspace: workspaceId, generation: workspaceGeneration, results: new Map(), orders: new Map(),
+      sequence: 0, manual: null,
+    };
+  }
+  return widgetResultCache;
 }
-async function readWidgetResults(workspace) {
+function beginWidgetResultRead(workspace, state, target = null) {
+  const cache = currentWidgetResultCache();
+  if (cache.workspace !== workspace || cachedSettingsState(workspace)?.revision !== state.revision) return null;
+  return { cache, revision: state.revision, ids: state.document.widgets.map(({ id }) => id), order: ++cache.sequence, target };
+}
+function adoptWidgetResults(read, snapshots, replace) {
+  const { cache, revision, ids, order } = read;
+  if (cache !== currentWidgetResultCache() || cachedSettingsState(cache.workspace)?.revision !== revision) return false;
+  const incoming = new Map(snapshots.map(({ id, result }) => [id, result]));
+  for (const id of ids) {
+    const forced = cache.manual === read && read.target === id;
+    if (!forced && cache.manual?.target === id && cache.manual.revision === revision) continue;
+    if (order <= (cache.orders.get(id) ?? 0) || (!replace && !incoming.has(id))) continue;
+    if (incoming.has(id)) cache.results.set(id, incoming.get(id));
+    else cache.results.delete(id);
+    // Reads started while this forced refresh was pending may have sampled
+    // the previous value. A later read may supersede the manual result.
+    cache.orders.set(id, forced ? cache.sequence : order);
+  }
+  renderWorkspaceSurfaces();
+  if (currentWidgetSettingsView()) renderWidgetSettings();
+  return true;
+}
+async function readWidgetResults(workspace, state) {
+  const read = beginWidgetResultRead(workspace, state);
+  if (!read) return false;
   const results = await actionRpc("widget.results", { workspace_id: workspace }, "WidgetResults");
-  adoptWidgetResults(workspace, results, true);
+  return adoptWidgetResults(read, results, true);
 }
 
 async function refreshWorkspaceSurface(workspace, force = false) {
   const now = Date.now();
-  const switched = workspace !== surfaceWorkspace;
+  const selection = workspaceGeneration;
+  const switched = workspace !== surfaceWorkspace || selection !== surfaceWorkspaceGeneration;
   if (switched) {
     surfaceWorkspace = workspace;
-    widgetResults = new Map();
+    surfaceWorkspaceGeneration = selection;
     surfaceLastRead = 0;
     renderWorkspaceSurfaces();
   }
@@ -816,9 +1022,10 @@ async function refreshWorkspaceSurface(workspace, force = false) {
   surfaceLastRead = now;
   try {
     const state = await loadSettingsState(workspace);
-    if (generation !== surfaceRequest || workspace !== workspaceId) return;
-    if ((sharedStates.get(workspace)?.revision ?? -1) <= state.revision) recordSettings(workspace, state);
-    if (state.document.widgets.length) await readWidgetResults(workspace);
+    if (generation !== surfaceRequest || workspace !== workspaceId || selection !== workspaceGeneration) return;
+    recordSettings(workspace, state);
+    const reviewed = cachedSettingsState(workspace);
+    if (reviewed.document.widgets.length) await readWidgetResults(workspace, reviewed);
   } catch {
     // The workbench still provides terminal controls while optional panels reconnect.
   }
@@ -827,9 +1034,17 @@ document.addEventListener("workbench:workspace", ({ detail }) => {
   void refreshWorkspaceSurface(detail?.id ?? null);
 });
 document.addEventListener("workbench:events", ({ detail }) => {
+  const previousLibraryConnection = templateLibrary;
+  if (currentLibraryConnection() !== previousLibraryConnection) {
+    if (browserSettings.section === "templates" && browserSettings.view && isCurrentSettingsView(browserSettings.view)) {
+      renderLibrary();
+      void refreshLibrary();
+    }
+  }
   if (detail.gap) {
     sharedStates.clear();
-    splitPaneCache.clear();
+    widgetResultCache = null;
+    clearSplitPaneCache();
   }
   if (workspaceId && (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === workspaceId &&
       /^(settings\.|widget\.|sharing\.|setup\.save_and_launch)/.test(action)))) {
@@ -840,322 +1055,19 @@ document.addEventListener("workbench:pane", () => {
   renderSplitLayout();
   renderPaneWidgetSummary();
 });
-document.addEventListener("workbench:grid", () => renderPaneWidgetSummary());
+document.addEventListener("workbench:grid", renderPaneWidgetSummary);
 
 function renderWorkspaceSurfaces() {
   renderSplitLayout();
-  renderPinnedWidgets();
+  widgetSurfaces.renderPinnedWidgets(workspaceId, cachedSettingsState(workspaceId), currentWidgetResultCache().results);
   renderPaneWidgetSummary();
-}
-function displayedWidgetActions(display = {}) {
-  const actions = (display.elements ?? []).filter(({ kind }) => kind === "button").map(({ action }) => action);
-  if (display.primary_action) actions.push(display.primary_action);
-  return new Set(actions);
-}
-function renderPinnedWidgets() {
-  const parent = byId("pinned-widgets");
-  const state = sharedStates.get(workspaceId);
-  const widgets = state?.document.widgets.filter(({ pinned }) => pinned) ?? [];
-  const signature = JSON.stringify([workspaceId, state?.revision, widgets, [...widgetResults]]);
-  parent.hidden = widgets.length === 0;
-  stableList(parent, signature, () => widgets.map((widget) => {
-    const card = element("article");
-    const definition = currentDefinition(state.document, widget);
-    const display = definition?.display ?? {};
-    const appearance = display.appearance ?? {};
-    const result = widgetResults.get(widget.id);
-    const title = element("h3");
-    if (display.icon) {
-      const icon = element("span", display.icon + " ");
-      icon.setAttribute("aria-hidden", "true");
-      title.append(icon);
-    }
-    title.append(document.createTextNode(widget.name));
-    card.append(title);
-    const elements = display.elements ?? [];
-    const presentation = appearance.status ?? (display.style === "led" ? "light" : "light_and_text");
-    const hasStatus = elements.some(({ kind }) => kind === "status");
-    if (!hasStatus) card.append(renderWidgetResult(result, presentation));
-    if (appearance.accent && /^#[0-9a-f]{6}$/i.test(appearance.accent)) card.style.setProperty("--widget-accent", appearance.accent);
-    if (appearance.width) card.style.setProperty("--widget-width", appearance.width + "px");
-    card.dataset.surface = appearance.surface ?? "";
-    card.dataset.density = appearance.density ?? "";
-    const actions = definition?.actions ?? [];
-    const handled = new Set();
-    const addWidgetAction = (id) => {
-      const action = actions.find((candidate) => candidate.id === id);
-      if (!action || handled.has(action.id)) return;
-      handled.add(action.id);
-      const control = button(action.label, () => void invokeWidget(widget, state.revision, action.id, workspaceId), "widget.activate");
-      if (display.style === "button" && id === display.primary_action) control.classList.add("primary");
-      card.append(control);
-    };
-    let hasDetails = false;
-    for (const entry of elements) {
-      if (entry.kind === "button") addWidgetAction(entry.action);
-      if (entry.kind === "label") card.append(element("p", entry.text));
-      if (entry.kind === "status") {
-        card.append(renderWidgetResult(result, presentation, !hasDetails));
-        hasDetails = true;
-      }
-      if (["counter", "progress"].includes(entry.kind)) {
-        const value = result?.element_values?.[entry.source]?.[entry.field];
-        const label = entry.label ?? entry.field;
-        card.append(element("p", label + " · " + (value ?? "Unavailable")));
-        if (entry.kind === "progress" && Number.isFinite(Number(value)) && entry.max > 0) {
-          const progress = element("progress");
-          progress.max = entry.max;
-          progress.value = Math.max(0, Math.min(entry.max, Number(value)));
-          progress.setAttribute("aria-label", label);
-          card.append(progress);
-        }
-      }
-    }
-    if (display.primary_action) addWidgetAction(display.primary_action);
-    return card;
-  }));
-}
-async function invokeWidget(widget, revision, action, workspace, direct = false) {
-  try {
-    if (workspace !== workspaceId) throw new Error("Select the original workspace before running this action.");
-    const fields = { workspace_id: workspace, widget: widget.id, revision, action_id: action };
-    const result = await actionRpc(direct ? "widget.invoke" : "widget.activate",
-      direct ? fields : { ...fields, ...terminalSize() }, "WidgetAction");
-    const pane = result.Pane ?? result.RunnerStarted?.id;
-    if (pane) {
-      if (byId("settings").open) byId("settings").close();
-      await refreshWorkspace(true);
-      if (workspaceId === workspace && paneSummary(pane)) setPane(pane);
-      return;
-    }
-    const body = byId("widget-action-result");
-    if (result.OpenUrl) {
-      const href = safeTerminalLink(result.OpenUrl);
-      if (!href) throw new Error("Open a supported HTTP or HTTPS address.");
-      const link = element("a", "Open " + href);
-      link.href = href;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      body.replaceChildren(link);
-    } else if (result.Output) body.replaceChildren(renderWidgetResult(result.Output));
-    if (byId("settings").open) swapDialog("settings", "widget-result-dialog");
-    else showDialog("widget-result-dialog");
-  } catch (error) {
-    if (byId("settings").open) settingsStatus(error.message);
-    else announce(error.message, true);
-    if (workspaceId === workspace) void refreshWorkspaceSurface(workspace, true);
-  }
 }
 
 function renderPaneWidgetSummary() {
-  const parent = byId("pane-widget-summary");
-  const workspace = activeWorkspace;
-  const config = sharedStates.get(workspaceId)?.document.pane_widgets ?? {};
-  const role = paneSummary()?.role;
-  const insight = terminal.grid?.insight;
-  const cargo = workspace?.project?.tools?.some((tool) => tool.toLowerCase() === "cargo");
-  const signature = JSON.stringify([workspace?.id, role, insight, config, cargo]);
-  const nodes = [];
-  if (["service", "runner"].includes(role) && insight && config[role + "_enabled"] !== false) {
-    const display = config[role] ?? {};
-    const details = [display.label ?? roleLabels[role], insight.phase];
-    if (role === "runner") {
-      details.push(insight.passed + " passed", insight.failed + " failed");
-      if (display.show_warnings !== false && insight.warnings) details.push(insight.warnings + " warnings");
-    }
-    if (display.show_duration !== false && insight.elapsed_secs) details.push(insight.elapsed_secs + "s");
-    nodes.push(element("p", details.join(" · ")));
-  }
-  if (cargo) {
-    for (const [command, label] of [["test", "Cargo Test"], ["check", "Cargo Check"]]) {
-      if (!config["hide_cargo_" + command]) {
-        nodes.push(button(label, (event) => void launchCargo(workspace.id, command, event.currentTarget), "terminal.spawn"));
-      }
-    }
-  }
-  parent.hidden = !nodes.length;
-  stableList(parent, signature, () => nodes);
+  widgetSurfaces.renderPaneSummary({
+    workspace: activeWorkspace,
+    config: cachedSettingsState(workspaceId)?.document.pane_widgets ?? {},
+    role: paneSummary()?.role,
+    insight: terminal.grid?.insight,
+  });
 }
-async function launchCargo(workspace, command, control) {
-  control.disabled = true;
-  try {
-    const pane = await actionRpc("terminal.spawn", {
-      workspace_id: workspace, role: "runner", command: ["cargo", command], shell: null, env: {}, ...terminalSize(),
-    }, "PaneSpawned");
-    await refreshWorkspace(true);
-    if (workspace === workspaceId && paneSummary(pane.id)) setPane(pane.id);
-  } catch (error) { announce(error.message, true); }
-  finally { control.disabled = false; }
-}
-
-const splitPaneCache = new Map();
-let splitFlight = false;
-let splitPending;
-let splitWrite = false;
-let splitDrag;
-function clampSplit(value) { return Math.round(Math.max(splitBoundary.min, Math.min(splitBoundary.max, value))); }
-function currentSplitPercent(layout) { return clampSplit((layout?.splits?.column ?? splitBoundary.initial * 10) / 10); }
-function drawSplitFraction(value) {
-  const holder = byId("terminal-layout");
-  byId("terminal-divider").setAttribute("aria-valuenow", String(value));
-  holder.style.setProperty("--terminal-column", value + "fr");
-  holder.style.setProperty("--secondary-column", (100 - value) + "fr");
-}
-let layoutOverride;
-on("toggle-split", "click", () => {
-  const state = sharedStates.get(workspaceId);
-  layoutOverride = {
-    workspace: workspaceId,
-    savedSplit: Boolean(state?.document.layout?.split_view),
-    visible: byId("terminal-layout").dataset.split !== "true",
-  };
-  renderSplitLayout();
-});
-
-function renderSplitLayout() {
-  const holder = byId("terminal-layout");
-  const paneArea = byId("split-terminals");
-  const state = sharedStates.get(workspaceId);
-  const panes = labeledPanes(activeWorkspace?.panes ?? []).filter(([pane]) => pane.id !== paneId);
-  const savedSplit = Boolean(state?.document.layout?.split_view);
-  if (layoutOverride && (layoutOverride.workspace !== workspaceId || (state && layoutOverride.savedSplit !== savedSplit))) {
-    layoutOverride = undefined;
-  }
-  const canSplit = Boolean(state && paneId && panes.length);
-  const active = canSplit && (layoutOverride?.visible ?? savedSplit);
-  const toggle = byId("toggle-split");
-  toggle.hidden = !canSplit;
-  toggle.textContent = active ? "Focus" : "Split";
-  holder.dataset.split = String(active);
-  byId("terminal-divider").hidden = !active;
-  paneArea.hidden = !active;
-  if (!active) return;
-  const activeIds = new Set(panes.map(([pane]) => pane.id));
-  for (const id of splitPaneCache.keys()) {
-    if (!activeIds.has(id)) splitPaneCache.delete(id);
-  }
-  if (!splitDrag && !splitPending && !splitWrite) drawSplitFraction(currentSplitPercent(state.document.layout));
-  const signature = JSON.stringify([workspaceId, paneId, panes.map(([pane, name]) => [pane.id, name])]);
-  stableList(paneArea, signature, () => panes.map(([pane, name]) => {
-    const article = element("section");
-    article.className = "split-pane";
-    article.dataset.pane = pane.id;
-    article.setAttribute("aria-label", name + " terminal");
-    const title = element("header");
-    const focus = button(name, () => {
-      setPane(pane.id);
-      focusTerminalCapture();
-    }, "terminal.snapshot");
-    focus.dataset.role = pane.role;
-    focus.setAttribute("aria-label", "Focus " + name + " terminal");
-    title.append(focus);
-    const view = element("pre", "Loading terminal…");
-    view.setAttribute("aria-label", "Terminal output");
-    view.tabIndex = 0;
-    article.append(title, view);
-    return article;
-  }));
-  void refreshSplitPanes();
-}
-async function refreshSplitPanes() {
-  const area = byId("split-terminals");
-  if (splitFlight || area.hidden || document.hidden) return;
-  const workspace = workspaceId;
-  splitFlight = true;
-  try {
-    await Promise.all([...area.children].map(async (card) => {
-      const target = card.dataset.pane;
-      const previous = splitPaneCache.get(target);
-      try {
-        const update = await execute("terminal.updates", { pane_id: target, after: previous?.seq ?? null });
-        if (!card.isConnected || workspace !== workspaceId) return;
-        let grid = update.snapshot ?? previous;
-        for (const delta of update.deltas) {
-          if (!grid || delta.seq !== grid.seq + 1) {
-            splitPaneCache.delete(target);
-            return;
-          }
-          const rows = grid.rows_data.slice(0, delta.rows);
-          for (const row of delta.dirty_rows) rows[row.row_index] = row;
-          grid = { seq: delta.seq, rows_data: rows };
-        }
-        if (grid && (previous !== grid || !card.previewed)) {
-          const view = card.querySelector("pre");
-          const selection = getSelection();
-          if (selection && !selection.isCollapsed && selection.containsNode(view, true)) return;
-          view.replaceChildren(...grid.rows_data.map((row) => rowNode(row)));
-          card.previewed = true;
-          splitPaneCache.set(target, grid);
-        }
-      } catch {
-        if (!previous) card.querySelector("pre").textContent = "Terminal output unavailable.";
-      }
-    }));
-  } finally { splitFlight = false; }
-}
-setInterval(() => void refreshSplitPanes(), 1100);
-
-function queueSplitWrite(value) {
-  if (!workspaceId || byId("terminal-divider").hidden) return;
-  splitPending = { workspace: workspaceId, value: clampSplit(value) };
-  drawSplitFraction(splitPending.value);
-  void flushSplitWrites();
-}
-async function flushSplitWrites() {
-  if (splitWrite) return;
-  splitWrite = true;
-  try {
-    while (splitPending) {
-      const { workspace, value } = splitPending;
-      splitPending = null;
-      const state = sharedStates.get(workspace);
-      if (!state || workspace !== workspaceId) continue;
-      const document = structuredClone(state.document);
-      document.layout.splits.column = value * 10;
-      const result = await execute("settings.update", { workspace_id: workspace, revision: state.revision, document, scope: "layout" });
-      if (result.WorkbenchConflict) {
-        recordSettings(workspace, result.WorkbenchConflict);
-        splitPending = null;
-        announce("The shared layout changed. Adjust the current divider to save a new width.", true);
-        break;
-      }
-      recordSettings(workspace, rpc(result, "Workbench"));
-    }
-  } catch (error) {
-    splitPending = null;
-    announce(error.message, true);
-  } finally {
-    splitWrite = false;
-    renderSplitLayout();
-  }
-}
-on("terminal-divider", "keydown", (event) => {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  event.preventDefault();
-  const current = Number(event.currentTarget.getAttribute("aria-valuenow"));
-  const step = event.shiftKey ? 10 : 2;
-  const next = { ArrowLeft: current - step, ArrowRight: current + step, Home: splitBoundary.min, End: splitBoundary.max }[event.key];
-  queueSplitWrite(next);
-});
-on("terminal-divider", "pointerdown", (event) => {
-  if (event.button !== 0) return;
-  event.currentTarget.setPointerCapture(event.pointerId);
-  splitDrag = { pointer: event.pointerId, value: Number(event.currentTarget.getAttribute("aria-valuenow")) };
-});
-on("terminal-divider", "pointermove", (event) => {
-  if (splitDrag?.pointer !== event.pointerId) return;
-  const bounds = byId("terminal-layout").getBoundingClientRect();
-  splitDrag.value = clampSplit((event.clientX - bounds.left) * 100 / bounds.width);
-  drawSplitFraction(splitDrag.value);
-});
-on("terminal-divider", "pointerup", (event) => {
-  if (splitDrag?.pointer !== event.pointerId) return;
-  const { value } = splitDrag;
-  splitDrag = null;
-  queueSplitWrite(value);
-});
-on("terminal-divider", "lostpointercapture", () => {
-  if (!splitDrag) return;
-  splitDrag = null;
-  renderSplitLayout();
-});

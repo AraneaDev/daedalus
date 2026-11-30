@@ -10,6 +10,7 @@ mod dividers;
 mod local_action;
 pub(super) use dividers::action as divider_action;
 mod overlays;
+mod recap;
 mod search;
 mod settings;
 mod terminals;
@@ -38,6 +39,7 @@ const ACTIONS: NodeId = NodeId(8);
 const WORKTREE: NodeId = NodeId(9);
 const CLOSE: NodeId = NodeId(10);
 const LOCAL_ACTION: NodeId = NodeId(26);
+const FAILURE_RECIPIENTS: NodeId = NodeId(16);
 const SEARCH: NodeId = NodeId(11);
 
 const SETUP_REVIEW: NodeId = NodeId(19);
@@ -185,7 +187,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
         && let Some(choices) = &state.failure_recipients
     {
         (
-            NodeId(16),
+            FAILURE_RECIPIENTS,
             "Send failure to agent",
             format!(
                 "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to send, or Escape to cancel.",
@@ -443,7 +445,12 @@ pub(super) fn workbench_tree_with_layout(
             &mut nodes,
             (width, height, scale),
             controls,
-            search_bar,
+            (
+                search_bar,
+                layout
+                    .and_then(|layout| layout.terminal_search_pane(state))
+                    .map(|pane| pane.cols),
+            ),
         )
     } else if board_open {
         WINDOW
@@ -999,6 +1006,7 @@ mod tests {
         search.set_results(
             0,
             vec![daedalus_proto::SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col: 0,
                 end_col: 4,
@@ -1374,6 +1382,7 @@ mod tests {
             panes: vec![pane],
             port_offset: 0,
             compose_project_name: None,
+            compose_teardown_available: None,
             git_branch: None,
             git_status: None,
             bound_ports: vec![],

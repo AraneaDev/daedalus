@@ -75,8 +75,8 @@ impl AppState {
                 if let Some(preset) = pane.and_then(|pane| pane.cargo_preset) {
                     return Some(preset.launch_tag());
                 }
-                let args = command?;
-                daedalus_proto::cargo_launch_preset(args.first()?, args.get(1).map(String::as_str))
+                let (program, args) = command?.split_first()?;
+                daedalus_proto::cargo_runner_launch_preset_for_args(program, args)
             });
         let name = configs
             .clone()

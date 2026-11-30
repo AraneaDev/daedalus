@@ -46,7 +46,8 @@ pub(super) struct SetupFlow {
     editing_folder: bool,
     /// Start-screen session of a recent project being reopened with its stored setup.
     reopen: Option<u64>,
-    awaiting_mutation: bool,
+    awaiting_mutation: Option<(WorkspaceId, u64)>,
+    review_check: Option<u64>,
 }
 
 impl SetupFlow {
@@ -59,6 +60,9 @@ impl DaedalusApp {
     pub(super) fn reset_setup_draft(&mut self) {
         self.setup.editing_folder = false;
         self.setup.installer.feedback = None;
+        self.setup.installer.review_available = false;
+        self.setup.review_check = None;
+        self.setup.awaiting_mutation = None;
         self.setup.workspace = None;
         self.setup.folder_request = None;
         self.setup.reopen = None;
@@ -161,7 +165,12 @@ impl DaedalusApp {
                 }
                 self.setup.editing_folder = false;
             }
-        } else if self.state.setup_review.open {
+        } else if self
+            .setup
+            .review_check
+            .take_if(|ticket| *ticket == session)
+            .is_some()
+        {
             self.state.setup_review.busy = false;
             match result {
                 Ok(info) => {
@@ -173,7 +182,14 @@ impl DaedalusApp {
                         .take()
                         .unwrap_or_else(|| "Tool check complete.".into());
                 }
-                Err(message) => self.state.setup_review.feedback = message,
+                Err(message) => {
+                    self.state.setup_review.feedback = self
+                        .setup
+                        .installer
+                        .feedback
+                        .take()
+                        .map_or(message.clone(), |status| format!("{status} {message}"));
+                }
             }
         }
     }
@@ -212,15 +228,7 @@ impl DaedalusApp {
                     review.feedback = e.to_string();
                 }
             }
-            SetupAction::Check => {
-                self.setup.request = self.setup.request.wrapping_add(1);
-                let cmd = UiCommand::InspectSetup {
-                    session: self.setup.request,
-                    root_dir: review.folder.clone(),
-                    executables: review.executables(),
-                };
-                self.setup_send(cmd, "Checking tools on the daemon host…");
-            }
+            SetupAction::Check => self.check_setup_review(),
             SetupAction::Install(argv) => self.prepare_setup(SetupStep::Install(argv)),
             SetupAction::Open => match review.commands() {
                 Err(e) => review.feedback = e,
@@ -251,6 +259,19 @@ impl DaedalusApp {
             },
         }
         self.request_redraw();
+    }
+
+    fn check_setup_review(&mut self) {
+        self.setup.request = self.setup.request.wrapping_add(1);
+        let session = self.setup.request;
+        let cmd = UiCommand::InspectSetup {
+            session,
+            root_dir: self.state.setup_review.folder.clone(),
+            executables: self.state.setup_review.executables(),
+        };
+        self.setup.review_check = self
+            .setup_send(cmd, "Checking tools on the daemon host…")
+            .then_some(session);
     }
 
     fn setup_send(&mut self, cmd: UiCommand, message: &str) -> bool {
@@ -293,6 +314,7 @@ impl DaedalusApp {
             return;
         };
         let workspace_id = workspace.id;
+        let navigation = self.state.advance_terminal_navigation();
         let cmd = match action {
             SetupStep::Install(argv) => UiCommand::InstallSetupTool { workspace_id, argv },
             SetupStep::Apply {
@@ -313,18 +335,31 @@ impl DaedalusApp {
                     assignments,
                     launch,
                     expected,
+                    navigation,
                 }
             }
-            SetupStep::LaunchStored => UiCommand::LaunchStoredSetup(workspace_id),
+            SetupStep::LaunchStored => UiCommand::LaunchStoredSetup {
+                workspace_id,
+                navigation,
+            },
         };
-        self.setup.awaiting_mutation = self.setup_send(cmd, "Preparing workspace…");
+        self.setup.awaiting_mutation = self
+            .setup_send(cmd, "Preparing workspace…")
+            .then_some((workspace_id, navigation));
     }
 
     pub(super) fn setup_created(&mut self, session: u64, ws: WorkspaceInfo) {
         let id = ws.id;
+        self.project_setups.absorb(std::slice::from_ref(&ws));
         self.state.upsert_workspace(ws.clone());
         if self.setup.request == session
             && let Some(action) = self.setup.after_create.take()
+            && match action {
+                AfterCreate::Reopen { form } => {
+                    self.state.workspace_form.is_current_submission(form)
+                }
+                AfterCreate::Step(_) => self.state.setup_review.open,
+            }
         {
             self.setup.workspace = Some(SetupWorkspace {
                 id,
@@ -360,34 +395,45 @@ impl DaedalusApp {
         }
     }
 
+    fn finish_setup_mutation(&mut self, id: WorkspaceId) -> Option<bool> {
+        let (_, navigation) = self
+            .setup
+            .awaiting_mutation
+            .take_if(|(workspace, _)| *workspace == id)?;
+        (self.setup.workspace_id() == Some(id))
+            .then(|| self.state.launch_selection_is_current(id, navigation))
+    }
+
     pub(super) fn setup_applied(&mut self, id: WorkspaceId, error: Option<String>) {
-        self.setup.awaiting_mutation = false;
         self.refresh_test_runner(id);
-        if self.setup.workspace_id() != Some(id) {
-            return;
-        }
         if let Some(message) = error {
             self.setup_failed(id, message);
             return;
         }
+        let Some(current) = self.finish_setup_mutation(id) else {
+            return;
+        };
         self.state.setup_review.busy = false;
         self.state.setup_review.open = false;
+        if current {
+            self.state.select_workspace(id);
+        }
         self.setup.workspace = None;
         self.setup.reopen = None;
-        self.state.select_workspace(id);
         self.request_redraw();
     }
 
     pub(super) fn setup_failed(&mut self, id: WorkspaceId, message: String) {
-        self.setup.awaiting_mutation = false;
-        if self.setup.workspace_id() == Some(id) && self.setup.reopen.take().is_some() {
+        let Some(current) = self.finish_setup_mutation(id) else {
+            return;
+        };
+        self.state.setup_review.busy = false;
+        if self.setup.reopen.take().is_some() {
             // A reopened project never showed the review, so there is nothing to return to.
-            self.state.setup_review.busy = false;
             self.setup.workspace = None;
             self.show_toast(message, true);
-        } else if self.setup.workspace_id() == Some(id) {
-            self.state.setup_review.busy = false;
-            self.state.setup_review.open = true;
+        } else {
+            self.state.setup_review.open |= current;
             self.state.setup_review.feedback = message;
         }
     }
@@ -396,8 +442,10 @@ impl DaedalusApp {
         self.setup.request = self.setup.request.wrapping_add(1);
         self.setup.folder_request = None;
         self.setup.reopen = None;
-        let uncertain = self.setup.after_create.take().is_some() || self.setup.awaiting_mutation;
-        self.setup.awaiting_mutation = false;
+        let checking = self.setup.review_check.take().is_some();
+        let creating = self.setup.after_create.take().is_some();
+        let mutating = self.setup.awaiting_mutation.take().is_some();
+        let uncertain = creating || mutating;
         if uncertain {
             self.state.setup_review.open = false;
             self.state.setup_review.busy = false;
@@ -410,8 +458,7 @@ impl DaedalusApp {
             self.state.setup_review.busy = true;
             return;
         }
-        if self.state.setup_review.open {
-            self.state.setup_review.open = true;
+        if self.state.setup_review.open || checking {
             self.state.setup_review.busy = false;
             self.state.setup_review.feedback =
                 "Connection lost. Check the workspace and tools after reconnecting.".into();

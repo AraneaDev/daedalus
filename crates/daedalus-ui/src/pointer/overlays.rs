@@ -14,7 +14,6 @@ use daedalus_ui::workspace_form::WorkspaceFormAction;
 enum OverlayClick {
     Consumed,
     Redraw,
-    SendFailure,
     Setup(daedalus_ui::setup_review::SetupAction),
     WorkspaceForm(WorkspaceFormAction),
     Settings(SettingsAction),
@@ -54,11 +53,10 @@ fn handle_overlay_click(
         let (modal, visible) =
             action_palette_layout(width, height, scale, choices.agents.len(), choices.selected);
         if !modal.contains(x, y) {
-            state.failure_recipients = None;
-            OverlayClick::Redraw
+            OverlayClick::Action(UiAction::FailureRecipientCancel)
         } else if let Some(index) = clicked_item(modal, visible) {
             choices.selected = index;
-            OverlayClick::SendFailure
+            OverlayClick::Action(UiAction::FailureRecipientConfirm)
         } else {
             OverlayClick::Redraw
         }
@@ -181,7 +179,9 @@ fn close_modal_click(
         UiAction::CloseModalCancel
     } else if close_modal_confirm_rect(modal, scale).contains(x, y) {
         UiAction::CloseModalConfirm
-    } else if close_modal_compose_rect(modal, state, scale).contains(x, y) {
+    } else if !state.compose_teardown_unavailable
+        && close_modal_compose_rect(modal, state, scale).contains(x, y)
+    {
         UiAction::CloseModalToggleCompose
     } else if close_modal_worktree_rect(modal, state, scale).is_some_and(|r| r.contains(x, y)) {
         UiAction::CloseModalToggleWorktree
@@ -206,12 +206,6 @@ impl DaedalusApp {
         ) {
             Some(OverlayClick::Consumed) => {}
             Some(OverlayClick::Redraw) => self.request_redraw(),
-            Some(OverlayClick::SendFailure) => {
-                if let Some(choices) = self.state.failure_recipients.take() {
-                    self.send_failure_to_recipient(choices);
-                }
-                self.request_redraw();
-            }
             Some(OverlayClick::Setup(action)) => self.handle_setup_action(action),
             Some(OverlayClick::WorkspaceForm(action)) => self.handle_workspace_form(action),
             Some(OverlayClick::Settings(action)) => self.handle_settings_action(action),
@@ -263,6 +257,28 @@ mod tests {
         assert!(!state.picker.open);
         state.close_modal.open = false;
         assert!(click(&mut state).is_none());
+    }
+
+    #[test]
+    fn compact_picker_clicks_the_row_with_the_accessible_bounds() {
+        let (width, height, scale) = (300., 96., 2.);
+        let mut state = AppState::new();
+        state.picker.open = true;
+        state.picker.selected_index = 3;
+        let mut controls = crate::accessibility::TerminalControls::default();
+        let tree =
+            crate::accessibility::workbench_tree(&state, width, height, scale, &mut controls);
+        let (_, selected) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let bounds = selected.bounds().expect("painted preset row");
+        assert!(bounds.y1 <= f64::from(height) && bounds.x1 <= f64::from(width));
+        let target = (
+            ((bounds.x0 + bounds.x1) / 2.) as f32,
+            ((bounds.y0 + bounds.y1) / 2.) as f32,
+        );
+        assert!(matches!(
+            handle_overlay_click(&mut state, target, width, height, scale),
+            Some(OverlayClick::ApplyPreset(preset)) if preset == AgentPreset::ALL[3]
+        ));
     }
 
     #[test]

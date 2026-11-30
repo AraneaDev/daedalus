@@ -1,7 +1,66 @@
-use crate::{SemanticEvent, VtEngine};
+use crate::builtin::grid::truncate_utf8_tail;
+use crate::{MAX_TRACE_BYTES, SemanticEvent, VtEngine};
 use daedalus_proto::{FailureTrace, PaneId, PaneStatus};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn soft_wrapped_command_text<C: AsRef<str>, I: IntoIterator<Item = C>>(
+    rows: impl IntoIterator<Item = (bool, I)>,
+    start_col: u16,
+) -> String {
+    let mut text = String::new();
+    let mut skip = usize::from(start_col);
+    'rows: for (wraps, cells) in rows {
+        for cell in cells.into_iter().skip(skip) {
+            text.push_str(cell.as_ref());
+            if text.len() >= MAX_TRACE_BYTES {
+                text.truncate(text.floor_char_boundary(MAX_TRACE_BYTES));
+                break 'rows;
+            }
+        }
+        if !wraps {
+            break;
+        }
+        skip = 0;
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
+/// Collects newest rows first so a large trace retains only its useful tail.
+pub(crate) fn failure_output_tail<C: AsRef<str>, I: IntoIterator<Item = C>>(
+    rows: impl IntoIterator<Item = (bool, I)>,
+) -> String {
+    let mut parts = Vec::new();
+    let mut len = 0;
+    for (joins_next, cells) in rows {
+        let mut text = String::new();
+        for cell in cells {
+            text.push_str(cell.as_ref());
+        }
+        if !joins_next || parts.is_empty() {
+            text.truncate(text.trim_end().len());
+        }
+        if parts.is_empty() && text.is_empty() {
+            continue;
+        }
+        let needs_break = !joins_next && !parts.is_empty();
+        len += text.len() + usize::from(needs_break);
+        parts.push((text, needs_break));
+        if len >= MAX_TRACE_BYTES {
+            break;
+        }
+    }
+
+    let mut output = String::with_capacity(len);
+    for (text, needs_break) in parts.into_iter().rev() {
+        output.push_str(&text);
+        if needs_break {
+            output.push('\n');
+        }
+    }
+    truncate_utf8_tail(output, MAX_TRACE_BYTES)
+}
 
 #[derive(Debug, Default)]
 pub struct TrackedOutcome {
@@ -119,7 +178,7 @@ impl CommandTracker {
                 SemanticEvent::CommandExecuted => {
                     self.start_direct_command();
                     if let Some((row, col)) = self.prompt_input_start.take() {
-                        let cmd = self.engine.row_text_from(row, col);
+                        let cmd = self.engine.command_text_from(row, col);
                         self.active_command = if cmd.is_empty() { None } else { Some(cmd) };
                     }
                     self.command_start_abs_row = Some(self.engine.current_abs_row());
@@ -134,7 +193,7 @@ impl CommandTracker {
                     let command = self.active_command.take();
                     let start_row = self.command_start_abs_row.take().unwrap_or(end_row);
                     let has_failure_trace = if exit_code != 0 {
-                        let output = self.engine.slice_plain_text(start_row, end_row);
+                        let output = self.engine.failure_output(start_row, end_row);
                         let captured_at_ms = SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)

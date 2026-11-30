@@ -4,6 +4,13 @@ use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction};
 
+pub(super) struct RunnerFailureReview {
+    workspace: WorkspaceId,
+    pane: PaneId,
+    ticket: uuid::Uuid,
+    navigation: u64,
+}
+
 impl DaedalusApp {
     pub(super) fn open_agent_picker(&mut self) {
         let current = self
@@ -16,7 +23,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
+        let repository = self
+            .state
+            .active_workspace()
+            .map(|workspace| workspace.root_dir.clone())
+            .unwrap_or_else(|| self.folder_suggestion());
         self.state.open_worktree_modal();
+        self.state.worktree_modal.repository = Some(repository);
         self.discover_worktrees();
         self.request_redraw();
     }
@@ -28,7 +41,9 @@ impl DaedalusApp {
         {
             return;
         }
-        let repo_dir = self.worktree_repo_dir();
+        let Some(repo_dir) = self.state.worktree_modal.repository.clone() else {
+            return;
+        };
         let session = self.state.worktree_modal.session();
         if self.send_command(UiCommand::DiscoverWorktrees { session, repo_dir }) {
             let modal = &mut self.state.worktree_modal;
@@ -39,15 +54,8 @@ impl DaedalusApp {
         }
     }
 
-    fn worktree_repo_dir(&self) -> std::path::PathBuf {
-        self.state
-            .active_workspace()
-            .map(|workspace| workspace.root_dir.clone())
-            .unwrap_or_else(|| self.folder_suggestion())
-    }
-
     fn open_existing_worktree(&mut self) {
-        if self.state.connection != ConnectionState::Connected {
+        if self.state.connection != ConnectionState::Connected || !self.state.worktree_modal.open {
             return;
         }
         let Some(worktree) = self.state.worktree_modal.selected_worktree() else {
@@ -102,7 +110,13 @@ impl DaedalusApp {
             );
             return;
         }
-        let compose_down = self.state.close_modal.compose_down;
+        let Some(workspace) = self.state.workspaces.iter().find(|ws| ws.id == id) else {
+            self.state.close_modal.close();
+            self.request_redraw();
+            return;
+        };
+        let compose_down = self.state.close_modal.compose_down
+            && daedalus_ui::state::CloseWorkspaceModalState::can_stop_compose(workspace);
         let remove_worktree = self.state.close_modal.remove_worktree;
         let force_remove_worktree = self.state.close_modal.force_remove_worktree;
         self.state.close_modal.submitting = self.send_command(UiCommand::CloseWorkspace {
@@ -118,11 +132,13 @@ impl DaedalusApp {
         if self.state.connection != ConnectionState::Connected {
             return;
         }
+        let Some(repo_dir) = self.state.worktree_modal.repository.clone() else {
+            return;
+        };
         let Some(branch) = self.state.worktree_modal.branch_for_submit() else {
             self.request_redraw();
             return;
         };
-        let repo_dir = self.worktree_repo_dir();
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
@@ -134,16 +150,26 @@ impl DaedalusApp {
     }
 
     pub(super) fn apply_agent_preset(&mut self, preset: AgentPreset, add: bool) {
+        if !self.state.picker.open {
+            return;
+        }
+        let target = self.state.picker.target;
         self.state.picker.close();
-        let Some(workspace_id) = self.state.active_workspace_id else {
+        let Some((workspace_id, old_pane_id)) =
+            target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
+        else {
             self.show_toast("Open a workspace to launch an agent.", true);
             return;
         };
-        let old_pane_id = self.state.pane_id_for_role(PaneRole::Agent);
+        if !add && self.state.pane_id_for_role(PaneRole::Agent) != old_pane_id {
+            self.show_toast("The agent terminal changed. Open the picker again.", true);
+            return;
+        }
         let (cols, rows) = self
             .compute_current_layout()
             .and_then(|layout| layout.pane(PaneRole::Agent).map(|p| (p.cols, p.rows)))
             .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
+        let navigation = self.state.advance_terminal_navigation();
 
         self.send_command(if add {
             UiCommand::AddAgent {
@@ -151,6 +177,7 @@ impl DaedalusApp {
                 preset,
                 cols,
                 rows,
+                navigation,
             }
         } else {
             UiCommand::ReplaceAgentPreset {
@@ -159,6 +186,7 @@ impl DaedalusApp {
                 preset,
                 cols,
                 rows,
+                navigation,
             }
         });
         self.state.focused_role = PaneRole::Agent;
@@ -274,7 +302,12 @@ impl DaedalusApp {
                 let ticket = uuid::Uuid::new_v4();
                 let sent = self.send_command(UiCommand::InspectFailureTrace { pane_id, ticket });
                 if sent {
-                    self.runner_failure_ticket = Some((workspace, pane_id, ticket));
+                    self.runner_failure_ticket = Some(RunnerFailureReview {
+                        workspace,
+                        pane: pane_id,
+                        ticket,
+                        navigation: self.state.terminal_navigation(),
+                    });
                 }
                 sent
             }
@@ -299,21 +332,26 @@ impl DaedalusApp {
         ticket: uuid::Uuid,
         result: Result<Option<FailureTrace>, String>,
     ) {
-        let Some((workspace, _, _)) = self
+        let Some(review) = self
             .runner_failure_ticket
-            .take_if(|(_, target, pending)| (*target, *pending) == (pane, ticket))
+            .take_if(|review| (review.pane, review.ticket) == (pane, ticket))
         else {
             return;
         };
-        if self.state.active_workspace_id != Some(workspace)
-            || !self.has_runner_failure(workspace, pane)
-            || self.state.active_overlay().is_some()
+        if !self
+            .state
+            .launch_selection_is_current(review.workspace, review.navigation)
+            || !self.has_runner_failure(review.workspace, pane)
+            || self.state.has_input_overlay()
+            || daedalus_ui::agent_board::is_visible(&self.state)
         {
             return;
         }
         match result {
             Ok(Some(trace)) if trace.pane_id == pane => {
-                self.state.settings.open_runner_failure(workspace, trace);
+                self.state
+                    .settings
+                    .open_runner_failure(review.workspace, trace);
                 self.request_redraw();
             }
             Ok(_) => self.show_toast("This Runner failure is no longer available.", false),

@@ -320,7 +320,13 @@ struct LiveWorkbench {
 
 impl LiveWorkbench {
     async fn start() -> Self {
-        let directory = TempDir::new().unwrap();
+        Self::start_with_store(TempDir::new().unwrap(), None).await
+    }
+
+    async fn start_with_store(
+        directory: TempDir,
+        store: Option<crate::persistence::StateStore>,
+    ) -> Self {
         let (events, _) = tokio::sync::broadcast::channel(8);
         let registry = Arc::new(Registry::new_with_state_store(
             Supervisor::with_mode(if cfg!(windows) {
@@ -330,8 +336,9 @@ impl LiveWorkbench {
             }),
             ShellIntegration::prepare(directory.path()).unwrap(),
             events,
-            None,
+            store,
         ));
+        let _ = registry.restore_persisted_workspaces().await;
         let mut credentials = Credentials::shared(Some("shared-key".into()));
         credentials
             .configure_roles(Some("human-key".into()), Some("automation-key".into()))
@@ -465,6 +472,21 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
         (
+            "/workbench-setup.js",
+            "text/javascript",
+            "function launchReviewed(",
+        ),
+        (
+            "/workbench-split-layout.js",
+            "text/javascript",
+            "function refreshSplitPanes()",
+        ),
+        (
+            "/workbench-widget-surfaces.js",
+            "text/javascript",
+            "function createWidgetSurfaces(",
+        ),
+        (
             "/workbench-settings.js",
             "text/javascript",
             "widget.template.decode",
@@ -553,7 +575,11 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         let reply: ActionReply = json_ok(web.call(&call, bearer).await);
         assert_eq!(
             reply.result,
-            ActionValue::Session(SessionInspection { session_id, origin })
+            ActionValue::Session(SessionInspection {
+                session_id,
+                origin,
+                persistence_health: Some(daedalus_proto::PersistenceHealth::NotConfigured),
+            })
         );
     }
     for session_id in [None, Some(Uuid::nil())] {
@@ -568,6 +594,62 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         );
     }
     web.stop().await;
+}
+
+#[tokio::test]
+async fn session_inspection_reports_public_persistence_health() {
+    let broken = b"{invalid startup snapshot";
+    for (with_store, rejected, expected) in [
+        (false, false, "NotConfigured"),
+        (true, false, "Durable"),
+        (true, true, "TemporarySnapshotRejected"),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let snapshot = directory.path().join("state.json");
+        if rejected {
+            std::fs::write(&snapshot, broken).unwrap();
+        }
+        let store = with_store.then(|| crate::persistence::StateStore::new(snapshot.clone()));
+        let web = LiveWorkbench::start_with_store(directory, store).await;
+        let call = ActionCall {
+            request_id: None,
+            session_id: Some(Uuid::new_v4()),
+            request: V2Request::InspectSession {},
+        };
+        let reply: serde_json::Value = json_ok(web.call(&call, &web.bearer).await);
+        let session = &reply["result"]["value"];
+        assert_eq!(session["persistence_health"], expected);
+
+        if rejected {
+            let create = ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                session_id: call.session_id,
+                request: V2Request::CreateWorkspaceOnly {
+                    name: "Temporary".into(),
+                    root_dir: web.directory.path().into(),
+                    env: Default::default(),
+                },
+            };
+            let _: serde_json::Value = json_ok(web.call(&create, &web.bearer).await);
+            let [workspace] = &web.routes.registry.list_workspaces().await[..] else {
+                panic!("expected one temporary workspace");
+            };
+            let close = ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                session_id: call.session_id,
+                request: V2Request::CloseWorkspace {
+                    workspace_id: workspace.id,
+                    compose_down: false,
+                    remove_worktree: false,
+                    force_remove_worktree: false,
+                },
+            };
+            let _: serde_json::Value = json_ok(web.call(&close, &web.bearer).await);
+            assert!(web.routes.registry.list_workspaces().await.is_empty());
+            assert_eq!(std::fs::read(snapshot).unwrap(), broken);
+        }
+        web.stop().await;
+    }
 }
 
 #[tokio::test]

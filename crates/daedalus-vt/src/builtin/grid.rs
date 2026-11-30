@@ -1,6 +1,7 @@
 use daedalus_proto::types::LinkSpan;
 use daedalus_proto::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, PaneId, SearchMatch,
+    SearchSpan,
 };
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
@@ -13,21 +14,35 @@ const MAX_CELL_TEXT_BYTES: usize = 256;
 #[derive(Debug, Clone)]
 struct StoredRow {
     links: Vec<LinkSpan>,
-    wraps: bool,
+    wrap_column: Option<u16>,
     abs_row: u64,
     cells: Vec<Cell>,
 }
 
 struct SavedScreen {
     rows: Vec<StoredRow>,
+    scrollback: VecDeque<StoredRow>,
+    next_abs_row: u64,
+    scroll_region: Option<(u16, u16)>,
     cursor_col: u16,
     cursor_row: u16,
     wrap_pending: bool,
+    saved_cursor: Option<SavedCursor>,
+}
+
+#[derive(Clone, Copy)]
+struct SavedCursor {
+    col: u16,
+    row: u16,
+    wrap_pending: bool,
+    fg: Color,
+    bg: Color,
+    flags: CellFlags,
 }
 
 impl StoredRow {
     /// Clear only the halves of wide glyphs that lie outside a replacement range.
-    fn clear_overlapping_glyphs(&mut self, start: usize, end: usize) {
+    fn clear_overlapping_glyphs(&mut self, start: usize, end: usize, background: Color) {
         if start == end {
             return;
         }
@@ -59,15 +74,19 @@ impl StoredRow {
         {
             self.links.push(tail);
         }
-        if end == self.cells.len() {
-            self.wraps = false;
-        }
         if start > 0 && self.cells[start].width == 0 {
-            self.cells[start - 1] = Cell::default();
+            self.cells[start - 1] = blank_cell(background);
         }
         if end < self.cells.len() && self.cells[end].width == 0 {
-            self.cells[end] = Cell::default();
+            self.cells[end] = blank_cell(background);
         }
+    }
+}
+
+fn blank_cell(bg: Color) -> Cell {
+    Cell {
+        bg,
+        ..Cell::default()
     }
 }
 
@@ -94,6 +113,7 @@ pub struct Grid {
     pen_bg: Color,
     pen_flags: CellFlags,
     saved_main: Option<SavedScreen>,
+    saved_cursor: Option<SavedCursor>,
 }
 
 impl Grid {
@@ -104,7 +124,7 @@ impl Grid {
         for i in 0..rows {
             viewport.push(StoredRow {
                 links: Vec::new(),
-                wraps: false,
+                wrap_column: None,
                 abs_row: i as u64,
                 cells: vec![Cell::default(); cols as usize],
             });
@@ -132,7 +152,22 @@ impl Grid {
             pen_bg: Color::Default,
             pen_flags: CellFlags::empty(),
             saved_main: None,
+            saved_cursor: None,
         }
+    }
+
+    pub(super) fn reset(&mut self) {
+        // Even a stale row anchor must never resolve to a line on the new screen.
+        let first_abs_row = self.saved_main.as_ref().map_or(self.next_abs_row, |main| {
+            self.next_abs_row.max(main.next_abs_row)
+        });
+        let mut reset = Self::new(self.cols, self.rows, self.scrollback_limit);
+        for row in &mut reset.viewport {
+            row.abs_row += first_abs_row;
+        }
+        reset.next_abs_row += first_abs_row;
+        reset.history_generation = self.history_generation.wrapping_add(1);
+        *self = reset;
     }
 
     pub fn cols(&self) -> u16 {
@@ -199,6 +234,12 @@ impl Grid {
                     col = col.saturating_sub(1);
                 }
                 if row.cells[col].text.len() + ch.len_utf8() <= MAX_CELL_TEXT_BYTES {
+                    if row
+                        .wrap_column
+                        .is_some_and(|column| col >= usize::from(column))
+                    {
+                        row.wrap_column = None;
+                    }
                     row.cells[col].text.push(ch);
                     self.dirty[self.cursor_row as usize] = true;
                 }
@@ -213,15 +254,23 @@ impl Grid {
             (ch, width)
         };
         if self.cursor_col as usize + width > self.cols as usize {
-            self.viewport[self.cursor_row as usize].wraps = true;
+            self.viewport[self.cursor_row as usize].wrap_column = Some(self.cursor_col);
             self.dirty[self.cursor_row as usize] = true;
             self.cursor_col = 0;
-            self.linefeed();
+            self.advance_line(true);
         }
         let r = self.cursor_row as usize;
         let col = self.cursor_col as usize;
         let row = &mut self.viewport[r];
-        row.clear_overlapping_glyphs(col, col + width);
+        let end = col + width;
+        // A write into old wrap padding makes those cells part of this physical row.
+        if row
+            .wrap_column
+            .is_some_and(|column| end > usize::from(column) || end == row.cells.len())
+        {
+            row.wrap_column = None;
+        }
+        row.clear_overlapping_glyphs(col, end, Color::Default);
         if let Some(url) = self.active_url.as_ref() {
             if let Some(span) = row
                 .links
@@ -262,7 +311,7 @@ impl Grid {
     }
 
     pub fn backspace(&mut self) {
-        self.cursor_col = self.cursor_col.saturating_sub(1);
+        self.move_backward(1);
     }
 
     pub fn tab(&mut self) {
@@ -271,20 +320,37 @@ impl Grid {
     }
 
     pub fn linefeed(&mut self) {
+        self.cursor_col = self.cursor().col;
+        self.advance_line(false);
+    }
+
+    fn advance_line(&mut self, continues_bottom: bool) {
         if self.cursor_row == self.scroll_bottom {
-            self.scroll_up(1);
+            self.scroll_region_up(1, continues_bottom);
         } else if self.cursor_row + 1 < self.rows {
             self.cursor_row += 1;
         }
     }
 
     pub fn scroll_up(&mut self, count: u16) {
+        self.scroll_region_up(count, false);
+    }
+
+    fn scroll_region_up(&mut self, count: u16, continues_bottom: bool) {
         let top = self.scroll_top as usize;
         let bottom = self.scroll_bottom as usize;
         if top > bottom || bottom >= self.viewport.len() {
             return;
         }
-        for _ in 0..count {
+        // Moving only the scroll region changes its adjacency to the rest of
+        // the screen. Keep a bottom wrap only when the pending input creates it.
+        if count > 0 && top > 0 && self.viewport[top - 1].wrap_column.take().is_some() {
+            self.dirty[top - 1] = true;
+        }
+        for row in 0..count {
+            if !continues_bottom || row > 0 {
+                self.viewport[bottom].wrap_column = None;
+            }
             let removed = self.viewport.remove(top);
             if top == 0 && self.saved_main.is_none() && self.scrollback_limit > 0 {
                 if self.scrollback.len() >= self.scrollback_limit {
@@ -294,7 +360,7 @@ impl Grid {
             }
             let new_row = StoredRow {
                 links: Vec::new(),
-                wraps: false,
+                wrap_column: None,
                 abs_row: self.next_abs_row,
                 cells: vec![Cell::default(); self.cols as usize],
             };
@@ -312,19 +378,46 @@ impl Grid {
     }
 
     pub fn move_up(&mut self, n: u16) {
-        self.cursor_row = self.cursor_row.saturating_sub(n);
+        self.move_cursor(self.cursor().col, self.cursor_row.saturating_sub(n));
     }
 
     pub fn move_down(&mut self, n: u16) {
-        self.cursor_row = (self.cursor_row.saturating_add(n)).min(self.rows.saturating_sub(1));
+        self.move_cursor(self.cursor().col, self.cursor_row.saturating_add(n));
     }
 
     pub fn move_forward(&mut self, n: u16) {
-        self.cursor_col = (self.cursor_col.saturating_add(n)).min(self.cols.saturating_sub(1));
+        self.move_cursor(self.cursor().col.saturating_add(n), self.cursor_row);
     }
 
     pub fn move_backward(&mut self, n: u16) {
-        self.cursor_col = self.cursor_col.saturating_sub(n);
+        self.cursor_col = self.cursor().col.saturating_sub(n);
+    }
+
+    pub(super) fn save_cursor(&mut self) {
+        let cursor = self.cursor();
+        self.saved_cursor = Some(SavedCursor {
+            col: cursor.col,
+            row: cursor.row,
+            wrap_pending: self.cursor_col == self.cols,
+            fg: self.pen_fg,
+            bg: self.pen_bg,
+            flags: self.pen_flags,
+        });
+    }
+
+    pub(super) fn restore_cursor(&mut self) {
+        if let Some(saved) = self.saved_cursor {
+            self.move_cursor(saved.col, saved.row);
+            if saved.wrap_pending && saved.col >= self.cols - 1 {
+                self.cursor_col = self.cols;
+            }
+            self.pen_fg = saved.fg;
+            self.pen_bg = saved.bg;
+            self.pen_flags = saved.flags;
+        } else {
+            self.move_cursor(0, 0);
+            self.reset_pen();
+        }
     }
 
     pub fn set_scroll_region(&mut self, top: u16, bottom: u16) {
@@ -355,22 +448,28 @@ impl Grid {
             _ => return,
         };
         let row = &mut self.viewport[r];
-        row.clear_overlapping_glyphs(start, end);
-        row.cells[start..end].fill(Cell::default());
+        // Erasing only the unused tail leaves the logical line intact.
+        if row.wrap_column.is_some_and(|column| {
+            let column = usize::from(column);
+            start < column && end >= column
+        }) {
+            row.wrap_column = None;
+        }
+        row.clear_overlapping_glyphs(start, end, self.pen_bg);
+        row.cells[start..end].fill(blank_cell(self.pen_bg));
         self.dirty[r] = true;
     }
 
     pub fn erase_in_display(&mut self, mode: u16) {
         let r = self.cursor_row as usize;
+        let blank = blank_cell(self.pen_bg);
         match mode {
             0 => {
                 self.erase_in_line(0);
                 for row_idx in (r + 1)..self.viewport.len() {
                     self.viewport[row_idx].links.clear();
-                    self.viewport[row_idx].wraps = false;
-                    for cell in &mut self.viewport[row_idx].cells {
-                        *cell = Cell::default();
-                    }
+                    self.viewport[row_idx].wrap_column = None;
+                    self.viewport[row_idx].cells.fill(blank.clone());
                     self.dirty[row_idx] = true;
                 }
             }
@@ -378,10 +477,8 @@ impl Grid {
                 self.erase_in_line(1);
                 for row_idx in 0..r {
                     self.viewport[row_idx].links.clear();
-                    self.viewport[row_idx].wraps = false;
-                    for cell in &mut self.viewport[row_idx].cells {
-                        *cell = Cell::default();
-                    }
+                    self.viewport[row_idx].wrap_column = None;
+                    self.viewport[row_idx].cells.fill(blank.clone());
                     self.dirty[row_idx] = true;
                 }
             }
@@ -394,10 +491,8 @@ impl Grid {
             2 => {
                 for row_idx in 0..self.viewport.len() {
                     self.viewport[row_idx].links.clear();
-                    self.viewport[row_idx].wraps = false;
-                    for cell in &mut self.viewport[row_idx].cells {
-                        *cell = Cell::default();
-                    }
+                    self.viewport[row_idx].wrap_column = None;
+                    self.viewport[row_idx].cells.fill(blank.clone());
                     self.dirty[row_idx] = true;
                 }
             }
@@ -411,7 +506,7 @@ impl Grid {
             for i in 0..self.rows {
                 alt.push(StoredRow {
                     links: Vec::new(),
-                    wraps: false,
+                    wrap_column: None,
                     abs_row: i as u64,
                     cells: vec![Cell::default(); self.cols as usize],
                 });
@@ -419,17 +514,26 @@ impl Grid {
             let main = std::mem::replace(&mut self.viewport, alt);
             self.saved_main = Some(SavedScreen {
                 rows: main,
+                scrollback: std::mem::take(&mut self.scrollback),
+                next_abs_row: std::mem::replace(&mut self.next_abs_row, u64::from(self.rows)),
+                scroll_region: (self.scroll_top != 0 || self.scroll_bottom != self.rows - 1)
+                    .then_some((self.scroll_top, self.scroll_bottom)),
                 cursor_col: self.cursor_col,
                 cursor_row: self.cursor_row,
                 wrap_pending: self.cursor_col == self.cols,
+                saved_cursor: self.saved_cursor.take(),
             });
+            self.history_generation += 1;
             self.dirty.fill(true);
-            self.move_cursor(0, 0);
+            self.set_scroll_region(0, self.rows - 1);
         }
     }
 
     pub fn leave_alt_screen(&mut self) {
         if let Some(mut main) = self.saved_main.take() {
+            self.scrollback = main.scrollback;
+            self.next_abs_row = main.next_abs_row;
+            self.saved_cursor = main.saved_cursor;
             Self::conform_rows(
                 &mut main.rows,
                 self.cols,
@@ -440,12 +544,15 @@ impl Grid {
                 true,
             );
             self.viewport = main.rows;
+            let (top, bottom) = main.scroll_region.unwrap_or((0, self.rows - 1));
+            self.set_scroll_region(top, bottom);
             self.cursor_row = main.cursor_row.min(self.rows - 1);
             self.cursor_col = if main.wrap_pending && main.cursor_col == self.cols {
                 self.cols
             } else {
                 main.cursor_col.min(self.cols - 1)
             };
+            self.history_generation += 1;
             self.dirty.fill(true);
         }
     }
@@ -483,8 +590,8 @@ impl Grid {
         push_to_scrollback: bool,
     ) {
         for row in buf.iter_mut() {
-            if row.cells.len() != cols as usize {
-                row.wraps = false;
+            if row.wrap_column.is_some_and(|column| column > cols) {
+                row.wrap_column = None;
             }
             row.links.retain_mut(|span| {
                 span.end = span.end.min(cols);
@@ -500,7 +607,7 @@ impl Grid {
         while buf.len() < rows as usize {
             buf.push(StoredRow {
                 links: Vec::new(),
-                wraps: false,
+                wrap_column: None,
                 abs_row: *next_abs_row,
                 cells: vec![Cell::default(); cols as usize],
             });
@@ -523,7 +630,8 @@ impl Grid {
             .iter()
             .enumerate()
             .map(|(i, row)| GridRow {
-                wraps: row.wraps,
+                wraps: row.wrap_column.is_some(),
+                wrap_column: row.wrap_column,
                 links: row.links.clone(),
                 row_index: i as u16,
                 abs_row: row.abs_row,
@@ -552,12 +660,26 @@ impl Grid {
     /// Returns up to `count` rows ordered top-to-bottom from the combined
     /// `[scrollback..., viewport...]` history ending `offset_from_bottom` rows
     /// above the bottom of the live viewport.
+    pub(super) fn history_generation(&self) -> u64 {
+        self.history_generation
+    }
+
+    pub(super) fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
+        let index = self
+            .scrollback
+            .iter()
+            .chain(&self.viewport)
+            .position(|row| row.abs_row == abs_row)?;
+        crate::centered_history_offset(index, self.scrollback.len() + self.viewport.len(), count)
+    }
+
     pub fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
         if count == 0 {
             return Vec::new();
         }
         let total = self.scrollback.len() + self.viewport.len();
-        let clamped_offset = offset_from_bottom.min(self.scrollback.len());
+        let oldest_page = self.scrollback.len() + self.viewport.len().saturating_sub(count);
+        let clamped_offset = offset_from_bottom.min(oldest_page);
         let end = total.saturating_sub(clamped_offset);
         let start = end.saturating_sub(count);
         let mut out = Vec::with_capacity(end.saturating_sub(start));
@@ -570,7 +692,8 @@ impl Grid {
             .take(end - start)
         {
             out.push(GridRow {
-                wraps: row.wraps,
+                wraps: row.wrap_column.is_some(),
+                wrap_column: row.wrap_column,
                 links: row.links.clone(),
                 row_index: (idx - start) as u16,
                 abs_row: row.abs_row,
@@ -586,7 +709,8 @@ impl Grid {
             if *is_dirty {
                 *is_dirty = false;
                 dirty_rows.push(GridRow {
-                    wraps: self.viewport[i].wraps,
+                    wraps: self.viewport[i].wrap_column.is_some(),
+                    wrap_column: self.viewport[i].wrap_column,
                     links: self.viewport[i].links.clone(),
                     row_index: i as u16,
                     abs_row: self.viewport[i].abs_row,
@@ -638,6 +762,28 @@ impl Grid {
         truncate_utf8_tail(joined, MAX_TRACE_BYTES)
     }
 
+    pub(super) fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        let retained = start_abs_row..=end_abs_row;
+        let mut next_retained = false;
+        let rows = self
+            .viewport
+            .iter()
+            .rev()
+            .chain(self.scrollback.iter().rev())
+            .filter_map(|row| {
+                let joins = next_retained && row.wrap_column.is_some();
+                next_retained = retained.contains(&row.abs_row);
+                next_retained.then(|| {
+                    let end = row.wrap_column.map_or(row.cells.len(), usize::from);
+                    (
+                        joins,
+                        row.cells[..end].iter().map(|cell| cell.text.as_str()),
+                    )
+                })
+            });
+        crate::semantic::failure_output_tail(rows)
+    }
+
     pub fn row_text_range(&self, abs_row: u64, start_col: u16, end_col: Option<u16>) -> String {
         for row in self.scrollback.iter().chain(self.viewport.iter()) {
             if row.abs_row == abs_row {
@@ -658,6 +804,25 @@ impl Grid {
         String::new()
     }
 
+    pub(super) fn command_text_from(&self, start_abs_row: u64, start_col: u16) -> String {
+        let rows = self.scrollback.iter().chain(&self.viewport);
+        let Some(start) = rows.clone().position(|row| row.abs_row == start_abs_row) else {
+            return String::new();
+        };
+        let cursor = self.scrollback.len() + usize::from(self.cursor_row);
+        let command_rows = rows
+            .skip(start)
+            .take(cursor.saturating_sub(start) + 1)
+            .map(|row| {
+                let end = row.wrap_column.map_or(row.cells.len(), usize::from);
+                (
+                    row.wrap_column.is_some(),
+                    row.cells[..end].iter().map(|cell| cell.text.as_str()),
+                )
+            });
+        crate::semantic::soft_wrapped_command_text(command_rows, start_col)
+    }
+
     /// Searches scrollback and viewport rows top-to-bottom, returning up to `MAX_SEARCH_MATCHES` matches.
     pub fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
         search_rows(
@@ -666,7 +831,7 @@ impl Grid {
             self.scrollback
                 .iter()
                 .chain(&self.viewport)
-                .map(|row| (row.abs_row, &row.cells)),
+                .map(|row| (row.abs_row, row.wrap_column, &row.cells)),
         )
     }
 }
@@ -682,7 +847,7 @@ fn search_lowercase(text: &str) -> impl Iterator<Item = char> + '_ {
 pub(crate) fn search_rows<C: AsRef<[Cell]>>(
     query: &str,
     case_sensitive: bool,
-    rows: impl IntoIterator<Item = (u64, C)>,
+    rows: impl IntoIterator<Item = (u64, Option<u16>, C)>,
 ) -> Vec<SearchMatch> {
     if query.is_empty() {
         return Vec::new();
@@ -698,48 +863,102 @@ pub(crate) fn search_rows<C: AsRef<[Cell]>>(
     if needle.is_empty() {
         return Vec::new();
     }
+    let needle = needle.as_bytes();
+    let mut fallback = vec![0; needle.len()];
+    for index in 1..needle.len() {
+        fallback[index] = advance_search(needle, &fallback, fallback[index - 1], needle[index]);
+    }
 
     let mut matches = Vec::new();
-    let mut haystack = String::new();
-    let mut byte_to_col: Vec<u16> = Vec::new();
+    let mut matched = 0;
+    let mut line_end = 0;
+    let mut folded_cell = String::new();
+    let mut positions = VecDeque::new();
 
-    for (abs_row, cells) in rows {
+    for (abs_row, wrap_column, cells) in rows {
         let cells = cells.as_ref();
-        haystack.clear();
-        byte_to_col.clear();
-
-        for (col, cell) in cells.iter().enumerate() {
-            let col_u16 = col as u16;
-            let start = haystack.len();
-            if case_sensitive {
-                haystack.push_str(&cell.text);
+        let end = wrap_column.map_or(cells.len(), usize::from);
+        for (col, cell) in cells.iter().take(end).enumerate() {
+            let text = if case_sensitive {
+                cell.text.as_bytes()
             } else {
-                haystack.extend(search_lowercase(&cell.text));
+                folded_cell.clear();
+                folded_cell.extend(search_lowercase(&cell.text));
+                folded_cell.as_bytes()
+            };
+            if text.is_empty() {
+                continue;
             }
-            let added = haystack.len() - start;
-            byte_to_col.resize(byte_to_col.len() + added, col_u16);
-        }
-
-        for (start_byte, matched) in haystack.match_indices(needle) {
-            let end_byte = start_byte + matched.len();
-            let start_col = byte_to_col[start_byte];
-            let last_col = byte_to_col[end_byte - 1];
-            let end_col = cells
-                .get(last_col as usize)
-                .map(|c| last_col.saturating_add(c.width.max(1) as u16))
-                .unwrap_or_else(|| last_col.saturating_add(1));
-            matches.push(SearchMatch {
-                abs_row,
-                start_col,
-                end_col,
+            let col = col as u16;
+            positions.push_back(SearchCell {
+                byte_end: line_end + text.len(),
+                span: SearchSpan {
+                    abs_row,
+                    start_col: col,
+                    end_col: col.saturating_add(u16::from(cell.width.max(1))),
+                },
             });
-            if matches.len() >= MAX_SEARCH_MATCHES {
-                return matches;
+            for &byte in text {
+                line_end += 1;
+                matched = advance_search(needle, &fallback, matched, byte);
+                if matched == needle.len() {
+                    matches.push(search_match(&positions, line_end - matched, line_end));
+                    if matches.len() >= MAX_SEARCH_MATCHES {
+                        return matches;
+                    }
+                    // Successive hits do not overlap, as with str::match_indices.
+                    matched = 0;
+                }
             }
+            // Keep coordinates only for the suffix matching the query prefix.
+            while positions
+                .front()
+                .is_some_and(|pos| pos.byte_end <= line_end - matched)
+            {
+                positions.pop_front();
+            }
+        }
+        if wrap_column.is_none() {
+            matched = 0;
+            line_end = 0;
+            positions.clear();
         }
     }
 
     matches
+}
+
+fn advance_search(needle: &[u8], fallback: &[usize], mut matched: usize, byte: u8) -> usize {
+    while matched > 0 && byte != needle[matched] {
+        matched = fallback[matched - 1];
+    }
+    matched + usize::from(byte == needle[matched])
+}
+
+struct SearchCell {
+    byte_end: usize,
+    span: SearchSpan,
+}
+
+fn search_match(positions: &VecDeque<SearchCell>, start: usize, end: usize) -> SearchMatch {
+    let start = positions.partition_point(|pos| pos.byte_end <= start);
+    let last = positions.partition_point(|pos| pos.byte_end < end);
+    let mut first = positions[start].span;
+    let mut continuations = Vec::new();
+    for cell in positions.range(start + 1..last + 1) {
+        let span = continuations.last_mut().unwrap_or(&mut first);
+        if span.abs_row == cell.span.abs_row {
+            span.end_col = cell.span.end_col;
+        } else {
+            continuations.push(cell.span);
+        }
+    }
+    SearchMatch {
+        abs_row: first.abs_row,
+        start_col: first.start_col,
+        end_col: first.end_col,
+        continuations,
+    }
 }
 
 pub fn truncate_utf8_tail(s: String, max_bytes: usize) -> String {

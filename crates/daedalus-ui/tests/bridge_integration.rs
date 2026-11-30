@@ -10,6 +10,8 @@ use daedalus_proto::{
 };
 #[cfg(unix)]
 use daedalus_proto::{GridSnapshot, PaneId, ServerEvent};
+#[cfg(unix)]
+use daedalus_ui::bridge::PaneSelection;
 use daedalus_ui::bridge::{BridgeConfig, DaemonBridge, UiCommand, UiEvent, UiEventSink};
 use daedalus_ui::state::AgentPreset;
 use daedalusd::server::DaemonServer;
@@ -223,9 +225,9 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
                 } => {
                     if summary.role == PaneRole::Agent {
                         assert_eq!(summary.launch_preset.as_deref(), Some("shell"));
-                        assert!(select_tab);
+                        assert_eq!(select_tab, PaneSelection::Select);
                     } else {
-                        assert!(!select_tab);
+                        assert_eq!(select_tab, PaneSelection::Unspecified);
                     }
                     panes_by_role.insert(summary.role, summary.id);
                 }
@@ -245,6 +247,7 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
         preset: AgentPreset::Shell,
         cols: 80,
         rows: 24,
+        navigation: 11,
     }));
     let additional_agent = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -255,7 +258,7 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
             {
                 assert_eq!(summary.role, PaneRole::Agent);
                 assert_eq!(summary.launch_preset.as_deref(), Some("shell"));
-                assert!(select_tab);
+                assert_eq!(select_tab, PaneSelection::IfCurrent(11));
                 break summary.id;
             }
         }
@@ -735,6 +738,7 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
         generation: 42,
         offset_from_bottom: 1,
         count: 2,
+        live_rows: 2,
     });
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1306,6 +1310,7 @@ read step
             generation,
             offset_from_bottom: 5,
             count: usize::from(pane.summary.rows),
+            live_rows: usize::from(pane.summary.rows),
         });
         loop {
             if let UiEvent::ScrollbackLoaded {
@@ -1484,7 +1489,8 @@ command = ["sh", "-c", "touch unexpected-manifest-launch"]
                     assignment: assignment.clone(),
                     launch: daedalus_ui::bridge::AssignmentLaunch::Direct,
                     cols: 80,
-                    rows: 24
+                    rows: 24,
+                    navigation: 7,
                 }));
                 let mut spawned = None;
                 loop {
@@ -1497,7 +1503,9 @@ command = ["sh", "-c", "touch unexpected-manifest-launch"]
                             workspace_id,
                             pane_id,
                             assignment: actual,
+                            navigation,
                         } => {
+                            assert_eq!(navigation, 7);
                             assert_eq!(workspace_id, ws.id);
                             assert_eq!(actual, assignment);
                             assert_eq!(spawned, Some(pane_id));
@@ -1741,7 +1749,8 @@ async fn wizard_inspects_installs_and_launches_only_selected_roles() {
             workspace_id: ws,
             assignments: entries.clone(),
             launch: vec!["serve".into()],
-            expected: ProjectSetupBaseline::default()
+            expected: ProjectSetupBaseline::default(),
+            navigation: 5,
         }));
         loop {
             match events.recv().await.unwrap() {
@@ -1753,7 +1762,10 @@ async fn wizard_inspects_installs_and_launches_only_selected_roles() {
                 _ => {}
             }
         }
-        assert!(bridge.send(UiCommand::LaunchStoredSetup(ws)));
+        assert!(bridge.send(UiCommand::LaunchStoredSetup {
+            workspace_id: ws,
+            navigation: 6
+        }));
         let mut reopened = Vec::new();
         loop {
             match events.recv().await.unwrap() {
@@ -1774,6 +1786,7 @@ async fn wizard_inspects_installs_and_launches_only_selected_roles() {
             expected: ProjectSetupBaseline {
                 assignments: Some(changed),
             },
+            navigation: 7,
         }));
         let mut started = Vec::new();
         loop {
@@ -1991,6 +2004,271 @@ async fn held_widget_preview_does_not_delay_typing_or_paste() {
         .unwrap();
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn held_worktree_discovery_does_not_delay_terminal_input() {
+    use daedalus_proto::PaneId;
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, request: &Request, value: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(value),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    const TOKEN: &str = "discovery-test-token";
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                bootstrap_explicit_dir: false,
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(TOKEN.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut main, _) = listener.accept().await.unwrap();
+            let auth = ClientMessage::Authenticate { token: TOKEN.into() };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(daedalus_proto::PongInfo {
+                        version: "test".into(),
+                        action_v2_ids: if typed {
+                            vec!["worktree.list".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe { pane_ids: None, project_setup_events: false },
+                    ResponsePayload::Ok,
+                ),
+                (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+            ] {
+                let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut main, &request, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+            let repo_dir = std::path::PathBuf::from("sample-worktree");
+            assert!(bridge.send(UiCommand::DiscoverWorktrees { session: 4, repo_dir: repo_dir.clone() }));
+            let (mut background, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut main) => {
+                    panic!("worktree discovery occupied the terminal connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut background, &request, ResponsePayload::Ok).await;
+            let discovery: Request = read_frame(&mut background).await.unwrap().unwrap();
+            if typed {
+                let ClientMessage::ExecuteActionV2(ref call) = discovery.payload else {
+                    panic!("expected typed worktree discovery");
+                };
+                assert_eq!(call.request, ActionRequest::DiscoverWorktrees { repo_dir });
+            } else {
+                assert_eq!(discovery.payload, ClientMessage::DiscoverWorktrees { repo_dir });
+            }
+
+            let pane_id = PaneId::new();
+            let data = b"next input\n".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+            reply(&mut main, &input, ResponsePayload::Ok).await;
+
+            let worktrees = ResponsePayload::Worktrees(vec![]);
+            let response = if typed {
+                ResponsePayload::ActionV2(Box::new(ActionReply {
+                    result: worktrees.into(),
+                    cursor: EventCursor { epoch: uuid::Uuid::new_v4(), sequence: 0 },
+                }))
+            } else {
+                worktrees
+            };
+            reply(&mut background, &discovery, response).await;
+            loop {
+                if let UiEvent::WorktreesDiscovered { session, result } = events.recv().await.unwrap() {
+                    assert_eq!(session, 4);
+                    assert!(result.unwrap().is_empty());
+                    break;
+                }
+            }
+            tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        })
+        .await
+        .expect("worktree discovery delayed terminal input");
+    }
+}
+
+#[tokio::test]
+async fn managed_plan_write_checks_workspace_after_authentication() {
+    use daedalus_proto::WorkspaceId;
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use daedalus_proto::agent_plan::{self, Command};
+    use daedalus_ui::state::AppState;
+    use tokio::net::{TcpListener, TcpStream};
+    use uuid::Uuid;
+
+    async fn respond(peer: &mut TcpStream, id: u64, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("fixture-token".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut session, _) = listener.accept().await.unwrap();
+        let authenticate = ClientMessage::Authenticate {
+            token: "fixture-token".into(),
+        };
+        for (expected, response) in [
+            (authenticate.clone(), ResponsePayload::Ok),
+            (
+                ClientMessage::Ping,
+                ResponsePayload::Pong(daedalus_proto::PongInfo {
+                    version: "test".into(),
+                    action_v2_ids: vec!["agent.plan.apply".into()],
+                    ..Default::default()
+                }),
+            ),
+            (
+                ClientMessage::Subscribe {
+                    pane_ids: None,
+                    project_setup_events: false,
+                },
+                ResponsePayload::Ok,
+            ),
+            (
+                ClientMessage::ListWorkspaces,
+                ResponsePayload::Workspaces(vec![]),
+            ),
+        ] {
+            let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            respond(&mut session, request.id, response).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+        for retire_before_send in [false, true] {
+            let workspace_id = WorkspaceId::new();
+            let mut state = AppState::default();
+            state.active_workspace_id = Some(workspace_id);
+            let ticket = Uuid::new_v4();
+            let request = ActionRequest::AgentPlanApply {
+                workspace_id,
+                command: Command::Approve {
+                    plan_id: Uuid::new_v4(),
+                    revision: 2,
+                },
+            };
+            assert!(bridge.send(UiCommand::AgentPlan {
+                ticket,
+                request: request.clone(),
+                scope: state.agent_board.scope.clone(),
+            }));
+
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let auth: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            assert_eq!(auth.payload, authenticate);
+            if retire_before_send {
+                state.select_workspace(WorkspaceId::new());
+            }
+            respond(&mut peer, auth.id, ResponsePayload::Ok).await;
+            let applied = read_frame::<_, Request>(&mut peer).await.unwrap();
+            if retire_before_send {
+                assert!(applied.is_none(), "retired workspace sent a plan request");
+            } else {
+                let applied = applied.expect("the current workspace should send Apply");
+                let ClientMessage::ExecuteActionV2(action) = applied.payload else {
+                    panic!("expected a typed plan write")
+                };
+                assert_eq!(action.request, request);
+                assert_eq!(action.request_id, Some(ticket));
+                state.select_workspace(WorkspaceId::new());
+                respond(
+                    &mut peer,
+                    applied.id,
+                    ResponsePayload::ActionV2(Box::new(ActionReply {
+                        result: ResponsePayload::AgentPlan(agent_plan::Reply {
+                            board: agent_plan::Board::default(),
+                            claim: None,
+                            revision: None,
+                        })
+                        .into(),
+                        cursor: EventCursor {
+                            epoch: Uuid::new_v4(),
+                            sequence: 0,
+                        },
+                    })),
+                )
+                .await;
+            }
+            loop {
+                if let UiEvent::AgentPlan {
+                    workspace_id: routed_workspace,
+                    ticket: routed_ticket,
+                    result,
+                } = events.recv().await.unwrap()
+                {
+                    assert_eq!(routed_workspace, workspace_id);
+                    assert_eq!(routed_ticket, ticket);
+                    if retire_before_send {
+                        assert!(
+                            result.unwrap_err().contains("workspace changed"),
+                            "expected a workspace scope error"
+                        );
+                    } else {
+                        assert_eq!(result.unwrap(), agent_plan::Board::default());
+                    }
+                    break;
+                }
+            }
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown())
+            .await
+            .unwrap();
+        drop(session);
+    })
+    .await
+    .expect("managed plan bridge test stalled");
 }
 
 #[tokio::test]
@@ -2218,4 +2496,987 @@ async fn reconnect_hydrates_surviving_pane_before_ready_and_recents_do_not_delay
     })
     .await
     .expect("bridge stalled during reconnect or recents fetch");
+}
+
+#[tokio::test]
+async fn held_terminal_reads_leave_input_and_primary_connection_available() {
+    use daedalus_proto::PaneId;
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(
+        peer: &mut TcpStream,
+        id: u64,
+        result: Result<ResponsePayload, daedalus_proto::ProtoError>,
+    ) {
+        write_frame(peer, &ServerMessage::Response { id, result })
+            .await
+            .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let auth = ClientMessage::Authenticate {
+        token: "terminal-read-token".into(),
+    };
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            bootstrap_explicit_dir: false,
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("terminal-read-token".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for (expected, response) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(Default::default())),
+            (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            reply(&mut main, request.id, Ok(response)).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let pane_id = PaneId::new();
+        let input_pane = PaneId::new();
+        let search = |query: &str, generation| UiCommand::SearchPane {
+            pane_id, query: query.into(), case_sensitive: false, generation,
+        };
+        for command in [
+            search("first", 7),
+            UiCommand::RequestScrollback { pane_id, generation: 9, offset_from_bottom: 1, count: 2, live_rows: 2 },
+        ] {
+            let is_search = matches!(command, UiCommand::SearchPane { .. });
+            assert!(bridge.send(command));
+            let (mut background, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut main) => {
+                    panic!("terminal read occupied the primary connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut background, request.id, Ok(ResponsePayload::Ok)).await;
+            let read: Request = read_frame(&mut background).await.unwrap().unwrap();
+            if is_search {
+                assert!(matches!(read.payload, ClientMessage::SearchPane { pane_id: pane, ref query, .. } if pane == pane_id && query == "first"));
+            } else {
+                assert!(matches!(read.payload, ClientMessage::GetScrollback { pane_id: pane, count: 2, .. } if pane == pane_id));
+            }
+            let bytes = b"another pane\n".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id: input_pane, data: bytes.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id: input_pane, data: bytes });
+            reply(&mut main, input.id, Ok(ResponsePayload::Ok)).await;
+            if is_search {
+                assert!(bridge.send(search("superseded", 8)));
+                assert!(bridge.send(search("latest", 10)));
+                assert!(bridge.send(UiCommand::SendInput { pane_id: input_pane, data: b"barrier".to_vec() }));
+                let barrier: Request = read_frame(&mut main).await.unwrap().unwrap();
+                reply(&mut main, barrier.id, Ok(ResponsePayload::Ok)).await;
+                reply(&mut background, read.id, Ok(ResponsePayload::SearchMatches { pane_id, total_scrollback: 2, matches: vec![] })).await;
+                let (mut newest, _) = listener.accept().await.unwrap();
+                let request: Request = read_frame(&mut newest).await.unwrap().unwrap();
+                assert_eq!(request.payload, auth);
+                reply(&mut newest, request.id, Ok(ResponsePayload::Ok)).await;
+                let request: Request = read_frame(&mut newest).await.unwrap().unwrap();
+                assert!(matches!(request.payload, ClientMessage::SearchPane { ref query, .. } if query == "latest"));
+                reply(&mut newest, request.id, Err(daedalus_proto::ProtoError::InvalidRequest("search denied in fixture".into()))).await;
+                loop {
+                    match events.recv().await.unwrap() {
+                        UiEvent::SearchFailed { pane_id: pane, generation: 10, message } => {
+                            assert_eq!(pane, pane_id);
+                            assert!(message.contains("search denied in fixture"));
+                            break;
+                        }
+                        UiEvent::SearchResults { generation: 7 | 8, .. } => panic!("superseded search published"),
+                        UiEvent::Disconnected => panic!("the terminal-read failure closed the primary connection"),
+                        _ => {}
+                    }
+                }
+            } else {
+                reply(&mut background, read.id, Ok(ResponsePayload::ScrollbackRows { pane_id, total_scrollback: 2, rows: vec![] })).await;
+                loop {
+                    if let UiEvent::ScrollbackLoaded { pane_id: pane, generation: 9, .. } = events.recv().await.unwrap() {
+                        assert_eq!(pane, pane_id);
+                        break;
+                    }
+                }
+            }
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("a secondary terminal read stalled the fixture");
+}
+
+#[tokio::test]
+async fn held_local_approval_poll_does_not_delay_terminal_input() {
+    use daedalus_proto::actions::ActionOrigin;
+    use daedalus_proto::actions_v2::ActionRequest;
+    use daedalus_proto::actions_v2::client_local::{
+        ClientCommand, ClientReply, Completion, Prompt,
+    };
+    use daedalus_proto::{PaneId, ProtoError};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn respond(peer: &mut TcpStream, request: Request, response: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(response),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn prompt(approval_id: uuid::Uuid) -> ResponsePayload {
+        ResponsePayload::LocalClient(ClientReply::Prompt(Some(Box::new(Prompt {
+            approval_id,
+            requester: ActionOrigin::DaemonRpc,
+            request: ActionRequest::ClipboardReadText {},
+            expires_in_ms: 1000,
+        }))))
+    }
+
+    async fn expect_begin(peer: &mut TcpStream, approval_id: uuid::Uuid) -> Request {
+        loop {
+            let request: Request = read_frame(peer).await.unwrap().unwrap();
+            match request.payload {
+                ClientMessage::LocalClient(ClientCommand::Poll) => {
+                    respond(peer, request, prompt(approval_id)).await;
+                }
+                ClientMessage::LocalClient(ClientCommand::Begin {
+                    approval_id: approved,
+                }) => {
+                    assert_eq!(approved, approval_id);
+                    return request;
+                }
+                other => panic!("expected approval on the registered socket, got {other:?}"),
+            }
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let token = "local-approval-fixture";
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some(token.into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        let auth = ClientMessage::Authenticate { token: token.into() };
+        for (payload, response) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(daedalus_proto::PongInfo {
+                action_v2_ids: vec!["client.sessions.list".into()],
+                ..Default::default()
+            })),
+            (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, payload);
+            respond(&mut main, request, response).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let (mut local, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("local approvals occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let request: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(request.payload, auth);
+        respond(&mut local, request, ResponsePayload::Ok).await;
+        let registered: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert!(matches!(registered.payload, ClientMessage::RegisterDesktopClient { .. }));
+        respond(&mut local, registered, ResponsePayload::Ok).await;
+        let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+
+        let pane_id = PaneId::new();
+        let data = b"input during local approval poll".to_vec();
+        assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+        let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+        respond(&mut main, input, ResponsePayload::Ok).await;
+        let expired = uuid::Uuid::new_v4();
+        respond(&mut local, poll, prompt(expired)).await;
+        while !matches!(events.recv().await.unwrap(), UiEvent::LocalPrompt(Some(p)) if p.approval_id == expired) {}
+        assert!(bridge.send(UiCommand::DecideLocalAction { approval_id: expired, approved: true }));
+        let refused = expect_begin(&mut local, expired).await;
+        write_frame(&mut local, &ServerMessage::Response {
+            id: refused.id,
+            result: Err(ProtoError::InvalidRequest("Local approval is no longer pending.".into())),
+        }).await.unwrap();
+
+        let poll: Request = read_frame(&mut local).await.unwrap()
+            .expect("refusal must preserve the registered approval socket");
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+
+        let approval_id = uuid::Uuid::new_v4();
+        respond(&mut local, poll, prompt(approval_id)).await;
+        loop {
+            match events.recv().await.unwrap() {
+                UiEvent::LocalPrompt(Some(p)) if p.approval_id == approval_id => break,
+                UiEvent::RunLocalAction(_) => panic!("a refused approval must never run"),
+                _ => {}
+            }
+        }
+        assert!(bridge.send(UiCommand::DecideLocalAction { approval_id, approved: true }));
+        let begin = expect_begin(&mut local, approval_id).await;
+        respond(&mut local, begin, ResponsePayload::LocalClient(ClientReply::Ok)).await;
+        loop {
+            if let UiEvent::RunLocalAction(prompt) = events.recv().await.unwrap() {
+                assert_eq!(prompt.approval_id, approval_id);
+                break;
+            }
+        }
+        assert!(bridge.send(UiCommand::FinishLocalAction { approval_id, outcome: Completion::Cancelled }));
+        let finish: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(finish.payload, ClientMessage::LocalClient(ClientCommand::Finish { approval_id, outcome: Completion::Cancelled }));
+        respond(&mut local, finish, ResponsePayload::LocalClient(ClientReply::Ok)).await;
+
+        let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        let data = b"input awaiting a reply".to_vec();
+        assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+        let unresolved: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(unresolved.payload, ClientMessage::SendInput { pane_id, data });
+
+        let retired_id = uuid::Uuid::new_v4();
+        respond(&mut local, poll, prompt(retired_id)).await;
+        // The next poll proves the worker processed the previous prompt while the
+        // primary session was still waiting for a command acknowledgement.
+        let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        drop(main);
+        loop {
+            match events.recv().await.unwrap() {
+                UiEvent::Disconnected => break,
+                UiEvent::LocalPrompt(Some(p)) if p.approval_id == retired_id => {
+                    panic!("a queued approval escaped the disconnected session");
+                }
+                _ => {}
+            }
+        }
+        assert!(read_frame::<_, Request>(&mut local).await.unwrap().is_none());
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, UiEvent::LocalPrompt(Some(p)) if p.approval_id == retired_id));
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("held local approval poll delayed input");
+}
+
+#[tokio::test]
+async fn held_inactive_snapshot_does_not_delay_active_terminal_readiness() {
+    use daedalus_proto::{GridSnapshot, PaneId, ProtoError, WorkspaceId, WorkspaceInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn respond(peer: &mut TcpStream, id: u64, response: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(response),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let workspace = |name, id: WorkspaceId, pane_id: PaneId| -> WorkspaceInfo {
+        toml::from_str(&format!(
+            r#"id = "{id}"
+            name = "{name}"
+            root_dir = "."
+            slot_index = 0
+            injected_env = {{}}
+            [[panes]]
+            id = "{pane_id}"
+            workspace_id = "{id}"
+            role = "agent"
+            status = "idle"
+            cols = 80
+            rows = 24
+            has_failure_trace = false"#
+        ))
+        .unwrap()
+    };
+
+    struct HintedSink {
+        active_workspace: WorkspaceId,
+        channel: ChannelSink,
+    }
+    impl UiEventSink for HintedSink {
+        fn emit(&self, event: UiEvent) {
+            self.channel.emit(event);
+        }
+
+        fn active_workspace_hint(&self) -> Option<WorkspaceId> {
+            Some(self.active_workspace)
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let active = PaneId::new();
+    let inactive = PaneId::new();
+    let active_workspace = workspace("Active", WorkspaceId::new(), active);
+    let inactive_workspace = workspace("Inactive", WorkspaceId::new(), inactive);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: None,
+        },
+        Arc::new(HintedSink {
+            active_workspace: active_workspace.id,
+            channel: ChannelSink { tx },
+        }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for response in [
+            ResponsePayload::Pong(Default::default()),
+            ResponsePayload::Ok,
+            ResponsePayload::Workspaces(vec![inactive_workspace, active_workspace]),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            respond(&mut main, request.id, response).await;
+        }
+        let initial: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(initial.payload, ClientMessage::GetSnapshot { pane_id: active });
+        respond(&mut main, initial.id, ResponsePayload::Snapshot(GridSnapshot {
+            pane_id: active, seq: 1, cols: 80, rows: 24, cursor: Default::default(), rows_data: vec![],
+            history_generation: 0, scrollback_len: 0, terminal_modes: Default::default(),
+            activity: None, insight: None,
+        })).await;
+        let (mut background, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("inactive hydration occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let pending: Request = read_frame(&mut background).await.unwrap().unwrap();
+        assert_eq!(pending.payload, ClientMessage::GetSnapshot { pane_id: inactive });
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let data = b"active input".to_vec();
+        assert!(bridge.send(UiCommand::SendInput { pane_id: active, data: data.clone() }));
+        let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(input.payload, ClientMessage::SendInput { pane_id: active, data });
+        respond(&mut main, input.id, ResponsePayload::Ok).await;
+
+        write_frame(&mut background, &ServerMessage::Response {
+            id: pending.id,
+            result: Err(ProtoError::InvalidRequest("Snapshot unavailable.".into())),
+        }).await.unwrap();
+        while !matches!(events.recv().await.unwrap(), UiEvent::DeferredSnapshot {
+            pane_id, snapshot: None, retry_on_visible: true,
+        } if pane_id == inactive) {}
+
+        assert!(bridge.send(UiCommand::RetryDeferredSnapshot { pane_id: inactive }));
+        let (mut retry, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("deferred retry occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let request: Request = read_frame(&mut retry).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::GetSnapshot { pane_id: inactive });
+        respond(&mut retry, request.id, ResponsePayload::Snapshot(GridSnapshot {
+            pane_id: inactive, seq: 2, cols: 80, rows: 24, cursor: Default::default(), rows_data: vec![],
+            history_generation: 0, scrollback_len: 0, terminal_modes: Default::default(),
+            activity: None, insight: None,
+        })).await;
+        while !matches!(events.recv().await.unwrap(), UiEvent::DeferredSnapshot {
+            pane_id, snapshot: Some(snapshot), retry_on_visible: false,
+        } if pane_id == inactive && snapshot.seq == 2) {}
+
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        assert!(read_frame::<_, Request>(&mut background).await.unwrap().is_none());
+    }).await.expect("inactive hydration delayed terminal readiness");
+}
+
+#[tokio::test]
+async fn held_setup_inspection_leaves_primary_input_available() {
+    exercise_held_inspections(false).await;
+}
+
+#[tokio::test]
+async fn held_diagnostics_preserve_the_primary_session_and_input() {
+    exercise_held_inspections(true).await;
+}
+
+async fn exercise_held_inspections(diagnostics: bool) {
+    use daedalus_proto::actions::ActionOrigin;
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, BoardSummary, EventCursor, SessionInspection,
+        WorkspaceInspection,
+    };
+    use daedalus_proto::{PaneId, PongInfo, ProtoError, WorkspaceId, WorkspaceInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, id: u64, result: Result<ResponsePayload, ProtoError>) {
+        write_frame(peer, &ServerMessage::Response { id, result })
+            .await
+            .unwrap();
+    }
+
+    fn typed(result: ActionValue) -> ResponsePayload {
+        ResponsePayload::ActionV2(Box::new(ActionReply {
+            result,
+            cursor: EventCursor {
+                epoch: uuid::Uuid::nil(),
+                sequence: 0,
+            },
+        }))
+    }
+
+    async fn send_input(bridge: &DaemonBridge, main: &mut TcpStream, pane_id: PaneId) {
+        let data = b"input during inspection".to_vec();
+        assert!(bridge.send(UiCommand::SendInput {
+            pane_id,
+            data: data.clone()
+        }));
+        let request: Request = read_frame(main).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::SendInput { pane_id, data });
+        reply(main, request.id, Ok(ResponsePayload::Ok)).await;
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let auth = ClientMessage::Authenticate {
+        token: "desktop fixture".into(),
+    };
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("desktop fixture".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for (expected, response) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(PongInfo {
+                version: "fixture".into(),
+                inspect_setup_supported: true,
+                action_v2_ids: vec![
+                    "terminal.take_resize_ownership".into(),
+                    "workspace.inspect".into(),
+                    "session.inspect".into(),
+                ],
+                ..Default::default()
+            })),
+            (ClientMessage::Subscribe {
+                pane_ids: None,
+                project_setup_events: false,
+            }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            reply(&mut main, request.id, Ok(response)).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let pane_id = PaneId::new();
+        assert!(bridge.send(UiCommand::ClaimTerminalSize(pane_id)));
+        let claim: Request = read_frame(&mut main).await.unwrap().unwrap();
+        let ClientMessage::ExecuteActionV2(call) = claim.payload else {
+            panic!("expected primary session identity");
+        };
+        assert_eq!(call.request, ActionRequest::TakeResizeOwnership { pane_id });
+        let session_id = call.session_id.unwrap();
+        reply(&mut main, claim.id, Ok(typed(ActionValue::ResizeOwner {
+            owner: Some(session_id),
+        }))).await;
+
+        let workspace_id = WorkspaceId::new();
+        let ticket = uuid::Uuid::new_v4();
+        let root_dir = std::path::PathBuf::from("/test/project");
+        let executables = vec!["fixture-tool".into()];
+        assert!(bridge.send(if diagnostics {
+            UiCommand::InspectDiagnostics { workspace_id, ticket }
+        } else {
+            UiCommand::InspectSetup {
+                session: 17,
+                root_dir: root_dir.clone(),
+                executables: executables.clone(),
+            }
+        }));
+        let (mut background, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("inspection occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let authenticate: Request = read_frame(&mut background).await.unwrap().unwrap();
+        assert_eq!(authenticate.payload, auth);
+        reply(&mut background, authenticate.id, Ok(ResponsePayload::Ok)).await;
+        let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+
+        send_input(&bridge, &mut main, pane_id).await;
+        if diagnostics {
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected typed workspace inspection");
+            };
+            assert_eq!(call.request, ActionRequest::InspectWorkspace { workspace_id });
+            assert_eq!(call.session_id, Some(session_id));
+            let workspace: WorkspaceInfo = toml::from_str(&format!(
+                "id = '{workspace_id}'\nname = 'Fixture'\nroot_dir = '.'\nslot_index = 0\ninjected_env = {{}}\npanes = []",
+            )).unwrap();
+            reply(&mut background, request.id, Ok(typed(ActionValue::Workspace(Box::new(
+                WorkspaceInspection {
+                    workspace,
+                    workbench_revision: 42,
+                    board: BoardSummary {
+                        participants: 4,
+                        proposals: 3,
+                        tasks: 2,
+                        orchestrator: None,
+                        approval_mode: Default::default(),
+                    },
+                },
+            ))))).await;
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected typed session inspection");
+            };
+            assert_eq!(call.request, ActionRequest::InspectSession {});
+            assert_eq!(call.session_id, Some(session_id));
+            send_input(&bridge, &mut main, pane_id).await;
+            reply(&mut background, request.id, Ok(typed(ActionValue::Session(
+                SessionInspection {
+                    session_id,
+                    origin: ActionOrigin::HumanAuthenticated,
+                    persistence_health: None,
+                },
+            )))).await;
+            loop {
+                if let UiEvent::Diagnostics { workspace_id: id, ticket: received, result } =
+                    events.recv().await.unwrap()
+                {
+                    assert_eq!((id, received), (workspace_id, ticket));
+                    let result = result.unwrap();
+                    assert_eq!(result.daemon, "fixture");
+                    assert_eq!(result.workspace.unwrap().workbench_revision, 42);
+                    assert_eq!(result.session.unwrap().session_id, session_id);
+                    break;
+                }
+            }
+        } else {
+            assert_eq!(request.payload, ClientMessage::InspectSetup { root_dir, executables });
+            reply(&mut background, request.id, Err(ProtoError::InvalidRequest(
+                "fixture unavailable".into(),
+            ))).await;
+            while !matches!(events.recv().await.unwrap(), UiEvent::SetupInspected {
+                session: 17, result: Err(error),
+            } if error.contains("fixture unavailable")) {}
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("inspection delayed primary input");
+}
+
+#[tokio::test]
+async fn held_activity_does_not_delay_input_or_publish_a_retired_visit() {
+    use daedalus_proto::{ActivityCursor, ActivityPage, PaneId, PongInfo, WorkspaceId};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn respond(peer: &mut TcpStream, request: Request, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let auth = ClientMessage::Authenticate {
+        token: "activity fixture".into(),
+    };
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("activity fixture".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for (expected, payload) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(PongInfo {
+                journal_supported: true,
+                ..Default::default()
+            })),
+            (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(Vec::new())),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            respond(&mut main, request, payload).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let cursor = ActivityCursor { epoch: WorkspaceId::new(), seq: 42 };
+        let first = WorkspaceId::new();
+        assert!(bridge.send(UiCommand::ReadActivity { workspace_id: first, cursor: Some(cursor), token: 1 }));
+        let (mut held, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("an activity read occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let request: Request = read_frame(&mut held).await.unwrap().unwrap();
+        assert_eq!(request.payload, auth);
+        respond(&mut held, request, ResponsePayload::Ok).await;
+        let request: Request = read_frame(&mut held).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::ReadActivity { workspace_id: first, cursor: Some(cursor) });
+
+        let pane_id = PaneId::new();
+        for data in [b"a".to_vec(), b"b".to_vec()] {
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+            respond(&mut main, input, ResponsePayload::Ok).await;
+        }
+
+        let next = WorkspaceId::new();
+        assert!(bridge.send(UiCommand::ReadActivity { workspace_id: next, cursor: None, token: 2 }));
+        let (mut current, _) = listener.accept().await.unwrap();
+        assert!(read_frame::<_, Request>(&mut held).await.unwrap().is_none());
+        let request: Request = read_frame(&mut current).await.unwrap().unwrap();
+        assert_eq!(request.payload, auth);
+        respond(&mut current, request, ResponsePayload::Ok).await;
+        let request: Request = read_frame(&mut current).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::ReadActivity { workspace_id: next, cursor: None });
+        let page = ActivityPage { workspace_id: next, cursor, entries: Vec::new(), gap: false };
+        respond(&mut current, request, ResponsePayload::Activity(page.clone())).await;
+        loop {
+            match events.recv().await.unwrap() {
+                UiEvent::ActivityRead { token, page: actual } => {
+                    assert_eq!(token, 2);
+                    assert_eq!(actual, page);
+                    break;
+                }
+                UiEvent::ActivityReadFailed(1) => panic!("retiring a visit should discard its result"),
+                _ => {}
+            }
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("activity read delayed primary input");
+}
+
+#[tokio::test]
+async fn held_runner_failure_details_leave_primary_input_available() {
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use daedalus_proto::{PaneId, PongInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, id: u64, response: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(response),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let token = "runner details fixture";
+        let auth = ClientMessage::Authenticate {
+            token: token.into(),
+        };
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: false,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(token.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut primary, _) = listener.accept().await.unwrap();
+            let action_v2_ids = if typed { vec!["terminal.failure_trace".into()] } else { Vec::new() };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (ClientMessage::Ping, ResponsePayload::Pong(PongInfo { action_v2_ids, ..Default::default() })),
+                (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+                (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(Vec::new())),
+            ] {
+                let request: Request = read_frame(&mut primary).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut primary, request.id, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+            let pane_id = PaneId::new();
+            let ticket = uuid::Uuid::new_v4();
+            assert!(bridge.send(UiCommand::InspectFailureTrace { pane_id, ticket }));
+            let (mut secondary, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut primary) => {
+                    panic!("failure detail occupied the primary connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut secondary, request.id, ResponsePayload::Ok).await;
+            let read: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            if typed {
+                let ClientMessage::ExecuteActionV2(call) = &read.payload else { panic!("expected typed failure trace"); };
+                assert_eq!(call.request, ActionRequest::FailureTrace { pane_id });
+            } else {
+                assert_eq!(read.payload, ClientMessage::GetFailureTrace { pane_id });
+            }
+
+            let data = b"pwd\r".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut primary).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+            reply(&mut primary, input.id, ResponsePayload::Ok).await;
+            let response = ResponsePayload::FailureTrace(None);
+            let response = if typed {
+                ResponsePayload::ActionV2(Box::new(ActionReply { result: response.into(), cursor: EventCursor { epoch: uuid::Uuid::nil(), sequence: 0 } }))
+            } else {
+                response
+            };
+            reply(&mut secondary, read.id, response).await;
+            while !matches!(events.recv().await.unwrap(), UiEvent::RunnerFailureTrace {
+                pane_id: source, ticket: original, result,
+            } if source == pane_id && original == ticket && *result == Ok(None)) {}
+            tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        }).await.expect("Runner failure details delayed terminal input");
+    }
+}
+
+#[tokio::test]
+async fn held_live_snapshot_recovery_does_not_delay_primary_input() {
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, EventCursor, TerminalUpdate,
+    };
+    use daedalus_proto::{GridSnapshot, PaneId, PongInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, request: Request, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let secret = "live snapshot fixture";
+        let auth = ClientMessage::Authenticate {
+            token: secret.into(),
+        };
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: false,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(secret.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let (mut primary, _) = listener.accept().await.unwrap();
+            let action_v2_ids = if typed {
+                vec!["terminal.updates".into()]
+            } else {
+                Vec::new()
+            };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(PongInfo {
+                        action_v2_ids,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe {
+                        pane_ids: None,
+                        project_setup_events: false,
+                    },
+                    ResponsePayload::Ok,
+                ),
+                (
+                    ClientMessage::ListWorkspaces,
+                    ResponsePayload::Workspaces(Vec::new()),
+                ),
+            ] {
+                let request: Request = read_frame(&mut primary).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut primary, request, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+            let pane_id = PaneId::new();
+            let input_pane = PaneId::new();
+            assert!(bridge.send(UiCommand::RecoverSnapshot { pane_id }));
+            let (mut secondary, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut primary) => {
+                    panic!("live snapshot used the primary connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut secondary, request, ResponsePayload::Ok).await;
+            let read: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            let owner = if typed {
+                let ClientMessage::ExecuteActionV2(call) = &read.payload else {
+                    panic!("expected typed terminal updates");
+                };
+                assert_eq!(
+                    call.request,
+                    ActionRequest::TerminalUpdates {
+                        pane_id,
+                        after: None
+                    }
+                );
+                assert!(call.session_id.is_some());
+                call.session_id
+            } else {
+                assert_eq!(read.payload, ClientMessage::GetSnapshot { pane_id });
+                None
+            };
+            // Both requests supersede the held recovery and coalesce to one follow-up.
+            for _ in 0..2 {
+                assert!(bridge.send(UiCommand::RecoverSnapshot { pane_id }));
+            }
+            for data in [b"a".to_vec(), b"b".to_vec()] {
+                assert!(bridge.send(UiCommand::SendInput {
+                    pane_id: input_pane,
+                    data: data.clone()
+                }));
+                let input: Request = read_frame(&mut primary).await.unwrap().unwrap();
+                assert_eq!(
+                    input.payload,
+                    ClientMessage::SendInput {
+                        pane_id: input_pane,
+                        data
+                    }
+                );
+                reply(&mut primary, input, ResponsePayload::Ok).await;
+            }
+            let snapshot = GridSnapshot {
+                pane_id,
+                seq: 10,
+                cols: 80,
+                rows: 24,
+                cursor: Default::default(),
+                rows_data: Vec::new(),
+                scrollback_len: 0,
+                history_generation: 0,
+                terminal_modes: Default::default(),
+                activity: None,
+                insight: None,
+            };
+            let response = |snapshot| {
+                if typed {
+                    ResponsePayload::ActionV2(Box::new(ActionReply {
+                        result: ActionValue::Terminal(TerminalUpdate {
+                            snapshot: Some(snapshot),
+                            deltas: Vec::new(),
+                            resize_owner: owner,
+                        }),
+                        cursor: EventCursor {
+                            epoch: uuid::Uuid::nil(),
+                            sequence: 0,
+                        },
+                    }))
+                } else {
+                    ResponsePayload::Snapshot(snapshot)
+                }
+            };
+            let superseded = GridSnapshot {
+                seq: 9,
+                ..snapshot.clone()
+            };
+            let payload = read.payload.clone();
+            reply(&mut secondary, read, response(superseded)).await;
+            let (mut latest, _) = listener.accept().await.unwrap();
+            let request: Request = read_frame(&mut latest).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut latest, request, ResponsePayload::Ok).await;
+            let next: Request = read_frame(&mut latest).await.unwrap().unwrap();
+            assert_eq!(next.payload, payload);
+            reply(&mut latest, next, response(snapshot.clone())).await;
+            loop {
+                if let UiEvent::RecoveredSnapshot {
+                    pane_id: target,
+                    snapshot: Some(actual),
+                } = events.recv().await.unwrap()
+                {
+                    assert_eq!(target, pane_id);
+                    assert_eq!(actual, snapshot);
+                    break;
+                }
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), listener.accept())
+                    .await
+                    .is_err()
+            );
+            tokio::task::spawn_blocking(move || bridge.shutdown())
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("a held live snapshot blocked primary input");
+    }
 }

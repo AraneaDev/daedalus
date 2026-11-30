@@ -4,7 +4,7 @@ use crate::supervisor::SpawnedPty;
 use daedalus_proto::actions_v2::TerminalUpdate;
 use daedalus_proto::{
     AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneId, PaneRole,
-    PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
+    PaneStatus, PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
     wrap_bracketed_paste,
 };
 use daedalus_vt::{CommandTracker, VtConfig, create_vt_engine};
@@ -18,7 +18,31 @@ use uuid::Uuid;
 
 const MAX_UPDATE_FRAMES: usize = 32;
 const MAX_UPDATE_CELLS: usize = 64 * 1024;
+const MAX_TERMINAL_GRID_CELLS: u32 = 256 * 1024;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
+
+#[derive(Debug)]
+pub(crate) struct ScrollbackAt {
+    pub history_generation: u64,
+    pub total_scrollback: usize,
+    pub offset_from_bottom: Option<usize>,
+    pub rows: Vec<GridRow>,
+}
+
+pub(crate) fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16), ProtoError> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    if u32::from(cols) * u32::from(rows) > MAX_TERMINAL_GRID_CELLS {
+        return Err(ProtoError::InvalidRequest(format!(
+            "Terminal dimensions are limited to {MAX_TERMINAL_GRID_CELLS} visible cells."
+        )));
+    }
+    Ok((cols, rows))
+}
+
+fn agent_state_target_is_live(status: PaneStatus, observed_exit: bool) -> bool {
+    !observed_exit && !matches!(status, PaneStatus::Exited { .. })
+}
 
 #[derive(Debug)]
 enum PaneCmd {
@@ -53,6 +77,12 @@ enum PaneCmd {
         count: usize,
         reply: oneshot::Sender<(usize, Vec<GridRow>)>,
     },
+    GetScrollbackAt {
+        abs_row: u64,
+        history_generation: u64,
+        count: usize,
+        reply: oneshot::Sender<ScrollbackAt>,
+    },
     Search {
         query: String,
         case_sensitive: bool,
@@ -66,7 +96,8 @@ enum PaneCmd {
     },
     SetAgentState {
         state: AgentState,
-        reply: oneshot::Sender<Result<bool, ProtoError>>,
+        require_live: bool,
+        reply: oneshot::Sender<Result<Option<bool>, ProtoError>>,
     },
     VerifyStopped {
         reply: oneshot::Sender<bool>,
@@ -116,6 +147,38 @@ pub struct PaneHandle {
 }
 
 impl PaneHandle {
+    #[cfg(test)]
+    pub(crate) fn availability_fixture(
+        mut summary: PaneSummary,
+        status: impl Fn() -> daedalus_proto::PaneStatus + Send + 'static,
+        verify_stopped: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
+        let handle = Self {
+            id: summary.id,
+            workspace_id: summary.workspace_id,
+            role: summary.role,
+            monitor_root: None,
+            assignment: None,
+            cmd_tx,
+        };
+        tokio::spawn(async move {
+            while let Some(cmd) = cmd_rx.recv().await {
+                match cmd {
+                    PaneCmd::GetSummary { reply } => {
+                        summary.status = status();
+                        let _ = reply.send(summary.clone());
+                    }
+                    PaneCmd::VerifyStopped { reply } => {
+                        let _ = reply.send(verify_stopped());
+                    }
+                    _ => panic!("Unexpected command sent to availability fixture: {cmd:?}"),
+                }
+            }
+        });
+        handle
+    }
+
     pub fn spawn(
         workspace_id: WorkspaceId,
         pane_id: PaneId,
@@ -374,6 +437,25 @@ impl PaneHandle {
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
     }
 
+    pub(crate) async fn scrollback_at(
+        &self,
+        abs_row: u64,
+        history_generation: u64,
+        count: usize,
+    ) -> Result<ScrollbackAt, ProtoError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::GetScrollbackAt {
+                abs_row,
+                history_generation,
+                count,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+    }
+
     pub async fn search(
         &self,
         query: String,
@@ -408,6 +490,23 @@ impl PaneHandle {
         &self,
         state: AgentState,
     ) -> Result<bool, ProtoError> {
+        self.send_agent_state(state, false)
+            .await
+            .map(|changed| changed.unwrap_or(false))
+    }
+
+    pub(crate) async fn set_live_agent_state(
+        &self,
+        state: AgentState,
+    ) -> Result<Option<bool>, ProtoError> {
+        self.send_agent_state(state, true).await
+    }
+
+    async fn send_agent_state(
+        &self,
+        state: AgentState,
+        require_live: bool,
+    ) -> Result<Option<bool>, ProtoError> {
         if self.role != PaneRole::Agent {
             return Err(ProtoError::InvalidRequest(format!(
                 "pane {} is not an agent pane",
@@ -416,7 +515,11 @@ impl PaneHandle {
         }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(PaneCmd::SetAgentState { state, reply: tx })
+            .send(PaneCmd::SetAgentState {
+                state,
+                require_live,
+                reply: tx,
+            })
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
@@ -461,6 +564,7 @@ struct PaneOutput {
     detector: Option<AgentStateDetector>,
     seq: u64,
     dirty: bool,
+    runner_metadata_dirty: bool,
     events: broadcast::Sender<ServerEvent>,
 }
 
@@ -500,6 +604,7 @@ impl PaneOutput {
             detector: (role == PaneRole::Agent).then(AgentStateDetector::new),
             seq: 0,
             dirty: false,
+            runner_metadata_dirty: false,
             events,
         }
     }
@@ -557,22 +662,54 @@ impl PaneOutput {
         }
     }
 
+    fn tick_runner_metadata(&mut self) {
+        let insight = self.tracker.runner_insight();
+        self.runner_metadata_dirty |= match &self.last_frame {
+            Some(old) => old.insight != insight,
+            None => {
+                self.direct_runner.is_some()
+                    && insight.is_some_and(|insight| insight.elapsed_secs > 0)
+            }
+        };
+    }
+
     fn flush_delta(&mut self) {
-        if self.dirty {
-            self.dirty = false;
+        if self.dirty || self.runner_metadata_dirty {
+            let grid_dirty = std::mem::take(&mut self.dirty);
+            let metadata_dirty = std::mem::take(&mut self.runner_metadata_dirty);
             let received_output = std::mem::take(&mut self.received_output);
             let insight = self.tracker.runner_insight();
             let activity = self.tracker.activity().cloned();
             let seq = self.seq + 1;
-            let grid = self
-                .tracker
-                .engine_mut()
-                .take_dirty_delta(self.pane_id, seq);
-            let update = grid.or_else(|| {
-                self.last_frame
-                    .as_ref()
-                    .filter(|old| old.insight != insight || old.activity != activity)
-                    .cloned()
+            let grid = grid_dirty
+                .then(|| {
+                    self.tracker
+                        .engine_mut()
+                        .take_dirty_delta(self.pane_id, seq)
+                })
+                .flatten();
+            let update = grid.or_else(|| match &self.last_frame {
+                Some(old) if old.insight != insight || old.activity != activity => {
+                    Some(old.clone())
+                }
+                None if metadata_dirty => {
+                    // Leave the engine's initial grid dirtiness pending for real terminal output.
+                    let snapshot = self.tracker.engine().snapshot(self.pane_id, seq);
+                    Some(GridDelta {
+                        terminal_modes: snapshot.terminal_modes,
+                        pane_id: self.pane_id,
+                        seq,
+                        cols: snapshot.cols,
+                        rows: snapshot.rows,
+                        cursor: snapshot.cursor,
+                        dirty_rows: Vec::new(),
+                        history_generation: snapshot.history_generation,
+                        scrollback_len: Some(snapshot.scrollback_len),
+                        insight: None,
+                        activity: None,
+                    })
+                }
+                _ => None,
             });
             if let Some(mut delta) = update {
                 self.seq = seq;
@@ -671,7 +808,7 @@ impl PaneOutput {
                 command: runner.command,
                 exit_code: code,
                 cwd: self.tracker.cwd().cloned().or(runner.cwd),
-                output: engine.slice_plain_text(start, end),
+                output: engine.failure_output(start, end),
                 captured_at_ms: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_millis() as u64),
@@ -767,9 +904,10 @@ impl PaneCommands {
                 "Take terminal resize ownership before changing its dimensions.".into(),
             ));
         }
+        let (cols, rows) = terminal_grid_dimensions(cols, rows)?;
         let size = PtySize {
-            cols: cols.max(1),
-            rows: rows.max(1),
+            cols,
+            rows,
             ..self.size
         };
         if size.cols == self.size.cols && size.rows == self.size.rows {
@@ -789,6 +927,7 @@ impl PaneCommands {
         output: &mut PaneOutput,
         command: PaneCmd,
         process: &mut crate::supervisor::ProcessHandle,
+        observed_exit: bool,
     ) -> Option<oneshot::Sender<bool>> {
         match command {
             PaneCmd::SendInput { data, reply } => self.queue_input(data, reply),
@@ -836,6 +975,28 @@ impl PaneCommands {
                     engine.scrollback_window(offset_from_bottom, count),
                 ));
             }
+            PaneCmd::GetScrollbackAt {
+                abs_row,
+                history_generation,
+                count,
+                reply,
+            } => {
+                let engine = output.tracker.engine();
+                let current_generation = engine.history_generation();
+                let offset_from_bottom = if history_generation == current_generation {
+                    engine.history_offset_at(abs_row, count)
+                } else {
+                    None
+                };
+                let _ = reply.send(ScrollbackAt {
+                    history_generation: current_generation,
+                    total_scrollback: engine.scrollback_len(),
+                    offset_from_bottom,
+                    rows: offset_from_bottom
+                        .map(|offset| engine.scrollback_window(offset, count))
+                        .unwrap_or_default(),
+                });
+            }
             PaneCmd::Search {
                 query,
                 case_sensitive,
@@ -870,12 +1031,20 @@ impl PaneCommands {
                     agent_state: output.detector.as_ref().map(AgentStateDetector::state),
                 });
             }
-            PaneCmd::SetAgentState { state, reply } => {
-                let result = if let Some(detector) = output.detector.as_mut() {
+            PaneCmd::SetAgentState {
+                state,
+                require_live,
+                reply,
+            } => {
+                let result = if require_live
+                    && !agent_state_target_is_live(output.tracker.status(), observed_exit)
+                {
+                    Ok(None)
+                } else if let Some(detector) = output.detector.as_mut() {
                     let update =
                         detector.set_override(state, Instant::now(), Duration::from_secs(30));
                     output.emit_agent_state(update);
-                    Ok(update.is_some())
+                    Ok(Some(update.is_some()))
                 } else {
                     Err(ProtoError::InvalidRequest(format!(
                         "pane {} is not an agent pane",
@@ -950,12 +1119,12 @@ async fn run_pane_actor(
                     }
                 }
             }
-            _ = delta_tick.tick(), if output.dirty => {
+            _ = delta_tick.tick(), if output.dirty || output.runner_metadata_dirty => {
                 output.flush_delta();
             }
             _ = agent_tick.tick(), if output.detector.is_some() || (role==PaneRole::Runner && pty_open) => {
-                if role==PaneRole::Runner && output.last_frame.as_ref().is_some_and(|old|old.insight!=output.tracker.runner_insight()) {
-                    output.dirty=true;
+                if role==PaneRole::Runner && pty_open {
+                    output.tick_runner_metadata();
                 }
                 if let Some(detector) = output.detector.as_mut() {
                     let state = detector.observe_tick(Instant::now());
@@ -981,7 +1150,10 @@ async fn run_pane_actor(
                 let Some(command) = maybe_cmd else {
                     break None;
                 };
-                if let Some(reply) = commands.handle(&mut output, command, &mut proc_handle).await {
+                if let Some(reply) = commands
+                    .handle(&mut output, command, &mut proc_handle, child_exit.is_some())
+                    .await
+                {
                     break Some(reply);
                 }
             }
@@ -1028,6 +1200,28 @@ async fn teardown_pane(
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn implicit_agent_target_is_offline_as_soon_as_exit_is_observed() {
+        assert!(agent_state_target_is_live(PaneStatus::Busy, false));
+        // ConPTY can still be draining with a live-looking tracker status.
+        assert!(!agent_state_target_is_live(PaneStatus::Busy, true));
+        assert!(!agent_state_target_is_live(
+            PaneStatus::Exited { code: Some(0) },
+            false,
+        ));
+    }
+
+    #[test]
+    fn terminal_grid_budget_preserves_tall_panes_and_rejects_excess_cells() {
+        assert_eq!(terminal_grid_dimensions(0, 0).unwrap(), (1, 1));
+        assert_eq!(terminal_grid_dimensions(120, 400).unwrap(), (120, 400));
+        assert_eq!(terminal_grid_dimensions(512, 512).unwrap(), (512, 512));
+        assert!(matches!(
+            terminal_grid_dimensions(513, 512),
+            Err(ProtoError::InvalidRequest(_))
+        ));
+    }
 
     #[test]
     fn closed_receiver_keeps_reader_draining_through_eof() {

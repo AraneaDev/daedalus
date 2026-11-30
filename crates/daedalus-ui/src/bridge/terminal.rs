@@ -16,7 +16,7 @@ pub(super) async fn claim_resize(conn: &RpcConnection, pane_id: PaneId) -> Resul
                 conn.resize_claims
                     .lock()
                     .expect("resize claims lock")
-                    .insert(pane_id);
+                    .insert(pane_id, uuid::Uuid::new_v4());
             }
             _ => {
                 return Err(super::typed_actions::unexpected(
@@ -33,16 +33,16 @@ pub(super) async fn resize(
     pane_id: PaneId,
     cols: u16,
     rows: u16,
-) -> Result<(), RpcError> {
+) -> Result<bool, RpcError> {
     if conn.supports("terminal.resize")
         && conn.supports("terminal.take_resize_ownership")
         && !conn
             .resize_claims
             .lock()
             .expect("resize claims lock")
-            .contains(&pane_id)
+            .contains_key(&pane_id)
     {
-        return Ok(());
+        return Ok(false);
     }
     let result = conn
         .call(ClientMessage::ResizePane {
@@ -52,7 +52,7 @@ pub(super) async fn resize(
         })
         .await;
     match result {
-        Ok(ResponsePayload::Ok) => Ok(()),
+        Ok(ResponsePayload::Ok) => Ok(true),
         Err(RpcError::Proto(ProtoError::InvalidRequest(message)))
             if conn.supports("terminal.take_resize_ownership")
                 && message == "Take terminal resize ownership before changing its dimensions." =>
@@ -61,7 +61,7 @@ pub(super) async fn resize(
                 .lock()
                 .expect("resize claims lock")
                 .remove(&pane_id);
-            Ok(())
+            Ok(false)
         }
         Ok(_) => Err(super::typed_actions::unexpected("terminal resize")),
         Err(error) => Err(error),
@@ -104,98 +104,6 @@ pub(super) async fn snapshot(
         return Err(super::typed_actions::unexpected("terminal snapshot"));
     }
     Ok(())
-}
-
-pub(super) async fn scrollback(
-    conn: &RpcConnection,
-    sink: &Arc<dyn UiEventSink>,
-    pane_id: PaneId,
-    generation: u64,
-    offset_from_bottom: usize,
-    count: usize,
-) -> Result<(), RpcError> {
-    if let ResponsePayload::ScrollbackRows {
-        pane_id,
-        total_scrollback,
-        rows,
-    } = conn
-        .call(ClientMessage::GetScrollback {
-            pane_id,
-            offset_from_bottom,
-            count,
-        })
-        .await?
-    {
-        sink.emit(UiEvent::ScrollbackLoaded {
-            pane_id,
-            generation,
-            total_scrollback,
-            rows,
-        });
-    }
-    Ok(())
-}
-
-pub(super) async fn search(
-    conn: &RpcConnection,
-    sink: &Arc<dyn UiEventSink>,
-    pane_id: PaneId,
-    query: String,
-    case_sensitive: bool,
-    generation: u64,
-) -> Result<(), RpcError> {
-    let request = if conn.capabilities.action_api_version == Some(VERSION) {
-        ClientMessage::ExecuteActionFrom {
-            request: ActionRequest::SearchPane {
-                pane_id,
-                query,
-                case_sensitive,
-            },
-            source: ClientActionSource::Desktop,
-        }
-    } else {
-        ClientMessage::SearchPane {
-            pane_id,
-            query,
-            case_sensitive,
-        }
-    };
-    let result = conn.call(request).await;
-    match result {
-        Ok(
-            ResponsePayload::SearchMatches {
-                pane_id,
-                total_scrollback,
-                matches,
-            }
-            | ResponsePayload::Action(ActionResult::SearchMatches {
-                pane_id,
-                total_scrollback,
-                matches,
-            }),
-        ) => {
-            sink.emit(UiEvent::SearchResults {
-                pane_id,
-                generation,
-                total_scrollback,
-                matches,
-            });
-            Ok(())
-        }
-        other => {
-            let message = match other {
-                Err(RpcError::Proto(error)) => error.to_string(),
-                Ok(_) => "Unexpected reply to terminal search.".into(),
-                Err(error) => return Err(error),
-            };
-            sink.emit(UiEvent::SearchFailed {
-                pane_id,
-                generation,
-                message,
-            });
-            Ok(())
-        }
-    }
 }
 
 pub(super) async fn close(conn: &RpcConnection, pane_id: PaneId) -> Result<(), RpcError> {
@@ -319,9 +227,72 @@ pub(super) async fn paste(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{NoopSink, ipc_pair};
+    use super::super::{
+        UiCommand,
+        test_support::{NoopSink, ipc_pair},
+    };
     use super::*;
     use daedalus_proto::{Request, ServerMessage, read_frame, write_frame};
+
+    #[tokio::test]
+    async fn known_resize_failure_is_reported_as_a_resize_outcome() {
+        struct Events(std::sync::Mutex<Vec<UiEvent>>);
+        impl UiEventSink for Events {
+            fn emit(&self, event: UiEvent) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+        let (stream, mut peer) = ipc_pair().await;
+        let events = Arc::new(Events(Default::default()));
+        let sink: Arc<dyn UiEventSink> = events.clone();
+        let conn = RpcConnection::new(stream, Arc::clone(&sink));
+        let pane_id = PaneId::new();
+        let (result, ()) = tokio::join!(
+            super::super::handle_command(
+                &conn,
+                &sink,
+                UiCommand::ResizePane {
+                    pane_id,
+                    cols: 90,
+                    rows: 36,
+                    ticket: 1,
+                }
+            ),
+            async {
+                let request: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                assert_eq!(
+                    request.payload,
+                    ClientMessage::ResizePane {
+                        pane_id,
+                        cols: 90,
+                        rows: 36
+                    }
+                );
+                write_frame(
+                    &mut peer,
+                    &ServerMessage::Response {
+                        id: request.id,
+                        result: Err(ProtoError::IoError("fixture resize refusal".into())),
+                    },
+                )
+                .await
+                .unwrap();
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "resize failures require scoped reply handling: {result:?}"
+        );
+        assert!(matches!(
+            events.0.lock().unwrap().as_slice(),
+            [UiEvent::TerminalResizeFinished {
+                pane_id: pane,
+                ticket: 1,
+                outcome: super::super::TerminalResizeOutcome::Failed { retryable: true, .. }
+            }] if *pane == pane_id
+        ));
+        conn.close().await;
+    }
 
     #[tokio::test]
     async fn only_explicit_focus_claim_enables_native_resize() {
@@ -334,7 +305,7 @@ mod tests {
         ];
         let pane_id = PaneId::new();
         let owner = conn.session_id;
-        resize(&conn, pane_id, 90, 36).await.unwrap();
+        assert!(!resize(&conn, pane_id, 90, 36).await.unwrap());
         let (result, ()) = tokio::join!(
             async {
                 claim_resize(&conn, pane_id).await?;
@@ -370,7 +341,7 @@ mod tests {
                 action_reply(&mut peer, second.id, ResponsePayload::Ok.into()).await;
             },
         );
-        result.unwrap();
+        assert!(result.unwrap());
         conn.close().await;
     }
 

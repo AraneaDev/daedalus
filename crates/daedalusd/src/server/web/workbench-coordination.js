@@ -3,6 +3,7 @@
 let sharingTarget;
 let sharingReview;
 let sharingGeneration = 0;
+let sharingOpening = 0;
 function syncSharingControls() {
   const create = valueOf("sharing-target") === "new";
   const repository = document.querySelector('input[name="sharing-source"]:checked').value === "repo";
@@ -23,6 +24,7 @@ function clearSharingReview() {
   byId("sharing-comparison").replaceChildren();
 }
 async function showSharing() {
+  sharingOpening++;
   sharingTarget = workspaceId;
   byId("sharing-form").reset();
   byId("sharing-target").options[0].disabled = !sharingTarget;
@@ -35,14 +37,21 @@ async function showSharing() {
   showDialog("sharing");
   if (sharingTarget) await refreshRepoStatus(sharingTarget);
 }
-async function refreshRepoStatus(target) {
+function captureSharingView(target, reviewScoped = false) {
+  const opening = sharingOpening;
+  const generation = sharingGeneration;
+  const selection = workspaceGeneration;
+  return () => byId("sharing").open && sharingTarget === target && workspaceId === target &&
+    sharingOpening === opening && workspaceGeneration === selection && (!reviewScoped || sharingGeneration === generation);
+}
+async function refreshRepoStatus(target, isCurrent = captureSharingView(target)) {
   try {
     const status = await actionRpc("sharing.repo_status", { workspace_id: target }, "WorkspaceRepoStatus");
-    if (sharingTarget !== target || !byId("sharing").open) return;
+    if (!isCurrent()) return;
     byId("sharing-repo-status").textContent = status === null ? "No workspace TOML found in this repository." :
       status ? "Repository configuration is available to review." : "Repository configuration is up to date.";
   } catch {
-    byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
+    if (isCurrent()) byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
   }
 }
 on("open-sharing", "click", () => void showSharing());
@@ -88,7 +97,7 @@ function compareDocuments(current, proposed) {
     if (!document) continue;
     const item = element("div");
     item.append(element("h3", label));
-    const content = element("pre", JSON.stringify(document, null, 2));
+    const content = element("pre", stringifyWorkbenchJson(document, 2));
     content.tabIndex = 0;
     item.append(content);
     columns.push(item);
@@ -186,6 +195,8 @@ on("apply-sharing", "click", (event) => {
       }
       return;
     }
+    const target = review.preview.workspace_id;
+    const isCurrent = captureSharingView(target, true);
     let result;
     try {
       result = await execute("sharing.apply_import", {
@@ -193,22 +204,23 @@ on("apply-sharing", "click", (event) => {
         expected_assignments: review.preview.current.assignments,
       });
     } catch (error) {
+      if (!isCurrent()) return;
       if (error.code === "invalid_request" && review.preview.linked) {
         clearSharingReview();
         throw new Error("Repository configuration changed. Preview the import again.");
       }
       throw error;
     }
-    if (result.WorkbenchConflict) {
-      recordSettings(workspaceId, result.WorkbenchConflict);
-      clearSharingReview();
-      throw new Error("Workspace settings changed. Preview the import again.");
-    }
-    recordSettings(workspaceId, rpc(result, "Workbench"));
+    const conflict = result.WorkbenchConflict;
+    recordSettings(target, conflict ?? rpc(result, "Workbench"));
+    if (!isCurrent()) return;
     clearSharingReview();
+    if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
+    const canShowFeedback = captureSharingView(target, true);
     await refreshWorkspace(true);
+    if (!canShowFeedback()) return;
     byId("sharing-status").textContent = "Workspace settings imported.";
-    if (sharingTarget) void refreshRepoStatus(sharingTarget);
+    void refreshRepoStatus(target, canShowFeedback);
   });
 });
 
@@ -233,72 +245,155 @@ function fillSelect(select, options, preferred = select.value) {
   select.value = options.some(([value]) => value === preferred) ? preferred : options[0]?.[0] ?? "";
 }
 
+function resetAgentPicker(id) {
+  const control = byId(id);
+  delete control.dataset.unavailableAgent;
+  control.value = "";
+}
+
+function updateAgentPicker(id, panes) {
+  const control = byId(id);
+  const prior = control.value;
+  const options = paneOptions(panes);
+  if (prior) {
+    if (options.some(([pane]) => pane === prior)) delete control.dataset.unavailableAgent;
+    else control.dataset.unavailableAgent = control.selectedOptions[0]?.textContent ?? prior;
+  }
+  const unavailable = control.dataset.unavailableAgent;
+  fillSelect(control, [["", unavailable ? unavailable + " · unavailable" : "Choose an Agent terminal", true], ...options], prior);
+  return Boolean(control.value);
+}
+
 let statusTarget;
 on("open-status-editor", "click", () => {
-  statusTarget = workspaceId;
+  statusTarget = { workspace: workspaceId, generation: workspaceGeneration };
   byId("publish-status-form").reset();
+  resetAgentPicker("status-agent-pane");
   byId("status-editor-feedback").textContent = "";
   renderStatusEditor();
   swapDialog("workspace-menu", "status-editor");
 });
 function renderStatusEditor() {
-  if (statusTarget !== workspaceId || !activeWorkspace) return;
-  const eligible = eligibleAgentPanes();
-  const select = byId("status-agent-pane");
-  fillSelect(select, paneOptions(eligible));
-  byId("submit-agent-state").disabled = !eligible.length;
+  if (statusTarget?.workspace !== workspaceId || !activeWorkspace) return;
+  renderStatusAgentPicker(activeWorkspace);
   const statuses = activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
     const clear = (source, label) => button(label, (event) => {
       void inDialog("status-editor", "status-editor-feedback", event.currentTarget, async () => {
-        if (statusTarget !== workspaceId) throw new Error("Open this form in the workspace that owns the status.");
-        await execute("status.clear", { workspace_id: statusTarget, source });
+        if (statusTarget?.workspace !== workspaceId) throw new Error("Open this form in the workspace that owns the status.");
+        await execute("status.clear", { workspace_id: statusTarget.workspace, source });
         await refreshWorkspace(true);
         renderStatusEditor();
         byId("status-editor-feedback").textContent = "Status cleared.";
-      });
+      }).finally(updateStatusAgentSubmit);
     }, "status.clear");
     return statuses.length
       ? [...statuses.map(({ source, label }) => clear(source, "Clear " + label + " · " + source)), clear(null, "Clear all external statuses")]
       : [element("p", "No external status has been published.")];
   });
 }
+function renderStatusAgentPicker(workspace) {
+  updateAgentPicker("status-agent-pane", eligibleAgentPanes(workspace));
+  updateStatusAgentSubmit();
+}
+function updateStatusAgentSubmit() {
+  byId("submit-agent-state").disabled = statusTarget?.workspace !== workspaceId ||
+    statusTarget?.generation !== workspaceGeneration || !valueOf("status-agent-pane") ||
+    Boolean(byId("status-editor").dataset.busy);
+}
+on("status-agent-pane", "change", () => {
+  if (statusTarget?.workspace === workspaceId) renderStatusAgentPicker(activeWorkspace);
+});
 on("publish-status-form", "submit", (event) => {
   event.preventDefault();
   void inDialog("status-editor", "status-editor-feedback", event.submitter, async () => {
-    if (statusTarget !== workspaceId) throw new Error("Open this form in the workspace that owns the status.");
+    if (statusTarget?.workspace !== workspaceId) throw new Error("Open this form in the workspace that owns the status.");
     await execute("status.publish", {
-      workspace_id: statusTarget, source: valueOf("external-status-source").trim(), level: valueOf("external-status-level"),
+      workspace_id: statusTarget.workspace, source: valueOf("external-status-source").trim(), level: valueOf("external-status-level"),
       label: valueOf("external-status-label").trim(), detail: valueOf("external-status-detail").trim() || null,
     });
     await refreshWorkspace(true);
     renderStatusEditor();
     byId("status-editor-feedback").textContent = "Status published.";
-  });
+  }).finally(updateStatusAgentSubmit);
 });
 on("agent-state-form", "submit", (event) => {
   event.preventDefault();
-  void inDialog("status-editor", "status-editor-feedback", event.submitter, async () => {
-    const pane = valueOf("status-agent-pane");
-    if (statusTarget !== workspaceId || !eligibleAgentPanes().some(({ id }) => id === pane)) {
-      throw new Error("Select an available agent terminal.");
+  const view = statusTarget;
+  const pane = valueOf("status-agent-pane");
+  const state = valueOf("status-agent-state");
+  const isCurrent = () => view && statusTarget === view && workspaceId === view.workspace &&
+    workspaceGeneration === view.generation &&
+    byId("status-editor").open;
+  void inDialog("status-editor", "status-editor-feedback", null, async () => {
+    updateStatusAgentSubmit();
+    try {
+      if (!isCurrent()) return;
+      if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
+      const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
+      if (!isCurrent() || workspace.id !== view.workspace) return;
+      renderStatusAgentPicker(workspace);
+      if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
+        throw new Error("Select an available agent terminal.");
+      }
+      await execute("status.set_agent", { pane_id: pane, state });
+      await refreshWorkspace(true);
+      if (isCurrent()) byId("status-editor-feedback").textContent = "Agent state updated.";
+    } catch (error) {
+      if (isCurrent()) throw error;
     }
-    await execute("status.set_agent", { pane_id: pane, state: valueOf("status-agent-state") });
-    await refreshWorkspace(true);
-    byId("status-editor-feedback").textContent = "Agent state updated.";
-  });
+  }).finally(updateStatusAgentSubmit);
 });
 document.addEventListener("workbench:workspace", () => {
-  if (byId("status-editor").open) renderStatusEditor();
+  if (byId("status-editor").open) {
+    renderStatusEditor();
+    updateStatusAgentSubmit();
+  }
 });
 
+const journalReplays = new Map();
 let journal;
 let journalSelection;
+function isCurrentJournal(view) {
+  return view === journal && view.workspace === workspaceId &&
+    view.generation === workspaceGeneration && byId("workspace-journal").open;
+}
+function renderJournal(view) {
+  byId("journal-list").replaceChildren(...view.replay.entries.slice().reverse().map((entry) => activityRow(view, entry)));
+}
+function journalReplay(workspace) {
+  let replay = journalReplays.get(workspace);
+  if (!replay) {
+    replay = { cursor: null, entries: [], seed: null };
+    journalReplays.set(workspace, replay);
+  }
+  return replay;
+}
+async function readJournalPage(workspace, after) {
+  const page = await actionRpc("workspace.activity", { workspace_id: workspace, after }, "Activity");
+  if (page.workspace_id !== workspace || !page.cursor) throw new Error("Unexpected workspace activity response. Try again.");
+  return page;
+}
+function seedJournalCursor(workspace, replay) {
+  replay.seed ??= readJournalPage(workspace, null).then(({ cursor }) => {
+    replay.cursor = cursor;
+  }).finally(() => { replay.seed = null; });
+  return replay.seed;
+}
+function observeJournalWorkspace(workspace) {
+  const replay = journalReplay(workspace);
+  if (!replay.cursor && !replay.seed) {
+    void seedJournalCursor(workspace, replay).catch(() => {
+      // A later observation or an explicit Activity read can retry.
+    });
+  }
+}
 function showJournal() {
   if (!workspaceId) return;
-  journal = { workspace: workspaceId, cursor: null, entries: [], loading: false };
-  byId("journal-list").replaceChildren();
+  const replay = journalReplay(workspaceId);
+  journal = { workspace: workspaceId, generation: workspaceGeneration, replay, loading: false };
+  renderJournal(journal);
   byId("journal-status").textContent = "Loading workspace activity…";
   showDialog("workspace-journal");
   void refreshJournal();
@@ -307,18 +402,26 @@ on("open-activity", "click", showJournal);
 on("refresh-journal", "click", () => void refreshJournal());
 async function refreshJournal() {
   const expected = journal;
-  if (!expected || expected.workspace !== workspaceId || expected.loading) return;
+  if (!expected || !isCurrentJournal(expected) || expected.loading) return;
+  const { replay } = expected;
   expected.loading = true;
   try {
-    const page = await actionRpc("workspace.activity", { workspace_id: expected.workspace, after: expected.cursor }, "Activity");
-    if (expected !== journal || expected.workspace !== workspaceId) return;
-    expected.cursor = page.cursor;
-    expected.entries = [...(page.gap ? [] : expected.entries), ...page.entries].slice(-250);
-    byId("journal-list").replaceChildren(...expected.entries.slice().reverse().map(activityRow));
-    byId("journal-status").textContent = page.gap ? "Earlier activity is no longer available. Showing the latest retained entries." :
-      !expected.entries.length ? "This workspace has no recorded activity." : "";
+    const replayFromBaseline = Boolean(replay.cursor || replay.seed);
+    if (!replay.cursor) await seedJournalCursor(expected.workspace, replay);
+    if (!isCurrentJournal(expected)) return;
+    let gap = false;
+    if (replayFromBaseline) {
+      const page = await readJournalPage(expected.workspace, replay.cursor);
+      if (!isCurrentJournal(expected)) return;
+      gap = page.gap;
+      replay.cursor = page.cursor;
+      replay.entries = [...(gap ? [] : replay.entries), ...page.entries].slice(-250);
+    }
+    renderJournal(expected);
+    byId("journal-status").textContent = gap ? "Earlier activity is no longer available. Showing the latest retained entries." :
+      !replay.entries.length ? "This workspace has no recorded activity." : "";
   } catch (error) {
-    if (expected === journal) byId("journal-status").textContent = error.message;
+    if (isCurrentJournal(expected)) byId("journal-status").textContent = error.message;
   } finally { expected.loading = false; }
 }
 function describeActivity(kind, data) {
@@ -335,7 +438,7 @@ function describeActivity(kind, data) {
     default: return "Workspace updated";
   }
 }
-function activityRow(entry) {
+function activityRow(view, entry) {
   const [kind, data] = typeof entry.kind === "string" ? [entry.kind, {}] : Object.entries(entry.kind)[0];
   const item = element("li");
   const time = element("time", new Date(entry.at_ms).toLocaleString());
@@ -343,30 +446,49 @@ function activityRow(entry) {
   item.append(time, document.createTextNode(" · " + describeActivity(kind, data)));
   if (data?.pane_id && paneSummary(data.pane_id)) {
     item.append(document.createTextNode(" "), button(kind === "AgentOutput" ? "View recorded output" : "Focus terminal", () => {
+      if (!isCurrentJournal(view) || !paneSummary(data.pane_id)) return;
       byId("workspace-journal").close();
-      journalSelection = kind === "AgentOutput" ? { target: data.pane_id, row: data.abs_row, history: data.history_generation } : null;
       setPane(data.pane_id);
-      applyJournalSelection();
+      journalSelection = kind === "AgentOutput" ? {
+        target: data.pane_id, row: data.abs_row, history: data.history_generation,
+        isCurrent: captureTerminalNavigation(view.workspace),
+      } : null;
+      void applyJournalSelection();
       focusTerminalCapture();
     }, "terminal.scrollback"));
   }
   return item;
 }
-function applyJournalSelection() {
+async function applyJournalSelection() {
   const selected = journalSelection;
+  if (!selected) return;
+  if (!selected.isCurrent() || selected.target !== paneId) {
+    journalSelection = null;
+    return;
+  }
   const grid = terminal.grid;
-  if (!selected || !grid || selected.target !== paneId) return;
+  if (!grid) return;
   journalSelection = null;
   if (selected.history !== grid.history_generation) {
     announce("The terminal no longer retains that output.", true);
     return;
   }
-  const bottom = grid.rows_data.at(-1)?.abs_row;
-  if (bottom == null || selected.row > bottom || bottom - selected.row >= grid.scrollback_len + grid.rows) {
-    announce("The terminal no longer retains that output.", true);
-    return;
+  const isCurrent = () => selected.isCurrent() && paneId === selected.target && terminal.grid?.history_generation === selected.history;
+  const showing = showTerminalRow(selected.row, isCurrent, true);
+  const request = terminal.historyRequest;
+  if (!(await showing) || !isCurrent() || request !== terminal.historyRequest) return;
+  const row = screen.querySelector('[data-row="' + selected.row + '"]');
+  if (row) {
+    const bounds = row.getBoundingClientRect();
+    viewport.scrollTop += bounds.top - viewport.getBoundingClientRect().top -
+      (viewport.clientHeight - bounds.height) / 2;
   }
-  if (grid.rows_data.some(({ abs_row }) => abs_row === selected.row)) followLive();
-  else void showHistory(bottom - selected.row - Math.floor(grid.rows / 2));
 }
 document.addEventListener("workbench:grid", applyJournalSelection);
+document.addEventListener("workbench:pane", () => {
+  if (journalSelection && !journalSelection.isCurrent()) journalSelection = null;
+});
+document.addEventListener("workbench:workspace", ({ detail }) => {
+  if (detail?.id === workspaceId && workspaceId) observeJournalWorkspace(workspaceId);
+  if (journal && byId("workspace-journal").open && !isCurrentJournal(journal)) byId("workspace-journal").close();
+});

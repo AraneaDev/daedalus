@@ -7,6 +7,7 @@ use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
 use daedalus_proto::agent_bus::Request as AgentRequest;
 use daedalus_proto::workbench::{TemplateDocument, WORKSPACE_FORMAT_VERSION, WorkbenchState};
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
+use std::ops::ControlFlow;
 
 type ActionOutcome = (ActionValue, Option<WorkspaceId>, bool);
 
@@ -18,6 +19,12 @@ impl Registry {
         use ActionRequest::*;
         use ResponsePayload as Reply;
 
+        let request = match request.into_agent_bus() {
+            ControlFlow::Continue((workspace_id, request)) => {
+                return self.execute_bus_action(workspace_id, request).await;
+            }
+            ControlFlow::Break(request) => request,
+        };
         let result = match request {
             GetSettings { workspace_id } => read(
                 Reply::Workbench(self.workbench(workspace_id).await?),
@@ -261,115 +268,29 @@ impl Registry {
                 Reply::WorkspaceRepoStatus(self.workspace_repo_status(workspace_id).await?),
                 Some(workspace_id),
             ),
-            AgentJoin {
-                workspace_id,
-                name,
-                pane,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Join { name, pane })
-                    .await?
-            }
-            AgentLeave { workspace_id, name } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Leave { name })
-                    .await?
-            }
-            AgentSelectOrchestrator { workspace_id, name } => {
-                self.execute_bus_action(workspace_id, AgentRequest::SelectOrchestrator { name })
-                    .await?
-            }
-            AgentList { workspace_id } => {
-                self.execute_bus_action(workspace_id, AgentRequest::List)
-                    .await?
-            }
-            AgentBoard { workspace_id } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Board)
-                    .await?
-            }
-            AgentSetApprovalMode { workspace_id, mode } => {
-                self.execute_bus_action(workspace_id, AgentRequest::SetApprovalMode { mode })
-                    .await?
-            }
-            AgentDispatch {
+            AgentDispatchChecked {
                 workspace_id,
                 from,
                 to,
                 goal,
                 done_when,
                 artifacts,
+                expected_mode,
             } => {
-                self.execute_bus_action(
-                    workspace_id,
-                    AgentRequest::Dispatch {
-                        from,
-                        to,
-                        goal,
-                        done_when,
-                        artifacts,
-                    },
-                )
-                .await?
-            }
-            AgentApprove { workspace_id, task } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Approve { task })
-                    .await?
-            }
-            AgentReject { workspace_id, task } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Reject { task })
-                    .await?
-            }
-            AgentClaim { workspace_id, name } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Claim { name })
-                    .await?
-            }
-            AgentFinish {
-                workspace_id,
-                name,
-                task,
-                outcome,
-                result,
-            } => {
-                self.execute_bus_action(
-                    workspace_id,
-                    AgentRequest::Finish {
-                        name,
-                        task,
-                        outcome,
-                        result,
-                    },
-                )
-                .await?
-            }
-            AgentCancel {
-                workspace_id,
-                from,
-                task,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Cancel { from, task })
-                    .await?
-            }
-            AgentSend {
-                workspace_id,
-                from,
-                to,
-                text,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Send { from, to, text })
-                    .await?
-            }
-            AgentInbox {
-                workspace_id,
-                name,
-                after,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Inbox { name, after })
-                    .await?
-            }
-            AgentTimeline {
-                workspace_id,
-                after,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Timeline { after })
-                    .await?
+                let (reply, changed) = self
+                    .agent_bus_with_expected_mode(
+                        workspace_id,
+                        AgentRequest::Dispatch {
+                            from,
+                            to,
+                            goal,
+                            done_when,
+                            artifacts,
+                        },
+                        Some(expected_mode),
+                    )
+                    .await?;
+                (Reply::AgentBus(reply).into(), Some(workspace_id), changed)
             }
             PublishStatus {
                 workspace_id,
@@ -561,6 +482,89 @@ mod tests {
                 .assignments,
             [assignment]
         );
+    }
+
+    #[tokio::test]
+    async fn first_scoped_and_widget_edits_wait_for_sibling_folder_setup() {
+        use daedalus_proto::Assignment;
+        use std::task::Poll;
+        use std::time::Duration;
+
+        for layout in [true, false] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let (registry, workspace_id) = workspace(directory.path()).await;
+            let sibling_id = registry
+                .create_workspace(
+                    "Sibling".into(),
+                    directory.path().into(),
+                    Default::default(),
+                )
+                .await
+                .unwrap()
+                .id;
+            let assignment = Assignment {
+                id: "runner".into(),
+                name: "Check".into(),
+                role: PaneRole::Runner,
+                argv: vec!["cargo".into(), "check".into()],
+            };
+            let action = if layout {
+                let mut document = registry.workbench(workspace_id).await.unwrap().document;
+                document.layout.split_view = true;
+                ActionRequest::UpdateSettings {
+                    workspace_id,
+                    revision: 0,
+                    document,
+                    scope: Some(SettingsScope::Layout),
+                }
+            } else {
+                let template = registry
+                    .workbench_store
+                    .library()
+                    .await
+                    .unwrap()
+                    .templates
+                    .remove(0);
+                ActionRequest::WidgetCreate {
+                    workspace_id,
+                    revision: 0,
+                    widget: WidgetInstance {
+                        id: "my-widget".into(),
+                        name: "My widget".into(),
+                        pinned: false,
+                        template: Some(template.id),
+                        definition: None,
+                    },
+                }
+            };
+
+            let guard = registry.persist_lock.lock().await;
+            let setup = registry.set_project_setup(sibling_id, vec![assignment.clone()]);
+            let edit = registry.execute_settings_action(action);
+            tokio::pin!(setup, edit);
+            std::future::poll_fn(|context| {
+                assert!(setup.as_mut().poll(context).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut edit)
+                    .await
+                    .is_err(),
+                "first settings edit committed before the queued setup write, layout={layout}",
+            );
+            drop(guard);
+            let (setup, edit) = tokio::join!(setup, edit);
+            setup.unwrap();
+            let (reply, _, changed) = edit.unwrap();
+            assert!(changed);
+            let state = applied(reply);
+            assert_eq!(state.revision, 1);
+            assert_eq!(state.document.assignments, [assignment]);
+            assert_eq!(state.document.layout.split_view, layout);
+            assert_eq!(state.document.widgets.len(), usize::from(!layout));
+            assert_eq!(registry.workbench(workspace_id).await.unwrap(), state);
+        }
     }
 
     #[tokio::test]

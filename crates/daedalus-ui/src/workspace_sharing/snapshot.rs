@@ -98,7 +98,7 @@ impl DaedalusApp {
         if settings {
             let dialog = &mut self.state.settings;
             dialog.receive_pane_widget_snapshot(effective.unwrap_or_default());
-            dialog.custom.accept_snapshot(state.clone());
+            dialog.accept_widget_snapshot(state.clone());
         }
     }
 

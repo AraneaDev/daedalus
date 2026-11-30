@@ -19,6 +19,7 @@ fn test_workspace(root_dir: std::path::PathBuf) -> daedalus_proto::WorkspaceInfo
         default_panes_pending: None,
         port_offset: 0,
         compose_project_name: None,
+        compose_teardown_available: None,
         git_branch: None,
         git_status: None,
         bound_ports: Vec::new(),

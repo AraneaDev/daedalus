@@ -235,6 +235,7 @@ fn description(id: &str) -> &str {
         "terminal.snapshot" => "Read the current terminal grid",
         "terminal.updates" => "Resume grid deltas or recover a fresh snapshot",
         "terminal.scrollback" => "Read a page of terminal history",
+        "terminal.scrollback_at" => "Read terminal history around a retained row",
         "terminal.search" => "Find text in viewport and scrollback",
         "terminal.failure_trace" => "Read a saved runner failure trace",
         "terminal.forward_failure" => "Paste a runner failure into the selected Agent terminal",
@@ -271,6 +272,7 @@ fn description(id: &str) -> &str {
         "agent.board" => "Read the workspace board",
         "agent.set_approval_mode" => "Set the dispatch approval policy",
         "agent.dispatch" => "Propose or dispatch a task",
+        "agent.dispatch_checked" => "Propose or dispatch a task under the reviewed approval policy",
         "agent.approve" => "Approve a pending proposal",
         "agent.reject" => "Reject a pending proposal",
         "agent.claim" => "Claim a pending assigned task",
@@ -297,7 +299,8 @@ fn rpc(kind: &str, value: Value) -> Value {
 
 fn output(id: &str) -> Value {
     use crate::types::{
-        FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, WorkspaceInfo,
+        FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, SearchMatch,
+        WorkspaceInfo,
     };
     let provision = || {
         fields(json!({
@@ -351,10 +354,14 @@ fn output(id: &str) -> Value {
         ),
         "session.inspect" => result(
             "session",
-            fields(json!({
-                "session_id": Uuid::shape(),
-                "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background", "local_hook"]}
-            })),
+            object(
+                json!({
+                    "session_id": Uuid::shape(),
+                    "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background", "local_hook"]},
+                    "persistence_health": {"enum": ["Durable", "TemporarySnapshotRejected", "NotConfigured"]}
+                }),
+                vec!["session_id".into(), "origin".into()],
+            ),
         ),
         "workspace.create_and_provision" | "workspace.provision" | "worktree.create" => {
             result("provisioned", provision())
@@ -388,13 +395,19 @@ fn output(id: &str) -> Value {
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": Vec::<GridRow>::shape()
             })),
         ),
+        "terminal.scrollback_at" => rpc(
+            "ScrollbackAt",
+            fields(json!({
+                "pane_id": PaneId::shape(), "history_generation": u64::shape(),
+                "total_scrollback": usize::shape(), "offset_from_bottom": Option::<usize>::shape(),
+                "rows": Vec::<GridRow>::shape()
+            })),
+        ),
         "terminal.search" => rpc(
             "SearchMatches",
             fields(json!({
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(),
-                "matches": {"type":"array", "items": fields(json!({
-                    "abs_row": u64::shape(), "start_col": u16::shape(), "end_col": u16::shape()
-                }))}
+                "matches": Vec::<SearchMatch>::shape()
             })),
         ),
         "terminal.failure_trace" => rpc("FailureTrace", Option::<FailureTrace>::shape()),

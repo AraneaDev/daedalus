@@ -37,18 +37,19 @@ let activeWorkspace = null;
 let paneId = null;
 let workspaceGeneration = 0;
 let stateFlight;
+let workspaceReadSequence = 0;
+let workspacePublishedSequence = 0;
 let eventCursor = null;
 let daemonEpoch = null;
 let actionEvents = [];
 let eventsFlight;
 let noticeTimer;
 const roleLabels = { agent: "Agent", service: "Service", runner: "Runner" };
-const reviewLabels = { agent: "Coding agent", service: "Development server", runner: "Tests" };
 const errorLabels = { spawn_failed: "Spawn failed", invalid_request: "Invalid request", io_error: "I/O error" };
 const knownReads = new Set([
   "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "worktree.list", "setup.inspect",
-  "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.search",
+  "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
   "terminal.failure_trace", "terminal.preview_image",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
@@ -63,14 +64,66 @@ function announce(message, error = false) {
   if (!error) noticeTimer = setTimeout(() => { status.textContent = ""; }, 5000);
 }
 
+function updateConnectionNotice(id, message) {
+  const notice = byId(id);
+  if (notice.textContent !== message) notice.textContent = message;
+}
+
+const workbenchJsonStrings = /"(?:[^"\\]|\\[\s\S])*"/g;
+const workbenchJsonTokens = /"(?:[^"\\]|\\[\s\S])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+// Preserve integer tokens that Number cannot represent. Temporary marker strings
+// are checked against the document so literal user strings keep their own type.
+function parseWorkbenchJson(source) {
+  const parsed = JSON.parse(source);
+  if (!/\d{16}/.test(source)) return parsed;
+  for (;;) {
+    const marker = "\0" + crypto.randomUUID() + ":";
+    let converted = false;
+    let collision = false;
+    const json = source.replace(workbenchJsonTokens, (token) => {
+      if (token[0] === '"') {
+        if (token.includes("\\") && JSON.parse(token).startsWith(marker)) collision = true;
+      } else if (/^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token))) {
+        converted = true;
+        return JSON.stringify(marker + token);
+      }
+      return token;
+    });
+    if (!converted) return parsed;
+    if (!collision) return JSON.parse(json, (_, value) =>
+      typeof value === "string" && value.startsWith(marker) ? BigInt(value.slice(marker.length)) : value);
+  }
+}
+
+function stringifyWorkbenchJson(value, space) {
+  for (;;) {
+    const marker = "\0" + crypto.randomUUID() + ":";
+    let converted = false;
+    let collision = false;
+    const json = JSON.stringify(value, (key, item) => {
+      if (key.startsWith(marker) || (typeof item === "string" && item.startsWith(marker))) collision = true;
+      if (typeof item !== "bigint") return item;
+      converted = true;
+      return marker + item;
+    }, space);
+    if (!converted) return json;
+    if (!collision) {
+      const prefix = JSON.stringify(marker).slice(0, -1);
+      return json.replace(workbenchJsonStrings, (token) => token.startsWith(prefix) ? token.slice(prefix.length, -1) : token);
+    }
+  }
+}
+
 async function request(path, payload, mutates = false) {
   if (!token) throw new Error("Open the workbench link printed by the daemon to connect.");
   const headers = { Authorization: "Bearer " + token };
   const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : 6000) };
+  const workbenchData = /^\/api\/v2\/actions\/(?:settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
   if (payload) {
     options.method = "POST";
     headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(payload);
+    options.body = workbenchData ? stringifyWorkbenchJson(payload) : JSON.stringify(payload);
     if (new TextEncoder().encode(options.body).length > 2 * 1024 * 1024) {
       throw new Error("This action exceeds the daemon’s 2 MiB request limit.");
     }
@@ -85,7 +138,8 @@ async function request(path, payload, mutates = false) {
     error.unconfirmed = mutates;
     throw error;
   }
-  const body = await response.json().catch(() => null);
+  const readBody = workbenchData ? response.text().then(parseWorkbenchJson) : response.json();
+  const body = await readBody.catch(() => null);
   if (!response.ok || !body) {
     const error = new Error(body?.error?.message || "Unexpected response. Refresh and try again.");
     error.code = body?.error?.code;
@@ -95,7 +149,7 @@ async function request(path, payload, mutates = false) {
   return body;
 }
 
-async function execute(action, fields = {}, { replayUnconfirmed = true } = {}) {
+async function execute(action, fields = {}, { replayUnconfirmed = true, includeEpoch = false } = {}) {
   const mutates = !knownReads.has(action);
   const path = "/api/v2/actions/" + action;
   const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
@@ -110,15 +164,16 @@ async function execute(action, fields = {}, { replayUnconfirmed = true } = {}) {
     try {
       const page = await refreshEvents();
       if (page.cursor.epoch !== epoch) throw error;
-      await loadWorkspace();
-      if (daemonEpoch !== epoch) throw error;
+      if (!await loadWorkspace(beginWorkspaceRead(), epoch)) throw error;
     } catch {
       throw error;
     }
     reply = await request(path, payload, mutates);
   }
+  const value = reply.result.value;
+  if (includeEpoch) return { value, epoch: reply.cursor?.epoch };
   daemonEpoch = reply.cursor.epoch;
-  return reply.result.value;
+  return value;
 }
 
 function rpc(result, key) {
@@ -256,35 +311,50 @@ function renderWorkspace(workspace) {
   }
   if (!workspace?.panes.some(({ id }) => id === paneId)) {
     const preferred = workspace && storageGet(localStorage, "daedalus.browser.pane." + workspace.id);
-    setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null);
+    setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null, { automatic: true });
   }
   renderNavigation("terminals", labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
     const status = typeof pane.status === "string" ? pane.status : "exited";
     return [pane.id, name + (status === "exited" ? " · exited" : ""), [pane.launch_preset, status].filter(Boolean).join(" · "), pane.role];
   }), paneId, setPane);
-  const currentPane = paneSummary();
-  if (currentPane) byId("terminal-capture").readOnly = typeof currentPane.status !== "string";
+  updateInputAvailability();
   empty.hidden = Boolean(paneId);
   if (!paneId) empty.textContent = workspace ? "This workspace has no open terminals." : "No open workspaces. Create a workspace to get started.";
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
-async function loadWorkspace() {
-  const generation = workspaceGeneration;
-  const entries = rpc(await execute("workspace.list"), "Workspaces");
-  if (generation !== workspaceGeneration) return;
+function beginWorkspaceRead() {
+  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration };
+}
+function workspaceReadIsCurrent(read) {
+  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence;
+}
+async function loadWorkspace(read, recoveryEpoch) {
+  const list = await execute("workspace.list", {}, { includeEpoch: true });
+  if (!workspaceReadIsCurrent(read) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
+  const entries = rpc(list.value, "Workspaces");
   const next = entries.some(({ id }) => id === workspaceId) ? workspaceId : entries[0]?.id ?? null;
+  workspacePublishedSequence = read.sequence;
+  renderNavigation("workspaces", entries.map(({ id, name, git_branch: branch }) => [id, name, branch]), workspaceId, chooseWorkspace);
+  const state = next ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
+  if (!workspaceReadIsCurrent(read)) return false;
+  if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
+  if (list.epoch && state?.epoch && state.epoch !== list.epoch) {
+    throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
+  }
+  const workspace = state ? rpc(state.value, "WorkspaceResolved") : null;
+  daemonEpoch = state?.epoch ?? list.epoch ?? daemonEpoch;
   if (workspaceId !== next) {
     workspaceId = next;
     setPane(null);
     updateUrl();
   }
-  renderNavigation("workspaces", entries.map(({ id, name, git_branch: branch }) => [id, name, branch]), workspaceId, chooseWorkspace);
-  const workspace = workspaceId ? rpc(await execute("workspace.state", { workspace_id: workspaceId }), "WorkspaceResolved") : null;
-  if (generation !== workspaceGeneration) return;
+  markCurrent(byId("workspaces"), workspaceId);
+  updateConnectionNotice("workspace-connection-status", "");
   activeWorkspace = workspace;
   renderWorkspace(workspace);
   renderActivity();
+  return true;
 }
 
 function refreshWorkspace(force = false) {
@@ -292,11 +362,12 @@ function refreshWorkspace(force = false) {
     const needsReload = force || workspaceGeneration !== stateFlightGeneration;
     return stateFlight.then(() => needsReload ? refreshWorkspace() : undefined);
   }
-  stateFlightGeneration = workspaceGeneration;
-  stateFlight = loadWorkspace().catch((error) => {
-    if (error.code !== "workspace_not_found") {
-      announce(error.message, true);
-      if (!activeWorkspace) byId("empty-state").textContent = error.message;
+  const read = beginWorkspaceRead();
+  stateFlightGeneration = read.generation;
+  stateFlight = loadWorkspace(read).catch((error) => {
+    if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
+      updateConnectionNotice("workspace-connection-status", error.message);
+      if (!activeWorkspace) byId("empty-state").textContent = "Workspaces are unavailable.";
     }
   }).finally(() => {
     stateFlight = null;
@@ -326,7 +397,8 @@ const actionLabels = {
   "sharing.apply_import": "Imported workspace settings", "sharing.apply_creation": "Created workspace from shared settings",
   "agent.join": "Registered participant", "agent.leave": "Removed participant",
   "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
-  "agent.dispatch": "Requested task", "agent.approve": "Approved task", "agent.reject": "Rejected task",
+  "agent.dispatch": "Requested task", "agent.dispatch_checked": "Requested task",
+  "agent.approve": "Approved task", "agent.reject": "Rejected task",
   "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
   "agent.plan.apply": "Updated goal plan",
   "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
@@ -365,40 +437,51 @@ function refreshEvents() {
 const screen = byId("screen");
 const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
-const encoder = new TextEncoder();
 const terminal = {
   generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
-  matches: [], matchIndex: -1, searchRequest: 0, pressedMouse: null, mouseCell: "",
+  matches: [], matchIndex: -1, searchRequest: 0, navigation: 0, paneSelection: 0, revealCursor: false,
 };
-let terminalFlight = false;
+let terminalFlight;
 let resizeTimer;
-let resizeFlight = false;
-let lastResize;
+const resizeFlights = new Set();
+let resizeAttempt;
+const maxResizeAttempts = 2;
 let renderDeferred = false;
 
-function setPane(id) {
+function captureTerminalNavigation(workspace) {
+  const { navigation } = terminal;
+  const generation = workspaceGeneration;
+  return () => workspaceId === workspace && workspaceGeneration === generation && terminal.navigation === navigation;
+}
+
+function updateInputAvailability() {
+  capture.readOnly = typeof paneSummary()?.status !== "string";
+}
+
+function setPane(id, { automatic = false } = {}) {
+  if (!automatic) terminal.paneSelection++;
   if (paneId === id) return;
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   paneId = id;
+  updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
-    matches: [], matchIndex: -1, pressedMouse: null, mouseCell: "",
+    revealCursor: false,
   });
+  terminalInput.resetPane();
   terminal.historyRequest++;
-  terminal.searchRequest++;
-  lastResize = null;
+  clearFindResults();
+  terminal.navigation++;
+  resizeAttempt = null;
   renderDeferred = false;
   byId("pane-id").textContent = id ?? "";
   byId("terminal-layout").hidden = !id;
   byId("terminal-input").value = "";
-  byId("search-result").textContent = "";
   byId("search").value = "";
-  capture.value = "";
   screen.replaceChildren();
   viewport.scrollTo(0, 0);
   markCurrent(byId("terminals"), id);
-  updateSearchButtons();
   updateTerminalMeta();
   if (!id && hadFocus) {
     const create = workspaceRail.hidden ? railToggle : byId("new-workspace");
@@ -489,53 +572,122 @@ function rowNode(row, cursor, match) {
   return node;
 }
 
-function selectedTerminalText() {
+function terminalSelectionRange(output = screen) {
   const selection = getSelection();
-  if (!selection?.isCollapsed && screen.contains(selection.anchorNode) && screen.contains(selection.focusNode)) return selection.toString();
-  return "";
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
+  const range = selection.getRangeAt(0);
+  return output.contains(range.startContainer) && output.contains(range.endContainer) ? range : null;
+}
+
+function terminalRowTextOffset(row, container, offset) {
+  const prefix = document.createRange();
+  prefix.selectNodeContents(row);
+  prefix.setEnd(container, offset);
+  return prefix.toString().length;
+}
+
+function selectedTerminalText(output = screen) {
+  const range = terminalSelectionRange(output);
+  if (!range) return null;
+  const parts = [];
+  let previous = null;
+  for (const node of output.children) {
+    if (!range.intersectsNode(node)) continue;
+    const row = node.row;
+    if (!row) return null;
+    const text = node.textContent;
+    const start = node.contains(range.startContainer) ? terminalRowTextOffset(node, range.startContainer, range.startOffset) : 0;
+    let end = node.contains(range.endContainer) ? terminalRowTextOffset(node, range.endContainer, range.endOffset) : text.length;
+    if (row.wrap_column != null) {
+      const retained = row.cells.slice(0, row.wrap_column).reduce((length, cell) =>
+        cell.width ? length + (cell.text || " ").length : length, 0);
+      end = Math.min(end, retained);
+    }
+    if (previous && !previous.wraps && previous.wrap_column == null) parts.push("\n");
+    parts.push(text.slice(start, end));
+    previous = row;
+  }
+  return previous ? parts.join("") : null;
 }
 
 function drawTerminal() {
   const grid = terminal.grid;
   if (!grid) return;
-  if (selectedTerminalText()) {
+  if (terminalSelectionRange()) {
     renderDeferred = true;
     return;
   }
   renderDeferred = false;
   const rows = terminal.history ?? grid.rows_data;
-  const match = terminal.matches[terminal.matchIndex];
+  reconcileTerminalRows(screen, rows, capture, terminal.history ? null : grid.cursor, terminal.matches[terminal.matchIndex]);
+  if (terminal.revealCursor && !terminal.history) {
+    const request = terminal.historyRequest;
+    // Text entry can scroll the hidden input into view after its event handler.
+    requestAnimationFrame(() => {
+      if (terminal.revealCursor && !terminal.history && request === terminal.historyRequest) {
+        terminal.revealCursor = false;
+        revealCurrentCursor();
+      }
+    });
+  }
+}
+
+function revealCurrentCursor() {
+  const cursor = screen.querySelector(".terminal-cursor");
+  if (!cursor) return;
+  const cell = cursor.getBoundingClientRect();
+  const bounds = viewport.getBoundingClientRect();
+  const left = bounds.left + viewport.clientLeft;
+  const top = bounds.top + viewport.clientTop;
+  const right = left + viewport.clientWidth;
+  const bottom = top + viewport.clientHeight;
+  if (cell.left < left) viewport.scrollLeft += cell.left - left;
+  else if (cell.right > right) viewport.scrollLeft += cell.right - right;
+  if (cell.top < top) viewport.scrollTop += cell.top - top;
+  else if (cell.bottom > bottom) viewport.scrollTop += cell.bottom - bottom;
+}
+
+function reconcileTerminalRows(output, rows, focusFallback, cursor, match) {
+  const focused = document.activeElement;
+  const focusedLink = focused instanceof HTMLAnchorElement && output.contains(focused) ? {
+    row: focused.closest(".terminal-row")?.dataset.row,
+    column: focused.dataset.column,
+    href: focused.href,
+  } : null;
   rows.forEach((row, index) => {
     if (!row) return;
-    const cursor = !terminal.history && grid.cursor.visible && index === grid.cursor.row ? grid.cursor.col : null;
-    const highlight = match?.abs_row === row.abs_row ? match : null;
-    const old = screen.children[index];
-    if (old?.row === row && old.cursor === cursor && old.highlight === highlight) return;
-    const node = rowNode(row, cursor, highlight);
-    Object.assign(node, { row, cursor, highlight });
-    const focused = document.activeElement;
-    const restoreLink = focused instanceof HTMLAnchorElement && old?.contains(focused);
-    const replacement = restoreLink && old.row?.abs_row === row.abs_row
-      ? [...node.querySelectorAll("a")].find((link) => link.href === focused.href && link.dataset.column === focused.dataset.column)
-      : null;
+    const column = cursor?.visible && index === cursor.row ? cursor.col : null;
+    const highlight = match?.abs_row === row.abs_row ? match :
+      match?.continuations?.find(({ abs_row }) => abs_row === row.abs_row);
+    const old = output.children[index];
+    if (old?.row === row && old.cursor === column && old.highlight === highlight) return;
+    const node = rowNode(row, column, highlight);
+    Object.assign(node, { row, cursor: column, highlight });
     if (old) old.replaceWith(node);
-    else screen.append(node);
-    if (restoreLink) (replacement ?? byId("terminal-capture")).focus({ preventScroll: true });
+    else output.append(node);
   });
-  while (screen.children.length > rows.length) {
-    const discarded = screen.lastElementChild;
-    const restoresFocus = discarded.contains(document.activeElement);
-    discarded.remove();
-    if (restoresFocus) byId("terminal-capture").focus({ preventScroll: true });
+  while (output.children.length > rows.length) output.lastElementChild.remove();
+  if (focusedLink && !output.contains(focused)) {
+    const row = [...output.children].find((node) => node.dataset.row === focusedLink.row);
+    const replacement = row && [...row.querySelectorAll("a")].find((link) =>
+      link.href === focusedLink.href && link.dataset.column === focusedLink.column);
+    (replacement ?? focusFallback).focus({ preventScroll: true });
   }
 }
 
 document.addEventListener("selectionchange", () => {
-  if (renderDeferred && !selectedTerminalText()) drawTerminal();
+  if (renderDeferred && !terminalSelectionRange()) drawTerminal();
 });
-screen.addEventListener("copy", (event) => {
-  const text = selectedTerminalText();
-  if (!text || !event.clipboardData) return;
+document.addEventListener("copy", (event) => {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  const target = event.target;
+  if (target !== capture && target instanceof Element && target.closest("input, textarea, [contenteditable]")) return;
+  const anchor = getSelection()?.anchorNode;
+  const node = anchor instanceof Element ? anchor : anchor?.parentElement;
+  const surface = node?.closest("#screen, #split-terminals .split-pane pre");
+  if (!surface) return;
+  const text = selectedTerminalText(surface);
+  if (text === null) return;
   event.preventDefault();
   event.clipboardData.setData("text/plain", text);
 });
@@ -549,7 +701,7 @@ function updateTerminalMeta() {
   screen.dataset.mouse = String(Boolean(grid?.terminal_modes?.mouse && grid.terminal_modes.mouse !== "Off"));
   take.disabled = !grid || own;
   take.textContent = own ? "Controlling size" : "Take control of size";
-  before.disabled = !grid || grid.scrollback_len <= terminal.historyOffset;
+  before.disabled = !grid || oldestHistoryOffset(grid) <= terminal.historyOffset;
   back.hidden = !terminal.historyOffset;
   byId("terminal-meta").textContent = grid
     ? grid.cols + " × " + grid.rows + (grid.activity?.title ? " · " + grid.activity.title : "") +
@@ -557,27 +709,30 @@ function updateTerminalMeta() {
     : paneId ? "Loading terminal…" : "";
 }
 
-function followLive() {
-  terminal.historyRequest++;
+function renderLiveOutput(revealCursor = false) {
   terminal.historyOffset = 0;
   terminal.history = null;
+  terminal.revealCursor = revealCursor;
   updateTerminalMeta();
   drawTerminal();
 }
 
+function followLive(revealCursor = false) {
+  terminal.historyRequest++;
+  renderLiveOutput(revealCursor);
+}
+
+function followLiveForInput() { followLive(terminal.revealCursor || Boolean(terminal.history)); }
+
 function resetHistory() {
-  terminal.matches = [];
-  terminal.matchIndex = -1;
-  terminal.searchRequest++;
-  byId("search-result").textContent = "";
-  updateSearchButtons();
+  clearFindResults();
   followLive();
 }
 
 function applyTerminalUpdate(update) {
   if (terminal.owner !== update.resize_owner) {
     terminal.owner = update.resize_owner;
-    lastResize = null;
+    resizeAttempt = null;
     if (terminal.owner === sessionId) scheduleResize();
   }
   let grid = terminal.grid;
@@ -601,11 +756,20 @@ function applyTerminalUpdate(update) {
   }
 }
 
-async function pollTerminal() {
-  if (!paneId || terminalFlight || document.hidden) return;
+function pollTerminal() {
   const target = paneId;
   const generation = terminal.generation;
-  terminalFlight = true;
+  if (!target || document.hidden) return;
+  if (terminalFlight?.generation === generation) return terminalFlight.result;
+  const flight = { generation };
+  terminalFlight = flight;
+  flight.result = readTerminalUpdate(target, generation).finally(() => {
+    if (terminalFlight === flight) terminalFlight = null;
+  });
+  return flight.result;
+}
+
+async function readTerminalUpdate(target, generation) {
   try {
     const first = !terminal.grid;
     const args = { pane_id: target, after: terminal.grid?.seq ?? null };
@@ -621,46 +785,151 @@ async function pollTerminal() {
       if (error.code === "pane_not_found") void refreshWorkspace();
       else if (!terminal.grid) byId("terminal-meta").textContent = error.message;
     }
-  } finally {
-    terminalFlight = false;
-    if (generation !== terminal.generation) void pollTerminal();
   }
 }
 
-async function showHistory(offset) {
+function historyPageSize(grid = terminal.grid) {
+  return Math.min(200, grid?.rows ?? 0);
+}
+
+function oldestHistoryOffset(grid, scrollback = grid.scrollback_len) {
+  return scrollback > 0 ? scrollback + grid.rows - historyPageSize(grid) : 0;
+}
+
+function showHistory(offset, stillNavigating) {
   const grid = terminal.grid;
-  if (!paneId || !grid) return;
-  const clamped = Math.max(0, Math.min(grid.scrollback_len, offset));
-  if (!clamped) { followLive(); return; }
+  if (!paneId || !grid || stillNavigating?.() === false) return false;
   const historyRequest = ++terminal.historyRequest;
-  const target = paneId;
+  const isCurrent = () => historyRequest === terminal.historyRequest && stillNavigating?.() !== false;
+  return showOffsetHistory(grid, paneId, offset, isCurrent);
+}
+
+function renderHistory(rows, offset) {
+  terminal.history = rows;
+  terminal.historyOffset = offset;
+  terminal.revealCursor = false;
+  updateTerminalMeta();
+  drawTerminal();
+}
+
+async function showOffsetHistory(grid, target, offset, isCurrent) {
+  const clamped = Math.max(0, Math.min(oldestHistoryOffset(grid), offset));
+  if (!clamped) { renderLiveOutput(); return true; }
   try {
     const result = rpc(await execute("terminal.scrollback", {
-      pane_id: target, offset_from_bottom: clamped, count: Math.min(200, grid.rows),
+      pane_id: target, offset_from_bottom: clamped, count: historyPageSize(grid),
     }), "ScrollbackRows");
-    if (historyRequest !== terminal.historyRequest) return;
-    terminal.history = result.rows;
-    terminal.historyOffset = Math.min(result.total_scrollback, clamped);
-    updateTerminalMeta();
-    drawTerminal();
+    if (!isCurrent()) return false;
+    const displayedOffset = Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
+    if (!displayedOffset) renderLiveOutput();
+    else renderHistory(result.rows, displayedOffset);
+    return true;
   } catch (error) {
-    if (historyRequest === terminal.historyRequest) announce(error.message, true);
+    if (isCurrent()) announce(error.message, true);
+    return false;
   }
 }
 
-on("older-output", "click", () => void showHistory(terminal.historyOffset + (terminal.grid?.rows ?? 0)));
+let anchoredHistoryCapability;
+function supportsAnchoredHistory() {
+  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  if (!anchoredHistoryCapability || anchoredHistoryCapability.epoch !== epoch) {
+    const lookup = { epoch };
+    lookup.result = request("/api/v2/actions")
+      .then(({ actions }) => {
+        if (!Array.isArray(actions)) throw new Error("The daemon action catalog could not be read. Try locating the output again.");
+        return actions.some((action) => action?.id === "terminal.scrollback_at");
+      })
+      .catch((error) => {
+        if (anchoredHistoryCapability === lookup) anchoredHistoryCapability = null;
+        throw error;
+      });
+    anchoredHistoryCapability = lookup;
+  }
+  return anchoredHistoryCapability.result;
+}
+
+function hasLiveRow(row) {
+  return terminal.grid?.rows_data.some(({ abs_row }) => abs_row === row) ?? false;
+}
+
+async function refreshLiveRow(row, isCurrent) {
+  if (hasLiveRow(row)) return true;
+  const alreadyReading = terminalFlight?.generation === terminal.generation;
+  await pollTerminal();
+  if (alreadyReading && isCurrent() && !hasLiveRow(row)) await pollTerminal();
+  return isCurrent() && hasLiveRow(row);
+}
+
+async function showTerminalRow(row, stillNavigating, requireRetained = false) {
+  const grid = terminal.grid;
+  const target = paneId;
+  if (!target || !grid || stillNavigating?.() === false) return false;
+  if (hasLiveRow(row)) {
+    followLive();
+    return true;
+  }
+  const historyRequest = ++terminal.historyRequest;
+  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  const isCurrent = () => historyRequest === terminal.historyRequest && paneId === target &&
+    terminal.grid?.history_generation === grid.history_generation && (eventCursor?.epoch ?? daemonEpoch) === epoch &&
+    stillNavigating?.() !== false;
+  const noLongerRetained = () => {
+    announce("The terminal no longer retains that output.", true);
+    return false;
+  };
+  try {
+    const anchored = await supportsAnchoredHistory();
+    if (!isCurrent()) return false;
+    if (!anchored) {
+      const bottom = grid.rows_data.at(-1)?.abs_row;
+      if (bottom == null || (requireRetained && (row > bottom || bottom - row >= grid.scrollback_len + grid.rows))) {
+        return noLongerRetained();
+      }
+      return showOffsetHistory(grid, target, bottom - row - Math.floor(historyPageSize(grid) / 2), isCurrent);
+    }
+    const address = {
+      pane_id: target, abs_row: row, history_generation: grid.history_generation, count: historyPageSize(grid),
+    };
+    // Output may scroll a row into history between resolving it and reading the live grid.
+    for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+      const reply = await execute("terminal.scrollback_at", address, { includeEpoch: true });
+      if (!isCurrent() || (reply.epoch && epoch && reply.epoch !== epoch)) return false;
+      const result = rpc(reply.value, "ScrollbackAt");
+      if (result.pane_id !== target) return false;
+      if (result.history_generation !== grid.history_generation || result.offset_from_bottom == null) return noLongerRetained();
+      if (result.offset_from_bottom > 0) {
+        renderHistory(result.rows, result.offset_from_bottom);
+        return true;
+      }
+      if (await refreshLiveRow(row, isCurrent) && isCurrent()) {
+        renderLiveOutput();
+        return true;
+      }
+    }
+    return false;
+  } catch (error) {
+    if (isCurrent()) announce(error.message, true);
+    return false;
+  }
+}
+
+on("older-output", "click", () => void showHistory(terminal.historyOffset + historyPageSize()));
 on("live-output", "click", () => {
-  followLive();
+  followLive(true);
   capture.focus({ preventScroll: true });
 });
 
 function toggleSearch(open = byId("search-form").hidden) {
   if (!paneId) return;
+  if (open === byId("search-form").hidden) changeFindScope();
   byId("search-form").hidden = !open;
   byId("toggle-search").setAttribute("aria-expanded", String(open));
   (open ? byId("search") : byId("toggle-search")).focus();
 }
 on("toggle-search", "click", () => toggleSearch());
+on("search", "input", changeFindScope);
+on("case-sensitive", "change", changeFindScope);
 on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
@@ -670,17 +939,33 @@ on("search-form", "keydown", (event) => {
 function updateSearchButtons() {
   for (const id of ["previous-match", "next-match"]) byId(id).disabled = terminal.matches.length < 2;
 }
-async function showMatch(index) {
+function clearFindResults() {
+  terminal.searchRequest++;
+  terminal.matches = [];
+  terminal.matchIndex = -1;
+  byId("search-result").textContent = "";
+  updateSearchButtons();
+}
+function changeFindScope() {
+  terminal.navigation++;
+  clearFindResults();
+  drawTerminal();
+}
+function captureFindScope() {
+  const { searchRequest } = terminal;
+  const stillNavigating = captureTerminalNavigation(workspaceId);
+  return () => searchRequest === terminal.searchRequest && stillNavigating() && !byId("search-form").hidden;
+}
+async function showMatch(index, isCurrent = captureFindScope()) {
   const count = terminal.matches.length;
-  if (!count) return;
+  if (!count || !isCurrent()) return;
   terminal.matchIndex = (index + count) % count;
   const match = terminal.matches[terminal.matchIndex];
   byId("search-result").textContent = count + (count === 1 ? " match · row " : " matches · row ") +
     (match.abs_row + 1) + (count > 1 ? " · " + (terminal.matchIndex + 1) + " of " + count : "");
-  const bottom = terminal.grid?.rows_data.at(-1)?.abs_row;
-  if (bottom != null && !terminal.grid.rows_data.some(({ abs_row }) => abs_row === match.abs_row)) {
-    await showHistory(bottom - match.abs_row - Math.floor(terminal.grid.rows / 2));
-  } else followLive();
+  const showing = showTerminalRow(match.abs_row, isCurrent);
+  const { historyRequest } = terminal;
+  if (!(await showing) || !isCurrent() || historyRequest !== terminal.historyRequest) return;
   const highlighted = screen.querySelector(".terminal-match");
   if (highlighted) {
     const view = viewport.getBoundingClientRect();
@@ -689,30 +974,42 @@ async function showMatch(index) {
     if (range.top < view.top || range.bottom > view.bottom) viewport.scrollTop += range.top - view.top - 24;
   }
 }
-on("previous-match", "click", () => void showMatch(terminal.matchIndex - 1));
-on("next-match", "click", () => void showMatch(terminal.matchIndex + 1));
+on("previous-match", "click", () => {
+  terminal.navigation++;
+  void showMatch(terminal.matchIndex - 1);
+});
+on("next-match", "click", () => {
+  terminal.navigation++;
+  void showMatch(terminal.matchIndex + 1);
+});
 on("search-form", "submit", async (event) => {
   event.preventDefault();
-  if (!paneId) return;
-  const searchRequest = ++terminal.searchRequest;
-  byId("search-result").textContent = "Searching…";
+  if (!paneId || byId("search-form").hidden) return;
+  changeFindScope();
+  const isCurrent = captureFindScope();
+  const status = byId("search-result");
+  const { historyRequest } = terminal;
+  const canPublish = () => {
+    if (!isCurrent()) return false;
+    if (historyRequest === terminal.historyRequest) return true;
+    status.textContent = "";
+    return false;
+  };
+  status.textContent = "Searching…";
+  let result;
   try {
-    const result = rpc(await execute("terminal.search", {
+    result = rpc(await execute("terminal.search", {
       pane_id: paneId, query: byId("search").value, case_sensitive: byId("case-sensitive").checked,
     }), "SearchMatches");
-    if (searchRequest !== terminal.searchRequest) return;
-    terminal.matches = result.matches;
-    terminal.matchIndex = -1;
-    updateSearchButtons();
-    if (!result.matches.length) {
-      byId("search-result").textContent = "No matching terminal text.";
-      drawTerminal();
-      return;
-    }
-    await showMatch(0);
   } catch (error) {
-    if (searchRequest === terminal.searchRequest) byId("search-result").textContent = error.message;
+    if (canPublish()) status.textContent = error.message;
+    return;
   }
+  if (!canPublish()) return;
+  terminal.matches = result.matches;
+  updateSearchButtons();
+  if (result.matches.length) await showMatch(0, isCurrent);
+  else status.textContent = "No matching terminal text.";
 });
 
 function metrics() {
@@ -729,278 +1026,71 @@ function terminalSize() {
     rows: Math.max(4, Math.min(120, Math.floor((viewport.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / line))),
   };
 }
-function scheduleResize() {
+function scheduleResize(delay = 90) {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => void resizeOwnedTerminal(), 90);
+  resizeTimer = setTimeout(() => void resizeOwnedTerminal(), delay);
+}
+function sameTerminalSize(left, right) {
+  return left.cols === right.cols && left.rows === right.rows;
 }
 async function resizeOwnedTerminal() {
-  if (!paneId || terminal.owner !== sessionId || !terminal.grid || resizeFlight) return;
   const target = paneId;
+  if (!target || terminal.owner !== sessionId || !terminal.grid || resizeFlights.has(target)) return;
   const size = terminalSize();
-  const signature = [target, size.cols, size.rows].join("/");
-  if (signature === lastResize) return;
-  if (size.cols === terminal.grid.cols && size.rows === terminal.grid.rows) return;
-  resizeFlight = true;
-  lastResize = signature;
+  if (resizeAttempt?.target !== target || !sameTerminalSize(resizeAttempt, size)) {
+    resizeAttempt = { target, ...size, count: 0, acknowledged: false };
+  }
+  const attempt = resizeAttempt;
+  if (attempt.acknowledged || attempt.count >= maxResizeAttempts || sameTerminalSize(size, terminal.grid)) return;
+  const isCurrent = () => resizeAttempt === attempt && paneId === target &&
+    terminal.owner === sessionId && sameTerminalSize(size, terminalSize());
+  resizeFlights.add(target);
+  attempt.count++;
   try {
-    await execute("terminal.resize", { pane_id: target, ...size });
+    await execute("terminal.resize", { pane_id: target, ...size }, { replayUnconfirmed: false });
+    if (isCurrent()) attempt.acknowledged = true;
   } catch (error) {
-    if (paneId === target) {
-      announce(error.message, true);
+    if (isCurrent()) {
+      if (attempt.count === maxResizeAttempts) announce(error.message, true);
       void pollTerminal();
     }
   } finally {
-    resizeFlight = false;
-    if (paneId !== target || JSON.stringify(size) !== JSON.stringify(terminalSize())) scheduleResize();
+    resizeFlights.delete(target);
+    if (paneId === target && terminal.owner === sessionId) {
+      if (!isCurrent()) scheduleResize();
+      else if (!attempt.acknowledged && attempt.count < maxResizeAttempts) scheduleResize(250);
+    }
   }
 }
-new ResizeObserver(scheduleResize).observe(viewport);
+new ResizeObserver(() => scheduleResize()).observe(viewport);
 on("take-size", "click", async () => {
   const id = paneId;
+  const generation = terminal.generation;
   const take = byId("take-size");
   take.disabled = true;
   try {
     const result = await execute("terminal.take_resize_ownership", { pane_id: id });
-    if (paneId !== id) return;
+    if (terminal.generation !== generation) return;
     terminal.owner = result.owner;
-    lastResize = null;
+    resizeAttempt = null;
     scheduleResize();
   } catch (error) {
-    announce(error.message, true);
+    if (terminal.generation === generation) announce(error.message, true);
   } finally {
     updateTerminalMeta();
   }
 });
 
-let pendingWrites = [];
-let writeTimer;
-let sendingWrites = false;
-
-function sendTerminal(action, field, value, target = paneId) {
-  if (!target || (target === paneId && capture.readOnly)) return;
-  const tail = pendingWrites.at(-1);
-  if (tail?.target === target && tail.action === action && action !== "terminal.paste" && tail.value.length + value.length <= 4096) {
-    tail.value = tail.value.concat(value);
-  } else {
-    pendingWrites.push({ action, field, value, target });
-  }
-  if (!sendingWrites && !writeTimer) writeTimer = setTimeout(() => void flushTerminalWrites(), 24);
-}
-
-async function flushTerminalWrites() {
-  writeTimer = null;
-  sendingWrites = true;
-  try {
-    while (pendingWrites.length) {
-      const write = pendingWrites.shift();
-      const fields = { pane_id: write.target, [write.field]: write.value };
-      if (write.action === "terminal.input") fields.submit = false;
-      try {
-        await execute(write.action, fields);
-        if (write.target === paneId) void pollTerminal();
-      } catch (error) {
-        announce(error.message, true);
-        if (error.unconfirmed) pendingWrites = pendingWrites.filter(({ target }) => target !== write.target);
-      }
-    }
-  } finally {
-    sendingWrites = false;
-  }
-}
-
-const raw = (data) => sendTerminal("terminal.send_bytes", "data", typeof data === "string" ? [...encoder.encode(data)] : data);
-const sendText = (text, target) => sendTerminal("terminal.input", "text", text, target);
-function sendPaste(text) {
-  if (!text) return;
-  if (encoder.encode(text).length > 256 * 1024) {
-    announce("Clipboard text is too large. Paste up to 256 KiB at a time.", true);
-    return;
-  }
-  followLive();
-  sendTerminal("terminal.paste", "text", text);
-}
-
-const escapePrefix = "\x1b";
-const cursorKeys = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", Home: "H", End: "F" };
-const tildeKeys = { Insert: 2, Delete: 3, PageUp: 5, PageDown: 6, F5: 15, F6: 17, F7: 18, F8: 19, F9: 20, F10: 21, F11: 23, F12: 24 };
-const ss3Keys = { F1: "P", F2: "Q", F3: "R", F4: "S" };
-function keySequence(event) {
-  const key = event.key;
-  const altGraph = event.getModifierState("AltGraph");
-  const alt = event.altKey && !altGraph;
-  const ctrl = event.ctrlKey && !altGraph;
-  const modifier = 1 + Number(event.shiftKey) + 2 * Number(alt) + 4 * Number(ctrl);
-  if (cursorKeys[key]) return escapePrefix + "[" + (modifier === 1 ? "" : "1;" + modifier) + cursorKeys[key];
-  if (tildeKeys[key]) return escapePrefix + "[" + tildeKeys[key] + (modifier === 1 ? "" : ";" + modifier) + "~";
-  if (ss3Keys[key]) return escapePrefix + (modifier === 1 ? "O" : "[1;" + modifier) + ss3Keys[key];
-  const controls = { Enter: "\r", Escape: escapePrefix, Backspace: ctrl ? "\x08" : "\x7f", Tab: "\t" };
-  if (Object.hasOwn(controls, key)) return (alt ? escapePrefix : "") + controls[key];
-  if (ctrl && /^[a-z@[\]\\^_ ?]$/i.test(key)) {
-    const code = key === " " ? 0 : key === "?" ? 127 : key.toUpperCase().charCodeAt(0) & 31;
-    return (alt ? escapePrefix : "") + String.fromCharCode(code);
-  }
-  if (alt && Array.from(key).length === 1) return escapePrefix + key;
-  return null;
-}
-
-let composition;
-let finalComposition = null;
-capture.addEventListener("compositionstart", () => {
-  composition = { target: paneId };
-  finalComposition = null;
+const terminalInput = createTerminalInput({
+  screen, viewport, capture,
+  currentPane: () => paneId,
+  currentGrid: () => terminal.grid,
+  historyOffset: () => terminal.historyOffset,
+  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
+  openSearch: () => toggleSearch(true),
+  focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
+  writeClipboard: (text) => localClipboardWrite(text),
 });
-capture.addEventListener("compositionend", (event) => {
-  const target = composition?.target;
-  composition = null;
-  finalComposition = event.data;
-  capture.value = "";
-  if (event.data && target && target === paneId) {
-    followLive();
-    sendText(event.data, target);
-  }
-});
-capture.addEventListener("input", (event) => {
-  if (event.isComposing || composition) return;
-  const text = event.data ?? capture.value;
-  capture.value = "";
-  if (event.inputType === "insertCompositionText" && text === finalComposition) {
-    finalComposition = null;
-    return;
-  }
-  finalComposition = null;
-  if (text) {
-    followLive();
-    if (event.inputType === "insertFromPaste") sendPaste(text);
-    else sendText(text);
-  }
-});
-capture.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.keyCode === 229 || capture.readOnly) return;
-  const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey;
-  const control = event.key.toLowerCase();
-  if (shortcut && control === "k" && event.shiftKey) return;
-  if (shortcut && control === "f") {
-    event.preventDefault();
-    event.stopPropagation();
-    toggleSearch(true);
-    return;
-  }
-  if (shortcut && control === "c" && (event.shiftKey || selectedTerminalText())) {
-    const text = selectedTerminalText();
-    if (text) {
-      event.preventDefault();
-      void copyText(text);
-    }
-    return;
-  }
-  if (event.metaKey || (shortcut && control === "v") || (event.shiftKey && event.key === "Tab")) return;
-  if (event.shiftKey && ["PageUp", "PageDown"].includes(event.key)) {
-    event.preventDefault();
-    void showHistory(terminal.historyOffset + (event.key === "PageUp" ? 1 : -1) * (terminal.grid?.rows ?? 0));
-    return;
-  }
-  const data = keySequence(event);
-  if (data != null) {
-    event.preventDefault();
-    event.stopPropagation();
-    followLive();
-    raw(data);
-  }
-});
-
-function onPaste(event) {
-  const data = event.clipboardData;
-  if (!data) return;
-  event.preventDefault();
-  sendPaste(data.getData("text/plain"));
-}
-capture.addEventListener("paste", onPaste);
-screen.addEventListener("paste", onPaste);
-
-function mouseModes() {
-  const modes = terminal.grid?.terminal_modes;
-  return modes && modes.mouse !== "Off" && terminal.historyOffset === 0 && !capture.readOnly ? modes : null;
-}
-
-function cellAtPointer(event, clamp = false) {
-  const grid = terminal.grid;
-  const rect = screen.getBoundingClientRect();
-  const { cell, line } = metrics();
-  let x = Math.floor((event.clientX - rect.left) / cell) + 1;
-  let y = Math.floor((event.clientY - rect.top) / line) + 1;
-  if (clamp) {
-    x = Math.max(1, Math.min(grid.cols, x));
-    y = Math.max(1, Math.min(grid.rows, y));
-  }
-  return x > 0 && x <= grid.cols && y > 0 && y <= grid.rows ? { x, y } : null;
-}
-
-function mouseReport(event, code, kind, clamp = false) {
-  const modes = mouseModes();
-  const point = modes && cellAtPointer(event, clamp);
-  if (!point) return false;
-  const { x, y } = point;
-  const modifier = modes.mouse === "Press" ? 0 : 8 * Number(event.altKey) + 16 * Number(event.ctrlKey);
-  if (modes.sgr_mouse) raw(escapePrefix + "[<" + (code + modifier) + ";" + x + ";" + y + (kind === "up" ? "m" : "M"));
-  else if (x <= 223 && y <= 223) raw([27, 91, 77, (kind === "up" ? 3 : code) + modifier + 32, x + 32, y + 32]);
-  else return false;
-  return true;
-}
-
-viewport.addEventListener("pointerdown", (event) => {
-  if (event.target.closest("a") && (event.ctrlKey || event.metaKey)) return;
-  if (event.pointerType !== "mouse" || event.shiftKey || ![0, 1, 2].includes(event.button)) return;
-  if (!mouseReport(event, event.button, "down")) return;
-  event.preventDefault();
-  terminal.pressedMouse = { button: event.button, pointer: event.pointerId };
-  viewport.setPointerCapture(event.pointerId);
-  focusTerminalCapture(event);
-});
-viewport.addEventListener("pointermove", (event) => {
-  if (event.pointerType !== "mouse" || event.shiftKey) return;
-  const mouse = mouseModes()?.mouse;
-  if (mouse !== "Any" && !(mouse === "Drag" && terminal.pressedMouse)) return;
-  const point = cellAtPointer(event);
-  if (!point) return;
-  const cell = point.x + "/" + point.y;
-  if (terminal.mouseCell === cell) return;
-  terminal.mouseCell = cell;
-  mouseReport(event, 32 + (terminal.pressedMouse?.button ?? 3), "move");
-});
-function endMouse(event) {
-  const press = terminal.pressedMouse;
-  terminal.mouseCell = "";
-  if (!press || press.pointer !== event.pointerId) return;
-  if (event.type === "pointerup" && event.button !== press.button) return;
-  if (mouseModes()?.mouse !== "Press") mouseReport(event, press.button, "up", true);
-  terminal.pressedMouse = null;
-}
-viewport.addEventListener("pointerup", (event) => {
-  if (terminal.pressedMouse) {
-    endMouse(event);
-  } else if (event.button === 0 && !selectedTerminalText() && !event.target.closest("a")) {
-    focusTerminalCapture(event);
-  }
-});
-viewport.addEventListener("pointercancel", endMouse);
-viewport.addEventListener("lostpointercapture", endMouse);
-viewport.addEventListener("contextmenu", (event) => {
-  if (mouseModes() && !event.shiftKey) event.preventDefault();
-});
-viewport.addEventListener("wheel", (event) => {
-  if (!terminal.grid || event.deltaY === 0 || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-  const modes = mouseModes();
-  if (modes && !event.shiftKey && mouseReport(event, event.deltaY < 0 ? 64 : 65, "wheel")) {
-    event.preventDefault();
-    return;
-  }
-  if ((event.deltaY < 0 && viewport.scrollTop > 0) ||
-      (event.deltaY > 0 && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight)) return;
-  if (!terminal.historyOffset && event.deltaY > 0) return;
-  event.preventDefault();
-  const magnitude = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.ceil(Math.abs(event.deltaY) / metrics().line) : Math.abs(event.deltaY);
-  void showHistory(terminal.historyOffset + Math.min(terminal.grid.rows, Math.max(1, magnitude)) * -Math.sign(event.deltaY));
-}, { passive: false });
 
 function focusTerminalCapture(event) {
   if (paneId) {
@@ -1012,15 +1102,6 @@ function focusTerminalCapture(event) {
     capture.focus({ preventScroll: true });
   }
 }
-async function copyText(text) {
-  try {
-    await localClipboardWrite(text);
-    announce("Terminal selection copied.");
-  } catch {
-    announce("Clipboard access was denied. Use your browser’s copy command on the selection.", true);
-  }
-}
-
 const dialogs = [...document.querySelectorAll("dialog")];
 const dialogOrigins = new WeakMap();
 function showDialog(id, origin = document.activeElement) {
@@ -1069,88 +1150,6 @@ async function inDialog(id, statusId, trigger, run) {
   }
 }
 
-const initialSize = { cols: 120, rows: 40 };
-function provisionOptions(agent = "shell", launchProjectCommands = false) {
-  return { agent, ...initialSize, launch_project_commands: launchProjectCommands };
-}
-function reportProvision(result, success) {
-  const failed = result.outcomes.filter(({ state }) => state === "failed");
-  const fallback = result.outcomes.filter(({ state }) => state === "started_fallback_shell");
-  if (failed.length) announce("Could not start " + failed.map(({ role }) => roleLabels[role]).join(", ") + ". Use Start default terminals to retry.", true);
-  else if (fallback.length) announce(success + " A shell was started for " + fallback.map(({ role }) => roleLabels[role]).join(", ") + ".");
-  else announce(success);
-}
-
-function setupInspection(root, executables) {
-  return execute("setup.inspect", { root_dir: root, executables }).then((result) => rpc(result, "SetupInspection"));
-}
-
-async function askWorkspace() {
-  const list = byId("recent-list");
-  byId("create-status").textContent = "";
-  byId("new-agent").value = storageGet(localStorage, "daedalus.browser.default-agent") || "shell";
-  list.textContent = "Loading recent projects…";
-  showDialog("create-workspace");
-  try {
-    const projects = rpc(await execute("workspace.recent"), "RecentProjects");
-    const nodes = projects.map(({ name, root_dir: root, has_setup: saved }) => {
-      const node = button(name + (saved ? " · Open saved setup" : ""), (event) => {
-        if (saved) {
-          void inDialog("create-workspace", "create-status", event.currentTarget, async () => {
-            const inspection = await setupInspection(root, setupTools);
-            const entries = rpc(await execute("workspace.list"), "Workspaces");
-            const opened = entries.find(({ root_dir: directory }) => directory === root) ?? await createManual(name, root);
-            const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
-            await chooseWorkspace(workspace.id);
-            startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
-          });
-          return;
-        }
-        byId("new-name").value = name;
-        byId("new-directory").value = root;
-        byId("submit-create").focus();
-      });
-      node.title = root;
-      return node;
-    });
-    list.replaceChildren(...(nodes.length ? nodes : [element("p", "No recent projects.")]));
-  } catch (error) {
-    list.textContent = error.message;
-  }
-}
-
-let review;
-const setupTools = ["codex", "claude", "agy", "sh", "cmd", "npm", "node", "brew"];
-function defaultAssignments(inspection, preset) {
-  const suggestions = new Map(inspection.commands);
-  const defaultShell = !suggestions.has("agent") && preset === "shell";
-  if (!suggestions.has("agent")) suggestions.set("agent", [preset]);
-  return ["agent", "service", "runner"].flatMap((role) => suggestions.has(role)
-    ? [{ id: defaultShell && role === "agent" ? "manifest-agent" : "setup-" + role, name: reviewLabels[role], role, argv: suggestions.get(role) }]
-    : []);
-}
-function currentReviewBaseline(workspace) {
-  return { assignments: workspace?.setup ?? null };
-}
-function startReview({ workspace, name, root, preset, inspection, from }) {
-  const baseline = currentReviewBaseline(workspace);
-  review = { workspace, name, root, inspection, preset, baseline, conflict: null, failed: [], from, fieldSequence: 0 };
-  byId("review-context").textContent = inspection.host + " · " + root;
-  byId("review-status").textContent = "";
-  byId("review-back").hidden = from !== "create-workspace" || Boolean(workspace);
-  byId("load-baseline").hidden = true;
-  setReviewOutcomes([]);
-  populateReview(baseline.assignments ?? defaultAssignments(inspection, preset));
-  if (from) swapDialog(from, "setup-review");
-  else showDialog("setup-review");
-}
-function populateReview(assignments) {
-  byId("review-fields").replaceChildren();
-  assignments.forEach((assignment) => addAssignment(assignment, assignment.role === "agent"));
-  byId("launch-saved").hidden = !review.baseline.assignments?.length;
-  updateSetupTools();
-}
-
 function labeledInput(parent, label, id, input) {
   const node = element("label", label);
   node.htmlFor = id;
@@ -1159,282 +1158,9 @@ function labeledInput(parent, label, id, input) {
   return [node, input];
 }
 
-function addAssignment(assignment = {}, launch = false) {
-  const fieldId = "assignment-" + ++review.fieldSequence;
-  const field = element("fieldset");
-  Object.assign(field.dataset, { id: assignment.id ?? crypto.randomUUID() });
-  field.className = "assignment";
-  const role = element("select");
-  for (const [value, label] of Object.entries(reviewLabels)) role.add(new Option(label, value));
-  role.value = assignment.role ?? "runner";
-
-  const legend = element("legend", reviewLabels[role.value]);
-  const title = element("input");
-  title.required = true;
-  title.value = assignment.name ?? "New assignment";
-  const executable = element("input");
-  executable.required = true;
-  executable.value = assignment.argv?.[0] ?? "";
-  const args = element("textarea");
-  args.rows = 2;
-  args.value = assignment.argv?.slice(1).join("\n") ?? "";
-  const start = element("input");
-  start.type = "checkbox";
-  start.checked = launch;
-
-  field.append(legend);
-  const [roleLabel] = labeledInput(field, "Role", fieldId + "-role", role);
-  const [titleLabel] = labeledInput(field, "Assignment name", fieldId + "-name", title);
-  const [exeLabel] = labeledInput(field, "", fieldId + "-exe", executable);
-  const [argsLabel] = labeledInput(field, "", fieldId + "-args", args);
-  args.setAttribute("aria-describedby", fieldId + "-help");
-  const help = element("small", "Enter one argument per line. A blank line adds an empty argument.");
-  help.id = fieldId + "-help";
-  const footer = element("div");
-  footer.className = "assignment-footer";
-  const check = element("label");
-  check.className = "checkbox";
-  const checkText = element("span");
-  const availability = element("span");
-  availability.className = "assignment-status";
-  check.append(start, checkText);
-  footer.append(check, availability, button("Remove", () => {
-    field.remove();
-    byId("add-assignment").focus();
-    updateSetupTools();
-  }));
-  field.append(help, footer);
-  function updateRole() {
-    const label = reviewLabels[role.value];
-    legend.textContent = label;
-    roleLabel.textContent = label + " role";
-    titleLabel.textContent = label + " assignment name";
-    exeLabel.textContent = label + " executable";
-    argsLabel.textContent = label + " arguments";
-    checkText.textContent = "Start " + label.toLowerCase();
-  }
-  role.addEventListener("change", updateRole);
-  executable.addEventListener("input", updateSetupTools);
-  field.inputs = { title, role, executable, args, start, availability };
-  updateRole();
-  byId("review-fields").append(field);
-  return title;
-}
-
 function argumentLines(value) {
   return value ? value.split("\n") : [];
 }
-function readAssignments() {
-  return [...byId("review-fields").children].map((field) => {
-    const { title, role, executable, args, start } = field.inputs;
-    return {
-      assignment: { id: field.dataset.id, name: title.value.trim(), role: role.value, argv: [executable.value.trim(), ...argumentLines(args.value)] },
-      launch: start.checked,
-    };
-  });
-}
-
-const installers = {
-  codex: ["npm", "install", "-g", "@openai/codex"],
-  claude: ["npm", "install", "-g", "@anthropic-ai/claude-code"],
-  node: ["brew", "install", "node"],
-  npm: ["brew", "install", "node"],
-};
-const guides = {
-  codex: "https://developers.openai.com/codex/cli/",
-  claude: "https://code.claude.com/docs/en/setup",
-  agy: "https://antigravity.google/docs/cli/tutorial/",
-  cargo: "https://rust-lang.org/install",
-  rustc: "https://rust-lang.org/install",
-  npm: "https://nodejs.org/en/download",
-  node: "https://nodejs.org/en/download",
-  docker: "https://docs.docker.com/get-started/get-docker/",
-  composer: "https://getcomposer.org/download/",
-  python: "https://www.python.org/downloads/",
-  python3: "https://www.python.org/downloads/",
-  make: "https://www.gnu.org/software/make/",
-};
-
-function updateSetupTools() {
-  if (!review) return;
-  const available = new Set(review.inspection.available);
-  const missing = new Set();
-  const checked = new Set(review.checked ?? [...setupTools, ...review.inspection.commands.map(([, argv]) => argv[0])]);
-  for (const field of byId("review-fields").children) {
-    const { executable, availability } = field.inputs;
-    const name = executable.value.trim();
-    const defaultShell = name === "shell" && /^manifest-agent-*$/.test(field.dataset.id) && field.inputs.role.value === "agent" && !field.inputs.args.value;
-    availability.textContent = !name ? "Enter executable" : defaultShell ? "Default shell" : available.has(name) ? "Available on daemon host" : checked.has(name) ? "Missing on daemon host" : "Availability not checked";
-    if (name && !defaultShell && checked.has(name) && !available.has(name)) missing.add(name);
-  }
-  const items = [];
-  const dependencies = review.inspection.dependency_install;
-  if (dependencies && available.has(dependencies[0])) {
-    items.push(installButton("Install project dependencies", dependencies));
-  }
-  for (const tool of missing) {
-    const command = Object.hasOwn(installers, tool) && installers[tool];
-    if (command && available.has(command[0]) && (command[0] !== "brew" || review.inspection.platform === "macos")) {
-      items.push(installButton("Install " + tool, command));
-    }
-    if (Object.hasOwn(guides, tool)) {
-      const link = element("a", "Official " + tool + " setup guide");
-      link.href = guides[tool];
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      items.push(element("p"));
-      items.at(-1).append(link);
-    }
-  }
-  byId("setup-installers").replaceChildren(...items);
-}
-function installButton(label, argv) {
-  const node = button(label + " · " + argv.join(" "), () => {
-    void inDialog("setup-review", "review-status", node, async () => {
-      const workspace = await ensureReviewWorkspace(review);
-      const pane = rpc(await execute("setup.install", { workspace_id: workspace.id, argv, ...initialSize }), "PaneSpawned");
-      await chooseWorkspace(workspace.id);
-      setPane(pane.id);
-      byId("review-status").textContent = "Installer started in a terminal. Close this review to see its output, then review saved setup and check again.";
-    });
-  }, "setup.install");
-  return node;
-}
-
-function createManual(name, root) {
-  return execute("workspace.create_manual", { name, root_dir: root }).then((result) => rpc(result, "WorkspaceCreated"));
-}
-async function ensureReviewWorkspace(target) {
-  if (!target.workspace) {
-    target.workspace = await createManual(target.name, target.root);
-    await chooseWorkspace(target.workspace.id);
-  }
-  return target.workspace;
-}
-
-on("new-workspace", "click", () => void askWorkspace());
-on("workspace-form", "submit", (event) => {
-  event.preventDefault();
-  void inDialog("create-workspace", "create-status", event.submitter, async () => {
-    const name = byId("new-name").value.trim();
-    const root = byId("new-directory").value.trim();
-    const preset = byId("new-agent").value;
-    if (!name || !root) throw new Error("Enter a workspace name and directory.");
-    if (event.submitter === byId("create-empty")) {
-      const workspace = await createManual(name, root);
-      byId("create-workspace").close();
-      await chooseWorkspace(workspace.id);
-    } else if (event.submitter === byId("create-pending")) {
-      const env = parseEnvironment(byId("workspace-env").value);
-      const workspace = rpc(await execute("workspace.create", { name, root_dir: root, env }), "WorkspaceCreated");
-      byId("workspace-env").value = "";
-      byId("create-workspace").close();
-      await chooseWorkspace(workspace.id);
-    } else if (event.submitter === byId("create-defaults")) {
-      const options = provisionOptions(preset);
-      const result = await execute("workspace.create_and_provision", { name, root_dir: root, options });
-      storageSet(sessionStorage, "daedalus.provision." + result.workspace_id, JSON.stringify(options));
-      byId("create-workspace").close();
-      await chooseWorkspace(result.workspace_id);
-      reportProvision(result, "Workspace opened.");
-    } else {
-      const inspection = await setupInspection(root, setupTools);
-      startReview({ name, root, preset, inspection, from: "create-workspace" });
-    }
-  });
-});
-on("review-back", "click", () => {
-  if (!byId("setup-review").dataset.busy && review?.from === "create-workspace" && !review.workspace) {
-    swapDialog("setup-review", "create-workspace");
-  }
-});
-on("add-assignment", "click", () => { addAssignment().focus(); updateSetupTools(); });
-on("check-tools", "click", (event) => {
-  void inDialog("setup-review", "review-status", event.currentTarget, async () => {
-    const tools = [...new Set([...setupTools, ...readAssignments().map(({ assignment }) => assignment.argv[0]).filter(Boolean)])];
-    review.inspection = await setupInspection(review.root, tools);
-    review.checked = tools;
-    updateSetupTools();
-    byId("review-status").textContent = "Executable availability updated.";
-  });
-});
-
-function setReviewOutcomes(outcomes) {
-  const list = byId("launch-outcomes");
-  list.replaceChildren(...outcomes.map(({ role, pane, error_code: code }) =>
-    element("li", reviewLabels[role] + " · " + (pane ? "Running" : errorLabels[code] ?? code ?? "Launch failed"))));
-  list.hidden = !outcomes.length;
-  byId("retry-launches").hidden = !outcomes.some(({ pane }) => !pane);
-}
-function hideStaleControls() {
-  byId("load-baseline").hidden = true;
-  byId("save-and-launch").disabled = false;
-  byId("launch-saved").hidden = !review.baseline.assignments?.length;
-}
-on("load-baseline", "click", () => {
-  if (!review.conflict) return;
-  review.baseline = review.conflict;
-  review.conflict = null;
-  review.failed = [];
-  setReviewOutcomes([]);
-  populateReview(review.baseline.assignments ?? defaultAssignments(review.inspection, review.preset));
-  hideStaleControls();
-  byId("review-status").textContent = "Current setup loaded. Review the commands and select which to start.";
-  byId("review-fields").querySelector("select")?.focus();
-});
-
-async function launchReviewed(action, assignments, launch) {
-  const target = review;
-  if (target.conflict) {
-    byId("review-status").textContent = "Load the current setup before saving again.";
-    return;
-  }
-  const workspace = await ensureReviewWorkspace(target);
-  byId("review-back").hidden = true;
-  const result = await execute(action, {
-    workspace_id: workspace.id, expected: target.baseline, ...(assignments ? { assignments } : {}), launch, ...initialSize,
-  });
-  target.failed = [];
-  setReviewOutcomes([]);
-  await refreshWorkspace(true);
-  if (!result.committed) {
-    target.conflict = result.baseline;
-    byId("load-baseline").hidden = false;
-    byId("load-baseline").focus();
-    byId("review-status").textContent = "Setup changed since you reviewed it. Load the current setup and review again.";
-    return;
-  }
-  target.baseline = result.baseline;
-  target.failed = result.outcomes.filter(({ pane }) => !pane).map(({ assignment_id: id }) => id);
-  if (target.failed.length) {
-    setReviewOutcomes(result.outcomes);
-    byId("review-status").textContent = "Setup saved. Retry failed launches or edit the assignments before saving again.";
-    byId("retry-launches").focus();
-    return;
-  }
-  byId("setup-review").close();
-  announce(launch.length ? "Terminal setup started." : "Terminal setup saved.");
-}
-on("review-form", "submit", (event) => {
-  event.preventDefault();
-  void inDialog("setup-review", "review-status", event.submitter, async () => {
-    const rows = readAssignments();
-    await launchReviewed("setup.save_and_launch", rows.map(({ assignment }) => assignment),
-      rows.filter(({ launch }) => launch).map(({ assignment }) => assignment.id));
-  });
-});
-on("launch-saved", "click", (event) => {
-  void inDialog("setup-review", "review-status", event.currentTarget, () => {
-    const saved = new Set((review.baseline.assignments ?? []).map(({ id }) => id));
-    const launch = readAssignments().filter(({ launch, assignment }) => launch && saved.has(assignment.id))
-      .map(({ assignment }) => assignment.id);
-    if (!launch.length) throw new Error("Select at least one saved assignment to launch.");
-    return launchReviewed("setup.launch_reviewed", null, launch);
-  });
-});
-on("retry-launches", "click", (event) => {
-  void inDialog("setup-review", "review-status", event.currentTarget, () => launchReviewed("setup.launch_reviewed", null, review.failed));
-});
 
 on("workspace-actions", "click", () => {
   if (!activeWorkspace) return;
@@ -1452,47 +1178,79 @@ on("workspace-actions", "click", () => {
   const runners = (activeWorkspace.setup ?? []).filter(({ role }) => role === "runner");
   byId("saved-runners").replaceChildren(...runners.map((assignment) =>
     button("Run saved tests · " + assignment.name, async () => {
+      const canSelect = captureTerminalNavigation(target);
       byId("workspace-menu").close();
       try {
         const pane = rpc(await execute("setup.launch_runner", { workspace_id: target, expected: assignment, ...terminalSize() }), "PaneSpawned");
         await refreshWorkspace(true);
-        if (workspaceId === target && paneSummary(pane.id)) setPane(pane.id);
+        if (canSelect() && paneSummary(pane.id)) setPane(pane.id);
         announce("Saved tests started.");
       } catch (error) { announce(error.message, true); }
     }, "setup.launch_runner")));
   showDialog("workspace-menu");
 });
-on("open-setup", "click", async (event) => {
-  const control = event.currentTarget;
-  const workspace = activeWorkspace;
-  if (!workspace || control.disabled) return;
-  control.disabled = true;
-  try {
-    const inspection = await setupInspection(workspace.root_dir, [...new Set([...setupTools, ...(workspace.setup ?? []).map(({ argv }) => argv[0])])]);
-    if (workspaceId === workspace.id && byId("workspace-menu").open) {
-      startReview({ workspace, name: workspace.name, root: workspace.root_dir, preset: "shell", inspection, from: "workspace-menu" });
-    }
-  } catch (error) { announce(error.message, true); }
-  finally { control.disabled = false; }
-});
-on("provision", "click", async (event) => {
-  const workspace = activeWorkspace;
-  if (!workspace) return;
-  const control = event.currentTarget;
-  control.disabled = true;
-  byId("workspace-menu").close();
-  try {
-    const rawOptions = storageGet(sessionStorage, "daedalus.provision." + workspace.id);
-    const options = rawOptions ? JSON.parse(rawOptions) : provisionOptions();
-    const result = await execute("workspace.provision", { workspace_id: workspace.id, options });
-    await refreshWorkspace(true);
-    reportProvision(result, "Default terminals ready.");
-  } catch (error) { announce(error.message, true); }
-  finally { control.disabled = false; }
-});
 
+const persistenceDescriptions = {
+  TemporarySnapshotRejected: "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
+  Durable: "Workspace changes are saved.",
+  NotConfigured: "Workspace persistence is not configured.",
+};
+let sessionInspectionSequence = 0;
+let persistenceConnection;
+
+async function inspectSession() {
+  const sequence = ++sessionInspectionSequence;
+  const { value, epoch } = await execute("session.inspect", {}, { includeEpoch: true });
+  return { session: value, epoch, sequence };
+}
+
+function getPersistenceConnection(epoch) {
+  if (persistenceConnection?.epoch !== epoch) {
+    persistenceConnection = { epoch, published: 0, loading: false, retryAfter: 0 };
+  }
+  return persistenceConnection;
+}
+
+function observePersistence({ session, epoch, sequence }) {
+  if (!epoch || eventCursor?.epoch !== epoch) return;
+  const connection = getPersistenceConnection(epoch);
+  if (sequence < connection.published) return;
+  connection.published = sequence;
+  const health = session.persistence_health;
+  if (health === "TemporarySnapshotRejected") {
+    updateConnectionNotice("persistence-status", persistenceDescriptions[health]);
+  } else if (health === "Durable" || health === "NotConfigured") {
+    updateConnectionNotice("persistence-status", "");
+  }
+}
+
+async function refreshPersistence(epoch, force) {
+  if (!epoch) return;
+  const connection = getPersistenceConnection(epoch);
+  if (connection.loading || (!force && (connection.published || Date.now() < connection.retryAfter))) return;
+  connection.loading = true;
+  try {
+    const inspection = await inspectSession();
+    if (inspection.epoch === epoch) observePersistence(inspection);
+    else connection.retryAfter = Date.now() + 10000;
+  } catch {
+    connection.retryAfter = Date.now() + 10000;
+  } finally {
+    connection.loading = false;
+  }
+}
+
+let diagnosticsOpening = 0;
 async function showDiagnostics() {
+  const dialog = byId("diagnostics");
+  if (dialog.open) return;
   const target = workspaceId;
+  const generation = workspaceGeneration;
+  const opening = ++diagnosticsOpening;
+  const isCurrent = () => dialog.open && opening === diagnosticsOpening && target === workspaceId && generation === workspaceGeneration;
+  const startingEpoch = eventCursor?.epoch;
+  const connectionChanged = (...replyEpochs) => new Set([startingEpoch, eventCursor?.epoch, ...replyEpochs].filter(Boolean)).size > 1;
+  const refreshMessage = "The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.";
   const results = byId("diagnostic-results");
   const status = byId("diagnostics-status");
   results.replaceChildren();
@@ -1500,15 +1258,23 @@ async function showDiagnostics() {
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "diagnostics");
   else showDialog("diagnostics");
   try {
-    const [session, state] = await Promise.all([
-      execute("session.inspect"),
-      target ? execute("workspace.inspect", { workspace_id: target }) : null,
+    const [inspection, workspace] = await Promise.all([
+      inspectSession(),
+      target ? execute("workspace.inspect", { workspace_id: target }, { includeEpoch: true }) : null,
     ]);
-    if (!byId("diagnostics").open || target !== workspaceId) return;
+    if (!isCurrent()) return;
+    if (connectionChanged(inspection.epoch, workspace?.epoch)) {
+      status.textContent = refreshMessage;
+      return;
+    }
+    observePersistence(inspection);
+    const { session } = inspection;
+    const state = workspace?.value;
     const lines = [
       "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
       "Session ID · " + session.session_id,
     ];
+    if (Object.hasOwn(persistenceDescriptions, session.persistence_health)) lines.push(persistenceDescriptions[session.persistence_health]);
     if (state) lines.push(
       "Workspace ID · " + state.workspace.id,
       "Workbench revision · " + state.workbench_revision,
@@ -1517,32 +1283,41 @@ async function showDiagnostics() {
     );
     results.replaceChildren(...lines.map((line) => element("li", line)));
     status.textContent = "";
-  } catch (error) { status.textContent = error.message; }
+  } catch (error) {
+    if (isCurrent()) status.textContent = connectionChanged() ? refreshMessage : error.message;
+  }
 }
 on("workspace-diagnostics", "click", () => void showDiagnostics());
 
-let worktreeRoot;
+let worktreeView;
 function showWorktrees(event) {
-  worktreeRoot = activeWorkspace?.project?.repository;
-  if (!worktreeRoot) return;
+  const repo = activeWorkspace?.project?.repository;
+  if (!repo || byId("worktrees").open) return;
+  const view = { repo, workspace: workspaceId, generation: workspaceGeneration };
+  worktreeView = view;
   byId("worktree-form").reset();
-  byId("worktree-root").textContent = worktreeRoot;
+  byId("worktree-root").textContent = repo;
   byId("worktree-status").textContent = "";
   byId("worktree-list").textContent = "Discovering worktrees…";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
-  void listWorktrees(worktreeRoot);
+  void listWorktrees(view);
 }
 on("open-worktrees", "click", showWorktrees);
 on("quick-worktrees", "click", showWorktrees);
-async function listWorktrees(repoDir) {
+function isCurrentWorktrees(view) {
+  return view === worktreeView && byId("worktrees").open && view.workspace === workspaceId &&
+    view.generation === workspaceGeneration && activeWorkspace?.project?.repository === view.repo;
+}
+async function listWorktrees(view) {
   const target = byId("worktree-list");
   try {
-    const result = rpc(await execute("worktree.list", { repo_dir: repoDir }), "Worktrees");
-    if (repoDir !== worktreeRoot || !byId("worktrees").open) return;
+    const result = rpc(await execute("worktree.list", { repo_dir: view.repo }), "Worktrees");
+    if (!isCurrentWorktrees(view)) return;
     const controls = result.map(({ branch, path, is_primary: primary, head }) => button(
       (branch ?? head.slice(0, 8)) + (primary ? " · Primary checkout" : "") + " · " + path,
       (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
+        if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
@@ -1550,15 +1325,17 @@ async function listWorktrees(repoDir) {
       }), "workspace.create_manual"));
     target.replaceChildren(...(controls.length ? controls : [element("p", "No worktrees found.")]));
   } catch (error) {
-    target.textContent = error.message;
+    if (isCurrentWorktrees(view)) target.textContent = error.message;
   }
 }
 on("worktree-form", "submit", (event) => {
   event.preventDefault();
   const branch = byId("branch").value.trim();
   const intent = new FormData(event.currentTarget).get("branch-intent");
+  const view = worktreeView;
   void inDialog("worktrees", "worktree-status", event.submitter, async () => {
-    const result = await execute("worktree.create", { repo_dir: worktreeRoot, branch, intent, options: provisionOptions() });
+    if (!view || !isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
+    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: provisionOptions() });
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
     reportProvision(result, "Worktree opened.");
@@ -1566,16 +1343,31 @@ on("worktree-form", "submit", (event) => {
 });
 
 let closingWorkspace;
+function composeTeardownAvailable(workspace) {
+  return workspace.compose_teardown_available ?? Boolean(workspace.compose_project_name);
+}
+function updateComposeCloseOption(workspace) {
+  const available = composeTeardownAvailable(workspace);
+  byId("compose-option").hidden = !available;
+  const checkbox = byId("compose-down");
+  checkbox.disabled = !available;
+  if (!available) checkbox.checked = false;
+}
 on("close-workspace", "click", () => {
   closingWorkspace = activeWorkspace;
   if (!closingWorkspace) return;
   byId("close-workspace-name").textContent = "Stop the terminals in " + closingWorkspace.name + ".";
   byId("workspace-close-status").textContent = "";
   byId("workspace-close-form").reset();
-  byId("compose-option").hidden = !closingWorkspace.compose_project_name;
+  updateComposeCloseOption(closingWorkspace);
   byId("remove-worktree-option").hidden = !closingWorkspace.git_status?.is_worktree;
   byId("force-worktree-option").hidden = true;
   swapDialog("workspace-menu", "workspace-close-dialog");
+});
+document.addEventListener("workbench:workspace", ({ detail }) => {
+  if (byId("workspace-close-dialog").open && detail && detail.id === closingWorkspace?.id) {
+    updateComposeCloseOption(detail);
+  }
 });
 function updateForceOption() {
   byId("force-worktree").checked = false;
@@ -1593,7 +1385,8 @@ on("workspace-close-form", "submit", (event) => {
     try {
       await execute("workspace.close", {
         workspace_id: target.id,
-        compose_down: !byId("compose-option").hidden && byId("compose-down").checked,
+        compose_down: composeTeardownAvailable(activeWorkspace?.id === target.id ? activeWorkspace : target) &&
+          !byId("compose-option").hidden && byId("compose-down").checked,
         remove_worktree: byId("remove-worktree").checked,
         force_remove_worktree: !byId("force-worktree-option").hidden && byId("force-worktree").checked,
       });
@@ -1621,7 +1414,8 @@ function openPaneForm(replace = false, reviewedPane = null) {
     announce("The terminal selection changed. Reopen terminal actions.", true);
     return;
   }
-  paneRequest = { workspace: activeWorkspace.id, oldPane: oldPane?.id, replace };
+  const assignments = new Map();
+  paneRequest = { workspace: activeWorkspace.id, oldPane: oldPane?.id, replace, assignments };
   byId("pane-dialog-heading").textContent = replace ? "Replace agent" : "Add terminal";
   byId("pane-form").reset();
   byId("pane-role").disabled = replace;
@@ -1633,7 +1427,10 @@ function openPaneForm(replace = false, reviewedPane = null) {
     if (option.value.startsWith("saved:")) option.remove();
   }
   for (const assignment of activeWorkspace.setup ?? []) {
-    if (!replace || assignment.role === "agent") presets.add(new Option(assignment.name + " · Saved", "saved:" + assignment.id));
+    if (replace && assignment.role !== "agent") continue;
+    const value = "saved:" + assignment.id;
+    assignments.set(value, structuredClone(assignment));
+    presets.add(new Option(assignment.name + " · Saved", value));
   }
   if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
@@ -1645,22 +1442,25 @@ function updatePaneForm() {
   const preset = byId("pane-preset").value;
   byId("pane-custom").hidden = preset !== "custom";
   byId("pane-command").required = preset === "custom";
-  const saved = (activeWorkspace?.setup ?? []).find(({ id }) => preset === "saved:" + id);
+  const saved = paneRequest?.assignments.get(preset);
   if (saved) byId("pane-role").value = saved.role;
   byId("pane-role").disabled = paneRequest?.replace || Boolean(saved);
 }
 on("add-terminal", "click", () => openPaneForm());
 on("replace-agent", "click", () => openPaneForm(true, menuPane));
 on("pane-preset", "change", updatePaneForm);
-function launchCommand(preset) {
+function launchCommand(preset, reviewed) {
   if (preset === "shell") return null;
   if (preset === "custom") return [byId("pane-command").value.trim(), ...argumentLines(byId("pane-arguments").value)];
   if (preset.startsWith("saved:")) {
-    const assignment = activeWorkspace.setup?.find(({ id }) => preset === "saved:" + id);
-    if (!assignment) throw new Error("This saved assignment changed. Reopen the terminal dialog.");
-    if (assignment.role === "agent" && /^manifest-agent-*$/.test(assignment.id) &&
-        assignment.argv.length === 1 && assignment.argv[0].toLowerCase() === "shell") return null;
-    return assignment.argv;
+    const current = activeWorkspace.setup?.find(({ id }) => id === reviewed?.id);
+    if (!current || current.name !== reviewed.name || current.role !== reviewed.role ||
+        current.argv.length !== reviewed.argv.length || current.argv.some((arg, index) => arg !== reviewed.argv[index])) {
+      throw new Error("This saved assignment changed. Reopen the terminal dialog.");
+    }
+    if (reviewed.role === "agent" && /^manifest-agent-*$/.test(reviewed.id) &&
+        reviewed.argv.length === 1 && reviewed.argv[0].toLowerCase() === "shell") return null;
+    return reviewed.argv;
   }
   return [preset];
 }
@@ -1683,7 +1483,8 @@ on("pane-form", "submit", (event) => {
     if (saved?.workspace !== workspaceId || (saved.replace && saved.oldPane !== paneId)) {
       throw new Error("The terminal selection changed. Reopen the dialog to continue.");
     }
-    const command = launchCommand(byId("pane-preset").value);
+    const preset = byId("pane-preset").value;
+    const command = launchCommand(preset, saved.assignments.get(preset));
     const fields = { workspace_id: saved.workspace, command, ...terminalSize() };
     if (saved.replace) fields.old_pane_id = saved.oldPane ?? null;
     else Object.assign(fields, {
@@ -1691,21 +1492,28 @@ on("pane-form", "submit", (event) => {
       shell: byId("pane-shell").value.trim() || null,
       env: parseEnvironment(byId("pane-env").value),
     });
+    const generation = workspaceGeneration;
+    const { paneSelection } = terminal;
     const pane = rpc(await execute(saved.replace ? "terminal.replace_agent" : "terminal.spawn", fields), "PaneSpawned");
     byId("pane-dialog").close();
     await refreshWorkspace(true);
-    if (workspaceId === saved.workspace && paneSummary(pane.id)) setPane(pane.id);
+    if (workspaceId === saved.workspace && workspaceGeneration === generation && terminal.paneSelection === paneSelection && paneSummary(pane.id)) {
+      setPane(pane.id);
+    }
     announce(saved.replace ? "Agent replaced." : "Terminal started.");
   });
 });
 
 let menuPane;
 let menuSelection;
+let terminalMenuOpening = 0;
 function showTerminalMenu() {
   const pane = paneSummary();
-  if (!pane) return;
+  if (!pane || byId("terminal-menu").open) return;
+  terminalMenuOpening++;
   menuPane = pane.id;
-  menuSelection = selectedTerminalText();
+  const text = selectedTerminalText();
+  menuSelection = text === null ? null : { text, isCurrent: captureTerminalNavigation(workspaceId) };
   byId("copy-selection").disabled = !menuSelection;
   const exited = typeof pane.status !== "string";
   byId("interrupt").disabled = exited;
@@ -1719,35 +1527,46 @@ function showTerminalMenu() {
 on("terminal-tools", "click", showTerminalMenu);
 on("interrupt", "click", () => {
   byId("terminal-menu").close();
-  if (!menuPane) return;
-  if (menuPane === paneId) followLive();
-  sendTerminal("terminal.send_bytes", "data", [3], menuPane);
+  terminalInput.interrupt(menuPane);
 });
 on("copy-selection", "click", () => {
-  if (menuSelection) void copyText(menuSelection);
+  if (menuSelection?.isCurrent()) void terminalInput.copy(menuSelection.text);
   byId("terminal-menu").close();
 });
 on("paste-clipboard", "click", async () => {
   const target = menuPane;
+  const stillNavigating = captureTerminalNavigation(workspaceId);
+  const isCurrent = () => target === paneId && stillNavigating();
   byId("terminal-menu").close();
   try {
     const text = await localClipboardRead();
-    if (target === paneId) sendPaste(text);
-    else announce("The terminal selection changed. Open Terminal actions and paste again.", true);
+    if (isCurrent() && !capture.readOnly) terminalInput.paste(text);
+    else announce("The selected terminal changed or is unavailable. Open Terminal actions to paste again.", true);
   } catch {
-    announce("Clipboard access was denied. Paste directly into the terminal using your browser’s paste command.", true);
+    if (isCurrent()) announce("Clipboard access was denied. Paste directly into the terminal using your browser’s paste command.", true);
   }
 });
 on("terminal-input-form", "submit", (event) => {
   event.preventDefault();
   const target = menuPane;
+  const generation = terminal.generation;
+  const opening = terminalMenuOpening;
+  const isCurrent = () => target === paneId && generation === terminal.generation;
   void inDialog("terminal-menu", "terminal-input-status", event.submitter, async () => {
-    if (target !== paneId) throw new Error("The terminal selection changed. Reopen Terminal actions to continue.");
-    await execute("terminal.input", { pane_id: target, text: byId("terminal-input").value, submit: true });
-    byId("terminal-input").value = "";
-    byId("terminal-menu").close();
-    followLive();
+    if (!isCurrent()) throw new Error("The terminal selection changed. Reopen Terminal actions to continue.");
+    const draft = byId("terminal-input");
+    const submitted = draft.value;
+    await terminalInput.submit(submitted, target, isCurrent);
+    if (!isCurrent()) return;
+    followLiveForInput();
     void pollTerminal();
+    if (opening !== terminalMenuOpening) return;
+    if (draft.value === submitted) {
+      draft.value = "";
+      byId("terminal-menu").close();
+    } else if (byId("terminal-menu").open) {
+      byId("terminal-input-status").textContent = "Text sent. Your newer draft is ready to send.";
+    }
   });
 });
 
@@ -1778,9 +1597,14 @@ on("submit-close", "click", (event) => {
 });
 
 let traceTarget;
+let failureView;
 async function showFailure() {
-  if (!paneId || paneSummary()?.role !== "runner") return;
+  const dialog = byId("failure-dialog");
+  if (dialog.open || !paneId || paneSummary()?.role !== "runner") return;
   const target = paneId;
+  const view = { stillNavigating: captureTerminalNavigation(workspaceId) };
+  failureView = view;
+  const isCurrent = () => dialog.open && failureView === view && paneId === target && view.stillNavigating();
   traceTarget = null;
   byId("failure-status").textContent = "Loading failure trace…";
   byId("failure-output").textContent = "";
@@ -1790,19 +1614,20 @@ async function showFailure() {
   else showDialog("failure-dialog");
   try {
     const trace = rpc(await execute("terminal.failure_trace", { pane_id: target }), "FailureTrace");
-    if (paneId !== target || !byId("failure-dialog").open) return;
+    if (!isCurrent()) return;
     if (!trace) {
       byId("failure-status").textContent = "There is no recorded failure in this runner.";
       return;
     }
     traceTarget = target;
     byId("failure-output").textContent = [trace.command, trace.cwd, trace.git_branch, trace.output, trace.git_diff_stat].filter(Boolean).join("\n\n");
-    const agents = activeWorkspace.panes.filter((pane) => pane.role === "agent" && typeof pane.status === "string");
-    agents.forEach((agent, index) => byId("failure-agent").add(new Option((agent.launch_preset ?? "Agent") + " " + (index + 1), agent.id)));
+    const agents = eligibleAgentPanes();
+    byId("failure-agent").replaceChildren(...agents.map((agent, index) =>
+      new Option((agent.launch_preset ?? "Agent") + " " + (index + 1), agent.id)));
     byId("forward-failure").disabled = !agents.length;
     byId("failure-status").textContent = "Exit code " + trace.exit_code + (agents.length ? "" : " · Start an agent to forward this failure.");
   } catch (error) {
-    byId("failure-status").textContent = error.message;
+    if (isCurrent()) byId("failure-status").textContent = error.message;
   }
 }
 on("show-failure", "click", () => void showFailure());
@@ -1856,15 +1681,19 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 on("theme", "click", toggleTheme);
 
-async function refreshAll() {
-  const [events] = await Promise.allSettled([refreshEvents(), refreshWorkspace(true)]);
+async function refreshAll(forcePersistence = false) {
+  const eventRead = refreshEvents().then((page) => {
+    void refreshPersistence(page.cursor.epoch, forcePersistence);
+    return page;
+  });
+  const [events] = await Promise.allSettled([eventRead, refreshWorkspace(true)]);
   if (events.status === "fulfilled" && events.value.gap) {
     terminal.grid = null;
     resetHistory();
   }
   void pollTerminal();
 }
-on("refresh", "click", () => void refreshAll());
+on("refresh", "click", () => void refreshAll(true));
 
 const commands = byId("commands");
 const commandQuery = byId("command-query");
@@ -1928,7 +1757,10 @@ document.addEventListener("keydown", (event) => {
     if (!event.repeat) toggleCommands();
   }
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshAll(); });
-setInterval(() => { if (!document.hidden) void refreshAll(); }, 1250);
-setInterval(() => { void pollTerminal(); }, 220);
-void refreshAll();
+// Workspace refresh can call helpers from the other deferred scripts.
+document.addEventListener("DOMContentLoaded", () => {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshAll(); });
+  setInterval(() => { if (!document.hidden) void refreshAll(); }, 1250);
+  setInterval(() => { void pollTerminal(); }, 220);
+  void refreshAll();
+}, { once: true });

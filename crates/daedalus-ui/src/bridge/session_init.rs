@@ -5,8 +5,11 @@ use super::{
 };
 use daedalus_proto::{ClientMessage, PaneId, ProtoError, ResponsePayload, WorkspaceInfo};
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
 pub(super) async fn initialize_session(
     conn: &mut RpcConnection,
@@ -15,7 +18,7 @@ pub(super) async fn initialize_session(
     bootstrapped: &mut bool,
     session: &watch::Sender<Option<mpsc::UnboundedSender<UiCommand>>>,
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
-) -> Result<(), RpcError> {
+) -> Result<Vec<PaneId>, RpcError> {
     let capabilities = negotiate(conn, config.auth_token.as_deref()).await?;
 
     // Accept commands while terminal state loads, but publish readiness only once
@@ -25,10 +28,13 @@ pub(super) async fn initialize_session(
     sink.emit(UiEvent::TerminalResizeOwnershipCapability(
         conn.supports("terminal.take_resize_ownership"),
     ));
+    sink.emit(UiEvent::AnchoredScrollbackCapability(
+        conn.supports("terminal.scrollback_at"),
+    ));
     sink.emit(UiEvent::WorktreeDiscoveryCapability(
         conn.supports("worktree.list"),
     ));
-    hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
+    let deferred = hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
     sink.emit(UiEvent::AgentPlanCapability(
         conn.supports("agent.plan.get") && conn.supports("agent.plan.apply"),
     ));
@@ -36,7 +42,7 @@ pub(super) async fn initialize_session(
     sink.emit(UiEvent::ActionFeedCapability(
         !conn.capabilities.action_v2_ids.is_empty(),
     ));
-    Ok(())
+    Ok(deferred)
 }
 
 struct Capabilities {
@@ -113,8 +119,8 @@ async fn hydrate_initial_workspaces(
     config: &BridgeConfig,
     sink: &Arc<dyn UiEventSink>,
     bootstrapped: &mut bool,
-) -> Result<(), RpcError> {
-    let workspaces = list_workspaces(conn).await?;
+) -> Result<Vec<PaneId>, RpcError> {
+    let mut workspaces = list_workspaces(conn).await?;
 
     if workspaces.is_empty() && !*bootstrapped && config.bootstrap_explicit_dir {
         let name = workspace_name_from_dir(&config.initial_dir);
@@ -129,29 +135,46 @@ async fn hydrate_initial_workspaces(
         )
         .await?;
         *bootstrapped = true;
-    } else {
-        *bootstrapped = true;
-        sink.emit(UiEvent::WorkspacesLoaded(workspaces.clone()));
-        let mut hydrated = HashSet::new();
-        if !hydrate_panes(conn, sink, &workspaces, &mut hydrated)
-            .await?
-            .is_empty()
-        {
-            let mut current = list_workspaces(conn).await?;
-            sink.emit(UiEvent::WorkspaceMembershipLoaded(current.clone()));
-            let closed = hydrate_panes(conn, sink, &current, &mut hydrated).await?;
-            if !closed.is_empty() {
-                // Churn can continue during the refresh. Prune those panes locally
-                // and leave ongoing membership updates to the connected session.
-                for workspace in &mut current {
-                    workspace.panes.retain(|pane| !closed.contains(&pane.id));
-                }
-                sink.emit(UiEvent::WorkspaceMembershipLoaded(current));
-            }
-        }
+        return Ok(Vec::new());
     }
 
-    Ok(())
+    *bootstrapped = true;
+    let preferred = sink.active_workspace_hint();
+    sink.emit(UiEvent::WorkspacesLoaded(workspaces.clone()));
+    let mut hydrated = HashSet::new();
+    let active = active_workspace(&workspaces, preferred);
+    if !hydrate_panes(conn, sink, active, &mut hydrated)
+        .await?
+        .is_empty()
+    {
+        workspaces = list_workspaces(conn).await?;
+        sink.emit(UiEvent::WorkspaceMembershipLoaded(workspaces.clone()));
+        let active = active_workspace(&workspaces, preferred);
+        let closed = hydrate_panes(conn, sink, active, &mut hydrated).await?;
+        if !closed.is_empty() {
+            // Churn can continue during refresh. Prune these panes locally;
+            // the connected session then resumes ordinary membership updates.
+            for workspace in &mut workspaces {
+                workspace.panes.retain(|pane| !closed.contains(&pane.id));
+            }
+            sink.emit(UiEvent::WorkspaceMembershipLoaded(workspaces.clone()));
+        }
+    }
+    Ok(workspaces
+        .iter()
+        .flat_map(|ws| &ws.panes)
+        .filter_map(|pane| (!hydrated.contains(&pane.id)).then_some(pane.id))
+        .collect())
+}
+
+fn active_workspace(
+    workspaces: &[WorkspaceInfo],
+    preferred: Option<daedalus_proto::WorkspaceId>,
+) -> Option<&WorkspaceInfo> {
+    workspaces
+        .iter()
+        .find(|ws| Some(ws.id) == preferred)
+        .or_else(|| workspaces.first())
 }
 
 async fn list_workspaces(conn: &RpcConnection) -> Result<Vec<WorkspaceInfo>, RpcError> {
@@ -166,11 +189,11 @@ async fn list_workspaces(conn: &RpcConnection) -> Result<Vec<WorkspaceInfo>, Rpc
 async fn hydrate_panes(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
-    workspaces: &[WorkspaceInfo],
+    workspace: Option<&WorkspaceInfo>,
     hydrated: &mut HashSet<PaneId>,
 ) -> Result<HashSet<PaneId>, RpcError> {
     let mut closed = HashSet::new();
-    for pane in workspaces.iter().flat_map(|workspace| &workspace.panes) {
+    for pane in workspace.into_iter().flat_map(|workspace| &workspace.panes) {
         if hydrated.contains(&pane.id) {
             continue;
         }
@@ -195,4 +218,73 @@ async fn hydrate_panes(
         }
     }
     Ok(closed)
+}
+
+pub(super) fn start_deferred_hydration(
+    conn: &RpcConnection,
+    events: mpsc::Sender<UiEvent>,
+    endpoint: &Path,
+    auth_token: Option<&str>,
+    panes: Vec<PaneId>,
+) -> JoinSet<()> {
+    let mut session = JoinSet::new();
+    if panes.is_empty() {
+        return session;
+    }
+    let endpoint = Arc::new(endpoint.to_owned());
+    let auth_token = auth_token.map(str::to_owned);
+    let mut requests = panes
+        .into_iter()
+        .map(|pane_id| {
+            (
+                pane_id,
+                conn.prepare_background(ClientMessage::GetSnapshot { pane_id }),
+            )
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    session.spawn(async move {
+        let mut reads = JoinSet::new();
+        loop {
+            while reads.len() < 3 {
+                let Some((pane_id, request)) = requests.next() else {
+                    break;
+                };
+                let endpoint = Arc::clone(&endpoint);
+                let token = auth_token.clone();
+                reads.spawn(async move {
+                    let read = super::background_rpc::request(
+                        &endpoint,
+                        token.as_deref(),
+                        "background terminal snapshot",
+                        request,
+                    );
+                    let response = tokio::time::timeout(Duration::from_secs(10), read).await;
+                    let snapshot = match response {
+                        Ok(Ok(ResponsePayload::Snapshot(snapshot)))
+                            if snapshot.pane_id == pane_id =>
+                        {
+                            Some(snapshot)
+                        }
+                        _ => None,
+                    };
+                    UiEvent::DeferredSnapshot {
+                        pane_id,
+                        snapshot,
+                        retry_on_visible: true,
+                    }
+                });
+            }
+            match reads.join_next().await {
+                Some(Ok(event)) => {
+                    if events.send(event).await.is_err() {
+                        break;
+                    }
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+    });
+    session
 }

@@ -159,6 +159,7 @@ impl ActionPaletteState {
 pub struct PickerState {
     pub open: bool,
     pub selected_index: usize,
+    pub target: Option<(daedalus_proto::WorkspaceId, Option<daedalus_proto::PaneId>)>,
     session: u64,
 }
 
@@ -188,6 +189,7 @@ impl PickerState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.target = None;
     }
 
     pub fn move_up(&mut self) {
@@ -214,6 +216,7 @@ pub struct WorktreeModalState {
     session: u64,
     pub open: bool,
     pub branch_input: String,
+    pub repository: Option<std::path::PathBuf>,
     show_missing_branch: bool,
     pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
     pub discovery_pending: bool,
@@ -273,6 +276,8 @@ impl WorktreeModalState {
         self.open = false;
         self.branch_input.clear();
         self.show_missing_branch = false;
+        self.repository = None;
+        self.discovery_pending = false;
     }
 
     pub fn toggle(&mut self) {
@@ -329,6 +334,7 @@ pub struct CloseWorkspaceModalState {
     pub is_worktree: bool,
     pub is_dirty: bool,
     pub has_compose: bool,
+    pub compose_teardown_unavailable: bool,
     pub compose_down: bool,
     pub remove_worktree: bool,
     pub force_remove_worktree: bool,
@@ -337,6 +343,15 @@ pub struct CloseWorkspaceModalState {
 impl CloseWorkspaceModalState {
     pub fn session(&self) -> u64 {
         self.session
+    }
+
+    pub fn can_stop_compose(ws: &WorkspaceView) -> bool {
+        ws.compose_teardown_available != Some(false)
+    }
+
+    pub(super) fn update_compose_availability(&mut self, available: bool) {
+        self.compose_teardown_unavailable = !available;
+        self.compose_down &= available;
     }
 
     /// Opens the modal populated with defaults for `ws`.
@@ -350,7 +365,8 @@ impl CloseWorkspaceModalState {
         self.is_worktree = ws.git_status.map(|g| g.is_worktree).unwrap_or(false);
         self.is_dirty = ws.git_status.map(|g| g.dirty).unwrap_or(false);
         self.has_compose = ws.compose_project_name.is_some();
-        self.compose_down = ws.compose_project_name.is_some();
+        self.compose_down = ws.compose_teardown_available.unwrap_or(self.has_compose);
+        self.update_compose_availability(Self::can_stop_compose(ws));
         self.remove_worktree = false;
         self.force_remove_worktree = false;
     }
@@ -363,7 +379,7 @@ impl CloseWorkspaceModalState {
     }
 
     pub fn toggle_compose(&mut self) {
-        if !self.submitting {
+        if !self.submitting && !self.compose_teardown_unavailable {
             self.compose_down = !self.compose_down;
         }
     }

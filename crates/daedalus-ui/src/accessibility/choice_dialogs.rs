@@ -256,3 +256,96 @@ impl ChoiceControls {
         })
     }
 }
+
+#[derive(Default)]
+pub(super) struct FailureRecipientControls {
+    session: Option<uuid::Uuid>,
+    rows: Vec<(NodeId, PaneId)>,
+    actions: Option<(NodeId, NodeId)>,
+}
+
+impl FailureRecipientControls {
+    pub(super) fn append(
+        &mut self,
+        state: &AppState,
+        id: NodeId,
+        dialog: &mut Node,
+        nodes: &mut Vec<(NodeId, Node)>,
+        (width, height, scale): (f32, f32, f32),
+        serial: &mut u64,
+    ) -> NodeId {
+        let Some(choices) = &state.failure_recipients else {
+            return id;
+        };
+        if self.session != Some(choices.session) {
+            self.session = Some(choices.session);
+            self.rows = choices
+                .agents
+                .iter()
+                .map(|&pane| (next_control_group(serial), pane))
+                .collect();
+            self.actions = Some((next_control_group(serial), next_control_group(serial)));
+        }
+        let (modal, visible) =
+            action_palette_layout(width, height, scale, choices.agents.len(), choices.selected);
+        dialog.set_bounds(bounds(modal));
+        for (index, &(node_id, pane)) in self.rows.iter().enumerate() {
+            let mut node = named(Role::Button, state.failure_recipient_label(pane));
+            node.add_action(Action::Focus);
+            node.add_action(Action::Click);
+            if visible.contains(&index) {
+                node.set_bounds(bounds(picker_item_rect(
+                    modal,
+                    index - visible.start,
+                    scale,
+                )));
+            }
+            dialog.push_child(node_id);
+            nodes.push((node_id, node));
+        }
+        if let Some((send, cancel)) = self.actions {
+            for (node_id, label, shortcut) in
+                [(send, "Send failure", "Enter"), (cancel, "Cancel", "Esc")]
+            {
+                let mut node = named(Role::Button, label);
+                node.set_keyboard_shortcut(shortcut);
+                node.add_action(Action::Click);
+                dialog.push_child(node_id);
+                nodes.push((node_id, node));
+            }
+        }
+        self.rows
+            .get(choices.selected)
+            .map_or(id, |(node, _)| *node)
+    }
+
+    pub(super) fn action(&self, state: &mut AppState, request: &ActionRequest) -> Option<UiAction> {
+        let choices = state.failure_recipients.as_mut()?;
+        if request.target_tree != TreeId::ROOT || self.session != Some(choices.session) {
+            return None;
+        }
+        if let Some((send, cancel)) = self.actions
+            && request.action == Action::Click
+        {
+            if request.target_node == send {
+                return Some(UiAction::FailureRecipientConfirm);
+            }
+            if request.target_node == cancel {
+                return Some(UiAction::FailureRecipientCancel);
+            }
+        }
+        if !matches!(request.action, Action::Focus | Action::Click) {
+            return None;
+        }
+        let (_, pane) = self
+            .rows
+            .iter()
+            .find(|(node, _)| *node == request.target_node)?;
+        choices.selected = choices.agents.iter().position(|agent| agent == pane)?;
+        Some(if request.action == Action::Click {
+            UiAction::FailureRecipientConfirm
+        } else {
+            UiAction::Ignore
+        })
+    }
+}

@@ -1,12 +1,14 @@
 use super::{
-    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, button, control, label,
+    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, append_wrapped, button,
+    control, eligible_panes, label, pane_name,
 };
-use daedalus_proto::WorkspaceId;
+use crate::state::AppState;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::{Outcome, Participant};
 use daedalus_proto::agent_plan::{
     self, ArtifactKind, Plan, PlanStatus, Task, TaskAccess, TaskStatus,
 };
+use daedalus_proto::{PaneId, WorkspaceId};
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -24,18 +26,22 @@ pub enum PlanAction {
     Open(PlanView),
     Close,
     NewGoal,
+    RegisterTerminal(Uuid, PaneId),
     SelectLead(Uuid, String),
     ToggleTeammate(Uuid, String),
     SelectAssignee(Uuid, Option<String>),
     ConfirmStopped(Uuid),
     Approve { plan_id: Uuid, revision: u64 },
     CopyLeadCommand,
+    OpenLeadTerminal(Uuid),
+    CopyLeadBrief(Uuid),
 }
 
 #[derive(Debug, Default)]
 pub struct Plans {
     pub board: Option<agent_plan::Board>,
     pub view: Option<PlanView>,
+    pub created_goal: Option<Uuid>,
     pub pending: Option<Pending>,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
@@ -77,6 +83,32 @@ fn find_task<'a>(plan: &'a Plan, id: &str) -> Option<&'a Task> {
 
 pub fn lead_command(workspace: WorkspaceId) -> String {
     format!("daedalus-ctl agent plan status --workspace {workspace}")
+}
+
+pub fn lead_brief(workspace: WorkspaceId, plan: &Plan) -> String {
+    format!(
+        "{}\nWorkspace: {workspace}\nPlan: {}\n\n{}",
+        plan.goal,
+        plan.id,
+        lead_command(workspace)
+    )
+}
+
+pub fn created_goal(plans: &Plans, id: Uuid) -> Option<&Plan> {
+    plans
+        .board
+        .as_ref()?
+        .active
+        .as_ref()
+        .filter(|plan| plan.id == id && plans.created_goal == Some(id))
+}
+
+pub fn online_lead_terminal(board: &agent_plan::Board, plan: &Plan) -> Option<PaneId> {
+    board
+        .participants
+        .iter()
+        .find(|member| member.name == plan.lead && member.online)
+        .map(|member| member.pane)
 }
 
 fn plan_status(status: PlanStatus) -> &'static str {
@@ -123,7 +155,7 @@ fn access_label(access: TaskAccess) -> &'static str {
     }
 }
 
-pub(super) fn compact_rows(panel: &AgentBoard) -> Rows {
+pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
     let plans = &panel.plans;
     let summary = plans
         .board
@@ -156,23 +188,42 @@ pub(super) fn compact_rows(panel: &AgentBoard) -> Rows {
                 .unwrap_or_else(|| "Loading workspace plans…".into())
         }
     });
-    let mut actions = vec![button(
+    let mut rows = vec![vec![label(summary, Appearance::Section)]];
+    if plans.board.is_some()
+        && !plans.write_error
+        && let Some(error) = &plans.error
+    {
+        append_wrapped(&mut rows, &format!("Goal plans · {error}"), width);
+    }
+    rows.push(vec![button(
         "Plans",
         Action::Plan(PlanAction::Open(PlanView::Overview)),
-    )];
-    if can_create(plans) {
-        actions.push(control(
-            "New goal",
-            Action::Plan(PlanAction::NewGoal),
-            Appearance::Primary,
-        ));
-    }
-    vec![vec![label(summary, Appearance::Section)], actions]
+    )]);
+    rows
 }
 
-pub fn can_create(plans: &Plans) -> bool {
-    plans.board.as_ref().is_some_and(|board| {
-        board.active.is_none() && board.participants.iter().any(|member| member.online)
+pub fn can_create(state: &AppState) -> bool {
+    let panel = &state.agent_board;
+    panel.plans_supported
+        && panel.plans.board.as_ref().is_some_and(|board| {
+            board.active.is_none()
+                && (board.participants.iter().any(|member| member.online)
+                    || panel.snapshot.as_ref().is_some_and(|snapshot| {
+                        eligible_panes(state, snapshot, None).next().is_some()
+                    }))
+        })
+}
+
+pub fn back_action(panel: &AgentBoard) -> Action {
+    if let (Some(target), Some(view)) = (&panel.attention_return, &panel.plans.view)
+        && target.opens_plan_view(view)
+    {
+        return Action::AttentionBack;
+    }
+    Action::Plan(match &panel.plans.view {
+        Some(PlanView::Overview) => PlanAction::Close,
+        Some(PlanView::Plan(_)) | None => PlanAction::Open(PlanView::Overview),
+        Some(PlanView::Task(id, _)) => PlanAction::Open(PlanView::Plan(*id)),
     })
 }
 
@@ -183,12 +234,7 @@ pub(super) fn view_rows(
     back_visible: bool,
 ) -> (Vec<Cell>, Rows) {
     let mut list = List::new(width);
-    let back = match view {
-        PlanView::Overview => PlanAction::Close,
-        PlanView::Plan(_) => PlanAction::Open(PlanView::Overview),
-        PlanView::Task(plan, _) => PlanAction::Open(PlanView::Plan(*plan)),
-    };
-    let back = back_visible.then_some(Action::Plan(back));
+    let back = back_visible.then(|| back_action(panel));
     if let Some(error) = &panel.plans.error {
         list.text(error, Appearance::Muted);
     }
@@ -240,9 +286,11 @@ fn overview(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board) {
             PlanAction::Open(PlanView::Plan(plan.id)),
             Appearance::Primary,
         );
-    } else if can_create(&panel.plans) {
+    } else if (!panel.supported || panel.snapshot.is_none())
+        && board.participants.iter().any(|member| member.online)
+    {
         list.action("New goal", PlanAction::NewGoal, Appearance::Primary);
-    } else {
+    } else if !panel.supported || panel.snapshot.is_none() {
         list.text(
             "Register an open Agent terminal in Participants to start a goal.",
             Appearance::Muted,
@@ -328,7 +376,20 @@ fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, pla
             Appearance::Muted,
         );
     }
-    if plan.status == PlanStatus::WaitingForPlan {
+    if created_goal(&panel.plans, plan.id).is_some() {
+        if online_lead_terminal(board, plan).is_some() {
+            list.action(
+                "Open lead terminal",
+                PlanAction::OpenLeadTerminal(plan.id),
+                Appearance::Primary,
+            );
+        }
+        list.action(
+            "Copy lead brief",
+            PlanAction::CopyLeadBrief(plan.id),
+            Appearance::Button,
+        );
+    } else if plan.status == PlanStatus::WaitingForPlan {
         list.text(
             "The lead can read the goal and its team with this command.",
             Appearance::Muted,
@@ -589,7 +650,8 @@ pub fn recovery_candidates<'a>(
         .filter(move |member| member.name == plan.lead || plan.team.contains(&member.name))
 }
 
-pub(super) fn editor_rows(panel: &AgentBoard, editor: &Editor, width: usize) -> (Vec<Cell>, Rows) {
+pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (Vec<Cell>, Rows) {
+    let panel = &state.agent_board;
     let mut list = List::new(width);
     if panel.plans.busy() {
         list.text("Saving plan changes…", Appearance::Muted);
@@ -615,7 +677,31 @@ pub(super) fn editor_rows(panel: &AgentBoard, editor: &Editor, width: usize) -> 
     let mut submit = None;
     match &editor.kind {
         EditorKind::NewGoal => {
+            if panel.needs_review && panel.pending.is_none() {
+                list.control("Refresh board", Action::CheckBoard, Appearance::Button);
+            }
+            if let Some(snapshot) = &panel.snapshot {
+                let terminals: Vec<_> = eligible_panes(state, snapshot, None).collect();
+                for &pane in &terminals {
+                    let caption = if terminals.len() == 1 {
+                        "Add existing terminal".to_owned()
+                    } else {
+                        format!("Add existing terminal · {}", pane_name(state, pane))
+                    };
+                    list.action(
+                        &caption,
+                        PlanAction::RegisterTerminal(editor.session, pane),
+                        Appearance::Button,
+                    );
+                }
+            }
             if let Some(board) = board {
+                if board.active.is_some() {
+                    list.text(
+                        "Another goal is active. Close it before creating this goal.",
+                        Appearance::Muted,
+                    );
+                }
                 list.text("Lead", Appearance::Section);
                 for member in board.participants.iter().filter(|member| member.online) {
                     let appearance = if editor.plan_lead == member.name {
@@ -668,7 +754,7 @@ pub(super) fn editor_rows(panel: &AgentBoard, editor: &Editor, width: usize) -> 
                 if !lead_online {
                     list.text("Select an online lead.", Appearance::Muted);
                 }
-                if lead_online && !selected_offline {
+                if board.active.is_none() && lead_online && !selected_offline {
                     submit = Some("Create goal");
                 }
             }

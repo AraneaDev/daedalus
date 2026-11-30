@@ -22,8 +22,8 @@ pub use types::{
     AgentState, Cell, CellFlags, Color, ContainerHealth, CursorState, CustomAction, ExternalStatus,
     FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot,
     MouseTracking, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource, ProjectInfo,
-    RunnerInsight, SearchMatch, SidebarWidget, StatusLevel, StatusProvider, TerminalModes,
-    WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest, single_line_paste,
+    RunnerInsight, SearchMatch, SearchSpan, SidebarWidget, StatusLevel, StatusProvider,
+    TerminalModes, WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest, single_line_paste,
     wrap_bracketed_paste,
 };
 
@@ -73,6 +73,17 @@ pub fn cargo_launch_preset(program: &str, subcommand: Option<&str>) -> Option<&'
     }
 }
 
+/// Identifies Cargo's direct test or check invocation after an optional toolchain selector.
+pub fn cargo_runner_launch_preset_for_args(program: &str, args: &[String]) -> Option<&'static str> {
+    let (first, remaining) = args.split_first()?;
+    let subcommand = if first.starts_with('+') && first.len() > 1 {
+        remaining.first()?
+    } else {
+        first
+    };
+    cargo_launch_preset(program, Some(subcommand))
+}
+
 #[cfg(test)]
 #[test]
 fn cargo_launch_identity_is_specific_to_test_or_check() {
@@ -86,6 +97,35 @@ fn cargo_launch_identity_is_specific_to_test_or_check() {
     );
     assert_eq!(cargo_launch_preset("cargo", Some("build")), None);
     assert_eq!(cargo_launch_preset("echo", Some("test")), None);
+}
+
+#[cfg(test)]
+#[test]
+fn cargo_runner_launch_identity_accepts_a_leading_toolchain() {
+    for (program, args, expected) in [
+        (
+            "/usr/bin/cargo",
+            &["+stable", "test", "--lib"][..],
+            Some(CARGO_TEST_PRESET),
+        ),
+        (
+            r"C:\tools\Cargo.exe",
+            &["+nightly-2026-08-15", "check"],
+            Some(CARGO_CHECK_PRESET),
+        ),
+        ("cargo", &["test", "--lib"], Some(CARGO_TEST_PRESET)),
+        ("cargo", &["+", "test"], None),
+        ("cargo", &["--version", "+stable", "test"], None),
+        ("cargo", &["+stable", "build"], None),
+        ("cargo", &["+stable"], None),
+        ("echo", &["+stable", "test"], None),
+    ] {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(
+            cargo_runner_launch_preset_for_args(program, &args),
+            expected
+        );
+    }
 }
 
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
@@ -448,6 +488,24 @@ mod tests {
     }
 
     #[test]
+    fn application_cursor_mode_is_backward_compatible() {
+        let previous = serde_json::json!({
+            "mouse": "Drag", "sgr_mouse": true, "bracketed_paste": false,
+        });
+        let mut modes: TerminalModes = serde_json::from_value(previous.clone()).unwrap();
+        assert!(!modes.application_cursor);
+        assert_eq!(serde_json::to_value(modes).unwrap(), previous);
+
+        modes.application_cursor = true;
+        let encoded = serde_json::to_value(modes).unwrap();
+        assert_eq!(encoded["application_cursor"], true);
+        assert_eq!(
+            serde_json::from_value::<TerminalModes>(encoded).unwrap(),
+            modes
+        );
+    }
+
+    #[test]
     fn wraps_bracketed_paste() {
         let wrapped = wrap_bracketed_paste(b"line1\nline2");
         assert_eq!(wrapped, b"\x1b[200~line1\nline2\x1b[201~");
@@ -681,6 +739,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: Some(true),
             default_panes_pending: None,
             id: ws_id,
             name: "feat-auth".to_string(),
@@ -758,6 +817,7 @@ mod tests {
         assert_eq!(decoded_ws.id, ws_id);
         assert_eq!(decoded_ws.port_offset, 0);
         assert_eq!(decoded_ws.compose_project_name, None);
+        assert_eq!(decoded_ws.compose_teardown_available, None);
         assert_eq!(decoded_ws.git_branch, None);
         assert!(decoded_ws.bound_ports.is_empty());
         assert!(decoded_ws.containers.is_empty());
@@ -777,6 +837,23 @@ mod tests {
                 force_remove_worktree: false,
             }
         );
+    }
+
+    #[test]
+    fn terminal_wrap_extensions_are_optional_on_the_wire() {
+        let old_row = serde_json::json!({"wraps": true, "row_index": 0, "abs_row": 9, "cells": []});
+        let mut row: GridRow = serde_json::from_value(old_row.clone()).unwrap();
+        assert_eq!(row.wrap_column, None);
+        assert_eq!(serde_json::to_value(&row).unwrap(), old_row);
+        row.wrap_column = Some(79);
+        let extended = serde_json::to_value(&row).unwrap();
+        assert_eq!(extended["wrap_column"], 79);
+        assert_eq!(serde_json::from_value::<GridRow>(extended).unwrap(), row);
+
+        let old_match = serde_json::json!({"abs_row": 9, "start_col": 77, "end_col": 80});
+        let hit: SearchMatch = serde_json::from_value(old_match.clone()).unwrap();
+        assert!(hit.continuations.is_empty());
+        assert_eq!(serde_json::to_value(&hit).unwrap(), old_match);
     }
 
     #[tokio::test]
@@ -807,11 +884,17 @@ mod tests {
                         abs_row: 5,
                         start_col: 2,
                         end_col: 8,
+                        continuations: vec![SearchSpan {
+                            abs_row: 6,
+                            start_col: 0,
+                            end_col: 2,
+                        }],
                     },
                     SearchMatch {
                         abs_row: 125,
                         start_col: 0,
                         end_col: 6,
+                        continuations: Vec::new(),
                     },
                 ],
             }),
@@ -831,6 +914,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: None,
             default_panes_pending: None,
             id: ws_id,
             name: "manifest-ws".to_string(),
@@ -1112,6 +1196,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: None,
             default_panes_pending: None,
             id: ws_id,
             name: "wt1".to_string(),
@@ -1377,6 +1462,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: None,
             default_panes_pending: None,
             id: ws_id,
             name: "actions-ws".to_string(),

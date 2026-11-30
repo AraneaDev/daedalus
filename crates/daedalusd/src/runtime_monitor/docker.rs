@@ -25,18 +25,62 @@ pub fn discover_docker_socket_candidates(
     candidates
 }
 
-/// Connects to Docker respecting `DOCKER_HOST` first, then probing OrbStack, Docker Desktop,
-/// Colima, and `/var/run/docker.sock`, falling back to `Docker::connect_with_local_defaults()`.
+/// Uses the explicit Docker endpoint, or discovers a local socket when unset.
 pub fn connect_docker_client() -> Option<Docker> {
+    let docker_host = std::env::var_os("DOCKER_HOST");
+    let host = match docker_host.as_deref() {
+        Some(host) => match host.to_str() {
+            Some(host) => Some(host),
+            None => {
+                report_configured_endpoint_error("DOCKER_HOST is not valid Unicode");
+                return None;
+            }
+        },
+        None => None,
+    };
+    let tls_requested = ["DOCKER_TLS", "DOCKER_TLS_VERIFY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    connect_docker_endpoint(host, tls_requested, connect_local_docker)
+}
+
+fn connect_docker_endpoint(
+    host: Option<&str>,
+    tls_requested: bool,
+    connect_local: impl FnOnce() -> Option<Docker>,
+) -> Option<Docker> {
+    let Some(host) = host.filter(|host| !host.is_empty()) else {
+        return connect_local();
+    };
+    if tls_requested && (host.starts_with("tcp://") || host.starts_with("http://")) {
+        report_configured_endpoint_error("the Docker monitor was built without TLS support");
+        return None;
+    }
+    match Docker::connect_with_host(host) {
+        Ok(client) => Some(client),
+        Err(bollard::errors::Error::UnsupportedURISchemeError { .. }) => {
+            report_configured_endpoint_error("unsupported Docker transport");
+            None
+        }
+        Err(_) => {
+            report_configured_endpoint_error("could not configure the Docker connection");
+            None
+        }
+    }
+}
+
+fn report_configured_endpoint_error(reason: &'static str) {
+    // Connection discovery retries. Report the configured transport problem
+    // once, without exposing the endpoint's contents.
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| tracing::warn!(reason, "Docker monitoring unavailable for DOCKER_HOST"));
+}
+
+fn connect_local_docker() -> Option<Docker> {
     #[cfg(unix)]
     {
-        let docker_host = std::env::var("DOCKER_HOST").ok();
-        if docker_host.as_deref().is_some_and(|h| !h.is_empty()) {
-            return Docker::connect_with_local_defaults().ok();
-        }
-
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        for path in discover_docker_socket_candidates(docker_host.as_deref(), home.as_deref()) {
+        for path in discover_docker_socket_candidates(None, home.as_deref()) {
             if path.exists()
                 && std::os::unix::net::UnixStream::connect(&path).is_ok()
                 && let Some(path_str) = path.to_str()
@@ -159,6 +203,58 @@ pub async fn poll_workspace_docker(
 mod tests {
     use super::*;
     use bollard::models::{ContainerSummaryStateEnum, PortSummary, PortSummaryTypeEnum};
+
+    #[tokio::test]
+    async fn explicit_tcp_endpoint_reaches_the_configured_docker_mock() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("tcp://{}", listener.local_addr().unwrap());
+        let docker = connect_docker_endpoint(Some(&host), false, || {
+            panic!("configured endpoint must skip local discovery")
+        })
+        .expect("TCP Docker endpoint should be supported");
+        let responder = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert!(
+                line.contains("/containers/json?") && line.contains("fixture"),
+                "{line}"
+            );
+            loop {
+                line.clear();
+                if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream.get_mut().write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+            ).await.unwrap();
+        });
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            poll_workspace_docker(&docker, "fixture"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result.0.is_empty() && result.1.is_empty());
+        responder.await.unwrap();
+    }
+
+    #[test]
+    fn explicit_tls_or_unsupported_transport_never_falls_back() {
+        let unexpected_local = || panic!("explicit Docker transport must not fall back");
+        for (host, tls_requested) in [
+            ("tcp://127.0.0.1:2376", true),
+            ("https://127.0.0.1:2376", false),
+            ("ssh://fixture.invalid", false),
+        ] {
+            assert!(connect_docker_endpoint(Some(host), tls_requested, unexpected_local).is_none());
+        }
+    }
 
     #[test]
     fn map_container_summaries_extracts_health_and_dedups_ports() {

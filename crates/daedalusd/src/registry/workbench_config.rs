@@ -61,6 +61,9 @@ impl Registry {
         edit: impl FnOnce(&mut WorkspaceDocument),
     ) -> Result<Change<WorkbenchState>, ProtoError> {
         let _guard = self.lock_workspace_lifecycle(id).await?;
+        let _setup = self
+            .lock_initial_workbench_setup(scoped && revision == Some(0))
+            .await;
         let mut state = self.workbench(id).await?;
         if state.revision != revision.unwrap_or(0) {
             return Ok(Change::Conflict(state));
@@ -118,6 +121,19 @@ impl Registry {
         }
         self.commit_workbench_locked(id, Some(revision), document, RepoLink::Keep)
             .await
+    }
+
+    pub(super) async fn lock_initial_workbench_setup(
+        &self,
+        initial: bool,
+    ) -> Option<tokio::sync::MutexGuard<'_, super::persistence::PersistenceWriteState>> {
+        // A first edit copies folder assignments into the workspace document.
+        // Keep the read and commit ordered with sibling workspace setup writes.
+        if initial {
+            Some(self.persist_lock.lock().await)
+        } else {
+            None
+        }
     }
 
     pub(super) async fn commit_workbench_locked(

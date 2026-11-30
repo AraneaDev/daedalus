@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::state::ActiveOverlay;
-use daedalus_proto::{PaneRole, WorkspaceId};
+use daedalus_proto::{PaneRole, TerminalModes, WorkspaceId};
 
 mod modal_keys;
 mod terminal_keys;
@@ -58,6 +58,8 @@ pub enum UiAction {
     CopySelection,
     PasteClipboard,
     ForwardFailureToAgent,
+    FailureRecipientConfirm,
+    FailureRecipientCancel,
     OpenFailedRun(WorkspaceId),
     OpenNextFailedRun,
     RunTests,
@@ -246,6 +248,17 @@ pub fn translate_overlay_key(
     overlay: Option<ActiveOverlay>,
     is_macos: bool,
 ) -> UiAction {
+    translate_overlay_key_with_modes(key, text, mods, overlay, is_macos, TerminalModes::default())
+}
+
+pub fn translate_overlay_key_with_modes(
+    key: &Key,
+    text: Option<&str>,
+    mods: ModifiersState,
+    overlay: Option<ActiveOverlay>,
+    is_macos: bool,
+    modes: TerminalModes,
+) -> UiAction {
     if matches!(overlay, None | Some(ActiveOverlay::ActionPalette))
         && is_command_palette_shortcut(key, mods, is_macos)
     {
@@ -255,7 +268,7 @@ pub fn translate_overlay_key(
         return modal_keys::translate(overlay, key, text, mods, is_macos);
     }
     translate_workbench_shortcut(key, mods, is_macos)
-        .unwrap_or_else(|| terminal_keys::encode(key, text, mods))
+        .unwrap_or_else(|| terminal_keys::encode(key, text, mods, modes.application_cursor))
 }
 
 fn translate_workbench_shortcut(

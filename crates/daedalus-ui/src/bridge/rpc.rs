@@ -5,7 +5,7 @@ use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerEvent, ServerMessage, read_frame,
     write_frame,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,11 +25,12 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const WORKTREE_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<ResponsePayload, ProtoError>>>>>;
+pub(super) type ResizeClaims = Arc<Mutex<HashMap<daedalus_proto::PaneId, Uuid>>>;
 
 pub(super) struct RpcConnection {
     pub(super) capabilities: daedalus_proto::PongInfo,
     pub(super) session_id: Uuid,
-    pub(super) resize_claims: Arc<Mutex<HashSet<daedalus_proto::PaneId>>>,
+    pub(super) resize_claims: ResizeClaims,
     membership: Arc<Notify>,
     write_tx: mpsc::UnboundedSender<Request>,
     pending: PendingMap,

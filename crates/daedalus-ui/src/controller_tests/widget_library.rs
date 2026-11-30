@@ -229,7 +229,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     reply(
         &mut w,
         id,
-        import.clone(),
+        import,
         ResponsePayload::WidgetTemplate(library.templates[0].clone()),
     );
     assert!(
@@ -241,6 +241,10 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
             .unwrap()
             .contains("already exists")
     );
+    activate(&mut w, Control::CustomImportTemplate);
+    let (import, ClientMessage::DecodeWidgetTemplate { .. }) = command(&w) else {
+        panic!("Expected a new template import");
+    };
     let shared = make_template("shared", "Shared");
     reply(
         &mut w,

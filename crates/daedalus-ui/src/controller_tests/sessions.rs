@@ -1,7 +1,7 @@
 use super::*;
 use daedalus_ui::{
     assignments::Assignment,
-    bridge::AssignmentLaunch,
+    bridge::{AssignmentLaunch, PaneSelection},
     layout::{
         Rect,
         overlays::{action_palette_layout, picker_item_rect},
@@ -124,6 +124,179 @@ fn reopening_launch_reads_current_setup_and_rejects_stale_choices() {
 }
 
 #[test]
+fn retiring_a_workspace_closes_its_launch_dialogs_and_ignores_discovery() {
+    for worktree in [true, false] {
+        let mut w = Workbench::new();
+        let original = workspace("Original workspace");
+        let mut replacement = workspace("Remaining workspace");
+        replacement.root_dir = "/remaining".into();
+        w.app
+            .state
+            .set_workspaces(vec![original, replacement.clone()]);
+        w.app.state.worktree_discovery_supported = true;
+
+        let session = if worktree {
+            w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+            w.app
+                .handle_ui_action(UiAction::WorktreeModalText("topic".into()));
+            let UiCommand::DiscoverWorktrees { session, .. } = w.command() else {
+                panic!("expected worktree discovery");
+            };
+            session
+        } else {
+            w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+            0
+        };
+        w.app
+            .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![
+                replacement.clone(),
+            ]));
+        assert_eq!(w.app.state.active_workspace_id, Some(replacement.id));
+        assert!(!w.app.state.worktree_modal.open);
+        assert!(!w.app.state.picker.open);
+        w.app.handle_ui_action(if worktree {
+            UiAction::WorktreeModalConfirm
+        } else {
+            UiAction::PickerConfirm
+        });
+        assert!(w.idle());
+
+        if worktree {
+            w.app.handle_ui_action(UiAction::ToggleWorktreeModal);
+            assert!(matches!(w.command(), UiCommand::DiscoverWorktrees { .. }));
+            w.app.handle_daemon_event(UiEvent::WorktreesDiscovered {
+                session,
+                result: Err("stale discovery".into()),
+            });
+            assert!(w.app.state.worktree_modal.discovery_pending);
+            assert!(w.app.state.worktree_modal.discovery_error.is_none());
+        }
+    }
+}
+
+#[test]
+fn late_assignment_keeps_new_search_and_still_registers_the_session() {
+    const CHILD: &str = "DAEDALUS_TEST_LATE_ASSIGNMENT";
+    if std::env::var_os(CHILD).is_none() {
+        let profile = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "controller_tests::sessions::late_assignment_keeps_new_search_and_still_registers_the_session",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("DAEDALUS_CONFIG", profile.path().join("config.toml"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    for navigate in [true, false] {
+        let mut w = Workbench::new();
+        let mut ws = workspace("Launch navigation");
+        let initial = ws.panes[0].id;
+        ws.panes.truncate(1);
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app.handle_ui_action(UiAction::OpenSessions);
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        let UiCommand::LaunchAssignment {
+            assignment,
+            navigation,
+            ..
+        } = w.command()
+        else {
+            panic!("expected assignment launch");
+        };
+        if navigate {
+            w.app.state.toggle_search(initial);
+        }
+        let mut summary = w.app.state.panes[&initial].summary.clone();
+        summary.id = PaneId::new();
+        let pane = summary.id;
+        w.app.handle_daemon_event(UiEvent::PaneSpawned {
+            summary,
+            select_tab: PaneSelection::Preserve,
+        });
+        w.app.handle_daemon_event(UiEvent::AssignmentStarted {
+            workspace_id: id,
+            pane_id: pane,
+            assignment: assignment.clone(),
+            navigation,
+        });
+        assert!(w.app.state.panes.contains_key(&pane));
+        assert_eq!(w.app.state.session_names[&pane], assignment.name);
+        assert_eq!(
+            daedalus_ui::assignments::load_bindings(id).unwrap()[&pane],
+            assignment.id
+        );
+        assert_eq!(
+            w.app.state.search.as_ref().map(|search| search.pane_id),
+            navigate.then_some(initial)
+        );
+        assert_eq!(
+            w.app.state.focused_pane_id(),
+            Some(if navigate { initial } else { pane })
+        );
+    }
+}
+
+#[test]
+fn late_agent_launch_keeps_a_newer_agent_tab_selected() {
+    for (add, navigate) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut w = Workbench::new();
+        let mut ws = workspace("Agent navigation");
+        let original = ws.panes[0].clone();
+        let mut newer = original.clone();
+        newer.id = PaneId::new();
+        ws.panes.push(newer.clone());
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .state
+            .select_session(original.workspace_id, PaneRole::Agent, original.id);
+        w.app.handle_ui_action(UiAction::ToggleAgentPicker);
+        w.app.handle_ui_action(if add {
+            UiAction::PickerAdd
+        } else {
+            UiAction::PickerConfirm
+        });
+        let navigation = match w.command() {
+            UiCommand::AddAgent { navigation, .. } if add => navigation,
+            UiCommand::ReplaceAgentPreset { navigation, .. } if !add => navigation,
+            command => panic!("unexpected picker command: {command:?}"),
+        };
+        if navigate {
+            w.app.state.focus_role_shortcut(PaneRole::Agent);
+            assert_eq!(w.app.state.focused_pane_id(), Some(newer.id));
+        }
+
+        let mut summary = original.clone();
+        summary.id = PaneId::new();
+        let pane = summary.id;
+        w.app.handle_daemon_event(UiEvent::PaneSpawned {
+            summary,
+            select_tab: PaneSelection::IfCurrent(navigation),
+        });
+        if !add {
+            w.app.handle_daemon_event(UiEvent::PaneClosed {
+                pane_id: original.id,
+            });
+        }
+        assert!(w.app.state.panes.contains_key(&pane));
+        assert_eq!(
+            w.app.state.focused_pane_id(),
+            Some(if navigate { newer.id } else { pane })
+        );
+    }
+}
+
+#[test]
 fn empty_setup_can_launch_a_shell_without_writing_settings() {
     let mut w = Workbench::new();
     let mut ws = workspace("No saved setup");
@@ -234,62 +407,88 @@ fn saved_manifest_shell_round_trips_through_launch() {
 }
 
 #[test]
-fn runner_failure_output_does_not_replace_a_different_workspace() {
+fn runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
     use daedalus_proto::FailureTrace;
     use daedalus_ui::state::SessionAction;
 
-    let mut w = Workbench::new();
-    let mut failed = workspace("Failed Runner");
-    let runner = &mut failed.panes[2];
-    runner.status = PaneStatus::Exited { code: Some(9) };
-    runner.has_failure_trace = true;
-    let pane_id = runner.id;
-    let other = workspace("Different workspace");
-    let other_id = other.id;
-    w.app.state.set_workspaces(vec![failed, other]);
+    enum Navigation {
+        Current,
+        Tab,
+        Workspace,
+    }
+    for navigation in [Navigation::Tab, Navigation::Workspace, Navigation::Current] {
+        let mut w = Workbench::new();
+        let mut failed = workspace("Failed Runner");
+        let original_workspace = failed.id;
+        let mut other_agent = failed.panes[0].clone();
+        other_agent.id = PaneId::new();
+        let runner = &mut failed.panes[2];
+        runner.status = PaneStatus::Exited { code: Some(9) };
+        runner.has_failure_trace = true;
+        let pane_id = runner.id;
+        let agent_id = failed.panes[0].id;
+        failed.panes.push(other_agent);
+        let other = workspace("Different workspace");
+        let other_id = other.id;
+        w.app.state.set_workspaces(vec![failed, other]);
 
-    w.app.handle_ui_action(UiAction::OpenSessions);
-    let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
-    let index = actions
-        .iter()
-        .position(
-            |action| matches!(action, SessionAction::ViewFailure(pane, _) if *pane == pane_id),
-        )
-        .unwrap();
-    w.app.state.action_palette.selected_index = index;
-    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
-    let UiCommand::InspectFailureTrace {
-        pane_id: target,
-        ticket,
-    } = w.command()
-    else {
-        panic!("reviewing a failed Runner must read its trace");
-    };
-    assert_eq!(target, pane_id);
+        w.app.handle_ui_action(UiAction::OpenSessions);
+        let actions = w.app.state.action_palette.session_actions.as_ref().unwrap();
+        let index = actions
+            .iter()
+            .position(
+                |action| matches!(action, SessionAction::ViewFailure(pane, _) if *pane == pane_id),
+            )
+            .unwrap();
+        w.app.state.action_palette.selected_index = index;
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        let UiCommand::InspectFailureTrace {
+            pane_id: target,
+            ticket,
+        } = w.command()
+        else {
+            panic!("reviewing a failed Runner must read its trace");
+        };
+        assert_eq!(target, pane_id);
 
-    let trace = FailureTrace {
-        pane_id,
-        exit_code: 9,
-        command: None,
-        cwd: None,
-        output: "failed checks".into(),
-        captured_at_ms: 7,
-        git_branch: None,
-        git_diff_stat: None,
-    };
-    w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
-        pane_id,
-        ticket: uuid::Uuid::new_v4(),
-        result: Box::new(Ok(Some(trace.clone()))),
-    });
-    assert!(!w.app.state.settings.open);
-    w.app.state.select_workspace(other_id);
-    w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
-        pane_id,
-        ticket,
-        result: Box::new(Ok(Some(trace))),
-    });
-    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
-    assert!(!w.app.state.settings.open);
-    assert!(w.app.runner_failure_ticket.is_none());
+        let trace = FailureTrace {
+            pane_id,
+            exit_code: 9,
+            command: None,
+            cwd: None,
+            output: "failed checks".into(),
+            captured_at_ms: 7,
+            git_branch: None,
+            git_diff_stat: None,
+        };
+        w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
+            pane_id,
+            ticket: uuid::Uuid::new_v4(),
+            result: Box::new(Ok(Some(trace.clone()))),
+        });
+        assert!(!w.app.state.settings.open);
+        let active = match navigation {
+            Navigation::Workspace => {
+                w.app.state.select_workspace(other_id);
+                other_id
+            }
+            Navigation::Tab => {
+                w.app.activate_session(HitTarget::SelectSession(agent_id));
+                assert_eq!(w.app.state.focused_pane_id(), Some(agent_id));
+                original_workspace
+            }
+            Navigation::Current => original_workspace,
+        };
+        w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
+            pane_id,
+            ticket,
+            result: Box::new(Ok(Some(trace))),
+        });
+        assert_eq!(w.app.state.active_workspace_id, Some(active));
+        assert_eq!(
+            w.app.state.settings.open,
+            matches!(navigation, Navigation::Current)
+        );
+        assert!(w.app.runner_failure_ticket.is_none());
+    }
 }

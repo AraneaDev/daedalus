@@ -1,5 +1,7 @@
 use super::git_command::{GIT_PROBE_TIMEOUT, run_git_with_timeout_for};
+use daedalus_proto::strip_windows_verbatim_prefix;
 use std::ffi::OsStr;
+use std::fs;
 use std::path::Path;
 
 const MAX_FAILURE_CONTEXT_BYTES: usize = 4096;
@@ -18,11 +20,37 @@ fn truncate_utf8_with_suffix(mut text: String, max_bytes: usize, suffix: &str) -
     text
 }
 
-/// Captures `(branch, bounded_diff_stat)` (`git status --short` + `git diff --stat`, capped at
-/// 4 KiB with a 2s timeout) for enriching [`daedalus_proto::FailureTrace`].
-pub fn git_failure_context(path: &Path) -> (Option<String>, Option<String>) {
-    if !path.is_dir() {
+/// The captured directory may provide more specific Git context than the workspace root.
+pub(crate) fn workspace_git_failure_context(
+    checkout_root: &Path,
+    captured_dir: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    let Ok(root) = fs::canonicalize(checkout_root).map(strip_windows_verbatim_prefix) else {
         return (None, None);
+    };
+    if root != checkout_root {
+        return (None, None);
+    }
+    let captured = captured_dir
+        .filter(|path| path.is_absolute())
+        .and_then(|path| fs::canonicalize(path).ok())
+        .map(strip_windows_verbatim_prefix)
+        .filter(|path| path != &root && path.starts_with(&root));
+    captured
+        .and_then(|path| probe_git_failure_context(&path))
+        .or_else(|| probe_git_failure_context(&root))
+        .unwrap_or_default()
+}
+
+/// Captures the branch and bounded status and diff summary for a failure trace.
+pub fn git_failure_context(path: &Path) -> (Option<String>, Option<String>) {
+    probe_git_failure_context(path).unwrap_or_default()
+}
+
+// A detached, clean repository is valid Git context even when both values are empty.
+fn probe_git_failure_context(path: &Path) -> Option<(Option<String>, Option<String>)> {
+    if !path.is_dir() {
+        return None;
     }
 
     let branch = {
@@ -38,15 +66,26 @@ pub fn git_failure_context(path: &Path) -> (Option<String>, Option<String>) {
             .filter(|b| !b.is_empty())
     };
 
-    let status_args = [OsStr::new("status"), OsStr::new("--short")];
+    let status_args = [
+        OsStr::new("--no-optional-locks"),
+        OsStr::new("status"),
+        OsStr::new("--short"),
+    ];
     let Ok(status_out) = run_git_with_timeout_for(path, &status_args, GIT_PROBE_TIMEOUT) else {
-        return (branch, None);
+        return branch.map(|branch| (Some(branch), None));
     };
     if !status_out.status.success() {
-        return (branch, None);
+        return branch.map(|branch| (Some(branch), None));
     }
 
-    let diff_args = [OsStr::new("diff"), OsStr::new("--stat")];
+    // Git diff can refresh the index even with optional locks disabled.
+    let diff_args = [
+        OsStr::new("--no-optional-locks"),
+        OsStr::new("-c"),
+        OsStr::new("diff.autoRefreshIndex=false"),
+        OsStr::new("diff"),
+        OsStr::new("--stat"),
+    ];
     let diff_out = run_git_with_timeout_for(path, &diff_args, GIT_PROBE_TIMEOUT)
         .ok()
         .filter(|out| out.status.success());
@@ -69,12 +108,12 @@ pub fn git_failure_context(path: &Path) -> (Option<String>, Option<String>) {
     }
 
     if combined.is_empty() {
-        return (branch, None);
+        return Some((branch, None));
     }
 
     let bounded =
         truncate_utf8_with_suffix(combined, MAX_FAILURE_CONTEXT_BYTES, "\n...[truncated]");
-    (branch, Some(bounded))
+    Some((branch, Some(bounded)))
 }
 
 #[cfg(test)]
@@ -82,6 +121,30 @@ mod tests {
     use super::super::tests::init_temp_repo;
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn git_failure_context_does_not_refresh_the_checkout_index() {
+        use std::fs::OpenOptions;
+        use std::time::{Duration, UNIX_EPOCH};
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "readonly-context");
+        let index = repo.join(".git/index");
+        let expected = fs::read(&index).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(repo.join("README.md"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_010))
+            .unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .unwrap();
+        assert_eq!(git_failure_context(&repo), (Some("main".into()), None));
+        assert_eq!(fs::read(&index).unwrap(), expected);
+    }
 
     #[test]
     fn git_failure_context_captures_branch_and_bounded_diff_stat() {

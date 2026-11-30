@@ -203,6 +203,10 @@ impl WorkspaceForm {
         self.submitting = true;
     }
 
+    pub fn is_current_submission(&self, session: u64) -> bool {
+        self.open && self.session == session && self.submitting
+    }
+
     pub fn finish_submission(&mut self, session: u64, error: Option<String>) -> bool {
         if self.session != session || !self.submitting {
             return false;

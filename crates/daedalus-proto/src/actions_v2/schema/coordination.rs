@@ -77,15 +77,19 @@ pub(super) fn reply(id: &str) -> Value {
                 "orchestrator": Option::<String>::shape(), "participants": Vec::<Participant>::shape()
             }),
         ),
-        "agent.board" => tagged(
-            "board",
-            json!({
-                "orchestrator": Option::<String>::shape(), "participants": Vec::<Participant>::shape(),
-                "mode": ApprovalMode::shape(), "proposals": Vec::<Task>::shape(), "tasks": Vec::<Task>::shape(),
-                "recent": Vec::<Event>::shape()
-            }),
-        ),
-        "agent.dispatch" => json!({"anyOf": [
+        "agent.board" => {
+            let mut schema = tagged(
+                "board",
+                json!({
+                    "orchestrator": Option::<String>::shape(), "participants": Vec::<Participant>::shape(),
+                    "mode": ApprovalMode::shape(), "proposals": Vec::<Task>::shape(), "tasks": Vec::<Task>::shape(),
+                    "recent": Vec::<Event>::shape()
+                }),
+            );
+            schema["properties"]["managed_busy"] = Vec::<String>::shape();
+            schema
+        }
+        "agent.dispatch" | "agent.dispatch_checked" => json!({"anyOf": [
             tagged("proposed", json!({"task": Task::shape()})), dispatched()
         ]}),
         "agent.approve" => dispatched(),

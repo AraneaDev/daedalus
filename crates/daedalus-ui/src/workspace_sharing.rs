@@ -18,13 +18,24 @@ impl DaedalusApp {
     pub(super) fn request_workbench_as(
         &mut self,
         id: WorkspaceId,
-        operation: WorkbenchOperation,
+        mut operation: WorkbenchOperation,
         request: ClientMessage,
     ) -> bool {
+        if let WorkbenchOperation::WidgetAction { navigation, .. }
+        | WorkbenchOperation::WidgetButton { navigation, .. }
+        | WorkbenchOperation::ImportCreation { navigation, .. } = &mut operation
+        {
+            *navigation = self.state.advance_terminal_navigation();
+        }
         let widget_test = match operation {
             WorkbenchOperation::WidgetPreview(token) => Some(token),
             _ => None,
         };
+        let creation = match operation {
+            WorkbenchOperation::ImportCreation { token, .. } => Some(token),
+            _ => None,
+        };
+        let template_import = operation.template_import_token();
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
             operation,
@@ -33,6 +44,12 @@ impl DaedalusApp {
         if !queued && self.state.settings.widget_workspace == Some(id) {
             if let Some(token) = widget_test {
                 self.state.settings.custom.finish_widget_test(token);
+            }
+            if let Some(token) = creation {
+                self.state.settings.custom.finish_import_review(token);
+            }
+            if let Some(token) = template_import {
+                self.state.settings.custom.finish_template_import(token);
             }
             self.state.settings.error =
                 Some("Reconnect to the daemon to configure widgets.".into());
@@ -112,7 +129,30 @@ impl DaedalusApp {
             return;
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
+        if let Some(token) = operation.template_import_token()
+            && (!settings || !self.state.settings.custom.matches_template_import(token))
+        {
+            return;
+        }
         let applies = match operation {
+            WorkbenchOperation::WidgetButton { navigation, .. } => {
+                self.state.launch_selection_is_current(id, navigation) && !self.state.settings.open
+            }
+            WorkbenchOperation::WidgetAction {
+                ref widget,
+                detail_session,
+                navigation,
+                ..
+            } => {
+                self.state.launch_selection_is_current(id, navigation)
+                    && settings
+                    && self.state.settings.is_custom_page()
+                    && self
+                        .state
+                        .settings
+                        .custom
+                        .matches_detail_session(widget, detail_session)
+            }
             WorkbenchOperation::WidgetPreview(token) => {
                 settings && self.state.settings.custom.finish_widget_test(token)
             }
@@ -124,9 +164,32 @@ impl DaedalusApp {
             WorkbenchOperation::ImportPreview(token) => {
                 settings && self.state.settings.custom.finish_import_review(token)
             }
+            WorkbenchOperation::ImportCreation { token, navigation } => {
+                let review_matched =
+                    settings && self.state.settings.custom.finish_import_review(token);
+                review_matched
+                    && self.state.active_overlay()
+                        == Some(daedalus_ui::state::ActiveOverlay::Settings)
+                    && self.state.settings.is_custom_page()
+                    && self.state.launch_selection_is_current(id, navigation)
+            }
             _ => true,
         };
         if !applies {
+            match (operation, response) {
+                (
+                    WorkbenchOperation::WidgetAction { .. }
+                    | WorkbenchOperation::WidgetButton { .. },
+                    Ok(ResponsePayload::WidgetAction(
+                        daedalus_proto::workbench::WidgetActionResult::RunnerStarted(pane),
+                    )),
+                ) => self.register_widget_runner(pane),
+                (
+                    WorkbenchOperation::ImportCreation { .. },
+                    Ok(ResponsePayload::WorkbenchCreated(workspace)),
+                ) => self.register_imported_workspace(workspace, false),
+                _ => {}
+            }
             return;
         }
         if matches!(operation, WorkbenchOperation::Migration) {
@@ -137,7 +200,9 @@ impl DaedalusApp {
         } else {
             Vec::new()
         };
-        if let WorkbenchOperation::Layout(token) = operation {
+        if let Some(token) = operation.template_import_token() {
+            self.widget_template_import_response(id, operation, token, response);
+        } else if let WorkbenchOperation::Layout(token) = operation {
             self.layout_save_response(id, token, response);
         } else if let WorkbenchOperation::PaneWidgets(token) = operation {
             self.pane_widgets_response(id, token, response);
@@ -262,6 +327,7 @@ impl DaedalusApp {
                 WorkbenchOperation::WidgetButton {
                     widget: widget.clone(),
                     revision,
+                    navigation: 0,
                 },
                 ClientMessage::ActivateWidget {
                     workspace_id: id,

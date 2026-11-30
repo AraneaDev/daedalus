@@ -29,6 +29,15 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn require_approval_mode(&self, expected: ApprovalMode) -> Result<(), ProtoError> {
+        if self.approval_mode != expected {
+            return Err(invalid(
+                "The approval policy changed. Review the draft and submit again.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn read(
         &self,
         request: &Request,
@@ -45,6 +54,12 @@ impl State {
                 mode: self.approval_mode,
                 proposals: self.proposals.iter().cloned().collect(),
                 tasks: self.tasks.iter().cloned().collect(),
+                managed_busy: self
+                    .participants
+                    .keys()
+                    .filter(|name| self.plans.occupies(name))
+                    .cloned()
+                    .collect(),
                 recent: self
                     .events
                     .iter()

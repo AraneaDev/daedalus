@@ -1,6 +1,6 @@
 use super::{DaedalusApp, import_review};
 use daedalus_proto::workbench::WidgetActionResult;
-use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
+use daedalus_proto::{ClientMessage, PaneSummary, ResponsePayload, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 
 impl DaedalusApp {
@@ -43,10 +43,10 @@ impl DaedalusApp {
     ) {
         match response {
             ResponsePayload::WidgetLibrary(library) if settings => {
-                self.state.settings.custom.library = library
+                self.state.settings.custom.accept_template_library(library);
             }
             ResponsePayload::WidgetLibraryConflict(library) if settings => {
-                self.state.settings.custom.library = library;
+                self.state.settings.custom.accept_template_library(library);
                 self.state.settings.error = Some("The template library changed. Try again.".into());
             }
             ResponsePayload::WidgetResult(result)
@@ -69,29 +69,61 @@ impl DaedalusApp {
                 }
                 self.state.widget_results = results;
             }
-            ResponsePayload::WidgetTemplate(template) if settings => {
-                let library = &self.state.settings.custom.library;
+            _ => {}
+        }
+    }
+
+    pub(super) fn widget_template_import_response(
+        &mut self,
+        id: WorkspaceId,
+        operation: WorkbenchOperation,
+        token: uuid::Uuid,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let editor = &mut self.state.settings.custom;
+        let error = match (operation, response) {
+            (
+                WorkbenchOperation::DecodeTemplateImport(_),
+                Ok(ResponsePayload::WidgetTemplate(template)),
+            ) => {
+                let library = &editor.library;
                 if library
                     .templates
                     .iter()
                     .any(|existing| existing.id == template.id)
                 {
-                    self.state.settings.error =
-                        Some(format!("Template '{}' already exists.", template.id));
+                    format!("Template '{}' already exists.", template.id)
                 } else {
+                    let revision = library.revision;
                     let mut templates = library.templates.clone();
                     templates.push(template);
-                    self.request_workbench(
+                    self.request_workbench_as(
                         id,
+                        WorkbenchOperation::CommitTemplateImport(token),
                         ClientMessage::UpdateWidgetTemplates {
-                            revision: library.revision,
+                            revision,
                             templates,
                         },
                     );
+                    return;
                 }
             }
-            _ => {}
-        }
+            (
+                operation @ WorkbenchOperation::CommitTemplateImport(_),
+                Ok(
+                    payload @ (ResponsePayload::WidgetLibrary(_)
+                    | ResponsePayload::WidgetLibraryConflict(_)),
+                ),
+            ) => {
+                editor.finish_template_import(token);
+                self.widget_editor_response(id, true, operation, payload);
+                return;
+            }
+            (_, Err(error)) => error,
+            _ => "Unexpected reply while importing a widget template.".into(),
+        };
+        editor.finish_template_import(token);
+        self.state.settings.error = Some(error);
     }
 
     fn workspace_sharing_response(
@@ -135,14 +167,10 @@ impl DaedalusApp {
                 editor.show_import_review(result);
                 editor.creation = Some(preview);
             }
-            ResponsePayload::WorkbenchCreated(workspace) => {
-                let new_id = workspace.id;
-                self.project_setups.absorb(std::slice::from_ref(&workspace));
-                self.state.upsert_workspace(workspace);
-                self.state.select_workspace(new_id);
-                self.state.settings.open = false;
-                self.ensure_active_workspace_panes();
-                self.schedule_resize_flush();
+            ResponsePayload::WorkbenchCreated(workspace)
+                if matches!(operation, WorkbenchOperation::ImportCreation { .. }) =>
+            {
+                self.register_imported_workspace(workspace, true);
             }
             ResponsePayload::WorkbenchToml(text) => {
                 if let WorkbenchOperation::Export(path) = operation {
@@ -159,6 +187,29 @@ impl DaedalusApp {
         }
     }
 
+    pub(super) fn register_imported_workspace(&mut self, workspace: WorkspaceInfo, select: bool) {
+        let id = workspace.id;
+        self.project_setups.absorb(std::slice::from_ref(&workspace));
+        self.state.upsert_workspace(workspace);
+        if select {
+            self.state.select_workspace(id);
+            self.state.settings.open = false;
+            self.ensure_active_workspace_panes();
+        }
+        self.schedule_resize_flush();
+        self.request_redraw();
+    }
+
+    pub(super) fn register_widget_runner(&mut self, pane: PaneSummary) {
+        let pane_id = pane.id;
+        if !self.state.panes.contains_key(&pane_id) {
+            self.state.register_pane_preserving_tab(pane);
+            self.send_command(UiCommand::RequestSnapshot { pane_id });
+        }
+        self.schedule_resize_flush();
+        self.request_redraw();
+    }
+
     fn show_widget_action(
         &mut self,
         id: WorkspaceId,
@@ -166,21 +217,12 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         action: WidgetActionResult,
     ) {
-        if matches!(operation, WorkbenchOperation::WidgetButton { .. })
-            && self.state.active_workspace_id != Some(id)
-        {
-            return;
-        }
         match action {
             WidgetActionResult::RunnerStarted(pane) => {
                 let pane_id = pane.id;
                 let role = pane.role;
-                if !self.state.panes.contains_key(&pane_id) {
-                    self.state.register_pane(pane, false);
-                    self.send_command(UiCommand::RequestSnapshot { pane_id });
-                }
+                self.register_widget_runner(pane);
                 self.state.select_role_pane(id, role, pane_id);
-                self.schedule_resize_flush();
                 self.show_toast("Runner started", false);
             }
             WidgetActionResult::Pane(pane) => {
@@ -197,7 +239,10 @@ impl DaedalusApp {
                 }
             }
             WidgetActionResult::Output(result) => {
-                if let WorkbenchOperation::WidgetButton { widget, revision } = &operation {
+                if let WorkbenchOperation::WidgetButton {
+                    widget, revision, ..
+                } = &operation
+                {
                     let matching_widget = self
                         .state
                         .workbench

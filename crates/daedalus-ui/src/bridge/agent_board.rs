@@ -1,10 +1,14 @@
+use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use uuid::Uuid;
 
-use super::{UiEvent, background_rpc};
-use crate::agent_board::{Stage, WorkspaceScope, is_write, online, stage, task};
+use super::{UiEvent, background_rpc, rpc::RpcConnection, typed_actions};
+use crate::agent_board::{Stage, WorkspaceScope, can_bind_pane, is_write, online, stage, task};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgentBoardCheck {
@@ -12,6 +16,119 @@ pub struct AgentBoardCheck {
     pub reconnect: bool,
     pub offline_task: bool,
     pub cancel_stage: Option<Stage>,
+}
+
+pub(super) struct Transport<'a> {
+    pub connection: &'a RpcConnection,
+    pub endpoint: &'a Path,
+    pub token: Option<&'a str>,
+}
+
+impl Transport<'_> {
+    pub(super) fn standalone(
+        &self,
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+        request: Request,
+        check: AgentBoardCheck,
+        scope: WorkspaceScope,
+    ) -> Operation {
+        let action = (request != Request::Board).then(|| {
+            let expected_mode = check
+                .mode
+                .filter(|_| self.connection.supports("agent.dispatch_checked"));
+            let action = typed_actions::agent_action(workspace_id, request.clone(), expected_mode);
+            if self.connection.supports(action.id()) {
+                self.connection.action_message_with_id(action, Some(ticket))
+            } else {
+                ClientMessage::AgentBus {
+                    workspace_id,
+                    request: request.clone(),
+                }
+            }
+        });
+        let board = self.connection.prepare_background(ClientMessage::AgentBus {
+            workspace_id,
+            request: Request::Board,
+        });
+        Operation {
+            endpoint: self.endpoint.to_owned(),
+            token: self.token.map(str::to_owned),
+            workspace_id,
+            ticket,
+            request,
+            action,
+            board,
+            check,
+            scope,
+        }
+    }
+
+    pub(super) fn managed(
+        &self,
+        ticket: Uuid,
+        request: ActionRequest,
+        scope: WorkspaceScope,
+    ) -> Option<ManagedOperation> {
+        let workspace_id = match &request {
+            ActionRequest::AgentPlanGet { workspace_id }
+            | ActionRequest::AgentPlanApply { workspace_id, .. } => *workspace_id,
+            _ => return None,
+        };
+        Some(ManagedOperation {
+            workspace_id,
+            ticket,
+            supported: self.connection.supports(request.id()),
+            request: self
+                .connection
+                .action_message_with_id(request, Some(ticket)),
+            endpoint: self.endpoint.to_owned(),
+            token: self.token.map(str::to_owned),
+            scope,
+        })
+    }
+}
+
+pub(super) struct ManagedOperation {
+    workspace_id: WorkspaceId,
+    ticket: Uuid,
+    supported: bool,
+    request: ClientMessage,
+    endpoint: PathBuf,
+    token: Option<String>,
+    scope: WorkspaceScope,
+}
+
+impl ManagedOperation {
+    pub(super) async fn run(self) -> Option<UiEvent> {
+        let operation = async {
+            if !self.supported {
+                return Err("Update the daemon to manage agent plans.".into());
+            }
+            match background_rpc::request_if(
+                &self.endpoint,
+                self.token.as_deref(),
+                "agent plans",
+                self.request,
+                || self.scope.is_current(),
+            )
+            .await?
+            {
+                ResponsePayload::AgentPlan(reply) => Ok(reply.board),
+                _ => Err("Unexpected agent plan reply.".into()),
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_secs(5), operation)
+            .await
+            .unwrap_or_else(|_| {
+                Err("Agent plan request timed out. Refreshing workspace plans.".into())
+            });
+        Some(UiEvent::AgentPlan {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+            result: Box::new(result),
+        })
+    }
 }
 
 fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<(), &'static str> {
@@ -22,11 +139,8 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
     match request {
         Request::Join { name, pane } => {
             let same_name = participant(name);
-            let bound = board
-                .participants
-                .iter()
-                .any(|member| member.online && member.pane == *pane);
-            if bound
+            let returning_owner = check.reconnect.then_some(name.as_str());
+            if !can_bind_pane(board, *pane, returning_owner)
                 || if check.reconnect {
                     same_name.is_none_or(|member| member.online)
                 } else {
@@ -56,6 +170,9 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         }
         Request::Claim { name } if !online(board, name) => {
             return Err("The participant is offline. Reconnect before claiming.");
+        }
+        Request::Claim { name } if board.managed_busy.contains(name) => {
+            return Err("This participant has a managed task to finish or recover.");
         }
         Request::Finish { name, task: id, .. }
             if !online(board, name)
@@ -121,15 +238,15 @@ async fn read_board(
 }
 
 pub(super) struct Operation {
-    pub endpoint: std::path::PathBuf,
-    pub token: Option<String>,
-    pub workspace_id: WorkspaceId,
-    pub ticket: Uuid,
-    pub request: Request,
-    pub action: Option<ClientMessage>,
-    pub board: ClientMessage,
-    pub check: AgentBoardCheck,
-    pub scope: WorkspaceScope,
+    endpoint: PathBuf,
+    token: Option<String>,
+    workspace_id: WorkspaceId,
+    ticket: Uuid,
+    request: Request,
+    action: Option<ClientMessage>,
+    board: ClientMessage,
+    check: AgentBoardCheck,
+    scope: WorkspaceScope,
 }
 
 impl Operation {
@@ -189,10 +306,127 @@ impl Operation {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{NoopSink, ipc_pair};
     use super::*;
     use daedalus_proto::agent_bus::Task;
     use daedalus_proto::transport::IpcListener;
     use daedalus_proto::{Request as Frame, ServerMessage, read_frame, write_frame};
+
+    #[tokio::test]
+    async fn standalone_dispatch_uses_the_best_advertised_transport() {
+        let (stream, _peer) = ipc_pair().await;
+        let mut connection = RpcConnection::new(stream, std::sync::Arc::new(NoopSink));
+        let workspace_id = WorkspaceId::new();
+        let ticket = Uuid::new_v4();
+        let request = Request::Dispatch {
+            from: "lead".into(),
+            to: "worker".into(),
+            goal: "build it".into(),
+            done_when: "checked".into(),
+            artifacts: vec![],
+        };
+        for supported in [Some("agent.dispatch_checked"), Some("agent.dispatch"), None] {
+            connection.capabilities.action_v2_ids =
+                supported.into_iter().map(str::to_owned).collect();
+            let operation = Transport {
+                connection: &connection,
+                endpoint: Path::new("unused"),
+                token: None,
+            }
+            .standalone(
+                workspace_id,
+                ticket,
+                request.clone(),
+                AgentBoardCheck {
+                    mode: Some(ApprovalMode::RequireApproval),
+                    ..Default::default()
+                },
+                WorkspaceScope::default(),
+            );
+            if let Some(id) = supported {
+                let Some(ClientMessage::ExecuteActionV2(action)) = operation.action else {
+                    panic!("expected the advertised v2 action");
+                };
+                assert_eq!(action.request.id(), id);
+                assert_eq!(action.request_id, Some(ticket));
+                assert_eq!(action.session_id, Some(connection.session_id));
+            } else {
+                assert_eq!(
+                    operation.action,
+                    Some(ClientMessage::AgentBus {
+                        workspace_id,
+                        request: request.clone(),
+                    })
+                );
+            }
+            assert_eq!(
+                operation.board,
+                ClientMessage::AgentBus {
+                    workspace_id,
+                    request: Request::Board,
+                }
+            );
+        }
+        connection.close().await;
+    }
+
+    #[test]
+    fn claim_preflight_rejects_a_new_managed_blocker() {
+        use daedalus_proto::{PaneId, agent_bus::Participant};
+
+        let mut board = Board {
+            participants: vec![Participant {
+                name: "worker".into(),
+                pane: PaneId::new(),
+                online: true,
+            }],
+            managed_busy: vec!["worker".into()],
+            ..Board::default()
+        };
+        let claim = Request::Claim {
+            name: "worker".into(),
+        };
+        assert!(validate(&board, &claim, AgentBoardCheck::default()).is_err());
+        board.managed_busy.clear();
+        assert!(validate(&board, &claim, AgentBoardCheck::default()).is_ok());
+    }
+    #[test]
+    fn goal_registration_preflight_rejects_existing_offline_bindings() {
+        use daedalus_proto::{PaneId, agent_bus::Participant};
+
+        let bound = PaneId::new();
+        let open = PaneId::new();
+        let board = Board {
+            participants: vec![
+                Participant {
+                    name: "retained".into(),
+                    pane: bound,
+                    online: false,
+                },
+                Participant {
+                    name: "other".into(),
+                    pane: PaneId::new(),
+                    online: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let join = |name: &str, pane| Request::Join {
+            name: name.into(),
+            pane,
+        };
+        let register = AgentBoardCheck::default();
+        let reconnect = AgentBoardCheck {
+            reconnect: true,
+            ..register
+        };
+        assert!(validate(&board, &join("new", bound), register).is_err());
+        assert!(validate(&board, &join("new", open), register).is_ok());
+        assert!(validate(&board, &join("other", bound), reconnect).is_err());
+        assert!(validate(&board, &join("retained", bound), reconnect).is_ok());
+        assert!(validate(&board, &join("retained", open), reconnect).is_ok());
+    }
+
     #[tokio::test]
     async fn retiring_a_workspace_during_preflight_skips_the_write() {
         let mut listener = IpcListener::bind(Path::new("tcp://127.0.0.1:0"))

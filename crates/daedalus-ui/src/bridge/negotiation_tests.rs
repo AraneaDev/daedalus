@@ -78,7 +78,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
             &sink,
             summary,
             Some(AgentPreset::Claude),
-            false,
+            super::PaneSelection::Unspecified,
         );
         let UiEvent::PaneSpawned {
             summary,
@@ -87,7 +87,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
         else {
             panic!("expected pane registration");
         };
-        assert!(!select_tab);
+        assert_eq!(select_tab, super::PaneSelection::Unspecified);
         assert_eq!(summary.launch_preset.as_deref(), expected);
     }
     conn.close().await;
@@ -298,6 +298,7 @@ async fn old_daemon_gets_no_new_requests() {
             vec![assignment("")],
             vec![],
             Default::default(),
+            0,
         ),
     )
     .await
@@ -404,6 +405,7 @@ async fn apply_stores_setup_on_daemon_when_supported() {
             entries.clone(),
             vec![],
             Default::default(),
+            0,
         ),
     )
     .await
@@ -470,6 +472,7 @@ async fn invalid_setup_on_new_daemon_is_rejected_locally() {
             invalid.clone(),
             vec![],
             Default::default(),
+            0,
         ),
     )
     .await
@@ -525,7 +528,7 @@ async fn image_preview_keeps_terminal_input_moving_and_checks_capability_and_rep
             let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
             let (commands, mut incoming) = mpsc::unbounded_channel();
             let bridge = tokio::spawn(async move {
-                session_loop(&mut conn, &sink, &mut incoming, &endpoint, Some("fixture")).await;
+                session_loop(&mut conn, &sink, &mut incoming, &endpoint, Some("fixture"), Vec::new()).await;
                 conn.close().await;
             });
             let workspace_id = WorkspaceId::new();
@@ -593,7 +596,15 @@ async fn saved_runner_launch_negotiates_identity_without_changing_ad_hoc_launch(
         let entry = assignment("Runner");
         let result = tokio::time::timeout(
             WAIT,
-            setup::launch_assignment(&conn, &sink, workspace_id, entry.clone(), launch, 80, 24),
+            setup::launch_assignment(
+                &conn,
+                &sink,
+                workspace_id,
+                entry.clone(),
+                launch,
+                (80, 24),
+                0,
+            ),
         )
         .await
         .unwrap();
@@ -635,8 +646,8 @@ async fn saved_shell_preset_uses_default_shell_while_literal_command_keeps_argv(
                 workspace_id,
                 entry.clone(),
                 AssignmentLaunch::Direct,
-                80,
-                24,
+                (80, 24),
+                0,
             )
             .await
             .is_err()
@@ -701,10 +712,14 @@ async fn native_failure_details_read_the_selected_runner_with_a_typed_request() 
     use daedalus_proto::FailureTrace;
     use daedalus_proto::actions_v2::ActionRequest;
 
-    let (client, mut peer) = ipc_pair().await;
-    let (tx, mut events) = mpsc::unbounded_channel();
-    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
-    let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+    use daedalus_proto::transport::IpcListener;
+
+    let (client, _primary_peer) = ipc_pair().await;
+    let mut conn = RpcConnection::new(client, Arc::new(super::test_support::NoopSink));
+    let mut listener = IpcListener::bind(std::path::Path::new("tcp://127.0.0.1:0"))
+        .await
+        .unwrap();
+    let endpoint = listener.local_endpoint();
     conn.capabilities
         .action_v2_ids
         .push("terminal.failure_trace".into());
@@ -721,35 +736,37 @@ async fn native_failure_details_read_the_selected_runner_with_a_typed_request() 
         git_diff_stat: None,
     };
 
-    tokio::time::timeout(WAIT, async {
-        let (result, ()) = tokio::join!(
-            handle_command(
-                &conn,
-                &sink,
-                UiCommand::InspectFailureTrace { pane_id, ticket }
-            ),
-            async {
-                let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
-                let ClientMessage::ExecuteActionV2(call) = frame.payload else {
-                    panic!("expected terminal.failure_trace, got {:?}", frame.payload);
-                };
-                assert!(call.request_id.is_none());
-                assert_eq!(call.request, ActionRequest::FailureTrace { pane_id });
-                super::test_support::action_reply(
-                    &mut peer,
-                    frame.id,
-                    ResponsePayload::FailureTrace(Some(trace.clone())).into(),
-                )
-                .await;
-            },
-        );
-        result.unwrap();
+    let mut inspections = super::inspection::Lane::default();
+    assert!(inspections.dispatch(
+        &UiCommand::InspectFailureTrace { pane_id, ticket },
+        &conn,
+        &endpoint,
+        None,
+    ));
+    let event = tokio::time::timeout(WAIT, async {
+        let (event, ()) = tokio::join!(inspections.complete(), async {
+            let mut peer = listener.accept().await.unwrap();
+            let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                panic!("expected terminal.failure_trace, got {:?}", frame.payload);
+            };
+            assert!(call.request_id.is_none());
+            assert_eq!(call.session_id, Some(conn.session_id));
+            assert_eq!(call.request, ActionRequest::FailureTrace { pane_id });
+            super::test_support::action_reply(
+                &mut peer,
+                frame.id,
+                ResponsePayload::FailureTrace(Some(trace.clone())).into(),
+            )
+            .await;
+        },);
+        event
     })
     .await
+    .unwrap()
     .unwrap();
-
     assert!(matches!(
-        events.try_recv().unwrap(),
+        event,
         UiEvent::RunnerFailureTrace { pane_id: target, ticket: received, result }
             if target == pane_id && received == ticket && *result == Ok(Some(trace))
     ));
@@ -854,4 +871,134 @@ async fn ime_commits_use_typed_terminal_input_and_preserve_byte_fallbacks() {
         .unwrap();
         conn.close().await;
     }
+}
+
+#[tokio::test]
+async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_daemons() {
+    use daedalus_proto::GridRow;
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    for (typed, bounded) in [(true, true), (true, false), (false, false)] {
+        let (client, _peer) = ipc_pair().await;
+        let sink = Arc::new(super::test_support::NoopSink);
+        let mut conn = RpcConnection::new(client, sink);
+        if typed {
+            conn.capabilities
+                .action_v2_ids
+                .push("terminal.scrollback".into());
+        }
+        conn.capabilities.bounded_scrollback_offsets_supported = bounded;
+        let pane_id = PaneId::new();
+        let reply = |first, count| ResponsePayload::ScrollbackRows {
+            pane_id,
+            total_scrollback: 100,
+            rows: (0..count)
+                .map(|row_index| GridRow {
+                    row_index,
+                    abs_row: first + u64::from(row_index),
+                    wraps: false,
+                    wrap_column: None,
+                    links: Vec::new(),
+                    cells: Vec::new(),
+                })
+                .collect(),
+        };
+        let read = super::terminal_reads::Read::prepare(
+            &UiCommand::RequestScrollback {
+                pane_id,
+                generation: 42,
+                offset_from_bottom: 244,
+                count: 256,
+                live_rows: 400,
+            },
+            &conn,
+        )
+        .unwrap();
+        let payload = if bounded {
+            let ClientMessage::ExecuteActionV2(call) = &read.request else {
+                panic!("expected typed scrollback");
+            };
+            assert_eq!(
+                call.request,
+                ActionRequest::TerminalScrollback {
+                    pane_id,
+                    offset_from_bottom: 244,
+                    count: 256,
+                }
+            );
+            reply(0, 256)
+        } else {
+            assert!(matches!(read.request, ClientMessage::GetScrollback {
+                pane_id: id,
+                offset_from_bottom: 100,
+                count: 400,
+            } if id == pane_id));
+            reply(0, 400)
+        };
+        let UiEvent::ScrollbackLoaded {
+            pane_id: actual,
+            generation,
+            total_scrollback,
+            rows,
+        } = read.reply(payload)
+        else {
+            panic!("expected the bounded page");
+        };
+        assert_eq!((actual, generation, total_scrollback), (pane_id, 42, 100));
+        assert_eq!(rows.len(), 256);
+        assert_eq!((rows[0].abs_row, rows[255].abs_row), (0, 255));
+        conn.close().await;
+    }
+}
+
+#[tokio::test]
+async fn native_anchored_scrollback_preserves_the_absolute_row_and_request_ticket() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let (client, _peer) = ipc_pair().await;
+    let mut conn = RpcConnection::new(client, Arc::new(super::test_support::NoopSink));
+    conn.capabilities
+        .action_v2_ids
+        .push("terminal.scrollback_at".into());
+    let pane_id = PaneId::new();
+    let read = super::terminal_reads::Read::prepare(
+        &UiCommand::RequestScrollbackAt {
+            pane_id,
+            ticket: 73,
+            abs_row: 103,
+            history_generation: 4,
+            count: 40,
+        },
+        &conn,
+    )
+    .unwrap();
+
+    let ClientMessage::ExecuteActionV2(call) = &read.request else {
+        panic!("expected a typed anchored scrollback read");
+    };
+    assert_eq!(call.session_id, Some(conn.session_id));
+    assert!(call.request_id.is_none());
+    assert_eq!(
+        call.request,
+        ActionRequest::TerminalScrollbackAt {
+            pane_id,
+            abs_row: 103,
+            history_generation: 4,
+            count: 40,
+        }
+    );
+    assert!(matches!(
+        read.reply(ResponsePayload::ScrollbackAt {
+            pane_id,
+            history_generation: 4,
+            total_scrollback: 150,
+            offset_from_bottom: Some(87),
+            rows: Vec::new(),
+        }),
+        UiEvent::ScrollbackAt { pane_id: actual, ticket: 73, result: Ok(page) }
+            if actual == pane_id
+                && (page.history_generation, page.total_scrollback, page.offset_from_bottom)
+                    == (4, 150, Some(87))
+    ));
+    conn.close().await;
 }

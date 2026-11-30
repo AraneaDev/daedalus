@@ -139,6 +139,147 @@ mod tests {
     }
 
     #[test]
+    fn powershell_path_encoding_preserves_unc_and_local_roots() {
+        let dir = TempDir::new().unwrap();
+        let integration = ShellIntegration::prepare(dir.path()).unwrap();
+        let mut command =
+            std::process::Command::new(if cfg!(windows) { "powershell" } else { "pwsh" });
+        if cfg!(windows) {
+            command.args(["-ExecutionPolicy", "Bypass"]);
+        }
+        let output = command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+. $env:DAEDALUS_TEST_POWERSHELL_SCRIPT
+$ErrorActionPreference = 'Stop'
+foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé folder', '/tmp/literal%20;é')) {
+    Write-Output ("file://prompt-host" + (__daedalus_ps_encode_path $path))
+}
+"#,
+            ])
+            .env("DAEDALUS_TEST_POWERSHELL_SCRIPT", &integration.powershell_script)
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            output => output.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "file://prompt-host//server/share%20name/literal%2520%3B%C3%A9",
+                "file://prompt-host/C:/Users/R%C3%A9sum%C3%A9%20folder",
+                "file://prompt-host/tmp/literal%2520%3B%C3%A9",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn powershell_prompt_attributes_only_current_native_exit_codes() {
+        let dir = TempDir::new().unwrap();
+        let integration = ShellIntegration::prepare(dir.path()).unwrap();
+        let output = std::process::Command::new("pwsh")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+. $env:DAEDALUS_TEST_POWERSHELL_SCRIPT
+$ErrorActionPreference = 'Stop'
+prompt | Out-Null
+& '/bin/sh' -c 'exit 7'
+prompt | Out-Null
+& '/bin/sh' -c 'exit 7'
+prompt | Out-Null
+Get-Item -LiteralPath $env:DAEDALUS_TEST_MISSING -ErrorAction SilentlyContinue
+prompt | Out-Null
+[Console]::WriteLine("LASTEXITCODE=$global:LASTEXITCODE")
+"#,
+            ])
+            .env(
+                "DAEDALUS_TEST_POWERSHELL_SCRIPT",
+                &integration.powershell_script,
+            )
+            .env("DAEDALUS_TEST_MISSING", dir.path().join("missing"))
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            output => output.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Without a command history, only a changed native exit code can be attributed.
+        let statuses: Vec<_> = stdout
+            .match_indices("\x1b]133;D;")
+            .map(|(index, _)| {
+                stdout[index + "\x1b]133;D;".len()..]
+                    .split('\x07')
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(statuses, ["7", "1", "1"], "{stdout:?}");
+        assert!(stdout.contains("LASTEXITCODE=7"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn powershell_interactive_prompt_distinguishes_repeated_native_and_cmdlet_failures() {
+        use daedalus_vt::SemanticEvent::CommandFinished;
+        let Ok(shell) = std::process::Command::new("pwsh").arg("--version").output() else {
+            return;
+        };
+        assert!(shell.status.success());
+
+        const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+        let (events, _) = run_interactive_shell(
+            "pwsh",
+            "",
+            &[
+                (&[(PROMPT_END, 1)], b"& '/bin/sh' -c 'exit 7'\r"),
+                (&[(PROMPT_END, 2)], b"& '/bin/sh' -c 'exit 7'\r"),
+                (
+                    &[(PROMPT_END, 3)],
+                    b"Get-Item -LiteralPath './missing' -ErrorAction SilentlyContinue\r",
+                ),
+                (
+                    &[(PROMPT_END, 4)],
+                    b"& '/bin/sh' (throw 'before executing')\r",
+                ),
+                (
+                    &[(PROMPT_END, 5)],
+                    b"if ($global:LASTEXITCODE -eq 7) { 'preserved' } else { throw 'changed' }\r",
+                ),
+                (&[(PROMPT_END, 6)], b""),
+            ],
+        );
+        let codes = events
+            .into_iter()
+            .filter_map(|event| match event {
+                CommandFinished { exit_code } => Some(exit_code),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(codes, [7, 7, 1, 1, 0]);
+    }
+
+    #[test]
     fn prepares_powershell_script_and_builds_launch_specs_for_pwsh_and_powershell() {
         let dir = TempDir::new().unwrap();
         let integration = ShellIntegration::prepare(dir.path()).unwrap();
@@ -248,7 +389,103 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn run_bash_with_bashrc(bashrc_contents: &str) -> Vec<daedalus_vt::SemanticEvent> {
+    fn assert_shell_cwd_reports_uri(shell: &str, args: &[&str], script: &str) {
+        use daedalus_vt::{SemanticEvent, VtConfig, create_vt_engine};
+        use std::process::Command;
+
+        match Command::new(shell).arg("--version").output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            result => assert!(result.unwrap().status.success()),
+        }
+
+        let temp = TempDir::new().unwrap();
+        let integration = temp.path().join("integration");
+        fs::write(&integration, script).unwrap();
+        for name in ["ordinary", "literal%20; space 雪\nnext"] {
+            let cwd = temp.path().join(name);
+            fs::create_dir(&cwd).unwrap();
+            let cwd = cwd.canonicalize().unwrap();
+            let output = Command::new(shell)
+                .args(args)
+                .current_dir(&cwd)
+                .env("DAEDALUS_TEST_SCRIPT", &integration)
+                .env("DAEDALUS_ORIG_ZDOTDIR", temp.path())
+                .env("HOME", temp.path())
+                .env("TERM", "xterm")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{shell} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut vt = create_vt_engine(VtConfig::default());
+            let events = vt.feed(&output.stdout);
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, SemanticEvent::CwdChanged(path) if path == &cwd)),
+                "{shell} did not report {cwd:?}: {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, SemanticEvent::CommandExecuted))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_osc7_round_trips_literal_path_bytes() {
+        assert_shell_cwd_reports_uri(
+            "zsh",
+            &[
+                "-fc",
+                r#"source "$DAEDALUS_TEST_SCRIPT" && __daedalus_precmd && __daedalus_preexec"#,
+            ],
+            ZSH_INIT_SCRIPT,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fish_osc7_round_trips_literal_path_bytes() {
+        assert_shell_cwd_reports_uri(
+            "fish",
+            &[
+                "--no-config",
+                "-ic",
+                r#"source "$DAEDALUS_TEST_SCRIPT"; and emit fish_prompt; and emit fish_preexec"#,
+            ],
+            FISH_INIT_SCRIPT,
+        );
+    }
+
+    #[cfg(unix)]
+    const CWD_OSC: &[u8] = b"\x1b]7;";
+
+    #[cfg(unix)]
+    type ShellStep = (&'static [(&'static [u8], usize)], &'static [u8]);
+
+    #[cfg(unix)]
+    fn run_bash_with_bashrc(bashrc_contents: &str) -> (Vec<daedalus_vt::SemanticEvent>, String) {
+        run_interactive_shell(
+            "/bin/bash",
+            bashrc_contents,
+            &[
+                (&[(CWD_OSC, 1)], b"echo hello_prompt_cmd\n"),
+                (&[(CWD_OSC, 2)], b""),
+            ],
+        )
+    }
+
+    #[cfg(unix)]
+    fn run_interactive_shell(
+        shell: &str,
+        rc: &str,
+        steps: &[ShellStep],
+    ) -> (Vec<daedalus_vt::SemanticEvent>, String) {
         use crate::supervisor::{IsolationMode, Supervisor};
         use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
         use daedalus_vt::{VtConfig, create_vt_engine};
@@ -259,10 +496,22 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let fake_home = dir.path().join("home");
         fs::create_dir_all(&fake_home).unwrap();
-        fs::write(fake_home.join(".bashrc"), bashrc_contents).unwrap();
+        fs::write(fake_home.join(".hushlogin"), "").unwrap();
+        let is_zsh = shell.ends_with("zsh");
+        fs::write(
+            fake_home.join(if is_zsh { ".zshrc" } else { ".bashrc" }),
+            rc,
+        )
+        .unwrap();
 
         let integration = ShellIntegration::prepare(dir.path()).unwrap();
-        let launch = integration.build_launch_spec(None, Some("/bin/bash"));
+        let mut launch = integration.build_launch_spec(None, Some(shell));
+        if is_zsh {
+            launch.extra_env.insert(
+                "DAEDALUS_ORIG_ZDOTDIR".into(),
+                fake_home.to_string_lossy().into_owned(),
+            );
+        }
         let supervisor = Supervisor::with_mode(IsolationMode::PgidFallback);
 
         let mut env = HashMap::new();
@@ -298,32 +547,33 @@ mod tests {
 
         let mut vt = create_vt_engine(VtConfig::default());
         let mut all_events = Vec::new();
-        let mut saw_first_prompt = false;
-        let mut sent_cmd = false;
+        let mut output = Vec::new();
+        let mut next = 0;
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
+        while next < steps.len() && Instant::now() < deadline {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
-                let events = vt.feed(&chunk);
-                for ev in events {
-                    if matches!(ev, daedalus_vt::SemanticEvent::PromptStart) {
-                        saw_first_prompt = true;
+                for event in vt.feed(&chunk) {
+                    if let daedalus_vt::SemanticEvent::TerminalReply(bytes) = &event {
+                        spawned.writer.write_all(bytes).unwrap();
+                        spawned.writer.flush().unwrap();
                     }
-                    all_events.push(ev);
+                    all_events.push(event);
                 }
-                if saw_first_prompt && !sent_cmd {
-                    sent_cmd = true;
-                    spawned
-                        .writer
-                        .write_all(b"echo hello_prompt_cmd\n")
-                        .unwrap();
-                    spawned.writer.flush().unwrap();
-                }
-                if all_events
-                    .iter()
-                    .any(|e| matches!(e, daedalus_vt::SemanticEvent::CommandFinished { .. }))
-                {
-                    break;
+                output.extend_from_slice(&chunk);
+                let (markers, input) = steps[next];
+                if markers.iter().any(|&(marker, count)| {
+                    output
+                        .windows(marker.len())
+                        .filter(|window| *window == marker)
+                        .count()
+                        >= count
+                }) {
+                    if !input.is_empty() {
+                        spawned.writer.write_all(input).unwrap();
+                        spawned.writer.flush().unwrap();
+                    }
+                    next += 1;
                 }
             }
         }
@@ -331,7 +581,116 @@ mod tests {
         drop(spawned.writer);
         drop(spawned.master);
         spawned.handle.teardown();
-        all_events
+        assert_eq!(
+            next,
+            steps.len(),
+            "{shell} stopped at step {next}: {:?}",
+            String::from_utf8_lossy(&output)
+        );
+        let debug_log = fs::read_to_string(fake_home.join("debug.log")).unwrap_or_default();
+        (all_events, debug_log)
+    }
+
+    #[cfg(unix)]
+    fn assert_shell_pairs_command_markers(shell: &str, rc: &str) {
+        use daedalus_vt::SemanticEvent::{self, CommandExecuted, CommandFinished};
+
+        const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+        // Bash versions differ in how they signal input readiness after Ctrl-C.
+        let after_empty_interrupt: &[(&[u8], usize)] = if shell.ends_with("bash") {
+            &[(PROMPT_END, 4), (b"\x1b[?2004h", 4)]
+        } else {
+            &[(PROMPT_END, 4)]
+        };
+        let (events, _) = run_interactive_shell(
+            shell,
+            rc,
+            &[
+                (&[(PROMPT_END, 1)], b"false\n"),
+                (&[(PROMPT_END, 2)], b"\n"),
+                (&[(PROMPT_END, 3)], b"\x03"),
+                (
+                    after_empty_interrupt,
+                    b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
+                ),
+                (&[(b"READY\r\n", 1)], b"\x03"),
+                (&[(b"\x1b]133;D;130\x07", 1)], b""),
+            ],
+        );
+        let commands: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, CommandExecuted | CommandFinished { .. }))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                &CommandExecuted,
+                &CommandFinished { exit_code: 1 },
+                &CommandExecuted,
+                &CommandFinished { exit_code: 130 },
+            ]
+        );
+        let prompts = events
+            .iter()
+            .filter(|event| matches!(event, SemanticEvent::PromptStart))
+            .count();
+        let cwd_reports = events
+            .iter()
+            .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+            .count();
+        assert!(prompts >= 3 && cwd_reports >= prompts);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_finish_markers_require_an_executed_command() {
+        assert_shell_pairs_command_markers("/bin/bash", "bind 'set enable-bracketed-paste on'\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_finish_markers_require_an_executed_command() {
+        match std::process::Command::new("zsh").arg("--version").output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            result => assert!(result.unwrap().status.success()),
+        }
+        assert_shell_pairs_command_markers(
+            "zsh",
+            r#"
+if [[ -n "${DAEDALUS_TEST_ZSH_MODULE_PATH:-}" ]]; then
+    module_path=("$DAEDALUS_TEST_ZSH_MODULE_PATH" "$module_path[@]")
+fi
+"#,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_init_keeps_existing_debug_trap_and_reports_cwd() {
+        use daedalus_vt::SemanticEvent;
+
+        let (events, debug_log) = run_bash_with_bashrc(
+            r#"trap 'printf "%s
+" "$BASH_COMMAND" >> "$HOME/debug.log"' DEBUG"#,
+        );
+        assert!(
+            debug_log
+                .lines()
+                .any(|line| line == "echo hello_prompt_cmd"),
+            "the user DEBUG trap missed the command: {debug_log}"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+                .count()
+                >= 2
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+        );
     }
 
     #[cfg(unix)]
@@ -343,7 +702,7 @@ mod tests {
             "__user_prompt_hook() { printf ''; }\nPROMPT_COMMAND='__user_prompt_hook'\n",
             "__user_prompt_hook() { printf ''; }\nPROMPT_COMMAND=('__user_prompt_hook')\n",
         ] {
-            let events = run_bash_with_bashrc(bashrc);
+            let (events, _) = run_bash_with_bashrc(bashrc);
             let first_prompt_idx = events
                 .iter()
                 .position(|e| matches!(e, SemanticEvent::PromptStart))

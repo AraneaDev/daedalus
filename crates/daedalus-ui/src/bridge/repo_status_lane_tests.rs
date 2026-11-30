@@ -149,6 +149,7 @@ async fn repo_status_timeout_does_not_block_input_and_rechecks_only_the_latest_w
                 &mut command_rx,
                 &endpoint,
                 Some("repo-status-fixture"),
+                Vec::new(),
             ),
             peer,
         )

@@ -343,6 +343,7 @@ fn history_reset_discards_displayed_rows_inflight_reads_and_search_results() {
     search.set_results(
         12,
         vec![SearchMatch {
+            continuations: Vec::new(),
             abs_row: 1,
             start_col: 0,
             end_col: 3,
@@ -745,6 +746,7 @@ fn dormant_workspace_helpers_prevent_double_spawning() {
         panes: Vec::new(),
         port_offset: 0,
         compose_project_name: None,
+        compose_teardown_available: None,
         git_branch: None,
         git_status: None,
         bound_ports: Vec::new(),
@@ -801,11 +803,13 @@ fn stale_search_results_are_ignored_when_generation_or_pane_mismatches() {
     assert!(gen_error > gen_err);
 
     let stale_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 3,
         start_col: 0,
         end_col: 3,
     }];
     let fresh_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 8,
         start_col: 1,
         end_col: 6,
@@ -877,11 +881,13 @@ fn closing_and_reopening_search_rejects_earlier_session_results() {
     assert_ne!(gen_session1, gen_session2);
 
     let old_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 1,
         start_col: 0,
         end_col: 1,
     }];
     let new_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 4,
         start_col: 2,
         end_col: 3,
@@ -1232,7 +1238,7 @@ fn runner_overrides_and_failure_details_leave_agent_selected() {
 }
 
 #[test]
-fn cargo_widgets_select_metrics_by_command() {
+fn cargo_widget_fallback_recognizes_the_toolchain_selector() {
     let (mut ws, _, _, runner) = make_workspace_with_three_panes();
     ws.manifest = Some(daedalus_proto::WorkspaceManifest {
         runner_command: Some(vec!["cargo".into(), "test".into()]),
@@ -1262,6 +1268,18 @@ fn cargo_widgets_select_metrics_by_command() {
         .runner_command
         .as_mut()
         .unwrap()[1] = "check".into();
+    assert_eq!(
+        state.widget_label(PaneRole::Runner).unwrap(),
+        "Compiler · Testing · 3 passed · 1 failed · 2 warnings · 7s"
+    );
+    state.workspaces[0]
+        .manifest
+        .as_mut()
+        .unwrap()
+        .runner_command
+        .as_mut()
+        .unwrap()
+        .insert(1, "+stable".into());
     assert_eq!(
         state.widget_label(PaneRole::Runner).unwrap(),
         "Compiler · Testing · 3 passed · 1 failed · 2 warnings · 7s"

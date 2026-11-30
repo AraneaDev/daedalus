@@ -1,9 +1,12 @@
 use super::DaedalusApp;
+use crate::ScrollTarget;
 use daedalus_proto::{MouseTracking, PaneId, PaneRole, PaneStatus, TerminalModes};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::{layout::HitTarget, state::PaneViewState};
 use std::time::Instant;
-use winit::keyboard::ModifiersState;
+use winit::{event::MouseScrollDelta, keyboard::ModifiersState};
+
+const MAX_WHEEL_REPORTS_PER_EVENT: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(super) struct TerminalPress {
@@ -17,6 +20,7 @@ enum TerminalMouseEvent {
     Press,
     Release,
     Motion { pressed: bool },
+    Wheel { up: bool },
 }
 
 fn terminal_mouse_report(
@@ -25,10 +29,17 @@ fn terminal_mouse_report(
     modifiers: ModifiersState,
     (col, row): (u16, u16),
 ) -> Option<Vec<u8>> {
-    use TerminalMouseEvent::{Motion, Press, Release};
+    use TerminalMouseEvent::{Motion, Press, Release, Wheel};
     let button = match (modes.mouse, event) {
         (MouseTracking::Off, _) => return None,
         (_, Press) => 0,
+        (_, Wheel { up }) => {
+            if up {
+                64
+            } else {
+                65
+            }
+        }
         (MouseTracking::Press, Release) => return None,
         (_, Release) if modes.sgr_mouse => 0,
         (_, Release) => 3,
@@ -62,7 +73,7 @@ fn terminal_mouse_report(
 }
 
 fn live_terminal_modes(pane: &PaneViewState) -> Option<TerminalModes> {
-    (pane.scroll_offset == 0
+    (pane.follows_live()
         && pane.requested_scroll_offset == 0
         && !matches!(pane.summary.status, PaneStatus::Exited { .. }))
     .then_some(pane.terminal_modes)
@@ -81,7 +92,13 @@ fn is_link_click_modifier(mods: ModifiersState) -> bool {
 }
 
 impl DaedalusApp {
-    pub(super) fn handle_terminal_press(&mut self, role: PaneRole, col: u16, row: u16) {
+    pub(super) fn handle_terminal_press(
+        &mut self,
+        role: PaneRole,
+        col: u16,
+        row: u16,
+        rendered_rows: u16,
+    ) {
         self.state.focus_clicked_pane(role);
         self.claim_focused_terminal_size();
         if is_link_click_modifier(self.modifiers) {
@@ -108,10 +125,57 @@ impl DaedalusApp {
                     });
                 }
             } else {
-                self.pointer.select_at(pane, col, row, Instant::now());
+                self.pointer
+                    .select_at(pane, col, row, rendered_rows, Instant::now());
             }
         }
         self.request_redraw();
+    }
+
+    pub(crate) fn report_terminal_wheel(
+        &mut self,
+        role: PaneRole,
+        (col, row): (u16, u16),
+        delta: MouseScrollDelta,
+        cell_height: f32,
+    ) -> bool {
+        if self.modifiers.shift_key() || self.state.has_input_overlay() {
+            return false;
+        }
+        let (x, y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
+            MouseScrollDelta::PixelDelta(pos) => (pos.x, pos.y),
+        };
+        if y == 0. || x.abs() > y.abs() {
+            return false;
+        }
+        let Some(pane) = self.state.pane_for_role(role) else {
+            return false;
+        };
+        let Some(modes) = live_terminal_modes(pane) else {
+            return false;
+        };
+        let Some(report) = terminal_mouse_report(
+            modes,
+            TerminalMouseEvent::Wheel { up: y > 0. },
+            self.modifiers,
+            (col, row),
+        )
+        .filter(|_| col < pane.summary.cols && row < pane.summary.rows) else {
+            return false;
+        };
+        let pane_id = pane.summary.id;
+        let steps =
+            self.wheel_scroll
+                .steps(ScrollTarget::TerminalMouse(pane_id), delta, cell_height);
+        let count = steps.unsigned_abs().min(MAX_WHEEL_REPORTS_PER_EVENT);
+        if count > 0 {
+            self.send_command(UiCommand::SendInput {
+                pane_id,
+                data: report.repeat(count),
+            });
+        }
+        true
     }
 
     pub(super) fn release_terminal_mouse(&mut self) {

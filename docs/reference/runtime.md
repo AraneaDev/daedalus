@@ -29,8 +29,15 @@ check the warning and its removal on a healthy reconnect.
 Persisted workbench documents are cached while their workspace is open. The store caches raw
 documents and overlays the latest project setup on each returned copy. Disk-backed entries
 have a 128-entry limit. Close retires scheduled readers before clearing the cached entry.
-Update a live document through a daemon API. Use the shared checkout document for repo-based
-configuration. Reopening or restarting reads the managed document from disk again.
+Update a live document through a daemon API. Reopening the UI or restarting the daemon
+loads managed settings for registrations that are still saved. **Close workspace**
+removes the registration. Registering the directory again creates a new workspace ID
+and starts from the current project defaults unless you import a saved configuration.
+
+The old managed file stays on disk under its original workspace ID. Use the
+[portable workspace export and import workflow](../guide/widgets.md#share-a-workspace)
+to carry settings to a new registration. Use the shared checkout document for
+configuration you want to keep with the repository.
 
 Store and daemon fixtures cover cold reads, revision precedence, failed writes, and restart.
 The Linux quality gate also checks that viable mutants in the selected read and revision

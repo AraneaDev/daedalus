@@ -215,6 +215,107 @@ async fn peer_action(
 }
 
 #[tokio::test]
+async fn checked_dispatch_rejects_policy_changes_without_recording_a_task() {
+    let mut daemon = TypedFixture::start().await;
+    let workspace_id = daemon.workspace().await;
+    participants(&mut daemon, workspace_id).await;
+    let mut peer = IpcStream::connect(&daemon.directory.path().join("control.sock"))
+        .await
+        .unwrap();
+
+    let checked = |expected_mode, goal| {
+        serde_json::from_value::<Action>(serde_json::json!({
+            "action": "agent.dispatch_checked",
+            "workspace_id": workspace_id,
+            "from": "lead",
+            "to": "worker",
+            "goal": goal,
+            "done_when": "Report saved",
+            "artifacts": ["report.txt"],
+            "expected_mode": expected_mode,
+        }))
+        .expect("checked dispatch wire action")
+    };
+    for (peer_id, mode, goal) in [
+        (
+            1,
+            ApprovalMode::AutoStart,
+            "Review policy before dispatching",
+        ),
+        (
+            2,
+            ApprovalMode::RequireApproval,
+            "Review policy before proposing",
+        ),
+    ] {
+        let reviewed = board(&mut daemon, workspace_id).await.mode;
+        assert_ne!(mode, reviewed);
+        peer_action(
+            &mut peer,
+            peer_id,
+            Action::AgentSetApprovalMode { workspace_id, mode },
+        )
+        .await
+        .unwrap();
+        let before = board(&mut daemon, workspace_id).await;
+        let cursor = daemon.events(None).await.cursor;
+
+        let result = daemon.action(checked(reviewed, goal)).await;
+        assert!(matches!(result, Err(ProtoError::InvalidRequest(message))
+            if message.contains("approval policy changed")));
+        assert_eq!(board(&mut daemon, workspace_id).await, before);
+        assert!(daemon.events(Some(cursor)).await.events.is_empty());
+
+        let result = daemon.agent(checked(mode, goal)).await;
+        let task = match (mode, result) {
+            (ApprovalMode::AutoStart, AgentReply::Dispatched { task })
+            | (ApprovalMode::RequireApproval, AgentReply::Proposed { task }) => task,
+            (_, other) => panic!("unexpected checked dispatch reply {other:?}"),
+        };
+        assert_eq!(task.goal, goal);
+        assert_eq!(task.artifacts, ["report.txt"]);
+        let journal = daemon.events(Some(cursor)).await;
+        assert_eq!(journal.events.len(), 1);
+        assert_eq!(journal.events[0].action, "agent.dispatch_checked");
+        assert!(matches!(
+            (
+                mode,
+                daemon
+                    .agent(dispatch(workspace_id, "Original typed dispatch"))
+                    .await
+            ),
+            (ApprovalMode::AutoStart, AgentReply::Dispatched { .. })
+                | (ApprovalMode::RequireApproval, AgentReply::Proposed { .. })
+        ));
+        let legacy = daemon
+            .wire(ClientMessage::AgentBus {
+                workspace_id,
+                request: daedalus_proto::agent_bus::Request::Dispatch {
+                    from: "lead".into(),
+                    to: "worker".into(),
+                    goal: "Legacy dispatch".into(),
+                    done_when: "Report saved".into(),
+                    artifacts: Vec::new(),
+                },
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            (mode, legacy),
+            (
+                ApprovalMode::AutoStart,
+                Reply::AgentBus(AgentReply::Dispatched { .. })
+            ) | (
+                ApprovalMode::RequireApproval,
+                Reply::AgentBus(AgentReply::Proposed { .. })
+            )
+        ));
+    }
+    drop(peer);
+    daemon.finish().await;
+}
+
+#[tokio::test]
 async fn competing_decisions_leave_one_daemon_transition() {
     let mut daemon = TypedFixture::start().await;
     let workspace_id = daemon.workspace().await;

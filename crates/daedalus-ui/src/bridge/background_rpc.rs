@@ -1,6 +1,6 @@
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{
-    ClientMessage, Request, ResponsePayload, ServerMessage, read_frame, write_frame,
+    ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, read_frame, write_frame,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -21,7 +21,34 @@ pub(super) async fn request_if(
     request: ClientMessage,
     current: impl FnOnce() -> bool,
 ) -> Result<ResponsePayload, String> {
-    let mut stream = tokio::time::timeout(Duration::from_secs(30), async {
+    let mut stream = connect(endpoint, auth_token, connection).await?;
+
+    if !current() {
+        return Err(format!(
+            "The workspace changed before the {connection} operation was sent."
+        ));
+    }
+
+    let typed = matches!(request, ClientMessage::ExecuteActionV2(_));
+    let reply = call(&mut stream, connection, 2, request).await?;
+    if typed {
+        if let ResponsePayload::ActionV2(reply) = reply {
+            return super::typed_actions::rpc_value(reply.result)
+                .map_err(|error| format!("{error:?}"));
+        }
+        return Err(format!(
+            "Unexpected typed reply on the {connection} connection."
+        ));
+    }
+    Ok(reply)
+}
+
+pub(super) async fn connect(
+    endpoint: &Path,
+    auth_token: Option<&str>,
+    connection: &str,
+) -> Result<IpcStream, String> {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let mut stream = IpcStream::connect(endpoint)
             .await
             .map_err(|error| error.to_string())?;
@@ -44,34 +71,26 @@ pub(super) async fn request_if(
         Ok::<_, String>(stream)
     })
     .await
-    .map_err(|_| format!("The {connection} connection timed out."))??;
-
-    if !current() {
-        return Err(format!(
-            "The workspace changed before the {connection} operation was sent."
-        ));
-    }
-
-    let typed = matches!(request, ClientMessage::ExecuteActionV2(_));
-    let reply = call(&mut stream, connection, 2, request).await?;
-    if typed {
-        if let ResponsePayload::ActionV2(reply) = reply {
-            return super::typed_actions::rpc_value(reply.result)
-                .map_err(|error| format!("{error:?}"));
-        }
-        return Err(format!(
-            "Unexpected typed reply on the {connection} connection."
-        ));
-    }
-    Ok(reply)
+    .map_err(|_| format!("The {connection} connection timed out."))?
 }
 
-async fn call(
+pub(super) async fn call(
     stream: &mut IpcStream,
     connection: &str,
     id: u64,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, String> {
+    exchange(stream, connection, id, payload)
+        .await?
+        .map_err(|error| error.to_string())
+}
+
+pub(super) async fn exchange(
+    stream: &mut IpcStream,
+    connection: &str,
+    id: u64,
+    payload: ClientMessage,
+) -> Result<Result<ResponsePayload, ProtoError>, String> {
     write_frame(stream, &Request { id, payload })
         .await
         .map_err(|error| error.to_string())?;
@@ -82,7 +101,7 @@ async fn call(
         Some(ServerMessage::Response {
             id: response_id,
             result,
-        }) if response_id == id => result.map_err(|error| error.to_string()),
+        }) if response_id == id => Ok(result),
         Some(_) => Err(format!("Unexpected reply on the {connection} connection.")),
         None => Err(format!(
             "The {connection} connection closed before reporting a result."

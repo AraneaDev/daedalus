@@ -312,6 +312,29 @@ impl Registry {
                     false,
                 )
             }
+            TerminalScrollbackAt {
+                pane_id,
+                abs_row,
+                history_generation,
+                count,
+            } => {
+                let pane = self.get_pane(pane_id).await?;
+                let page = pane
+                    .scrollback_at(abs_row, history_generation, count.min(MAX_SCROLLBACK_ROWS))
+                    .await?;
+                (
+                    Reply::ScrollbackAt {
+                        pane_id,
+                        history_generation: page.history_generation,
+                        total_scrollback: page.total_scrollback,
+                        offset_from_bottom: page.offset_from_bottom,
+                        rows: page.rows,
+                    }
+                    .into(),
+                    Some(pane.workspace_id()),
+                    false,
+                )
+            }
             SearchPane {
                 pane_id,
                 query,
@@ -385,7 +408,8 @@ impl Registry {
                 .get(&workspace_id)
                 .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
             let panes = self.panes.read().await;
-            workspace.snapshot_handles(&panes)
+            let reserved = self.retired_compose_projects.read().await;
+            workspace.snapshot_handles(&panes, &reserved)
         };
         let mut workspace = Self::with_pane_summaries(workspace, handles).await;
         self.attach_project_setup(&mut workspace).await;

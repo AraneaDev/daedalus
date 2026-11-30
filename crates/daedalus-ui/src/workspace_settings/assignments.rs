@@ -52,12 +52,13 @@ impl DaedalusApp {
     }
 
     pub(crate) fn launch_assignment(
-        &self,
+        &mut self,
         workspace_id: WorkspaceId,
         assignment: Assignment,
         launch: AssignmentLaunch,
     ) -> bool {
         let (cols, rows) = self.launch_pane_size();
+        let navigation = self.state.advance_terminal_navigation();
         self.send_command(UiCommand::LaunchAssignment {
             workspace_id,
             launch: if assignment.role == PaneRole::Runner {
@@ -68,6 +69,7 @@ impl DaedalusApp {
             assignment,
             cols,
             rows,
+            navigation,
         })
     }
 
@@ -149,7 +151,11 @@ impl DaedalusApp {
         workspace: WorkspaceId,
         pane: PaneId,
         assignment: Assignment,
+        navigation: u64,
     ) {
+        let select = self
+            .state
+            .launch_selection_is_current(workspace, navigation);
         self.state.session_names.insert(pane, assignment.name);
         let cargo_preset = assignments::CargoPreset::ALL
             .into_iter()
@@ -158,10 +164,15 @@ impl DaedalusApp {
             if let Some(view) = self.state.panes.get_mut(&pane) {
                 view.cargo_preset = Some(preset);
             }
-            self.state
-                .select_role_pane(workspace, assignment.role, pane);
+            if select {
+                self.state
+                    .select_role_pane(workspace, assignment.role, pane);
+            }
         } else {
-            self.state.select_session(workspace, assignment.role, pane);
+            if select {
+                self.state
+                    .select_session_automatically(workspace, assignment.role, pane);
+            }
             if let Err(err) = assignments::bind(workspace, pane, &assignment.id) {
                 self.show_toast(err, true);
             }

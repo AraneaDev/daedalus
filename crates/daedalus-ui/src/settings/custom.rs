@@ -9,6 +9,23 @@ mod elements;
 mod sharing;
 
 impl SettingsDialog {
+    pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
+        let detail_session = self.custom.detail_session();
+        let widget_targets_changed = self.custom.state.as_ref().is_some_and(|previous| {
+            previous
+                .document
+                .widgets
+                .iter()
+                .map(|widget| &widget.id)
+                .ne(snapshot.document.widgets.iter().map(|widget| &widget.id))
+        });
+        self.custom.accept_snapshot(snapshot);
+        if widget_targets_changed || self.custom.detail_session() != detail_session {
+            // The same ordinal Settings control may now refer to a different widget or action.
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub(super) fn appearance_choice_selected(&self, control: Control) -> bool {
         let Some(draft) = &self.custom.draft else {
             return false;
@@ -114,6 +131,7 @@ impl SettingsDialog {
                 .as_ref()
                 .is_some_and(|state| index < state.document.widgets.len()),
             CustomTemplate => !self.custom.library.templates.is_empty(),
+            CustomImportTemplate | CustomSaveTemplate => self.custom.can_update_template_library(),
             CustomPrev | CustomNext => self.custom.state.as_ref().is_some_and(|state| {
                 let count = state.document.widgets.len();
                 count > 1 || (count == 1 && self.custom.selected().is_none())
@@ -245,12 +263,19 @@ impl SettingsDialog {
                             widget: widget.clone(),
                             detail_session,
                             revision,
+                            navigation: 0,
                         }
                     }
                     ClientMessage::PreviewWorkspaceImport { .. }
                     | ClientMessage::PreviewWorkspaceCreation { .. }
                     | ClientMessage::ResolveWorkspaceImport { .. } => {
                         WorkbenchOperation::ImportPreview(self.custom.start_import_review())
+                    }
+                    ClientMessage::DecodeWidgetTemplate { .. } => {
+                        let Some(token) = self.custom.start_template_import() else {
+                            return SettingsAction::None;
+                        };
+                        WorkbenchOperation::DecodeTemplateImport(token)
                     }
                     _ if matches!(
                         control,
@@ -269,6 +294,12 @@ impl SettingsDialog {
                                 save_draft,
                             },
                         )
+                    }
+                    ClientMessage::ApplyWorkspaceCreation { .. } => {
+                        WorkbenchOperation::ImportCreation {
+                            token: self.custom.start_import_review(),
+                            navigation: 0,
+                        }
                     }
                     _ if control == CustomApplyImport => WorkbenchOperation::Import,
                     _ if matches!(control, CustomExport | CustomExportTemplate) => {

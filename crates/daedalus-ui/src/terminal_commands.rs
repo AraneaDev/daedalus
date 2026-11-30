@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use daedalus_proto::{PaneId, PaneRole};
+use daedalus_proto::{PaneId, PaneRole, PaneStatus};
 use daedalus_ui::{
     bridge::UiCommand,
     input::UiAction,
@@ -72,7 +72,7 @@ impl DaedalusApp {
         };
         let selected_text = self.state.panes.get(&pane_id).and_then(|pane| {
             let sel = pane.selection?;
-            let text = extract_selected_text(pane.visible_rows(), &sel);
+            let text = extract_selected_text(pane.displayed_rows(), &sel);
             (!text.is_empty()).then_some(text)
         });
         let Some(text) = selected_text else {
@@ -96,21 +96,14 @@ impl DaedalusApp {
     }
 
     pub(super) fn paste_clipboard_to_focused(&mut self) {
-        let Some(pane_id) = self.state.focused_pane_id() else {
-            return;
-        };
-        let Some(text) = self.clipboard_text() else {
-            return;
-        };
-        if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-            pane.reset_scroll();
-            pane.selection = None;
+        if self.focused_input_pane_id().is_some()
+            && let Some(text) = self.clipboard_text()
+        {
+            self.send_focused_terminal_input(|pane_id| UiCommand::Paste {
+                pane_id,
+                data: text.into_bytes(),
+            });
         }
-        self.send_command(UiCommand::Paste {
-            pane_id,
-            data: text.into_bytes(),
-        });
-        self.request_redraw();
     }
 
     pub(super) fn clicked_link(
@@ -135,8 +128,27 @@ impl DaedalusApp {
         })
     }
 
+    pub(super) fn reviewed_clicked_link(
+        &mut self,
+        role: PaneRole,
+        col: u16,
+        row: u16,
+    ) -> Option<daedalus_ui::links::DetectedLink> {
+        let link = self.clicked_link(role, col, row);
+        let advertised = self.pointer.hovered_url.as_deref();
+        let current = match &link {
+            Some(daedalus_ui::links::DetectedLink::Url(url)) => Some(url.as_str()),
+            _ => None,
+        };
+        if advertised.is_some() && advertised != current {
+            self.update_link_hover(current.map(str::to_owned));
+            return None;
+        }
+        link
+    }
+
     pub(super) fn open_clicked_link(&mut self, role: PaneRole, col: u16, row: u16) {
-        let Some(link) = self.clicked_link(role, col, row) else {
+        let Some(link) = self.reviewed_clicked_link(role, col, row) else {
             return;
         };
 
@@ -147,6 +159,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn request_scrollback_if_needed(&mut self, pane_id: PaneId) {
+        self.retire_stale_find_anchor();
         let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
@@ -155,45 +168,87 @@ impl DaedalusApp {
                 pane_id,
                 generation,
                 offset_from_bottom: pane.requested_scroll_offset,
-                count: usize::from(pane.summary.rows).max(1),
+                count: pane.history_page_rows(),
+                live_rows: usize::from(pane.summary.rows).max(1),
             };
-            self.send_command(command);
+            if !self.send_command(command)
+                && let Some(pane) = self.state.panes.get_mut(&pane_id)
+            {
+                pane.fail_scrollback(generation);
+            }
         }
     }
 
-    pub(super) fn scroll_pane(&mut self, role: PaneRole, delta: isize) {
+    pub(super) fn configure_history_page(&mut self, pane_id: PaneId) {
+        let Some(pane) = self.state.panes.get(&pane_id) else {
+            return;
+        };
+        let role = pane.summary.role;
+        if self.state.pane_id_for_role(role) == Some(pane_id)
+            && let Some(rows) = self
+                .compute_current_layout()
+                .and_then(|layout| layout.pane(role).map(|pane| pane.rows))
+            && let Some(pane) = self.state.panes.get_mut(&pane_id)
+        {
+            pane.set_rendered_rows(rows);
+        }
+    }
+
+    pub(super) fn scroll_pane(
+        &mut self,
+        pane_id: PaneId,
+        delta: isize,
+        rendered_rows: Option<u16>,
+    ) {
         if delta == 0 {
             return;
         }
-        let Some(pane_id) = self.state.pane_id_for_role(role) else {
-            return;
-        };
+        self.cancel_find_anchor_for(pane_id);
         let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
+        if let Some(rows) = rendered_rows {
+            pane.set_rendered_rows(rows);
+        }
+        let delta = pane.scroll_shifted_live(delta);
         if delta > 0 {
             // Older daemons omit history length from deltas. Let the daemon clamp the request.
-            pane.set_scroll_offset(pane.requested_scroll_offset.saturating_add(delta as usize));
-        } else {
+            let offset = pane
+                .requested_scroll_offset
+                .max(pane.history_live_origin())
+                .saturating_add(delta as usize);
+            pane.set_scroll_offset(offset);
+        } else if delta < 0 {
             pane.adjust_scroll_offset(delta);
         }
         self.request_scrollback_if_needed(pane_id);
         self.request_redraw();
     }
 
+    fn focused_input_pane_id(&self) -> Option<PaneId> {
+        self.state.focused_pane_id().filter(|id| {
+            self.state
+                .panes
+                .get(id)
+                .is_some_and(|pane| !matches!(pane.summary.status, PaneStatus::Exited { .. }))
+        })
+    }
+
     pub(super) fn send_focused_terminal_input(
         &mut self,
         command: impl FnOnce(PaneId) -> UiCommand,
     ) {
-        let Some(pane_id) = self.state.focused_pane_id() else {
+        let Some(pane_id) = self.focused_input_pane_id() else {
             return;
         };
-        if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-            pane.reset_scroll();
-            pane.selection = None;
+        if self.send_command(command(pane_id)) {
+            self.cancel_find_anchor_for(pane_id);
+            if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                pane.reset_scroll();
+                pane.selection = None;
+            }
+            self.request_redraw();
         }
-        self.send_command(command(pane_id));
-        self.request_redraw();
     }
 
     pub(super) fn handle_terminal_action(&mut self, action: UiAction) {
@@ -203,23 +258,28 @@ impl DaedalusApp {
                     self.send_command(UiCommand::ClosePane(id));
                 }
             }
-            UiAction::ScrollPageUp => {
-                let page = self
-                    .state
-                    .pane_for_role(self.state.focused_role)
-                    .map_or(20, |p| (p.summary.rows as isize).saturating_sub(1).max(1));
-                self.scroll_pane(self.state.focused_role, page);
-            }
-            UiAction::ScrollPageDown => {
-                let page = self
-                    .state
-                    .pane_for_role(self.state.focused_role)
-                    .map_or(20, |p| (p.summary.rows as isize).saturating_sub(1).max(1));
-                self.scroll_pane(self.state.focused_role, -page);
+            UiAction::ScrollPageUp | UiAction::ScrollPageDown => {
+                let Some(pane_id) = self.state.focused_pane_id() else {
+                    return;
+                };
+                self.configure_history_page(pane_id);
+                let Some(pane) = self.state.panes.get(&pane_id) else {
+                    return;
+                };
+                let page = (pane.history_page_rows() as isize - 1).max(1);
+                let delta = if action == UiAction::ScrollPageUp {
+                    page
+                } else {
+                    -page
+                };
+                self.scroll_pane(pane_id, delta, None);
             }
             UiAction::ScrollToBottom => {
-                if let Some(pane) = self.state.pane_for_role_mut(self.state.focused_role) {
-                    pane.reset_scroll();
+                if let Some(pane_id) = self.state.focused_pane_id() {
+                    self.cancel_find_anchor_for(pane_id);
+                    if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                        pane.reset_scroll();
+                    }
                 }
                 self.request_redraw();
             }

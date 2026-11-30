@@ -166,6 +166,8 @@ record!(WorkspaceInfo {
     manifest: Option<WorkspaceManifest>,
     project: ProjectInfo,
     setup: Option<Vec<crate::project::Assignment>>,
+} optional {
+    compose_teardown_available: bool,
 });
 
 record!(FailureTrace {
@@ -197,6 +199,8 @@ record!(TerminalModes {
     mouse: MouseTracking,
     sgr_mouse: bool,
     bracketed_paste: bool,
+} optional {
+    application_cursor: bool,
 });
 
 record!(CursorState {
@@ -226,6 +230,21 @@ record!(GridRow {
     cells: Vec<Cell>,
 } optional {
     links: Vec<LinkSpan>,
+    wrap_column: u16,
+});
+
+record!(SearchSpan {
+    abs_row: u64,
+    start_col: u16,
+    end_col: u16,
+});
+
+record!(SearchMatch {
+    abs_row: u64,
+    start_col: u16,
+    end_col: u16,
+} optional {
+    continuations: Vec<SearchSpan>,
 });
 
 record!(GridSnapshot {

@@ -1236,10 +1236,50 @@ async fn typed_terminal_replaces_the_agent_and_reads_scrollback_after_raw_input(
     };
     assert_eq!(observed, pane_id);
     assert!(total_scrollback >= 7);
-    assert!(rows.iter().any(|row| {
+    let target = rows.iter().find(|row| {
         let text: String = row.cells.iter().map(|cell| cell.text.as_str()).collect();
         text.contains("Received: raw-input-fixture")
-    }));
+    });
+    let target = target.expect("raw input is in retained history").abs_row;
+    let Reply::Snapshot(snapshot) = daemon.rpc(Action::TerminalSnapshot { pane_id }).await else {
+        panic!("expected terminal snapshot");
+    };
+    let read_at = |abs_row, history_generation| Action::TerminalScrollbackAt {
+        pane_id,
+        abs_row,
+        history_generation,
+        count: 4,
+    };
+    let Reply::ScrollbackAt {
+        pane_id: observed,
+        history_generation,
+        offset_from_bottom,
+        rows,
+        ..
+    } = daemon
+        .rpc(read_at(target, snapshot.history_generation))
+        .await
+    else {
+        panic!("expected anchored scrollback");
+    };
+    assert_eq!(observed, pane_id);
+    assert_eq!(history_generation, snapshot.history_generation);
+    assert!(offset_from_bottom.is_some_and(|offset| offset > 0));
+    assert!(rows.iter().any(|row| row.abs_row == target));
+    for action in [
+        read_at(target, snapshot.history_generation.wrapping_add(1)),
+        read_at(u64::MAX, snapshot.history_generation),
+    ] {
+        assert!(matches!(
+            daemon.rpc(action).await,
+            Reply::ScrollbackAt {
+                offset_from_bottom: None,
+                history_generation,
+                rows,
+                ..
+            } if rows.is_empty() && history_generation == snapshot.history_generation
+        ));
+    }
     daemon.finish().await;
 }
 

@@ -56,6 +56,13 @@ impl SearchState {
         self.error = None;
     }
 
+    pub fn disconnected(&mut self) {
+        if !self.query.is_empty() {
+            self.invalidate_results();
+            self.error = Some("Reconnect to search this terminal.".into());
+        }
+    }
+
     pub fn toggle_case(&mut self) {
         self.case_sensitive = !self.case_sensitive;
         self.invalidate_results();
@@ -72,9 +79,23 @@ impl SearchState {
         Some(format!("({current}/{total})"))
     }
 
-    pub fn status_label(&self) -> Option<String> {
+    pub fn match_is_past_visible_columns(&self, rendered_cols: Option<u16>) -> bool {
+        self.active_match()
+            .zip(rendered_cols)
+            .is_some_and(|(found, cols)| {
+                found.start_col >= cols
+                    && found
+                        .continuations
+                        .iter()
+                        .all(|span| span.start_col >= cols)
+            })
+    }
+
+    pub fn status_label(&self, rendered_cols: Option<u16>) -> Option<String> {
         if self.error.is_some() {
             Some("Retry · Enter".into())
+        } else if self.match_is_past_visible_columns(rendered_cols) {
+            Some("Off-screen".into())
         } else {
             self.result_label()
                 .or_else(|| (!self.query.is_empty()).then(|| "Searching…".into()))
@@ -203,11 +224,11 @@ impl SearchState {
         true
     }
 
-    pub fn active_match(&self) -> Option<SearchMatch> {
-        self.matches.get(self.current_index).copied()
+    pub fn active_match(&self) -> Option<&SearchMatch> {
+        self.matches.get(self.current_index)
     }
 
-    pub fn step_next(&mut self) -> Option<SearchMatch> {
+    pub fn step_next(&mut self) -> Option<&SearchMatch> {
         if self.matches.is_empty() {
             self.current_index = 0;
             return None;
@@ -216,7 +237,7 @@ impl SearchState {
         self.active_match()
     }
 
-    pub fn step_prev(&mut self) -> Option<SearchMatch> {
+    pub fn step_prev(&mut self) -> Option<&SearchMatch> {
         if self.matches.is_empty() {
             self.current_index = 0;
             return None;
@@ -251,16 +272,29 @@ impl SearchState {
         viewport_rows: usize,
         live_start_abs_row: Option<u64>,
     ) -> Option<usize> {
+        let rows = viewport_rows.max(1);
+        self.target_scroll_offset_for_page(rows, rows, live_start_abs_row)
+    }
+
+    /// Computes a history offset for a page that can be smaller than the live grid.
+    pub fn target_scroll_offset_for_page(
+        &self,
+        live_rows: usize,
+        page_rows: usize,
+        live_start_abs_row: Option<u64>,
+    ) -> Option<usize> {
         let active = self.active_match()?;
-        let vp = viewport_rows.max(1);
         let live_start = live_start_abs_row.unwrap_or(self.total_scrollback as u64);
         if active.abs_row >= live_start {
             return Some(0);
         }
         let rows_above_live = (live_start - active.abs_row) as usize;
+        let oldest = self
+            .total_scrollback
+            .saturating_add(live_rows.saturating_sub(page_rows));
         let offset = rows_above_live
-            .saturating_add(vp / 2)
-            .min(self.total_scrollback);
+            .saturating_add(live_rows.saturating_sub(page_rows.div_ceil(2)))
+            .min(oldest);
         Some(offset)
     }
 }
@@ -301,6 +335,7 @@ mod tests {
         search.set_results(
             0,
             vec![SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col: 1,
                 end_col: 2,
@@ -336,16 +371,19 @@ mod tests {
         // Suppose total_scrollback = 100, viewport_rows = 20 -> live viewport is abs_row 100..120
         let matches = vec![
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 5,
                 start_col: 0,
                 end_col: 4,
             },
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 50,
                 start_col: 2,
                 end_col: 6,
             },
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 112,
                 start_col: 1,
                 end_col: 5,
@@ -353,26 +391,26 @@ mod tests {
         ];
         search.set_results(100, matches.clone());
         assert_eq!(search.display_counter(), (1, 3));
-        assert_eq!(search.active_match(), Some(matches[0]));
+        assert_eq!(search.active_match(), Some(&matches[0]));
         // abs_row=5 near top clamps to total_scrollback=100 (window 0..20)
         assert_eq!(search.target_scroll_offset(20), Some(100));
 
         // Step next -> abs_row=50 centered in 20-row window: offset = (100 - 50) + 10 = 60 (window 40..60)
-        assert_eq!(search.step_next(), Some(matches[1]));
+        assert_eq!(search.step_next(), Some(&matches[1]));
         assert_eq!(search.display_counter(), (2, 3));
         assert_eq!(search.target_scroll_offset(20), Some(60));
 
         // Step next -> abs_row=112 in live viewport (100..120): offset = 0
-        assert_eq!(search.step_next(), Some(matches[2]));
+        assert_eq!(search.step_next(), Some(&matches[2]));
         assert_eq!(search.display_counter(), (3, 3));
         assert_eq!(search.target_scroll_offset(20), Some(0));
 
         // Wrap forward -> index 0; wrap backward -> index 2
-        assert_eq!(search.step_next(), Some(matches[0]));
+        assert_eq!(search.step_next(), Some(&matches[0]));
         assert_eq!(search.current_index, 0);
-        assert_eq!(search.step_prev(), Some(matches[2]));
+        assert_eq!(search.step_prev(), Some(&matches[2]));
         assert_eq!(search.current_index, 2);
-        assert_eq!(search.step_prev(), Some(matches[1]));
+        assert_eq!(search.step_prev(), Some(&matches[1]));
         assert_eq!(search.current_index, 1);
 
         // Editing query clears stale matches and resets index

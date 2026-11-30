@@ -2,7 +2,7 @@ mod state;
 
 use crate::persistence::write_json_atomic;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::agent_bus::{Reply, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Reply, Request};
 use daedalus_proto::agent_plan::{self, Command};
 use daedalus_proto::{PaneId, ProtoError, WorkspaceId};
 use state::State;
@@ -39,6 +39,7 @@ impl Store {
         &self,
         id: WorkspaceId,
         request: Request,
+        expected_mode: Option<ApprovalMode>,
         online: HashSet<PaneId>,
         lifecycle: OwnedMutexGuard<()>,
     ) -> Result<(Reply, bool), ProtoError> {
@@ -46,7 +47,7 @@ impl Store {
         tokio::task::spawn_blocking(move || {
             // The RPC can be cancelled while its blocking transaction is still running.
             let _lifecycle = lifecycle;
-            store.apply_tracked(id, request, &online)
+            store.apply_tracked(id, request, expected_mode, &online)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
@@ -85,7 +86,7 @@ impl Store {
         request: Request,
         online: &HashSet<PaneId>,
     ) -> Result<Reply, ProtoError> {
-        self.apply_tracked(id, request, online)
+        self.apply_tracked(id, request, None, online)
             .map(|(reply, _)| reply)
     }
 
@@ -93,9 +94,13 @@ impl Store {
         &self,
         id: WorkspaceId,
         request: Request,
+        expected_mode: Option<ApprovalMode>,
         online: &HashSet<PaneId>,
     ) -> Result<(Reply, bool), ProtoError> {
         self.transact(id, |state| {
+            if let Some(mode) = expected_mode {
+                state.require_approval_mode(mode)?;
+            }
             if let Some(reply) = state.read(&request, online) {
                 return reply.map(|reply| (reply, None));
             }
@@ -104,6 +109,23 @@ impl Store {
             let changed = next.sequence != state.sequence;
             Ok((reply, changed.then_some(next)))
         })
+    }
+
+    pub(crate) async fn tracked_writer_panes(
+        &self,
+        id: WorkspaceId,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(HashSet<PaneId>, OwnedMutexGuard<()>), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // Keep workspace retirement behind this cache load even if the RPC is cancelled.
+            let (panes, _) = store.transact(id, |state| {
+                Ok((state.tracked_writer_panes().collect(), None))
+            })?;
+            Ok((panes, lifecycle))
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
     }
 
     pub(crate) async fn plan(

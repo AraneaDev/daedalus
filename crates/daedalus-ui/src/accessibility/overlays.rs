@@ -1,6 +1,6 @@
 use super::{
-    ACTIONS, CLOSE, LOCAL_ACTION, NEW_WORKSPACE, PICKER, SEARCH, SETTINGS, SETUP_REVIEW,
-    TerminalControls, WORKTREE,
+    ACTIONS, CLOSE, FAILURE_RECIPIENTS, LOCAL_ACTION, NEW_WORKSPACE, PICKER, SEARCH, SETTINGS,
+    SETUP_REVIEW, TerminalControls, WORKTREE,
 };
 use super::{
     close_workspace, local_action, search, settings, setup_review, workspace_form, worktree,
@@ -15,7 +15,7 @@ pub(super) fn append(
     nodes: &mut Vec<(NodeId, Node)>,
     (width, height, scale): (f32, f32, f32),
     controls: &mut TerminalControls,
-    search_bar: Option<Rect>,
+    search_geometry: (Option<Rect>, Option<u16>),
 ) -> NodeId {
     let focus = match id {
         LOCAL_ACTION => {
@@ -46,10 +46,17 @@ pub(super) fn append(
         CLOSE => {
             close_workspace::append_fields(state, &mut node, nodes, width, height, scale, controls)
         }
-        PICKER | ACTIONS => {
+        FAILURE_RECIPIENTS | PICKER | ACTIONS => {
             controls.append_choices(state, id, &mut node, nodes, (width, height, scale))
         }
-        SEARCH => search::append(state, &mut node, nodes, search_bar, controls),
+        SEARCH => search::append(
+            state,
+            &mut node,
+            nodes,
+            search_geometry.0,
+            search_geometry.1,
+            controls,
+        ),
         _ => id,
     };
     nodes.push((id, node));

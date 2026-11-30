@@ -1,7 +1,11 @@
-use super::git_command::{GIT_PROBE_TIMEOUT, run_git_with_timeout, run_git_with_timeout_for};
+use super::git_command::{
+    GIT_PROBE_TIMEOUT, GitOutput, run_git_with_timeout, run_git_with_timeout_for,
+};
 use daedalus_proto::GitWorkspaceStatus;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::time::Instant;
 
 /// Returns the currently checked-out branch name in `dir`, or `None` for detached HEAD or non-git directories.
 pub fn current_branch(dir: &Path) -> Option<String> {
@@ -79,7 +83,7 @@ pub(crate) struct GitObservation {
     pub upstream: bool,
 }
 
-/// Queries `git status --porcelain=v2 --branch` (with a 2s timeout) and returns
+/// Queries Git status without refreshing the index (with a 2s timeout) and returns
 /// `(GitWorkspaceStatus, Option<branch_name>)`, or `None` if `path` is not a git repository.
 pub fn git_workspace_status_and_branch(
     path: &Path,
@@ -88,21 +92,87 @@ pub fn git_workspace_status_and_branch(
 }
 
 pub(crate) fn git_observation(path: &Path) -> Option<GitObservation> {
-    if !path.is_dir() {
-        return None;
-    }
+    try_git_observation(path).ok().flatten()
+}
 
-    let is_worktree = path.join(".git").is_file();
+pub(crate) fn probe_git_status_and_branch(
+    path: &Path,
+) -> Result<(Option<GitWorkspaceStatus>, Option<String>), String> {
+    Ok(match try_git_observation(path)? {
+        Some(observation) => (Some(observation.status), observation.branch),
+        None => (None, None),
+    })
+}
+
+fn run_git_status(path: &Path) -> Result<GitOutput, String> {
     let args = [
+        OsStr::new("--no-optional-locks"),
         OsStr::new("status"),
         OsStr::new("--porcelain=v2"),
         OsStr::new("--branch"),
     ];
-    let out = run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT).ok()?;
-    if !out.status.success() {
-        return None;
+    run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT)
+}
+
+/// Use the status result directly when the caller has already verified the linked checkout.
+pub(super) fn git_worktree_is_dirty(path: &Path) -> bool {
+    run_git_status(path).is_ok_and(|out| {
+        out.status.success() && parse_git_status_v2(&out.stdout, true).status.dirty
+    })
+}
+
+fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.to_string()),
     }
-    Some(parse_git_status_v2(&out.stdout, is_worktree))
+
+    let has_metadata_file = path.join(".git").is_file();
+    let start = Instant::now();
+    let out = run_git_status(path)?;
+    if !out.status.success() {
+        let error = out.stderr.trim();
+        if error == "fatal: this operation must be run in a work tree"
+            || (error.starts_with("fatal: not a git repository ") && !has_repository_marker(path)?)
+        {
+            return Ok(None);
+        }
+        return Err(format!("git status failed ({}): {error}", out.status));
+    }
+    let is_worktree = if has_metadata_file {
+        let remaining = GIT_PROBE_TIMEOUT
+            .checked_sub(start.elapsed())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or("git observation timed out before worktree discovery")?;
+        let entries = super::list_worktrees(path, remaining)?;
+        if entries.is_empty() {
+            return Err("git worktree list did not report a repository".into());
+        }
+        let root = super::canonicalize_path(path);
+        entries.iter().any(|entry| {
+            !entry.info.is_primary && super::canonicalize_path(&entry.info.path) == root
+        })
+    } else {
+        false
+    };
+    Ok(Some(parse_git_status_v2(&out.stdout, is_worktree)))
+}
+
+fn has_repository_marker(path: &Path) -> Result<bool, String> {
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    // A damaged .git entry can make Git report the same error as a plain directory.
+    for dir in path.ancestors() {
+        match dir.join(".git").symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(false)
 }
 
 /// Queries [`GitWorkspaceStatus`] for `path` with a 2s timeout, returning `None` if not a git repo.
@@ -113,6 +183,65 @@ pub fn git_workspace_status(path: &Path) -> Option<GitWorkspaceStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_observation_does_not_refresh_the_repository_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = super::super::tests::init_temp_repo(temp.path(), "repo");
+        let index = repo.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        // Change only the tracked file's stat data.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join("README.md"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+
+        let (status, branch) = probe_git_status_and_branch(&repo).unwrap();
+        assert!(!status.unwrap().dirty);
+        assert_eq!(branch.as_deref(), Some("main"));
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+
+        let ordinary = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["status", "--porcelain=v2", "--branch"])
+            .env("GIT_OPTIONAL_LOCKS", "1")
+            .output()
+            .unwrap();
+        assert!(ordinary.status.success());
+        assert_ne!(
+            std::fs::read(&index).unwrap(),
+            before,
+            "ordinary status refreshes this fixture's index"
+        );
+    }
+
+    #[test]
+    fn git_runtime_probe_distinguishes_absence_from_index_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let plain = temp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert_eq!(probe_git_status_and_branch(&plain).unwrap(), (None, None));
+
+        let repo = super::super::tests::init_temp_repo(temp.path(), "repo");
+        let (status, branch) = probe_git_status_and_branch(&repo).unwrap();
+        assert!(status.is_some());
+        assert_eq!(branch.as_deref(), Some("main"));
+        std::fs::write(repo.join(".git/index"), "broken").unwrap();
+        assert!(
+            probe_git_status_and_branch(&repo)
+                .unwrap_err()
+                .contains("index file smaller than expected")
+        );
+        let nested = repo.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "broken\n").unwrap();
+        assert!(probe_git_status_and_branch(&nested).is_err());
+        std::fs::rename(repo.join(".git"), repo.join("saved-git")).unwrap();
+        assert_eq!(probe_git_status_and_branch(&nested).unwrap(), (None, None));
+    }
 
     #[test]
     fn parses_git_status_v2_ahead_behind_and_dirty_lines() {

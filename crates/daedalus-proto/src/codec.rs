@@ -40,23 +40,64 @@ where
     T: DeserializeOwned,
 {
     let mut len_buf = [0u8; 4];
-    match reader.read_exact(&mut len_buf).await {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(err) => return Err(CodecError::Io(err)),
+    let prefix_len = reader.read(&mut len_buf).await?;
+    if prefix_len == 0 {
+        return Ok(None);
     }
+    reader
+        .read_exact(&mut len_buf[prefix_len..])
+        .await
+        .map_err(frame_read_error)?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > MAX_FRAME_SIZE {
         return Err(CodecError::FrameTooLarge(len));
     }
     let mut payload = vec![0u8; len];
-    reader.read_exact(&mut payload).await.map_err(|err| {
-        if err.kind() == std::io::ErrorKind::UnexpectedEof {
-            CodecError::Eof
-        } else {
-            CodecError::Io(err)
-        }
-    })?;
+    reader
+        .read_exact(&mut payload)
+        .await
+        .map_err(frame_read_error)?;
     let value = rmp_serde::from_slice(&payload)?;
     Ok(Some(value))
+}
+
+fn frame_read_error(error: std::io::Error) -> CodecError {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof {
+        CodecError::Eof
+    } else {
+        CodecError::Io(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn frame_prefix_distinguishes_clean_eof_from_truncation() {
+        for bytes_read in 0..4 {
+            let mut stream = &[0_u8; 4][..bytes_read];
+            let result = read_frame::<_, String>(&mut stream).await;
+            if bytes_read == 0 {
+                assert!(matches!(result, Ok(None)));
+            } else {
+                assert!(
+                    matches!(result, Err(CodecError::Eof)),
+                    "{bytes_read} bytes: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn frame_prefix_can_arrive_one_byte_at_a_time() {
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let value = "split prefix";
+        let (written, read) = tokio::join!(
+            async move { write_frame(&mut writer, &value).await },
+            async move { read_frame::<_, String>(&mut reader).await }
+        );
+        written.unwrap();
+        assert_eq!(read.unwrap().as_deref(), Some(value));
+    }
 }

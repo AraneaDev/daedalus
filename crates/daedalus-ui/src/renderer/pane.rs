@@ -197,14 +197,19 @@ impl PaneGrid<'_> {
             self.rows.iter().map(|r| (r.abs_row, Vec::new())).collect();
         for (index, hit) in search.matches.iter().enumerate() {
             if let Some(matches) = visible_matches.get_mut(&hit.abs_row) {
-                matches.push((index, hit));
+                matches.push((index, hit.start_col, hit.end_col));
+            }
+            for span in &hit.continuations {
+                if let Some(matches) = visible_matches.get_mut(&span.abs_row) {
+                    matches.push((index, span.start_col, span.end_col));
+                }
             }
         }
         for (row_idx, row) in self.rows.iter().enumerate() {
             let row_y = vp.y + (row_idx as f32) * cell_h;
-            for &(match_idx, m) in &visible_matches[&row.abs_row] {
-                let start_col = (m.start_col as usize).min(self.pane_rect.cols as usize);
-                let end_col = (m.end_col as usize).min(self.pane_rect.cols as usize);
+            for &(match_idx, start, end) in &visible_matches[&row.abs_row] {
+                let start_col = usize::from(start.min(self.pane_rect.cols));
+                let end_col = usize::from(end.min(self.pane_rect.cols));
                 if end_col <= start_col {
                     continue;
                 }
@@ -237,30 +242,16 @@ impl PaneGrid<'_> {
         let (cell_w, cell_h) = self.cell_size;
         // Selection highlight quads
         if let Some(sel) = pane.selection {
-            let (start, end) = sel.normalized();
-            let max_col = self.pane_rect.cols.saturating_sub(1);
-            for (row_idx, grid_row) in self.rows.iter().enumerate() {
-                if grid_row.abs_row < start.abs_row || grid_row.abs_row > end.abs_row {
-                    continue;
-                }
-                let col_start = if grid_row.abs_row == start.abs_row {
-                    start.col
-                } else {
-                    0
-                };
-                let col_end = if grid_row.abs_row == end.abs_row {
-                    end.col.min(max_col)
-                } else {
-                    max_col
-                };
-                if col_start <= col_end {
+            for (row_idx, _, columns) in crate::selection::displayed_selection(self.rows, &sel) {
+                let end = columns.end.min(usize::from(self.pane_rect.cols));
+                if columns.start < end {
                     let row_y = vp.y + (row_idx as f32) * cell_h;
                     emit_cell_run_quad(
                         quads,
                         vp,
                         row_y,
-                        col_start as usize,
-                        col_end as usize + 1,
+                        columns.start,
+                        end,
                         cell_w,
                         cell_h,
                         self.theme.selection_bg,
@@ -323,7 +314,7 @@ impl PaneGrid<'_> {
         let (cell_w, cell_h) = self.cell_size;
         if pane.cursor.visible
             && !matches!(pane.summary.status, PaneStatus::Exited { .. })
-            && pane.scroll_offset == 0
+            && pane.follows_live()
             && pane.cursor.col < self.pane_rect.cols
             && pane.cursor.row < self.pane_rect.rows
         {

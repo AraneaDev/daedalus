@@ -476,13 +476,16 @@ impl WorkspaceLayout {
         }
     }
 
-    pub fn terminal_search_bar(&self, state: &crate::state::AppState, scale: f32) -> Option<Rect> {
+    pub fn terminal_search_pane(&self, state: &crate::state::AppState) -> Option<&PaneRect> {
         let pane_id = state.search.as_ref()?.pane_id;
-        let pane = self
-            .panes
+        self.panes
             .iter()
-            .find(|pane| state.pane_id_for_role(pane.role) == Some(pane_id))?;
-        Some(overlays::search_bar_rect(pane, scale))
+            .find(|pane| state.pane_id_for_role(pane.role) == Some(pane_id))
+    }
+
+    pub fn terminal_search_bar(&self, state: &crate::state::AppState, scale: f32) -> Option<Rect> {
+        self.terminal_search_pane(state)
+            .map(|pane| overlays::search_bar_rect(pane, scale))
     }
 
     pub fn command_palette_button(&self, scale: f32) -> Option<Rect> {

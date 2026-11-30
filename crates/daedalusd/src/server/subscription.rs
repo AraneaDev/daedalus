@@ -16,8 +16,14 @@ impl Subscription {
         project_setup_events: bool,
     ) {
         let mut filter = self.filter.write().await;
+        let pane_ids = pane_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
+        if let Some(allowed) = &pane_ids {
+            filter
+                .pending_resync
+                .retain(|pane_id| allowed.contains(pane_id));
+        }
         filter.active = true;
-        filter.pane_ids = pane_ids.map(|ids| ids.into_iter().collect());
+        filter.pane_ids = pane_ids;
         filter.project_setup_events = project_setup_events;
     }
 
@@ -38,6 +44,8 @@ impl Subscription {
 struct SubscriptionFilter {
     active: bool,
     pane_ids: Option<HashSet<PaneId>>,
+    // Keep dropped-delta markers under the same lock as subscription changes.
+    pending_resync: HashSet<PaneId>,
     /// Older UIs drop the connection on an event variant they do not know, so
     /// `ProjectSetupChanged` is sent only to connections that asked for it.
     project_setup_events: bool,
@@ -116,16 +124,17 @@ pub(super) async fn forward_subscriber_events(
     sub_out_tx: mpsc::Sender<ServerMessage>,
     sub_filter: Arc<Subscription>,
 ) -> SubscriberExit {
-    let mut pending_resync: HashSet<PaneId> = HashSet::new();
-
     loop {
-        let recv_res = if pending_resync.is_empty() {
+        let has_pending_resync = !sub_filter.filter.read().await.pending_resync.is_empty();
+        let recv_res = if !has_pending_resync {
             event_rx.recv().await
         } else {
             tokio::select! {
                 permit = sub_out_tx.reserve() => {
                     match permit {
                         Ok(permit) => {
+                            let mut filter = sub_filter.filter.write().await;
+                            let pending_resync = &mut filter.pending_resync;
                             if let Some(&pane_id) = pending_resync.iter().next() {
                                 pending_resync.remove(&pane_id);
                                 permit.send(ServerMessage::Event(ServerEvent::ResyncRequired {
@@ -133,7 +142,7 @@ pub(super) async fn forward_subscriber_events(
                                 }));
                             }
                             if let DrainResult::Closed =
-                                drain_pending_resync(&mut pending_resync, &sub_out_tx)
+                                drain_pending_resync(pending_resync, &sub_out_tx)
                             {
                                 break;
                             }
@@ -148,14 +157,15 @@ pub(super) async fn forward_subscriber_events(
 
         match recv_res {
             Ok(evt) => {
-                if !sub_filter.filter.read().await.matches(&evt) {
+                let mut filter = sub_filter.filter.write().await;
+                if !filter.matches(&evt) {
                     continue;
                 }
-                match drain_pending_resync(&mut pending_resync, &sub_out_tx) {
+                match drain_pending_resync(&mut filter.pending_resync, &sub_out_tx) {
                     DrainResult::Drained => {}
                     DrainResult::StillFull => {
                         if let ServerEvent::GridDelta(delta) = &evt {
-                            pending_resync.insert(delta.pane_id);
+                            filter.pending_resync.insert(delta.pane_id);
                             continue;
                         }
                     }
@@ -167,17 +177,19 @@ pub(super) async fn forward_subscriber_events(
                         match sub_out_tx.try_send(ServerMessage::Event(evt)) {
                             Ok(()) => {}
                             Err(mpsc::error::TrySendError::Full(_)) => {
-                                pending_resync.insert(pane_id);
+                                filter.pending_resync.insert(pane_id);
                             }
                             Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }
                     }
                     _ => {
+                        drop(filter);
                         if sub_out_tx.send(ServerMessage::Event(evt)).await.is_err() {
                             break;
                         }
+                        let mut filter = sub_filter.filter.write().await;
                         if let DrainResult::Closed =
-                            drain_pending_resync(&mut pending_resync, &sub_out_tx)
+                            drain_pending_resync(&mut filter.pending_resync, &sub_out_tx)
                         {
                             break;
                         }
@@ -292,6 +304,71 @@ pub(super) mod tests {
             .await
             .expect("forwarder did not exit on broadcast close")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pending_resync_survives_only_for_continuously_subscribed_panes() {
+        for unsubscribe in [false, true] {
+            let (event_tx, event_rx) = broadcast::channel(16);
+            let (out_tx, mut out_rx) = mpsc::channel(1);
+            let filter = Arc::new(Subscription::default());
+            let retired = PaneId::new();
+            let retained = PaneId::new();
+            filter.subscribe(Some(vec![retired, retained]), false).await;
+            let handle = tokio::spawn(forward_subscriber_events(
+                event_rx,
+                out_tx,
+                Arc::clone(&filter),
+            ));
+            event_tx.send(dummy_delta(retired, 1)).unwrap();
+            event_tx.send(dummy_delta(retired, 2)).unwrap();
+            if !unsubscribe {
+                event_tx.send(dummy_delta(retained, 1)).unwrap();
+            }
+            // Hold the only output slot until the relay has marked the dropped deltas.
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let expected = if unsubscribe { 1 } else { 2 };
+                while filter.filter.read().await.pending_resync.len() != expected {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("dropped deltas marked pending");
+            if unsubscribe {
+                filter.unsubscribe().await;
+                filter.subscribe(Some(vec![retired, retained]), false).await;
+            } else {
+                filter.subscribe(Some(vec![retained]), false).await;
+            }
+            assert_eq!(
+                out_rx.recv().await.unwrap(),
+                ServerMessage::Event(dummy_delta(retired, 1))
+            );
+            let expected = if unsubscribe {
+                let fresh = dummy_delta(retained, 2);
+                event_tx.send(fresh.clone()).unwrap();
+                fresh
+            } else {
+                ServerEvent::ResyncRequired { pane_id: retained }
+            };
+            let received = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+                .await
+                .expect("retained event")
+                .unwrap();
+            assert_eq!(received, ServerMessage::Event(expected));
+            drop(event_tx);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), handle)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                SubscriberExit::Closed
+            );
+            assert!(
+                out_rx.recv().await.is_none(),
+                "retired recovery must never be queued"
+            );
+        }
     }
 
     #[tokio::test]

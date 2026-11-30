@@ -423,6 +423,169 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
+fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+
+    for (before, after) in [
+        (ApprovalMode::RequireApproval, ApprovalMode::AutoStart),
+        (ApprovalMode::AutoStart, ApprovalMode::RequireApproval),
+    ] {
+        let mut w = Workbench::new();
+        let ws = workspace("Reviewed dispatch policy");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        let mut board = Board {
+            mode: before,
+            orchestrator: Some("lead".into()),
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane: daedalus_proto::PaneId::new(),
+                online: true,
+            }],
+            ..Default::default()
+        };
+        show_board(&mut w, id, board.clone());
+        w.app
+            .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+        let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+        for (field, value) in [
+            (Field::To, "lead"),
+            (Field::Goal, "Review the change"),
+            (Field::DoneWhen, "Record the decision"),
+            (Field::Artifacts, "review.md"),
+        ] {
+            w.app
+                .activate_agent_board(Action::SetField(field, session, value.into()));
+        }
+        w.app.activate_agent_board(Action::Submit);
+        let UiCommand::AgentBoard {
+            ticket,
+            request,
+            check,
+            ..
+        } = w.command()
+        else {
+            panic!("expected the reviewed dispatch");
+        };
+        assert!(matches!(request, Request::Dispatch { .. }));
+        assert_eq!(check.mode, Some(before));
+
+        board_reply(
+            &mut w,
+            id,
+            ticket,
+            Err("The approval policy changed. Review the draft and submit again.".into()),
+        );
+        assert!(w.app.state.agent_board.needs_review);
+        w.app.activate_agent_board(Action::Submit);
+        assert!(w.idle());
+
+        w.app.activate_agent_board(Action::CheckBoard);
+        let refresh = board_request(&w, id, Request::Board);
+        board.mode = after;
+        board_reply(&mut w, id, refresh, Ok(board));
+        let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+        assert_eq!(editor.session, session);
+        assert_eq!(editor.mode, after);
+        assert_eq!(editor.request().unwrap(), request);
+        assert!(w.idle());
+
+        w.app.activate_agent_board(Action::Submit);
+        let UiCommand::AgentBoard {
+            request: retry,
+            check,
+            ..
+        } = w.command()
+        else {
+            panic!("expected a new reviewed dispatch");
+        };
+        assert_eq!(retry, request);
+        assert_eq!(check.mode, Some(after));
+        assert!(w.idle());
+    }
+}
+
+#[test]
+fn standalone_claim_control_explains_managed_work_until_it_is_released() {
+    use daedalus_proto::agent_bus::{Participant, Reply};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Managed claim blocker");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut snapshot = Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane: PaneId::new(),
+            online: true,
+        }],
+        tasks: vec![Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: "Check the output".into(),
+            done_when: "Record checks".into(),
+            artifacts: vec![],
+            claimed: false,
+        }],
+        managed_busy: vec!["builder".into()],
+        ..Board::default()
+    };
+    let claim = Action::Request(Request::Claim {
+        name: "builder".into(),
+    });
+    let blocker = "builder has a managed task to finish or recover.";
+    show_board(&mut w, id, snapshot.clone());
+    let layout = rendered_board(&w);
+    assert!(layout.items.iter().any(|item| item.label == blocker));
+    assert!(
+        layout
+            .items
+            .iter()
+            .all(|item| item.action.as_ref() != Some(&claim))
+    );
+
+    snapshot.managed_busy.clear();
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(snapshot.clone()));
+    let layout = rendered_board(&w);
+    assert!(layout.items.iter().all(|item| item.label != blocker));
+    assert!(
+        layout
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&claim))
+    );
+
+    w.app.activate_agent_board(claim.clone());
+    let ticket = board_request(
+        &w,
+        id,
+        Request::Claim {
+            name: "builder".into(),
+        },
+    );
+    board_detail(&mut w, id, ticket, Reply::Claimed { task: None });
+    assert_eq!(
+        w.app.state.agent_board.notice.as_deref(),
+        Some("No standalone task is ready to claim.")
+    );
+    snapshot.managed_busy.push("builder".into());
+    board_reply(&mut w, id, ticket, Ok(snapshot));
+    let layout = rendered_board(&w);
+    assert!(layout.items.iter().any(|item| item.label == blocker));
+    assert!(
+        layout
+            .items
+            .iter()
+            .all(|item| item.action.as_ref() != Some(&claim))
+    );
+}
+
+#[test]
 fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     use daedalus_proto::agent_bus::{Outcome, Participant};
     use daedalus_ui::agent_board::{EditorKind, Field, Tab};
@@ -1060,7 +1223,7 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     board_detail(&mut w, id, pending, Reply::Claimed { task: None });
     assert_eq!(
         w.app.state.agent_board.notice.as_deref(),
-        Some("No task is ready to claim.")
+        Some("No standalone task is ready to claim.")
     );
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
@@ -1351,13 +1514,16 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
     let mut w = Workbench::new();
     let ws = workspace("Managed goal");
     let id = ws.id;
-    w.app.state.set_workspaces(vec![ws]);
+    let other = workspace("Another workspace");
+    let other_id = other.id;
+    w.app.state.set_workspaces(vec![ws, other]);
     w.app.state.agent_board.plans_supported = true;
     w.app.open_agent_board();
     w.app.poll_agent_board(Instant::now());
     let UiCommand::AgentPlan {
         ticket,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("opening the board should read the typed plan snapshot");
@@ -1410,6 +1576,7 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
                 workspace_id,
                 command,
             },
+        ..
     } = w.command()
     else {
         panic!("submitting a goal should use the typed plan action");
@@ -1432,12 +1599,16 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
     w.app.activate_agent_board(Action::Submit);
     let UiCommand::AgentPlan {
         request: ActionRequest::AgentPlanApply { command: retry, .. },
+        scope,
         ..
     } = w.command()
     else {
         panic!("retry should resubmit the same goal directly");
     };
     assert_eq!(command, retry);
+    assert!(scope.is_current());
+    w.app.state.select_workspace(other_id);
+    assert!(!scope.is_current());
 }
 
 fn start_managed_board(
@@ -1454,6 +1625,7 @@ fn start_managed_board(
     let UiCommand::AgentPlan {
         ticket,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("opening the board must fetch plan state");
@@ -1553,6 +1725,7 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
                         revision: 2,
                     },
             },
+        ..
     } = w.command()
     else {
         panic!("approval must name the rendered proposal revision");
@@ -1569,6 +1742,7 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
     let UiCommand::AgentPlan {
         ticket: refresh,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("a stale approval must refresh the proposal");
@@ -1743,3 +1917,108 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
 }
 
 mod plans;
+
+#[test]
+fn submitted_standalone_board_editor_pauses_edits_until_failure() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Submitted standalone draft");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = Board {
+        mode: ApprovalMode::RequireApproval,
+        orchestrator: Some("lead".into()),
+        participants: vec![Participant {
+            name: "lead".into(),
+            pane: daedalus_proto::PaneId::new(),
+            online: true,
+        }],
+        ..Default::default()
+    };
+    show_board(&mut w, id, board.clone());
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    for (field, value) in [
+        (Field::To, "lead"),
+        (Field::DoneWhen, "Checks pass"),
+        (Field::Goal, "Run checks"),
+    ] {
+        w.app
+            .activate_agent_board(Action::SetField(field, session, value.into()));
+    }
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
+    );
+    let UiCommand::AgentBoard {
+        request: Request::Dispatch { goal, .. },
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("expected standalone dispatch");
+    };
+    assert_eq!(goal, "Run checks");
+    w.app.commit_text(" with newer text".into());
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(editor.value(Field::Goal), "Run checks");
+    w.app.activate_agent_board(Action::SetField(
+        Field::Goal,
+        session,
+        "stale accessibility edit".into(),
+    ));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Goal),
+        "Run checks"
+    );
+    let pending = rendered_board(&w);
+    assert!(
+        pending
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::CancelEdit))
+    );
+    assert!(
+        !pending
+            .items
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Field(..))))
+    );
+
+    board_reply(
+        &mut w,
+        id,
+        ticket,
+        Err("Could not complete dispatch".into()),
+    );
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        session
+    );
+    w.app.activate_agent_board(Action::SetField(
+        Field::Goal,
+        session,
+        "Retry these checks".into(),
+    ));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Goal),
+        "Retry these checks"
+    );
+    assert!(w.idle());
+}

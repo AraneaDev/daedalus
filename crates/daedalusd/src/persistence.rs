@@ -1,5 +1,6 @@
 use daedalus_proto::{Assignment, WorkspaceId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 #[cfg(unix)]
@@ -16,11 +17,31 @@ pub struct PersistedWorkspace {
     pub id: WorkspaceId,
     pub name: String,
     pub root_dir: PathBuf,
+    /// The canonical target verified when registering this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_checkout_root: Option<PathBuf>,
+    /// The registered alias was present but its checkout was unavailable during restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_checkout_target: bool,
     pub slot_index: u16,
     #[serde(default)]
     pub manual_launch: bool,
     #[serde(default)]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_project_override: Option<String>,
+}
+
+impl PersistedWorkspace {
+    pub(crate) fn awaiting_registered_checkout(&self) -> Option<&Path> {
+        if self.awaiting_checkout_target {
+            self.registered_checkout_root.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +85,8 @@ pub struct PersistedState {
     pub project_setups: Vec<PersistedProjectSetup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspace_setups: Vec<PersistedWorkspaceSetup>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired_compose_projects: BTreeSet<String>,
 }
 
 impl Default for PersistedState {
@@ -74,6 +97,7 @@ impl Default for PersistedState {
             recent_projects: Vec::new(),
             project_setups: Vec::new(),
             workspace_setups: Vec::new(),
+            retired_compose_projects: BTreeSet::new(),
         }
     }
 }
@@ -207,9 +231,13 @@ mod tests {
                 id: WorkspaceId::new(),
                 name: "alpha".to_string(),
                 root_dir: PathBuf::from("/tmp/alpha"),
+                registered_checkout_root: Some(PathBuf::from("/tmp/canonical-alpha")),
+                awaiting_checkout_target: false,
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: Some("agy".to_string()),
+                compose_project_name: Some("alpha".to_string()),
+                compose_project_override: None,
             }],
             ..PersistedState::default()
         };
@@ -300,9 +328,13 @@ mod tests {
                 id: WorkspaceId::new(),
                 name: "one".to_string(),
                 root_dir: PathBuf::from("/tmp/one"),
+                registered_checkout_root: None,
+                awaiting_checkout_target: false,
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: None,
+                compose_project_name: None,
+                compose_project_override: Some("external".to_string()),
             }],
             ..PersistedState::default()
         };
@@ -314,9 +346,13 @@ mod tests {
                 id: WorkspaceId::new(),
                 name: "two".to_string(),
                 root_dir: PathBuf::from("/tmp/two"),
+                registered_checkout_root: None,
+                awaiting_checkout_target: false,
                 slot_index: 1,
                 manual_launch: false,
                 agent_preset: Some("claude".to_string()),
+                compose_project_name: None,
+                compose_project_override: None,
             }],
             ..PersistedState::default()
         };
@@ -355,6 +391,7 @@ mod tests {
                 }],
             }],
             workspace_setups: Vec::new(),
+            retired_compose_projects: BTreeSet::from(["shared-legacy".to_string()]),
         }
     }
 

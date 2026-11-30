@@ -1,6 +1,6 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
-use super::{UiEvent, UiEventSink};
+use super::{PaneSelection, UiEvent, UiEventSink};
 use crate::state::AgentPreset;
 use daedalus_proto::actions::{
     ActionRequest, ActionResult, ClientActionSource, DefaultAgent, PaneProvisionOptions,
@@ -82,6 +82,7 @@ pub(super) async fn add_agent(
     preset: AgentPreset,
     cols: u16,
     rows: u16,
+    navigation: u64,
 ) -> Result<(), RpcError> {
     let response = conn
         .call(ClientMessage::SpawnPane {
@@ -96,7 +97,14 @@ pub(super) async fn add_agent(
         .await?;
     match response {
         ResponsePayload::PaneSpawned(summary) => {
-            publish_pane(conn, sink, summary, Some(preset), true).await
+            publish_pane(
+                conn,
+                sink,
+                summary,
+                Some(preset),
+                PaneSelection::IfCurrent(navigation),
+            )
+            .await
         }
         _ => Err(typed_actions::unexpected("agent launch")),
     }
@@ -108,8 +116,8 @@ pub(super) async fn replace_agent_preset(
     workspace_id: WorkspaceId,
     old_pane_id: Option<PaneId>,
     preset: AgentPreset,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    navigation: u64,
 ) -> Result<(), RpcError> {
     let summary = match conn
         .call(ClientMessage::ReplaceAgentPane {
@@ -129,7 +137,13 @@ pub(super) async fn replace_agent_preset(
     };
 
     let pane_id = summary.id;
-    emit_spawned_pane(conn, sink, summary, Some(preset), true);
+    emit_spawned_pane(
+        conn,
+        sink,
+        summary,
+        Some(preset),
+        PaneSelection::IfCurrent(navigation),
+    );
 
     if let Some(pane_id) = old_pane_id {
         sink.emit(UiEvent::PaneClosed { pane_id });
@@ -265,11 +279,15 @@ async fn publish_provisioned(
             .iter()
             .find(|pane| Some(pane.id) == outcome.pane_id)
         {
-            let select_tab = outcome.role == PaneRole::Agent
+            let select_tab = if outcome.role == PaneRole::Agent
                 && matches!(
                     outcome.state,
                     ProvisionState::Started | ProvisionState::StartedFallbackShell
-                );
+                ) {
+                PaneSelection::Select
+            } else {
+                PaneSelection::Unspecified
+            };
             publish_pane(conn, sink, pane.clone(), None, select_tab).await?;
         }
     }
@@ -450,7 +468,7 @@ pub(super) fn emit_spawned_pane(
     sink: &Arc<dyn UiEventSink>,
     mut summary: daedalus_proto::PaneSummary,
     legacy_preset: Option<AgentPreset>,
-    select_tab: bool,
+    select_tab: PaneSelection,
 ) {
     // A new daemon's missing preset represents an unrecognized executable. Older
     // daemons can omit the tag even when the launch command has a known preset.
@@ -468,7 +486,7 @@ async fn publish_pane(
     sink: &Arc<dyn UiEventSink>,
     summary: daedalus_proto::PaneSummary,
     legacy_preset: Option<AgentPreset>,
-    select_tab: bool,
+    select_tab: PaneSelection,
 ) -> Result<(), RpcError> {
     let pane_id = summary.id;
     emit_spawned_pane(conn, sink, summary, legacy_preset, select_tab);
@@ -491,7 +509,7 @@ async fn spawn_workspace_panes(
     // Older daemons expose only the empty/nonempty distinction and the SpawnPane RPC.
     if !ws.needs_default_panes() {
         for pane in &ws.panes {
-            publish_pane(conn, sink, pane.clone(), None, false).await?;
+            publish_pane(conn, sink, pane.clone(), None, PaneSelection::Unspecified).await?;
         }
         return Ok(());
     }
@@ -553,12 +571,17 @@ async fn spawn_workspace_panes(
                         agent_preset = started_shell.then_some(AgentPreset::Shell);
                     }
                 }
-                (summary, role == PaneRole::Agent)
+                let select_tab = if role == PaneRole::Agent {
+                    PaneSelection::Select
+                } else {
+                    PaneSelection::Unspecified
+                };
+                (summary, select_tab)
             }
             ResponsePayload::DefaultPaneExisting(Some(summary)) => {
                 // Another client may have chosen a different preset.
                 agent_preset = None;
-                (summary, false)
+                (summary, PaneSelection::Unspecified)
             }
             ResponsePayload::DefaultPaneExisting(None) => continue,
             _ => {
@@ -630,6 +653,7 @@ mod tests {
             panes: vec![],
             port_offset: 0,
             compose_project_name: None,
+            compose_teardown_available: None,
             git_branch: None,
             git_status: None,
             bound_ports: vec![],
@@ -763,6 +787,7 @@ mod tests {
             preset: AgentPreset::Agy,
             cols: 80,
             rows: 24,
+            navigation: 0,
         };
         let peer = async {
             let req = tokio::time::timeout(

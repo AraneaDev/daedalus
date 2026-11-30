@@ -25,10 +25,12 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId, default_socket_path};
 use daedalus_ui::bridge::{BridgeConfig, UiCommand, UiEvent, UiEventSink};
 use daedalus_ui::config::UiConfig;
 use daedalus_ui::input::{
-    KeyRepeatGuard, UiAction, filter_modal_text, translate_overlay_key, windows_terminal_shortcut,
+    KeyRepeatGuard, UiAction, filter_modal_text, translate_overlay_key_with_modes,
+    windows_terminal_shortcut,
 };
 use daedalus_ui::layout::overlays::picker_row_stride;
 use daedalus_ui::layout::{HitTarget, hit_test};
+use daedalus_ui::recap::RecapEntry;
 use daedalus_ui::renderer::GpuRenderer;
 use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
 use tracing_subscriber::EnvFilter;
@@ -52,6 +54,7 @@ enum ScrollTarget {
     Recipients,
     Actions,
     Pane(PaneId),
+    TerminalMouse(PaneId),
 }
 
 #[derive(Default)]
@@ -124,11 +127,21 @@ impl From<accesskit_winit::Event> for AppEvent {
     }
 }
 
-struct EventLoopProxySink(EventLoopProxy<AppEvent>);
+struct EventLoopProxySink {
+    proxy: EventLoopProxy<AppEvent>,
+    active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
+}
 
 impl UiEventSink for EventLoopProxySink {
     fn emit(&self, event: UiEvent) {
-        let _ = self.0.send_event(AppEvent::Daemon(event));
+        let _ = self.proxy.send_event(AppEvent::Daemon(event));
+    }
+
+    fn active_workspace_hint(&self) -> Option<WorkspaceId> {
+        *self
+            .active_workspace
+            .lock()
+            .expect("active workspace synchronization")
     }
 }
 
@@ -148,7 +161,7 @@ struct DaedalusApp {
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
     diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
-    runner_failure_ticket: Option<(WorkspaceId, PaneId, uuid::Uuid)>,
+    runner_failure_ticket: Option<dialog_actions::RunnerFailureReview>,
     diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
     focused: bool,
     occluded: bool,
@@ -160,12 +173,19 @@ struct DaedalusApp {
     terminal_controls: accessibility::TerminalControls,
     last_accessibility_tree: Option<accesskit::TreeUpdate>,
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
+    bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
+    deferred_snapshot_needed: std::collections::HashSet<PaneId>,
+    live_snapshot_retries: std::collections::HashMap<PaneId, daemon_events::LiveSnapshotRetry>,
+    anchored_scrollback_supported: bool,
+    pending_find_anchor: Option<terminal_search::FindAnchor>,
     state: AppState,
     modifiers: ModifiersState,
     key_repeats: KeyRepeatGuard,
     pointer: pointer::PointerState,
     wheel_scroll: WheelScroll,
     pending_resize_flush_at: Option<Instant>,
+    resize_requests: std::collections::HashMap<PaneId, viewport::ResizeRequest>,
+    next_resize_ticket: u64,
     clipboard: Option<arboard::Clipboard>,
 }
 
@@ -244,26 +264,50 @@ impl DaedalusApp {
             terminal_controls: accessibility::TerminalControls::default(),
             last_accessibility_tree: None,
             bridge: None,
+            bridge_active_workspace: Default::default(),
+            deferred_snapshot_needed: Default::default(),
+            live_snapshot_retries: Default::default(),
+            anchored_scrollback_supported: false,
+            pending_find_anchor: None,
             state,
             modifiers: ModifiersState::empty(),
             key_repeats: KeyRepeatGuard::default(),
             pointer: pointer::PointerState::default(),
             wheel_scroll: WheelScroll::default(),
             pending_resize_flush_at: None,
+            resize_requests: Default::default(),
+            next_resize_ticket: 0,
             clipboard: None,
         }
     }
 
+    fn sync_bridge_workspace(&mut self) {
+        let active = self.state.active_workspace_id;
+        {
+            let mut hint = self
+                .bridge_active_workspace
+                .lock()
+                .expect("active workspace synchronization");
+            if *hint == active {
+                return;
+            }
+            *hint = active;
+        }
+        self.retire_inactive_snapshot_retries();
+        if let Some(workspace_id) = active {
+            self.retry_deferred_snapshots(workspace_id);
+        }
+    }
+
     fn sync_history_visit(&mut self) {
+        self.sync_bridge_workspace();
         let visible = self.focused
             && !self.occluded
-            && !self.state.setup_review.open
-            && !self.state.settings.open
-            && !self.state.workspace_form.open
-            && !self.state.worktree_modal.open
-            && !self.state.close_modal.open
-            && !self.state.picker.open
-            && !self.state.action_palette.open;
+            && !daedalus_ui::agent_board::is_visible(&self.state)
+            && matches!(
+                self.state.active_overlay(),
+                None | Some(ActiveOverlay::Search)
+            );
         if visible
             && let Some(id) = self.state.focused_pane_id()
             && let Some(pane) = self.state.panes.get_mut(&id)
@@ -383,16 +427,22 @@ impl DaedalusApp {
 
     fn activate_workspace(&mut self, id: WorkspaceId) {
         self.state.focused_divider = None;
-        if self.state.active_workspace_id == Some(id)
-            || !self
-                .state
-                .workspaces
-                .iter()
-                .any(|workspace| workspace.id == id)
+        if self.state.active_workspace_id == Some(id) {
+            self.resume_setup_installer_review(id);
+            return;
+        }
+        if !self
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == id)
         {
             return;
         }
         self.state.select_workspace(id);
+        self.pointer.retire_selection_gestures(&self.state);
+        self.resume_setup_installer_review(id);
+        self.sync_bridge_workspace();
         self.prepare_active_workbench_layout();
         self.state.close_search();
         self.ensure_active_workspace_panes();
@@ -552,6 +602,16 @@ impl DaedalusApp {
             UiAction::CopySelection => self.copy_focused_selection(),
             UiAction::PasteClipboard => self.paste_clipboard_to_focused(),
             UiAction::ForwardFailureToAgent => self.forward_runner_failure_to_agent(),
+            UiAction::FailureRecipientConfirm => {
+                if let Some(choices) = self.state.failure_recipients.take() {
+                    self.send_failure_to_recipient(choices);
+                }
+                self.request_redraw();
+            }
+            UiAction::FailureRecipientCancel => {
+                self.state.failure_recipients = None;
+                self.request_redraw();
+            }
             UiAction::FontZoomIn => self.apply_font_size_delta(1.0),
             UiAction::FontZoomOut => self.apply_font_size_delta(-1.0),
             UiAction::FontZoomReset => self.set_font_size(self.ui_config.font_size),
@@ -604,6 +664,7 @@ impl DaedalusApp {
             | UiAction::SendBytes(_) => self.handle_terminal_action(action),
             UiAction::Ignore => {}
         }
+        self.pointer.retire_selection_gestures(&self.state);
     }
 
     fn key_pressed(
@@ -614,6 +675,9 @@ impl DaedalusApp {
         repeat: bool,
     ) {
         let overlay = self.state.active_overlay();
+        if overlay.is_none() {
+            self.retire_unpainted_recap_focus();
+        }
         if overlay.is_none() && self.handle_divider_key(physical_key, logical_key, repeat) {
             return;
         }
@@ -638,11 +702,11 @@ impl DaedalusApp {
             match logical_key {
                 Key::Named(NamedKey::ArrowUp) => choices.advance(-1),
                 Key::Named(NamedKey::ArrowDown) => choices.advance(1),
-                Key::Named(NamedKey::Escape) => self.state.failure_recipients = None,
+                Key::Named(NamedKey::Escape) => {
+                    self.handle_ui_action(UiAction::FailureRecipientCancel)
+                }
                 Key::Named(NamedKey::Enter) if !repeat => {
-                    if let Some(choices) = self.state.failure_recipients.take() {
-                        self.send_failure_to_recipient(choices);
-                    }
+                    self.handle_ui_action(UiAction::FailureRecipientConfirm);
                 }
                 _ => {}
             }
@@ -682,12 +746,18 @@ impl DaedalusApp {
             None
         };
         let action = terminal_shortcut.unwrap_or_else(|| {
-            translate_overlay_key(
+            let modes = self
+                .state
+                .focused_pane_id()
+                .and_then(|id| self.state.panes.get(&id))
+                .map_or_else(Default::default, |pane| pane.terminal_modes);
+            translate_overlay_key_with_modes(
                 logical_key,
                 text,
                 self.modifiers,
                 overlay,
                 cfg!(target_os = "macos"),
+                modes,
             )
         });
         let action = self.key_repeats.press(physical_key, repeat, action);
@@ -695,6 +765,9 @@ impl DaedalusApp {
     }
 
     fn commit_text(&mut self, text: String) {
+        if self.state.active_overlay().is_none() {
+            self.retire_unpainted_recap_focus();
+        }
         if self.state.active_overlay().is_none() && self.agent_board_text(&text) {
             return;
         }
@@ -751,6 +824,56 @@ impl DaedalusApp {
         }
     }
 
+    fn focus_recap(&mut self, row: Option<RecapEntry>) {
+        let mut changed = self.state.recap.keyboard_row != row;
+        if row.is_some() {
+            changed |= self.state.focused_divider.take().is_some();
+            changed |= self.state.agent_board.focused.take().is_some();
+        }
+        self.state.recap.keyboard_row = row;
+        if changed {
+            self.request_redraw();
+        }
+    }
+
+    fn activate_recap(&mut self, row: RecapEntry) -> bool {
+        if self.state.recap_row_target(&row).is_none() {
+            return false;
+        }
+        self.focus_recap(Some(row.clone()));
+        if self.state.focus_recap_row(&row) {
+            self.schedule_resize_flush();
+            self.request_redraw();
+        }
+        true
+    }
+
+    fn retire_unpainted_recap_focus(&mut self) {
+        if let Some(row) = self.state.recap.keyboard_row.as_ref()
+            && (self.state.recap_row_target(row).is_none()
+                || !self.renderer.as_ref().is_some_and(|renderer| {
+                    renderer
+                        .recap_targets(self.state.active_workspace_id)
+                        .iter()
+                        .any(|(_, painted)| painted == row)
+                }))
+        {
+            self.focus_recap(None);
+        }
+    }
+
+    fn handle_recap_accessibility(&mut self, request: &accesskit::ActionRequest) -> bool {
+        let Some(row) = self.terminal_controls.recap_action(&self.state, request) else {
+            return false;
+        };
+        if request.action == accesskit::Action::Focus {
+            self.focus_recap(Some(row));
+        } else {
+            self.activate_recap(row);
+        }
+        true
+    }
+
     fn handle_recap_key(&mut self, key: &winit::keyboard::Key, repeat: bool) -> bool {
         use winit::keyboard::{Key, NamedKey};
         let open = daedalus_ui::input::is_primary_shift_char(
@@ -762,19 +885,23 @@ impl DaedalusApp {
         if !open && self.state.recap.keyboard_row.is_none() {
             return false;
         }
-        let targets = self
+        let targets: Vec<&RecapEntry> = self
             .renderer
             .as_ref()
-            .map_or(&[][..], |r| r.recap_targets());
+            .into_iter()
+            .flat_map(|renderer| renderer.recap_targets(self.state.active_workspace_id))
+            .map(|(_, row)| row)
+            .filter(|row| self.state.recap_row_target(row).is_some())
+            .collect();
         let selected = self
             .state
             .recap
             .keyboard_row
             .as_ref()
-            .and_then(|current| targets.iter().position(|(_, row)| row == current));
+            .and_then(|current| targets.iter().position(|row| *row == current));
         if !repeat {
-            self.state.recap.keyboard_row = match key {
-                _ if open => targets.first().map(|(_, row)| row.clone()),
+            let next = match key {
+                _ if open => targets.first().map(|row| (*row).clone()),
                 Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) if !targets.is_empty() => {
                     let index = selected.unwrap_or(0);
                     let next = if matches!(key, Key::Named(NamedKey::ArrowUp)) {
@@ -782,21 +909,18 @@ impl DaedalusApp {
                     } else {
                         (index + 1) % targets.len()
                     };
-                    Some(targets[next].1.clone())
+                    Some(targets[next].clone())
                 }
                 Key::Named(NamedKey::Enter) => {
                     if let Some(index) = selected {
-                        let row = targets[index].1.clone();
-                        if self.state.focus_recap_row(&row) {
-                            self.schedule_resize_flush();
-                        }
+                        self.activate_recap(targets[index].clone());
                     }
                     None
                 }
                 Key::Named(NamedKey::Escape) => None,
-                _ => self.state.recap.keyboard_row.take(),
+                _ => self.state.recap.keyboard_row.clone(),
             };
-            self.request_redraw();
+            self.focus_recap(next);
         }
         true
     }
@@ -844,6 +968,7 @@ impl DaedalusApp {
                 if let Some(pane) = self.state.panes.get(&id) {
                     self.state
                         .select_session(pane.summary.workspace_id, pane.summary.role, id);
+                    self.pointer.retire_selection_gestures(&self.state);
                     self.claim_focused_terminal_size();
                     self.schedule_resize_flush();
                     self.request_redraw();
@@ -950,10 +1075,9 @@ impl DaedalusApp {
             return;
         }
 
-        if layout
-            .preview_panel(&self.state, scale_factor)
-            .is_some_and(|rect| rect.contains(self.pointer.position.0, self.pointer.position.1))
-        {
+        let preview =
+            pointer::preview_at(&layout, &self.state, scale_factor, self.pointer.position);
+        if matches!(preview, Some(pointer::PreviewTarget::Panel)) {
             return;
         }
         if let Some(list) = layout.sidebar_content.as_ref()
@@ -973,7 +1097,7 @@ impl DaedalusApp {
             return;
         }
 
-        let target_role = match hit_test(
+        let target = hit_test(
             &layout,
             self.state.workspaces.len(),
             scale_factor,
@@ -981,7 +1105,14 @@ impl DaedalusApp {
             cell_h,
             self.pointer.position.0,
             self.pointer.position.1,
-        ) {
+        );
+        if preview.is_none()
+            && let HitTarget::PaneViewport { role, col, row } = target
+            && self.report_terminal_wheel(role, (col, row), delta, cell_h)
+        {
+            return;
+        }
+        let target_role = match target {
             HitTarget::PaneViewport { role, .. }
             | HitTarget::PaneHeader(role)
             | HitTarget::PaneHeaderAction(role) => Some(role),
@@ -994,7 +1125,7 @@ impl DaedalusApp {
             let steps = self
                 .wheel_scroll
                 .steps(ScrollTarget::Pane(pane_id), delta, cell_h);
-            self.scroll_pane(role, steps);
+            self.scroll_pane(pane_id, steps, layout.pane(role).map(|pane| pane.rows));
         } else {
             self.wheel_scroll = WheelScroll::default();
         }

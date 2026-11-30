@@ -73,14 +73,35 @@ pub trait VtEngine: Send {
     fn snapshot(&self, pane_id: PaneId, seq: u64) -> GridSnapshot;
     fn terminal_modes(&self) -> TerminalModes;
     fn scrollback_len(&self) -> usize;
+    fn history_generation(&self) -> u64;
+    /// Returns up to `count` rows ending at the requested offset, clamped so
+    /// a page smaller than the viewport can still reach the oldest history.
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow>;
+    /// Finds the physical page containing a retained absolute row.
+    fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize>;
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch>;
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta>;
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String;
+    /// Captures recent output for a failure trace, preserving logical line breaks.
+    fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        self.slice_plain_text(start_abs_row, end_abs_row)
+    }
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String;
+    /// Reads a captured shell input row and adjacent soft-wrapped continuations.
+    fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
+        self.row_text_from(abs_row, start_col)
+    }
     fn cursor(&self) -> CursorState;
     fn current_abs_row(&self) -> u64;
     fn backend_name(&self) -> &'static str;
+}
+
+fn centered_history_offset(index: usize, total: usize, count: usize) -> Option<usize> {
+    (count > 0 && index < total).then(|| {
+        total
+            .saturating_sub(index.saturating_add(count.div_ceil(2)))
+            .min(total.saturating_sub(count))
+    })
 }
 
 pub fn create_vt_engine(config: VtConfig) -> Box<dyn VtEngine> {
@@ -225,6 +246,73 @@ mod tests {
     }
 
     #[test]
+    fn private_keyboard_modifiers_do_not_change_text_attributes() {
+        fn exercise(mut vt: impl VtEngine) {
+            vt.feed(b"A\x1b[>4;2mB\x1b[0mC\x1b[4;2mD");
+            let snapshot = vt.snapshot(PaneId::new(), 0);
+            let cells = &snapshot.rows_data[0].cells;
+            assert_eq!(cells[0].flags, CellFlags::empty());
+            assert_eq!(cells[1].flags, CellFlags::empty());
+            assert_eq!(cells[2].flags, CellFlags::empty());
+            assert!(
+                cells[3]
+                    .flags
+                    .contains(CellFlags::UNDERLINE | CellFlags::DIM)
+            );
+        }
+        let config = VtConfig {
+            cols: 10,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn renders_grouped_foreground_and_background_sgr_colors() {
+        fn exercise(mut vt: impl VtEngine) {
+            vt.feed(b"\x1b[38:2::10:20:30mA\x1b[0;48:5:123;1mB\x1b[0;38;2;10;20;30;48;5;123mC");
+            let snapshot = vt.snapshot(PaneId::new(), 0);
+            let cells = &snapshot.rows_data[0].cells;
+            assert_eq!(cells[0].fg, Color::Rgb(10, 20, 30));
+            assert_eq!(cells[0].bg, Color::Default);
+            assert_eq!(cells[1].fg, Color::Default);
+            assert_eq!(cells[1].bg, Color::Indexed(123));
+            assert!(cells[1].flags.contains(CellFlags::BOLD));
+            assert_eq!(cells[2].fg, cells[0].fg);
+            assert_eq!(cells[2].bg, cells[1].bg);
+        }
+        let config = VtConfig {
+            cols: 10,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn renders_mixed_sgr_color_separators_and_ignores_invalid_components() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 10,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        vt.feed(b"\x1b[38;2::10:20:30;48;5:123mA\x1b[38:2::256:0:0;48:5:300;1mB");
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let cells = &snapshot.rows_data[0].cells;
+        assert_eq!(cells[0].fg, Color::Rgb(10, 20, 30));
+        assert_eq!(cells[0].bg, Color::Indexed(123));
+        assert_eq!(cells[0].flags, CellFlags::empty());
+        assert_eq!(cells[1].fg, cells[0].fg);
+        assert_eq!(cells[1].bg, cells[0].bg);
+        assert_eq!(cells[1].flags, CellFlags::BOLD);
+    }
+
+    #[test]
     fn handles_scrollback_and_carriage_return_overwrites() {
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 20,
@@ -234,6 +322,183 @@ mod tests {
         vt.feed(b"line0\r\nline1\r\nloading...\rDONE!     \r\nline3\r\nline4");
         let sliced = vt.slice_plain_text(0, vt.current_abs_row());
         assert_eq!(sliced, "line0\nline1\nDONE!\nline3\nline4");
+    }
+
+    #[test]
+    fn cursor_save_restores_location_rendition_and_pending_wrap() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 4,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            vt.feed(b"\x1b[31;44;1mA\x1b7\x1b[2;1H\x1b[0mB\x1b8C");
+            let snap = vt.snapshot(pane, 1);
+            let (first, restored) = (&snap.rows_data[0].cells[0], &snap.rows_data[0].cells[1]);
+            assert_eq!(restored.text, "C");
+            assert_eq!(
+                (restored.fg, restored.bg, restored.flags),
+                (first.fg, first.bg, first.flags)
+            );
+            assert!(restored.flags.contains(CellFlags::BOLD));
+            assert_eq!(snap.rows_data[1].cells[0].text, "B");
+
+            vt.feed(b"\x1bcABCDE\x1b7\x1b[2;2H\x1b8Z");
+            let snap = vt.snapshot(pane, 2);
+            assert_eq!(snap.rows_data[0].cells[4].text, "E");
+            assert_eq!(snap.rows_data[1].cells[0].text, "Z");
+
+            vt.feed(b"\x1bc\x1b[2;3H\x1b[31m\x1b8N");
+            let snap = vt.snapshot(pane, 3);
+            assert_eq!(snap.rows_data[0].cells[0].text, "N");
+            assert_eq!(snap.rows_data[0].cells[0].fg, Color::Default);
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn builtin_cursor_save_is_independent_in_the_alternate_screen() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 4,
+        });
+        vt.feed(b"A\x1b7\x1b[2;3H\x1b[?1049hALT\x1b7\x1b[3;4H\x1b8B");
+        assert_eq!(vt.row_text_from(0, 0).trim_end(), "ALTB");
+        vt.feed(b"\x1b[?1049l\x1b8C");
+        assert_eq!(vt.row_text_from(0, 0).trim_end(), "AC");
+    }
+
+    #[test]
+    fn cursor_motion_cancels_pending_wrap_at_the_visible_column() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 4,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            let cases: &[(&[u8], [&str; 3])] = &[
+                (b"ABCDE\x08Z", ["ABCZE", "", ""]),
+                (b"ABCDE\x1b[DZ", ["ABCZE", "", ""]),
+                (b"ABCDE\x1b[BZ", ["ABCDE", "    Z", ""]),
+                (b"\x1b[2;1HABCDE\x1b[AZ", ["    Z", "ABCDE", ""]),
+                (b"ABCDE\nZ", ["ABCDE", "    Z", ""]),
+            ];
+            for (input, expected) in cases {
+                vt.feed(b"\x1bc");
+                vt.feed(input);
+                let actual: Vec<_> = vt
+                    .snapshot(pane, 1)
+                    .rows_data
+                    .into_iter()
+                    .map(|row| {
+                        row.cells
+                            .into_iter()
+                            .map(|cell| cell.text)
+                            .collect::<String>()
+                            .trim_end()
+                            .to_owned()
+                    })
+                    .collect();
+                assert_eq!(actual, *expected, "input: {input:?}");
+            }
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn application_cursor_mode_emits_mode_only_updates_and_resets() {
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            vt.take_dirty_delta(pane, 0);
+            vt.feed(b"\x1b[?");
+            assert!(!vt.terminal_modes().application_cursor);
+            vt.feed(b"1h\x1b=");
+            let enabled = vt.take_dirty_delta(pane, 1).unwrap();
+            assert!(enabled.dirty_rows.is_empty());
+            assert!(enabled.terminal_modes.application_cursor);
+            assert!(vt.snapshot(pane, 1).terminal_modes.application_cursor);
+            vt.feed(b"\x1b[?1l\x1b>");
+            assert!(
+                !vt.take_dirty_delta(pane, 2)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+            vt.feed(b"\x1b[?1h");
+            assert!(
+                vt.take_dirty_delta(pane, 3)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+            vt.feed(b"\x1b[!p");
+            assert!(
+                !vt.take_dirty_delta(pane, 4)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+            vt.feed(b"\x1b[?1h\x1bc");
+            assert!(
+                !vt.take_dirty_delta(pane, 5)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+        };
+        check(&mut BuiltinVt::new(VtConfig::default()));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(VtConfig::default()));
+    }
+
+    #[test]
+    fn anchored_history_uses_physical_order_after_partial_scrolling() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 4,
+            scrollback_limit: 200,
+        });
+        for row in 0..103 {
+            vt.feed(format!("row{row}\r\n").as_bytes());
+        }
+        vt.feed(b"target\x1b[2;3r\x1b[3;1H\n\n\n\n\n\n\n\n\n\n\x1b[r\x1b[4;1H\n\n\n\n");
+        let abs_row = vt.search("target", true)[0].abs_row;
+        assert_eq!(abs_row, 103);
+        let offset = vt.history_offset_at(abs_row, 4).unwrap();
+        assert_eq!(offset, 3);
+        let rows = vt.scrollback_window(offset, 4);
+        assert_eq!(
+            rows.into_iter().map(|row| row.abs_row).collect::<Vec<_>>(),
+            [112, 113, 103, 114],
+        );
+        assert_eq!(vt.history_offset_at(101, 4), None);
+        assert_eq!(vt.history_offset_at(abs_row, 0), None);
+    }
+
+    #[test]
+    fn anchored_history_rejects_evicted_rows_and_can_resolve_the_live_page() {
+        let config = VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 2,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            vt.feed(b"out\r\none\r\ntwo\r\nthree\r\nfour\r\nlive");
+            assert_eq!(vt.history_offset_at(0, 3), None);
+            assert_eq!(vt.history_offset_at(1, 3), Some(2));
+            assert_eq!(vt.history_offset_at(vt.current_abs_row(), 3), Some(0));
+            assert_eq!(vt.history_offset_at(u64::MAX, 3), None);
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
     }
 
     #[test]
@@ -272,6 +537,98 @@ mod tests {
             builtin::parse_osc7_file_uri("file://host/home/tim"),
             Some(PathBuf::from("/home/tim"))
         );
+    }
+
+    #[test]
+    fn osc7_keeps_the_windows_unc_share_in_the_path() {
+        let uri = "file://prompt-host//server/share%20name/literal%2520%3B%C3%A9";
+        let path = PathBuf::from("//server/share name/literal%20;é");
+        assert_eq!(builtin::parse_osc7_file_uri(uri), Some(path.clone()));
+        let sequence = format!("\x1b]7;{uri}\x07");
+        let check = |vt: &mut dyn VtEngine| {
+            assert_eq!(
+                vt.feed(sequence.as_bytes()),
+                vec![SemanticEvent::CwdChanged(path.clone())],
+            );
+        };
+        check(&mut BuiltinVt::new(VtConfig::default()));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(VtConfig::default()));
+    }
+
+    #[test]
+    fn full_reset_restores_the_visible_grid_cursor_and_input_modes() {
+        let config = VtConfig {
+            cols: 12,
+            rows: 3,
+            scrollback_limit: 2,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            vt.feed(b"one\r\ntwo\r\nthree\r\nfour");
+            vt.feed(b"\x1b[2;3r\x1b[2;3H\x1b[?25l\x1b[?1002;1006;2004h");
+            vt.feed(b"\x1b[31;44;1m\x1b]8;;https://host/old\x07OLD");
+            assert_eq!(vt.scrollback_len(), 1);
+            assert!(vt.terminal_modes().bracketed_paste);
+            assert!(!vt.cursor().visible);
+            vt.take_dirty_delta(pane, 1);
+
+            vt.feed(b"\x1b");
+            vt.feed(b"c\x1b[3bN");
+            let grid = vt.snapshot(pane, 2);
+            assert_eq!((grid.cols, grid.rows), (12, 3));
+            assert_eq!(vt.scrollback_len(), 0);
+            assert_eq!(grid.terminal_modes, Default::default());
+            assert_eq!((grid.cursor.row, grid.cursor.col), (0, 1));
+            assert!(grid.cursor.visible);
+            assert_eq!(grid.rows_data[0].cells[0].text, "N");
+            assert_eq!(grid.rows_data[0].cells[0].fg, Color::Default);
+            assert_eq!(grid.rows_data[0].cells[0].bg, Color::Default);
+            assert!(grid.rows_data[0].cells[0].flags.is_empty());
+            assert!(grid.rows_data[0].links.is_empty());
+            assert!(vt.search("OLD", true).is_empty());
+            assert!(vt.search("one", true).is_empty());
+
+            // The next scroll uses the full grid and the configured history limit.
+            vt.feed(b"\r\nA\r\nB\r\nC\r\nD\r\nE");
+            assert_eq!(vt.scrollback_len(), 2);
+            assert!(vt.search("N", true).is_empty());
+            assert_eq!(vt.search("B", true).len(), 1);
+        };
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+        check(&mut BuiltinVt::new(config));
+    }
+
+    #[test]
+    fn builtin_full_reset_retires_prior_history_and_saved_screen() {
+        let pane = PaneId::new();
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 12,
+            rows: 3,
+            scrollback_limit: 2,
+        });
+        vt.feed(b"one\r\ntwo\r\nthree\r\nfour");
+        let primary = vt.snapshot(pane, 0);
+        let retired_row = primary.rows_data.last().unwrap().abs_row;
+        vt.feed(b"\x1b[?1049hALT");
+        let before_reset = vt.take_dirty_delta(pane, 1).unwrap();
+        vt.feed(b"\x1bc\x1b[?1049lFRESH");
+
+        let after_reset = vt.take_dirty_delta(pane, 2).unwrap();
+        assert_eq!(after_reset.dirty_rows.len(), 3);
+        assert_eq!(
+            after_reset.history_generation,
+            before_reset.history_generation + 1,
+        );
+        assert_eq!(after_reset.scrollback_len, Some(0));
+        assert!(vt.current_abs_row() > retired_row);
+        assert!(vt.row_text_from(retired_row, 0).is_empty());
+        assert_eq!(
+            vt.row_text_from(vt.current_abs_row(), 0).trim_end(),
+            "FRESH"
+        );
+        assert!(vt.take_dirty_delta(pane, 3).is_none());
     }
 
     #[test]
@@ -410,6 +767,172 @@ mod tests {
     }
 
     #[test]
+    fn alternate_screen_keeps_primary_history_and_row_allocation_private() {
+        let pane = PaneId::new();
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 24,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        vt.feed(b"primary-marker\r\nsecond\r\nthird\r\nfourth");
+        let primary = vt.snapshot(pane, 1);
+        assert_eq!(vt.search("primary-marker", true)[0].abs_row, 0);
+        assert_eq!(primary.scrollback_len, 1);
+
+        vt.feed(b"\x1b[?1049halternate-marker");
+        let alternate = vt.take_dirty_delta(pane, 2).unwrap();
+        assert!(alternate.history_generation > primary.history_generation);
+        assert_eq!(alternate.scrollback_len, Some(0));
+        assert!(vt.search("primary-marker", true).is_empty());
+        assert_eq!(vt.search("alternate-marker", true)[0].abs_row, 0);
+        let ids: Vec<_> = vt
+            .scrollback_window(0, 10)
+            .into_iter()
+            .map(|row| row.abs_row)
+            .collect();
+        assert_eq!(ids, [0, 1, 2]);
+        vt.feed(b"\r\nother\r\nmore\r\nlast\x1b[3J\x1b[?1049l");
+
+        let restored = vt.take_dirty_delta(pane, 3).unwrap();
+        assert!(restored.history_generation > alternate.history_generation);
+        assert_eq!(restored.scrollback_len, Some(1));
+        assert_eq!(vt.search("primary-marker", true)[0].abs_row, 0);
+        assert!(vt.search("alternate-marker", true).is_empty());
+        vt.feed(b"\r\nnew-primary");
+        assert_eq!(vt.search("new-primary", true)[0].abs_row, 4);
+    }
+
+    #[test]
+    fn alternate_screen_does_not_change_primary_scroll_margins() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 4,
+            rows: 4,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"p0\r\np1\r\np2\r\np3");
+        terminal.feed(b"\x1b[?1049h\x1b[2;3r\x1b[?1049l\x1b[4;1Ha\r\nb\r\nc");
+        assert_eq!(terminal.scrollback_len(), 2);
+        assert_eq!(terminal.search("c", true).len(), 1);
+
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 4,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"first\r\ninner1\r\ninner2\r\nlast");
+        terminal.feed(b"\x1b[2;3r\x1b[?1049h");
+        terminal.resize(8, 5);
+        terminal.feed(b"\x1b[5;1Halt\r\nbottom");
+        assert_eq!(terminal.search("bottom", true).len(), 1);
+        terminal.feed(b"\x1b[?1049l\x1b[3;1H\r\nnew");
+        assert_eq!(terminal.scrollback_len(), 0);
+        let snapshot = terminal.snapshot(PaneId::new(), 1);
+        assert_eq!(snapshot.rows_data[0].abs_row, 0);
+        assert_eq!(snapshot.rows_data[1].abs_row, 2);
+        assert_eq!(snapshot.rows_data[3].abs_row, 3);
+        assert_eq!(terminal.search("new", true).len(), 1);
+    }
+
+    #[test]
+    fn builtin_repeats_the_preceding_graphic_with_its_cell_width() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 20,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"\x1b[9bX\x1b[11b!");
+        assert_eq!(terminal.row_text_from(0, 0), "XXXXXXXXXXXX!");
+        assert_eq!(terminal.cursor().col, 13);
+
+        terminal.feed("\x1b[2;17H\x1b[31m界\x1b[2b".as_bytes());
+        let grid = terminal.snapshot(PaneId::new(), 1);
+        assert_eq!(grid.rows_data[1].cells[16].text, "界");
+        assert_eq!(grid.rows_data[1].cells[18].text, "界");
+        assert_eq!(grid.rows_data[2].cells[0].text, "界");
+        assert_eq!(grid.rows_data[2].cells[0].width, 2);
+        assert_eq!(grid.rows_data[2].cells[0].fg, Color::Indexed(1));
+    }
+
+    #[test]
+    fn builtin_erase_fills_with_current_background() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"x\x1b[41m\x1b[K");
+        let grid = terminal.snapshot(PaneId::new(), 1);
+        assert_eq!(grid.rows_data[0].cells[0].bg, Color::Default);
+        assert_eq!(grid.rows_data[0].cells[1].bg, Color::Indexed(1));
+        terminal.feed(b"\x1b[42m\x1b[J");
+        let grid = terminal.snapshot(PaneId::new(), 2);
+        assert!(
+            grid.rows_data[1]
+                .cells
+                .iter()
+                .all(|cell| cell.bg == Color::Indexed(2))
+        );
+        terminal.feed(b"\x1b[0m\x1b[2J");
+        let grid = terminal.snapshot(PaneId::new(), 3);
+        assert!(
+            grid.rows_data
+                .iter()
+                .flat_map(|row| &row.cells)
+                .all(|cell| cell.bg == Color::Default)
+        );
+    }
+
+    #[test]
+    fn failure_output_preserves_logical_lines_and_typed_wrap_spaces() {
+        fn exercise(engine: Box<dyn VtEngine>) {
+            let mut tracker = CommandTracker::new(PaneId::new(), engine);
+            tracker.feed(
+                "\x1b]133;B\x07false\r\n\x1b]133;C\x07path/file\r\n\r\nabcd E\r\nABCD界e\r\n\x1b]133;D;1\x07"
+                    .as_bytes(),
+            );
+            let trace = tracker.last_failure_trace().unwrap();
+            assert_eq!(trace.command.as_deref(), Some("false"));
+            assert_eq!(trace.output, "path/file\n\nabcd E\nABCD界e");
+        }
+
+        let config = VtConfig {
+            cols: 5,
+            rows: 10,
+            scrollback_limit: 20,
+        };
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
+    }
+
+    #[test]
+    fn failure_output_keeps_a_bounded_utf8_tail_of_a_long_logical_line() {
+        fn exercise(mut engine: Box<dyn VtEngine>) {
+            let text = "é".repeat(40_000) + "界end";
+            engine.feed(text.as_bytes());
+            let output = engine.failure_output(0, engine.current_abs_row());
+            assert!((MAX_TRACE_BYTES - 3..=MAX_TRACE_BYTES).contains(&output.len()));
+            assert!(output.ends_with("界end"));
+            assert!(
+                output
+                    .strip_suffix("界end")
+                    .unwrap()
+                    .chars()
+                    .all(|c| c == 'é')
+            );
+        }
+
+        let config = VtConfig {
+            cols: 256,
+            rows: 10,
+            scrollback_limit: 400,
+        };
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
+    }
+
+    #[test]
     fn command_tracker_captures_failure_trace_on_nonzero_exit_only() {
         let pane_id = PaneId::new();
         let mut tracker = CommandTracker::new(pane_id, create_vt_engine(VtConfig::default()));
@@ -438,6 +961,48 @@ mod tests {
         assert_eq!(trace.cwd, Some(PathBuf::from("/tmp/work")));
         assert!(trace.output.contains("assertion failed"));
         assert!(!trace.output.contains("\x1b[31m"));
+    }
+
+    #[test]
+    fn command_tracker_records_soft_wrapped_input_with_the_boundary_space() {
+        fn exercise(engine: Box<dyn VtEngine>) {
+            let mut tracker = CommandTracker::new(PaneId::new(), engine);
+            let outcome = tracker.feed(
+                b"\x1b]133;A\x07$ \x1b]133;B\x07abcde fghijk\x1b]133;C\x07\r\nignored\x1b]133;D;1\x07",
+            );
+            assert_eq!(
+                outcome.command_finished,
+                [(Some("abcde fghijk".to_string()), 1, true)]
+            );
+            assert_eq!(
+                tracker.last_failure_trace().unwrap().command.as_deref(),
+                Some("abcde fghijk")
+            );
+            let outcome = tracker.feed(
+                "\r\n\x1b]133;A\x07$ \x1b]133;B\x07abcde界f\x1b]133;C\x07\x1b]133;D;1\x07"
+                    .as_bytes(),
+            );
+            assert_eq!(
+                outcome.command_finished,
+                [(Some("abcde界f".to_string()), 1, true)]
+            );
+            let outcome = tracker.feed(
+                b"\r\n\x1b]133;A\x07$ \x1b]133;B\x07first\r\nsecond\x1b]133;C\x07\x1b]133;D;1\x07",
+            );
+            assert_eq!(
+                outcome.command_finished,
+                [(Some("first".to_string()), 1, true)]
+            );
+        }
+
+        let config = VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
     }
 
     #[test]
@@ -520,6 +1085,216 @@ mod tests {
     }
 
     #[test]
+    fn bounded_scrollback_window_reaches_oldest_rows_of_tall_viewport() {
+        let config = VtConfig {
+            cols: 12,
+            rows: 300,
+            scrollback_limit: 100,
+        };
+
+        fn exercise(mut vt: Box<dyn VtEngine>) {
+            let output = (0..400)
+                .map(|row| format!("line-{row:03}"))
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            vt.feed(output.as_bytes());
+            assert_eq!(vt.scrollback_len(), 100);
+            let oldest = vt.search("line-000", true)[0].abs_row;
+            let window = vt.scrollback_window(200, 200);
+            assert_eq!(window.len(), 200);
+            assert_eq!(window[0].abs_row, oldest);
+            assert_eq!(vt.scrollback_window(999, 200), window);
+        }
+
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
+    }
+
+    #[test]
+    fn search_matches_a_single_term_across_a_soft_wrap() {
+        fn exercise(mut terminal: Box<dyn VtEngine>) {
+            use daedalus_proto::SearchSpan;
+
+            terminal.feed(b"abcdefgh");
+            let snapshot = terminal.snapshot(PaneId::new(), 0);
+            let [first, second, ..] = snapshot.rows_data.as_slice() else {
+                unreachable!("terminal fixture displays three rows");
+            };
+            assert_eq!(first.wrap_column, Some(5));
+            assert_eq!(
+                terminal.search("defg", true),
+                [SearchMatch {
+                    abs_row: first.abs_row,
+                    start_col: 3,
+                    end_col: 5,
+                    continuations: vec![SearchSpan {
+                        abs_row: second.abs_row,
+                        start_col: 0,
+                        end_col: 2,
+                    }],
+                }]
+            );
+
+            terminal.feed(b"\x1b[2J\x1b[Habcde\r\nfgh");
+            assert!(terminal.search("defg", true).is_empty());
+            terminal.feed("\x1b[2J\x1b[HABCD界e".as_bytes());
+            let snapshot = terminal.snapshot(PaneId::new(), 1);
+            assert_eq!(snapshot.rows_data[0].wrap_column, Some(4));
+            let matches = terminal.search("d界E", false);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].end_col, 4);
+            assert_eq!(matches[0].continuations[0].end_col, 3);
+
+            terminal.feed(b"\x1b[2J\x1b[HABCD E");
+            assert_eq!(terminal.search("D E", true).len(), 1);
+            assert!(terminal.search("DE", true).is_empty());
+
+            terminal.feed(b"\x1b[2J\x1b[Haaaaaaaaaaa");
+            assert_eq!(terminal.search("aaa", true).len(), 3);
+            let across_three = terminal.search("aaaaaaaaaaa", true);
+            assert_eq!(across_three.len(), 1);
+            assert_eq!(across_three[0].continuations.len(), 2);
+        }
+        let size = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(Box::new(BuiltinVt::new(size)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(size)));
+    }
+
+    #[test]
+    fn builtin_resize_preserves_wrap_until_padding_is_written() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+
+        terminal.resize(8, 3);
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 0).rows_data[0].wrap_column,
+            Some(5)
+        );
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+
+        terminal.feed(b"\x1b[1;6H\x1b[K");
+        terminal.resize(7, 3);
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+
+        terminal.feed(b"\x1b[1;6HX");
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 1).rows_data[0].wrap_column,
+            None
+        );
+        assert_eq!(terminal.search("EX", true).len(), 1);
+        assert!(terminal.search("EFG", true).is_empty());
+
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        terminal.resize(8, 3);
+        terminal.feed("\x1b[1;6H\u{0301}".as_bytes());
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 2).rows_data[0].wrap_column,
+            Some(5)
+        );
+        terminal.feed("\x1b[1;7H\u{0301}".as_bytes());
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 3).rows_data[0].wrap_column,
+            None
+        );
+        assert!(
+            terminal
+                .search("\u{0301}", true)
+                .iter()
+                .any(|result| result.start_col == 5)
+        );
+    }
+
+    #[test]
+    fn builtin_resize_drops_wrap_when_the_original_boundary_is_erased_or_truncated() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        terminal.resize(8, 3);
+        terminal.feed(b"\x1b[1;2H\x1b[1K");
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+        terminal.feed(b"\x1b[1;5H\x1b[1K");
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 0).rows_data[0].wrap_column,
+            None
+        );
+
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        terminal.resize(5, 3);
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+        terminal.resize(4, 3);
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 1).rows_data[0].wrap_column,
+            None
+        );
+        assert!(terminal.search("DFG", true).is_empty());
+    }
+
+    #[test]
+    fn partial_scroll_preserves_only_wraps_with_their_continuation() {
+        let size = VtConfig {
+            cols: 5,
+            rows: 4,
+            scrollback_limit: 10,
+        };
+        let mut terminal = BuiltinVt::new(size);
+        terminal.feed(b"abcdeFGHIJ\r\nxyz\r\nend");
+        assert_eq!(terminal.search("deFG", true).len(), 1);
+        terminal.take_dirty_delta(PaneId::new(), 1).unwrap();
+        terminal.feed(b"\x1b[2;4r\x1b[4;1H\n");
+        assert!(terminal.search("dexy", true).is_empty());
+        let delta = terminal.take_dirty_delta(PaneId::new(), 2).unwrap();
+        assert!(
+            delta
+                .dirty_rows
+                .iter()
+                .any(|row| row.row_index == 0 && row.wrap_column.is_none())
+        );
+
+        let mut terminal = BuiltinVt::new(size);
+        terminal.feed(b"\x1b[2;3r\x1b[3;1Habcdefgh");
+        let matches = terminal.search("defg", true);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].continuations.len(), 1);
+    }
+
+    #[test]
+    fn search_keeps_only_the_matching_prefix_across_many_wraps() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 31,
+            rows: 4,
+            scrollback_limit: 300,
+        });
+        let output = "a".repeat(8_000) + "b";
+        terminal.feed(output.as_bytes());
+        let query = "a".repeat(4_000) + "b";
+        let matches = terminal.search(&query, true);
+        assert_eq!(matches.len(), 1);
+        let hit = &matches[0];
+        assert_eq!((hit.abs_row, hit.start_col, hit.end_col), (129, 1, 31));
+        assert_eq!(hit.continuations.len(), 129);
+        let last = hit.continuations.last().unwrap();
+        assert_eq!((last.abs_row, last.end_col), (258, 3));
+    }
+
+    #[test]
     fn search_scans_scrollback_and_viewport_with_case_and_unicode() {
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 40,
@@ -539,21 +1314,25 @@ mod tests {
                     abs_row: 0,
                     start_col: 6,
                     end_col: 9,
+                    continuations: Vec::new(),
                 },
                 SearchMatch {
                     abs_row: 2,
                     start_col: 3,
                     end_col: 6,
+                    continuations: Vec::new(),
                 },
                 SearchMatch {
                     abs_row: 2,
                     start_col: 12,
                     end_col: 15,
+                    continuations: Vec::new(),
                 },
                 SearchMatch {
                     abs_row: 4,
                     start_col: 9,
                     end_col: 12,
+                    continuations: Vec::new(),
                 },
             ]
         );
@@ -565,6 +1344,7 @@ mod tests {
                 abs_row: 2,
                 start_col: 3,
                 end_col: 6,
+                continuations: Vec::new(),
             }]
         );
 
@@ -581,6 +1361,7 @@ mod tests {
                 abs_row: 0,
                 start_col: 7,
                 end_col: 10,
+                continuations: Vec::new(),
             }]
         );
         assert_eq!(
@@ -589,6 +1370,7 @@ mod tests {
                 abs_row: 0,
                 start_col: 2,
                 end_col: 6,
+                continuations: Vec::new(),
             }]
         );
     }
@@ -608,6 +1390,7 @@ mod tests {
                     abs_row: 0,
                     start_col: 3,
                     end_col: 5,
+                    continuations: Vec::new(),
                 }],
                 "{query}"
             );
@@ -653,6 +1436,7 @@ mod input_mode_tests {
                     mouse: MouseTracking::Button,
                     sgr_mouse: true,
                     bracketed_paste: true,
+                    ..TerminalModes::default()
                 }
             );
             assert_eq!(vt.snapshot(pane, 1).terminal_modes, delta.terminal_modes);

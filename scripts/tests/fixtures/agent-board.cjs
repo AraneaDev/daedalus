@@ -127,6 +127,7 @@ function agentBoardReply(board, workspace, request) {
     }
     case "agent.claim": {
       requireOnline(name);
+      if (board.managed_busy?.includes(name)) return agent("claimed", { task: null });
       const active = board.tasks.find((task) => task.to === name && task.claimed);
       if (active) return agent("claimed", { task: active });
       const task = board.tasks.find((task) => task.to === name) ?? null;

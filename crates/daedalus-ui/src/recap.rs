@@ -220,6 +220,7 @@ mod tests {
         let row = |text: &str| GridRow {
             links: Vec::new(),
             wraps: false,
+            wrap_column: None,
             row_index: 0,
             abs_row: 1,
             cells: vec![daedalus_proto::Cell {

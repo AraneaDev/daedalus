@@ -23,6 +23,77 @@ fn terminal_readiness_starts_the_hydrated_dormant_workspace() {
 }
 
 #[test]
+fn selecting_an_existing_pane_retries_failed_deferred_hydration() {
+    let mut w = Workbench::new();
+    let current = workspace("Current");
+    let inactive = workspace("Background");
+    let pane_id = inactive.panes[0].id;
+    w.app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![
+        current.clone(),
+        inactive.clone(),
+    ]));
+    assert_eq!(w.app.state.active_workspace_id, Some(current.id));
+    assert!(w.app.state.panes.contains_key(&pane_id));
+
+    let failed = |retry_on_visible| UiEvent::DeferredSnapshot {
+        pane_id,
+        snapshot: None,
+        retry_on_visible,
+    };
+    let snapshot = |seq, retry_on_visible| UiEvent::DeferredSnapshot {
+        pane_id,
+        snapshot: Some(GridSnapshot {
+            pane_id,
+            seq,
+            cols: 70,
+            rows: 20,
+            cursor: Default::default(),
+            rows_data: Vec::new(),
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: None,
+            insight: None,
+        }),
+        retry_on_visible,
+    };
+
+    w.app.handle_daemon_event(failed(true));
+    assert!(w.idle());
+    w.app.activate_workspace(inactive.id);
+    assert!(matches!(
+        w.command(),
+        UiCommand::RetryDeferredSnapshot { pane_id: retry } if retry == pane_id
+    ));
+
+    w.app.handle_daemon_event(failed(false));
+    assert!(w.idle());
+    w.app.activate_workspace(current.id);
+    w.app.activate_workspace(inactive.id);
+    assert!(matches!(
+        w.command(),
+        UiCommand::RetryDeferredSnapshot { pane_id: retry } if retry == pane_id
+    ));
+    w.app.handle_daemon_event(snapshot(10, false));
+    assert_eq!(w.app.state.panes[&pane_id].last_seq, 10);
+
+    w.app.handle_daemon_event(snapshot(9, true));
+    assert_eq!(w.app.state.panes[&pane_id].last_seq, 10);
+    assert!(matches!(
+        w.command(),
+        UiCommand::RetryDeferredSnapshot { pane_id: retry } if retry == pane_id
+    ));
+    w.app.handle_daemon_event(snapshot(9, false));
+    assert!(w.idle());
+
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(w.app.deferred_snapshot_needed.is_empty());
+    w.app.handle_daemon_event(failed(true));
+    assert!(w.app.deferred_snapshot_needed.is_empty());
+    assert!(w.idle());
+}
+
+#[test]
 fn removing_active_workspace_starts_only_the_newly_selected_dormant_workspace() {
     let mut w = Workbench::new();
     let active = workspace("Current");
@@ -81,6 +152,7 @@ fn membership_reconciles_new_panes_without_stealing_focus_or_resetting_other_gri
                 ..Default::default()
             }],
             wraps: false,
+            wrap_column: None,
             links: Vec::new(),
         }],
         history_generation: 0,
@@ -104,7 +176,7 @@ fn membership_reconciles_new_panes_without_stealing_focus_or_resetting_other_gri
     assert_eq!(w.app.state.search.as_ref().unwrap().pane_id, original);
     assert!(matches!(
         w.command(),
-        UiCommand::RequestSnapshot { pane_id } if pane_id == added_id
+        UiCommand::RecoverSnapshot { pane_id } if pane_id == added_id
     ));
     assert!(w.idle());
 
@@ -124,7 +196,7 @@ fn membership_reconciles_new_panes_without_stealing_focus_or_resetting_other_gri
     assert_eq!(background.viewport_rows[0].cells[0].text, "cached");
     assert!(matches!(
         w.command(),
-        UiCommand::RequestSnapshot { pane_id } if pane_id == replacement_id
+        UiCommand::RecoverSnapshot { pane_id } if pane_id == replacement_id
     ));
     assert!(w.idle());
 }
@@ -148,7 +220,138 @@ fn membership_focuses_the_first_pane_in_a_previously_empty_workspace() {
     assert_eq!(w.app.state.focused_pane_id(), Some(id));
     assert!(matches!(
         w.command(),
-        UiCommand::RequestSnapshot { pane_id } if pane_id == id
+        UiCommand::RecoverSnapshot { pane_id } if pane_id == id
     ));
+    assert!(w.idle());
+}
+
+#[test]
+fn live_resync_requests_background_recovery_for_the_affected_pane() {
+    let mut w = Workbench::new();
+    let active = workspace("Active");
+    let inactive = workspace("Background");
+    let pane_id = inactive.panes[0].id;
+    let focused = active.panes[0].id;
+    w.app.state.set_workspaces(vec![active, inactive]);
+
+    w.app.handle_daemon_event(UiEvent::ServerEvent(
+        daedalus_proto::ServerEvent::ResyncRequired { pane_id },
+    ));
+    assert_eq!(w.app.state.focused_pane_id(), Some(focused));
+    assert!(
+        matches!(w.command(), UiCommand::RecoverSnapshot { pane_id: recovery } if recovery == pane_id)
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn live_recovery_keeps_retrying_successful_snapshots_overtaken_by_primary_deltas() {
+    use daedalus_proto::{GridDelta, ServerEvent};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Active recovery");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::ResyncRequired {
+            pane_id,
+        }));
+    assert!(matches!(
+        w.command(),
+        UiCommand::RecoverSnapshot { pane_id: target } if target == pane_id
+    ));
+    let snapshot = |seq| UiEvent::RecoveredSnapshot {
+        pane_id,
+        snapshot: Some(GridSnapshot {
+            pane_id,
+            seq,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: Vec::new(),
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: None,
+            insight: None,
+        }),
+    };
+    for seq in [5, 6, 8] {
+        w.app
+            .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+                pane_id,
+                seq,
+                cols: 80,
+                rows: 24,
+                cursor: Default::default(),
+                dirty_rows: Vec::new(),
+                history_generation: 0,
+                scrollback_len: None,
+                terminal_modes: Default::default(),
+                activity: None,
+                insight: None,
+            })));
+        w.app.handle_daemon_event(snapshot(seq - 1));
+        assert_eq!(w.app.state.panes[&pane_id].last_seq, seq);
+        assert!(w.idle(), "stale snapshots should wait for the backoff");
+        let retry = w
+            .app
+            .snapshot_retry_deadline()
+            .expect("stale reply must schedule recovery");
+        w.app.retry_due_snapshots(retry);
+        assert!(matches!(
+            w.command(),
+            UiCommand::RecoverSnapshot { pane_id: target } if target == pane_id
+        ));
+    }
+    w.app.handle_daemon_event(snapshot(9));
+    assert_eq!(w.app.state.panes[&pane_id].last_seq, 9);
+    assert!(w.app.deferred_snapshot_needed.is_empty());
+    assert!(w.idle());
+}
+
+#[test]
+fn live_recovery_stops_after_a_repeated_transport_failure_or_workspace_switch() {
+    use daedalus_proto::ServerEvent;
+
+    let mut w = Workbench::new();
+    let active = workspace("Recovery in foreground");
+    let background = workspace("Another workspace");
+    let pane_id = active.panes[0].id;
+    let other = background.id;
+    w.app.state.set_workspaces(vec![active, background]);
+    let begin = |w: &mut Workbench| {
+        w.app
+            .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::ResyncRequired {
+                pane_id,
+            }));
+        assert!(matches!(w.command(), UiCommand::RecoverSnapshot { pane_id: id } if id == pane_id));
+    };
+    let failure = || UiEvent::RecoveredSnapshot {
+        pane_id,
+        snapshot: None,
+    };
+    begin(&mut w);
+    w.app.handle_daemon_event(failure());
+    let retry = w
+        .app
+        .snapshot_retry_deadline()
+        .expect("one transport retry is allowed");
+    w.app.retry_due_snapshots(retry);
+    assert!(matches!(w.command(), UiCommand::RecoverSnapshot { pane_id: id } if id == pane_id));
+    w.app.handle_daemon_event(failure());
+    assert!(w.app.snapshot_retry_deadline().is_none());
+    assert!(w.app.deferred_snapshot_needed.contains(&pane_id));
+    assert!(w.idle());
+
+    begin(&mut w);
+    w.app.handle_daemon_event(failure());
+    let retired = w
+        .app
+        .snapshot_retry_deadline()
+        .expect("retry scheduled before leaving");
+    w.app.activate_workspace(other);
+    w.app.retry_due_snapshots(retired);
+    assert!(w.app.snapshot_retry_deadline().is_none());
     assert!(w.idle());
 }

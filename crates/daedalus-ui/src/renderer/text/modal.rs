@@ -8,9 +8,9 @@ use super::{
 use crate::layout::overlays::{
     action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, picker_item_rect,
-    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect, worktree_modal_rect,
+    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
+    picker_content_scale, picker_item_rect, preset_picker_layout, search_controls,
+    worktree_button_rects, worktree_content_scale, worktree_input_rect, worktree_modal_rect,
 };
 use crate::state::{AgentPreset, FailureRecipients, SearchState};
 use crate::theme;
@@ -25,10 +25,14 @@ enum PickerKind {
 }
 
 impl PickerKind {
-    fn header(self, modal: Rect, theme: &Theme, s: f32) -> [ChromeLineSpec<'static>; 2] {
+    fn header(self, modal: Rect, theme: &Theme, device_scale: f32) -> [ChromeLineSpec<'static>; 2] {
+        let s = picker_content_scale(modal, device_scale);
+        let font_scale = s / device_scale;
         let (title, hint) = match self {
+            Self::Preset if s < device_scale => ("Add agent", "Enter · Shift+Enter replaces"),
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
             Self::Action => ("Workspace actions", "↑↓ choose · Enter runs · Esc"),
+            Self::Global if s < device_scale => ("Command palette", "Type to search · Enter runs"),
             Self::Global => ("Command palette", "Type to search · ↑↓ choose · Enter runs"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
@@ -57,8 +61,8 @@ impl PickerKind {
             top: modal.y + offset * s,
             max_w: (modal.width - 32. * s).max(1.),
             bounds: modal,
-            font_size_logical: size,
-            line_height_logical: height,
+            font_size_logical: size * font_scale,
+            line_height_logical: height * font_scale,
             color,
             bold,
         })
@@ -89,12 +93,15 @@ impl TextRenderer {
             choices.selected,
         );
         self.build_picker_header(modal, theme, PickerKind::Recipient);
+        let s = picker_content_scale(modal, self.scale_factor);
+        let font_scale = s / self.scale_factor;
         for (row, index) in visible.enumerate() {
-            let rect = picker_item_rect(modal, row, s);
+            let rect = picker_item_rect(modal, row, self.scale_factor);
             let selected = choices.selected == index;
             let pane = choices.agents[index];
             let max_w = (rect.width - 20. * s).max(1.);
-            let glyph_width = self.cell_w * CHROME_FONT_SIZE_LOGICAL / self.font_size_logical;
+            let glyph_width =
+                self.cell_w * CHROME_FONT_SIZE_LOGICAL * font_scale / self.font_size_logical;
             let label = label_with_trailing_detail(
                 state.recipient_name(pane),
                 &pane.short(),
@@ -106,8 +113,8 @@ impl TextRenderer {
                 top: rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
                 max_w,
                 bounds: rect,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                 color: if selected {
                     theme.text_primary
                 } else {
@@ -152,7 +159,9 @@ impl TextRenderer {
         } else {
             PickerKind::Preset
         };
-        let [title, hint] = kind.header(modal, theme, s);
+        let [title, hint] = kind.header(modal, theme, self.scale_factor);
+        let s = picker_content_scale(modal, self.scale_factor);
+        let font_scale = s / self.scale_factor;
         let query = &state.action_palette.query;
         let query_label = format!("Search: {query}");
         let hint = if global && !query.is_empty() {
@@ -168,7 +177,7 @@ impl TextRenderer {
         self.push_modal_line(hint);
 
         if visible.is_empty() {
-            let row = picker_item_rect(modal, 0, s);
+            let row = picker_item_rect(modal, 0, self.scale_factor);
             self.push_modal_line(ChromeLineSpec {
                 text: if global {
                     "No matching commands. Change the search."
@@ -181,14 +190,14 @@ impl TextRenderer {
                 top: row.y + 6.0 * s,
                 max_w: (row.width - 20.0 * s).max(1.0),
                 bounds: row,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                 color: theme.text_muted,
                 bold: false,
             });
         }
         for (row, idx) in visible.enumerate() {
-            let item_rect = picker_item_rect(modal, row, s);
+            let item_rect = picker_item_rect(modal, row, self.scale_factor);
             let (selected, label) = if global {
                 (
                     idx == state.action_palette.selected_index,
@@ -220,8 +229,8 @@ impl TextRenderer {
                 top: item_rect.y + (item_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
                 max_w: (item_rect.width - 20.0 * s).max(1.0),
                 bounds: item_rect,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                 color: if selected {
                     theme.text_primary
                 } else {
@@ -457,9 +466,12 @@ impl TextRenderer {
         }
 
         let mut push_checkbox_text =
-            |rect: Rect, checked: bool, label: &str, color: theme::Rgba| {
-                let mark = if checked { "[x]" } else { "[ ]" };
-                let line = format!("{mark} {label}");
+            |rect: Rect, checked: Option<bool>, label: &str, color: theme::Rgba| {
+                let line = match checked {
+                    Some(true) => format!("[x] {label}"),
+                    Some(false) => format!("[ ] {label}"),
+                    None => label.to_owned(),
+                };
                 self.push_modal_line(ChromeLineSpec {
                     text: &line,
                     left: rect.x + 10.0 * s,
@@ -469,15 +481,19 @@ impl TextRenderer {
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                     color,
-                    bold: checked,
+                    bold: checked == Some(true),
                 });
             };
 
         let compose_rect = close_modal_compose_rect(modal, cm, dpi);
         push_checkbox_text(
             compose_rect,
-            cm.compose_down,
-            "Stop Docker Compose (c)",
+            (!cm.compose_teardown_unavailable).then_some(cm.compose_down),
+            if !cm.compose_teardown_unavailable {
+                "Stop Docker Compose (c)"
+            } else {
+                "Compose teardown unavailable"
+            },
             if cm.compose_down {
                 theme.text_primary
             } else {
@@ -488,7 +504,7 @@ impl TextRenderer {
         if let Some(wt_rect) = close_modal_worktree_rect(modal, cm, dpi) {
             push_checkbox_text(
                 wt_rect,
-                cm.remove_worktree,
+                Some(cm.remove_worktree),
                 "Remove git worktree (w)",
                 if cm.remove_worktree {
                     theme.status_busy
@@ -501,7 +517,7 @@ impl TextRenderer {
         if let Some(force_rect) = close_modal_force_rect(modal, cm, dpi) {
             push_checkbox_text(
                 force_rect,
-                cm.force_remove_worktree,
+                Some(cm.force_remove_worktree),
                 if metrics.compact {
                     "Force removal (f)"
                 } else {
@@ -705,7 +721,8 @@ impl TextRenderer {
             });
         }
         let bar = crate::layout::overlays::search_query_rect(bar);
-        let counter = search.status_label().unwrap_or_default();
+        let columns = layout.terminal_search_pane(state).map(|pane| pane.cols);
+        let counter = search.status_label(columns).unwrap_or_default();
         let pad = (8.0 * s).min(bar.width * 0.25);
         let content_width = bar.width - 2.0 * pad;
         let counter_w = (counter.chars().count() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * s * 0.65)
@@ -763,8 +780,8 @@ mod picker_tests {
 
     #[test]
     fn picker_shortcuts_fit_the_compact_header_above_the_first_row() {
-        for scale in [1., 2.] {
-            let (modal, _) = preset_picker_layout(320. * scale, 144. * scale, scale, 3);
+        for (width, height, scale) in [(320., 144., 1.), (640., 288., 2.), (300., 96., 2.)] {
+            let (modal, _) = preset_picker_layout(width, height, scale, 3);
             let row = picker_item_rect(modal, 0, scale);
             for kind in [
                 PickerKind::Preset,

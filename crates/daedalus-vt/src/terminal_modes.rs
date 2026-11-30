@@ -8,6 +8,10 @@ pub(crate) fn apply_dec_mode(
     ignore: bool,
     action: char,
 ) {
+    if !ignore && intermediates == b"!" && action == 'p' {
+        modes.application_cursor = false;
+        return;
+    }
     if ignore || intermediates != b"?" || !matches!(action, 'h' | 'l') {
         return;
     }
@@ -17,6 +21,10 @@ pub(crate) fn apply_dec_mode(
             continue;
         };
         let tracking = match mode {
+            1 => {
+                modes.application_cursor = enabled;
+                continue;
+            }
             9 => MouseTracking::Press,
             1000 => MouseTracking::Button,
             1002 => MouseTracking::Drag,
@@ -39,15 +47,8 @@ pub(crate) fn apply_dec_mode(
     }
 }
 
-pub(crate) fn reset_on_ris(
-    modes: &mut TerminalModes,
-    intermediates: &[u8],
-    ignore: bool,
-    byte: u8,
-) {
-    if !ignore && intermediates.is_empty() && byte == b'c' {
-        *modes = TerminalModes::default();
-    }
+pub(crate) fn is_full_reset(intermediates: &[u8], ignore: bool, byte: u8) -> bool {
+    !ignore && intermediates.is_empty() && byte == b'c'
 }
 
 // Ghostty exposes whether tracking is active but keeps the effective mouse
@@ -68,8 +69,11 @@ impl ModeObserver {
         }
     }
 
-    pub(crate) fn feed(&mut self, bytes: &[u8]) {
-        struct ModePerformer<'a>(&'a mut TerminalModes);
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<usize> {
+        struct ModePerformer<'a> {
+            modes: &'a mut TerminalModes,
+            full_reset: bool,
+        }
 
         impl vte::Perform for ModePerformer<'_> {
             fn csi_dispatch(
@@ -79,16 +83,31 @@ impl ModeObserver {
                 ignore: bool,
                 action: char,
             ) {
-                apply_dec_mode(self.0, parameters, intermediates, ignore, action);
+                apply_dec_mode(self.modes, parameters, intermediates, ignore, action);
             }
 
             fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-                reset_on_ris(self.0, intermediates, ignore, byte);
+                if is_full_reset(intermediates, ignore, byte) {
+                    *self.modes = TerminalModes::default();
+                    self.full_reset = true;
+                }
             }
         }
 
-        self.parser
-            .advance(&mut ModePerformer(&mut self.modes), bytes);
+        let mut performer = ModePerformer {
+            modes: &mut self.modes,
+            full_reset: false,
+        };
+        let mut consumed = 0;
+        let mut resets = Vec::new();
+        for segment in bytes.split_inclusive(|byte| *byte == b'c') {
+            self.parser.advance(&mut performer, segment);
+            consumed += segment.len();
+            if std::mem::take(&mut performer.full_reset) {
+                resets.push(consumed - 1);
+            }
+        }
+        resets
     }
 
     pub(crate) fn modes(&self) -> TerminalModes {

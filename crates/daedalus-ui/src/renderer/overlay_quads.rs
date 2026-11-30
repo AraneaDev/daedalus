@@ -6,9 +6,9 @@ use crate::layout::overlays::{
     PICKER_HEADER_LOGICAL_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
     close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
     close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
-    close_modal_worktree_rect, close_workspace_modal_rect, picker_item_rect, preset_picker_layout,
-    search_controls, worktree_button_rects, worktree_content_scale, worktree_input_rect,
-    worktree_modal_rect,
+    close_modal_worktree_rect, close_workspace_modal_rect, picker_content_scale, picker_item_rect,
+    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
+    worktree_input_rect, worktree_modal_rect,
 };
 use crate::state::{ActiveOverlay, AppState};
 
@@ -116,7 +116,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * s,
+            (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * picker_content_scale(modal, s),
         );
         if visible.contains(&choices.selected) {
             push_chrome_badge(
@@ -355,7 +355,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * s,
+            (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * picker_content_scale(modal, s),
         );
 
         // Selected row highlight
@@ -509,11 +509,13 @@ impl OverlayQuads<'_> {
         };
 
         let compose_rect = close_modal_compose_rect(modal, &state.close_modal, s);
-        draw_checkbox_row(
-            compose_rect,
-            state.close_modal.compose_down,
-            theme.border_focused,
-        );
+        if !state.close_modal.compose_teardown_unavailable {
+            draw_checkbox_row(
+                compose_rect,
+                state.close_modal.compose_down,
+                theme.border_focused,
+            );
+        }
 
         if let Some(wt_rect) = close_modal_worktree_rect(modal, &state.close_modal, s) {
             draw_checkbox_row(

@@ -42,11 +42,6 @@ pub(super) async fn execute(
                 force_remove_worktree,
             } = &call.request
             {
-                if *force_remove_worktree && !remove_worktree {
-                    return Err(ProtoError::InvalidRequest(
-                        "Force removal requires requesting worktree removal.".into(),
-                    ));
-                }
                 return close_workspace(
                     registry,
                     *workspace_id,
@@ -108,6 +103,11 @@ pub(super) async fn close_workspace(
     force_remove_worktree: bool,
     origin: ActionOrigin,
 ) -> Result<ActionReply, ProtoError> {
+    if force_remove_worktree && !remove_worktree {
+        return Err(ProtoError::InvalidRequest(
+            "Force removal requires requesting worktree removal.".into(),
+        ));
+    }
     let (result, committed) = registry
         .close_workspace_tracked(
             workspace_id,
@@ -142,7 +142,11 @@ async fn execute_domain(
                 ProtoError::InvalidRequest("Provide a non-nil UI session_id.".into())
             })?;
             Ok((
-                ActionValue::Session(SessionInspection { session_id, origin }),
+                ActionValue::Session(SessionInspection {
+                    session_id,
+                    origin,
+                    persistence_health: Some(registry.persistence_health()),
+                }),
                 None,
                 false,
             ))
@@ -255,6 +259,41 @@ mod tests {
     use daedalus_proto::agent_bus::Request;
     use daedalus_proto::agent_plan::Command;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn force_without_remove_leaves_legacy_workspace_registered() {
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let workspace = registry
+            .create_workspace(
+                "Close test".into(),
+                directory.path().into(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let before = registry.action_cursor().await;
+        assert!(matches!(
+            close_workspace(
+                &registry,
+                workspace.id,
+                false,
+                false,
+                true,
+                ActionOrigin::HumanAuthenticated
+            )
+            .await,
+            Err(ProtoError::InvalidRequest(_))
+        ));
+        assert_eq!(registry.list_workspaces().await[0].id, workspace.id);
+        assert_eq!(registry.action_cursor().await, before);
+        registry.close_all().await;
+    }
 
     #[tokio::test]
     async fn typed_plan_actions_attribute_only_committed_updates_and_omit_goal_contents() {
