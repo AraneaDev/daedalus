@@ -3,7 +3,7 @@
 function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
   execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
-  openSearch, focusTerminalCapture, selectedTerminalText, writeClipboard,
+  openSearch, focusTerminalCapture, selectedTerminalText, hasTerminalSelection, writeClipboard,
 }) {
   const encoder = new TextEncoder();
   let pressedMouse = null;
@@ -149,13 +149,14 @@ function createTerminalInput({
       openSearch();
       return;
     }
-    if (shortcut && control === "c" && (event.shiftKey || selectedTerminalText())) {
+    if (shortcut && control === "c") {
       const text = selectedTerminalText();
-      if (text) {
+      if (text !== null) {
         event.preventDefault();
         void copyText(text);
+        return;
       }
-      return;
+      if (event.shiftKey) return;
     }
     if (event.metaKey || (shortcut && control === "v") || (event.shiftKey && event.key === "Tab")) return;
     if (event.shiftKey && ["PageUp", "PageDown"].includes(event.key)) {
@@ -243,7 +244,7 @@ function createTerminalInput({
   viewport.addEventListener("pointerup", (event) => {
     if (pressedMouse) {
       endMouse(event);
-    } else if (event.button === 0 && !selectedTerminalText() && !event.target.closest("a")) {
+    } else if (event.button === 0 && !hasTerminalSelection() && !event.target.closest("a")) {
       focusTerminalCapture(event);
     }
   });

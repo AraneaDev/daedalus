@@ -573,16 +573,48 @@ function rowNode(row, cursor, match) {
   return node;
 }
 
-function selectedTerminalText() {
+function terminalSelectionRange(output = screen) {
   const selection = getSelection();
-  if (!selection?.isCollapsed && screen.contains(selection.anchorNode) && screen.contains(selection.focusNode)) return selection.toString();
-  return "";
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
+  const range = selection.getRangeAt(0);
+  return output.contains(range.startContainer) && output.contains(range.endContainer) ? range : null;
+}
+
+function terminalRowTextOffset(row, container, offset) {
+  const prefix = document.createRange();
+  prefix.selectNodeContents(row);
+  prefix.setEnd(container, offset);
+  return prefix.toString().length;
+}
+
+function selectedTerminalText(output = screen) {
+  const range = terminalSelectionRange(output);
+  if (!range) return null;
+  const parts = [];
+  let previous = null;
+  for (const node of output.children) {
+    if (!range.intersectsNode(node)) continue;
+    const row = node.row;
+    if (!row) return null;
+    const text = node.textContent;
+    const start = node.contains(range.startContainer) ? terminalRowTextOffset(node, range.startContainer, range.startOffset) : 0;
+    let end = node.contains(range.endContainer) ? terminalRowTextOffset(node, range.endContainer, range.endOffset) : text.length;
+    if (row.wrap_column != null) {
+      const retained = row.cells.slice(0, row.wrap_column).reduce((length, cell) =>
+        cell.width ? length + (cell.text || " ").length : length, 0);
+      end = Math.min(end, retained);
+    }
+    if (previous && !previous.wraps && previous.wrap_column == null) parts.push("\n");
+    parts.push(text.slice(start, end));
+    previous = row;
+  }
+  return previous ? parts.join("") : null;
 }
 
 function drawTerminal() {
   const grid = terminal.grid;
   if (!grid) return;
-  if (selectedTerminalText()) {
+  if (terminalSelectionRange()) {
     renderDeferred = true;
     return;
   }
@@ -645,11 +677,18 @@ function reconcileTerminalRows(output, rows, focusFallback, cursor, match) {
 }
 
 document.addEventListener("selectionchange", () => {
-  if (renderDeferred && !selectedTerminalText()) drawTerminal();
+  if (renderDeferred && !terminalSelectionRange()) drawTerminal();
 });
-screen.addEventListener("copy", (event) => {
-  const text = selectedTerminalText();
-  if (!text || !event.clipboardData) return;
+document.addEventListener("copy", (event) => {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  const target = event.target;
+  if (target !== capture && target instanceof Element && target.closest("input, textarea, [contenteditable]")) return;
+  const anchor = getSelection()?.anchorNode;
+  const node = anchor instanceof Element ? anchor : anchor?.parentElement;
+  const surface = node?.closest("#screen, #split-terminals .split-pane pre");
+  if (!surface) return;
+  const text = selectedTerminalText(surface);
+  if (text === null) return;
   event.preventDefault();
   event.clipboardData.setData("text/plain", text);
 });
@@ -1050,7 +1089,7 @@ const terminalInput = createTerminalInput({
   historyOffset: () => terminal.historyOffset,
   execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
   openSearch: () => toggleSearch(true),
-  focusTerminalCapture, selectedTerminalText,
+  focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
   writeClipboard: (text) => localClipboardWrite(text),
 });
 
@@ -1472,7 +1511,8 @@ function showTerminalMenu() {
   const pane = paneSummary();
   if (!pane) return;
   menuPane = pane.id;
-  menuSelection = selectedTerminalText();
+  const text = selectedTerminalText();
+  menuSelection = text === null ? null : { text, isCurrent: captureTerminalNavigation(workspaceId) };
   byId("copy-selection").disabled = !menuSelection;
   const exited = typeof pane.status !== "string";
   byId("interrupt").disabled = exited;
@@ -1489,7 +1529,7 @@ on("interrupt", "click", () => {
   terminalInput.interrupt(menuPane);
 });
 on("copy-selection", "click", () => {
-  if (menuSelection) void terminalInput.copy(menuSelection);
+  if (menuSelection?.isCurrent()) void terminalInput.copy(menuSelection.text);
   byId("terminal-menu").close();
 });
 on("paste-clipboard", "click", async () => {
@@ -1547,9 +1587,14 @@ on("submit-close", "click", (event) => {
 });
 
 let traceTarget;
+let failureView;
 async function showFailure() {
-  if (!paneId || paneSummary()?.role !== "runner") return;
+  const dialog = byId("failure-dialog");
+  if (dialog.open || !paneId || paneSummary()?.role !== "runner") return;
   const target = paneId;
+  const view = { stillNavigating: captureTerminalNavigation(workspaceId) };
+  failureView = view;
+  const isCurrent = () => dialog.open && failureView === view && paneId === target && view.stillNavigating();
   traceTarget = null;
   byId("failure-status").textContent = "Loading failure trace…";
   byId("failure-output").textContent = "";
@@ -1559,19 +1604,20 @@ async function showFailure() {
   else showDialog("failure-dialog");
   try {
     const trace = rpc(await execute("terminal.failure_trace", { pane_id: target }), "FailureTrace");
-    if (paneId !== target || !byId("failure-dialog").open) return;
+    if (!isCurrent()) return;
     if (!trace) {
       byId("failure-status").textContent = "There is no recorded failure in this runner.";
       return;
     }
     traceTarget = target;
     byId("failure-output").textContent = [trace.command, trace.cwd, trace.git_branch, trace.output, trace.git_diff_stat].filter(Boolean).join("\n\n");
-    const agents = activeWorkspace.panes.filter((pane) => pane.role === "agent" && typeof pane.status === "string");
-    agents.forEach((agent, index) => byId("failure-agent").add(new Option((agent.launch_preset ?? "Agent") + " " + (index + 1), agent.id)));
+    const agents = eligibleAgentPanes();
+    byId("failure-agent").replaceChildren(...agents.map((agent, index) =>
+      new Option((agent.launch_preset ?? "Agent") + " " + (index + 1), agent.id)));
     byId("forward-failure").disabled = !agents.length;
     byId("failure-status").textContent = "Exit code " + trace.exit_code + (agents.length ? "" : " · Start an agent to forward this failure.");
   } catch (error) {
-    byId("failure-status").textContent = error.message;
+    if (isCurrent()) byId("failure-status").textContent = error.message;
   }
 }
 on("show-failure", "click", () => void showFailure());

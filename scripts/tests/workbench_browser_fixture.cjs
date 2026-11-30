@@ -491,6 +491,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
           ...snapshot, pane_id: data.pane_id, terminal_modes: terminalModes,
           rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
         };
+        if (state.copyRows) activeSnapshot.rows_data = state.copyRows;
         if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
         else if (data.after == null && !state.snapshotFallback) value.snapshot = activeSnapshot;
         else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [{ ...delta, terminal_modes: terminalModes }];
@@ -1023,6 +1024,102 @@ test("input availability follows exited, live and unselected panes immediately",
   state.workspace = { ...workspace, panes: [] };
   await page.evaluate(() => refreshWorkspace(true));
   assert.equal(await page.locator("#terminal-capture").getAttribute("readonly"), "");
+});
+
+async function selectTerminalRange(page, surface, start, end, reverse = false) {
+  await page.locator(surface).evaluate((output, { start, end, reverse }) => {
+    const boundary = ([index, offset]) => {
+      const walker = document.createTreeWalker(output.children[index], NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (offset <= node.length) return [node, offset];
+        offset -= node.length;
+      }
+      throw new Error("The terminal selection fixture has an invalid offset.");
+    };
+    const first = boundary(start);
+    const last = boundary(end);
+    getSelection().setBaseAndExtent(...(reverse ? [...last, ...first] : [...first, ...last]));
+  }, { start, end, reverse });
+}
+
+function terminalClipboardEvent(surface) {
+  return surface.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Untouched");
+    const event = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData });
+    node.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, text: clipboardData.getData("text/plain") };
+  });
+}
+
+test("terminal Copy normalizes soft wraps through DOM, keyboard, and menu", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [
+      { ...row("path/   ", 0, 12), wraps: true, wrap_column: 5 },
+      row("file ", 1, 13), row("next", 2, 14), row("unused", 3, 15),
+    ];
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("next", { exact: true }).waitFor();
+  const expected = "path/file \nnext";
+  await selectTerminalRange(page, "#screen", [0, 0], [2, 4]);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: expected });
+
+  await page.getByRole("textbox", { name: "Interactive terminal" }).focus();
+  await selectTerminalRange(page, "#screen", [0, 0], [2, 4]);
+  await page.keyboard.press("Control+c");
+  await page.getByTestId("workbench-status").getByText("Terminal selection copied.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+
+  await page.evaluate(() => navigator.clipboard.writeText("Untouched"));
+  await selectTerminalRange(page, "#screen", [0, 0], [2, 4]);
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Copy selection" }).click();
+  await page.waitForFunction(async (text) => await navigator.clipboard.readText() === text, expected);
+});
+
+test("terminal Copy honors UTF-16 cell offsets, legacy padding, and independent Split selections", async (t) => {
+  const wide = "👩‍💻";
+  const first = row("x     ", 0, 12);
+  first.wraps = true;
+  first.wrap_column = 4;
+  first.cells[1] = { ...first.cells[1], text: wide, width: 2 };
+  first.cells[2] = { ...first.cells[2], text: "", width: 0 };
+  const next = row("file  ", 1, 13);
+  next.wraps = true;
+  const third = row("Z ", 2, 14);
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [first, next, third, row("tail", 3, 15)];
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("tail", { exact: true }).waitFor();
+  await selectTerminalRange(page, "#screen", [0, 1], [3, 2], true);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: wide + " file  Z \nta" });
+  await selectTerminalRange(page, "#screen", [0, 3], [0, 1 + wide.length]);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: wide.slice(2) });
+  await selectTerminalRange(page, "#screen", [0, 2 + wide.length], [0, 4 + wide.length]);
+  assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: "" });
+
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const passive = page.getByRole("region", { name: "Runner terminal" }).locator("pre");
+  await passive.getByText("tail", { exact: true }).waitFor();
+  await selectTerminalRange(page, "#split-terminals pre", [0, 1], [3, 2]);
+  assert.deepEqual(await terminalClipboardEvent(passive), { prevented: true, text: wide + " file  Z \nta" });
+  await passive.evaluate((node) => {
+    const first = document.querySelector("#screen .terminal-cells").firstChild;
+    const last = node.querySelector(".terminal-cells").firstChild;
+    getSelection().setBaseAndExtent(first, 0, last, last.length);
+  });
+  assert.deepEqual(await terminalClipboardEvent(passive), { prevented: false, text: "Untouched" });
+
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const query = page.getByLabel("Find terminal text");
+  await query.fill("query text");
+  await query.selectText();
+  await selectTerminalRange(page, "#screen", [1, 0], [1, 4]);
+  assert.deepEqual(await terminalClipboardEvent(query), { prevented: false, text: "Untouched" });
 });
 
 test("terminal cursor keys honor application mode in snapshots and deltas", async (t) => {
@@ -1980,6 +2077,45 @@ for (const initiallyAvailable of [false, true]) {
     await close.getByRole("button", { name: "Close workspace" }).click();
     await page.getByText("No open workspaces.", { exact: false }).waitFor();
     assert.equal(calls.find(({ request }) => request.action === "workspace.close").request.compose_down, false);
+  });
+}
+
+for (const outcome of ["trace", "empty", "error"]) {
+  test(`an older Runner failure ${outcome} cannot update a reopened inspection`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let pending = false;
+    const { page } = await start(t);
+    await page.getByTestId("terminal-" + secondPane).click();
+    await page.route("**/api/v2/actions/terminal.failure_trace", async (route) => {
+      pending = true;
+      await held;
+      const headers = { "x-fixture-held": "true" };
+      if (outcome === "error") {
+        await route.fulfill({ headers, status: 500, json: { error: { code: "io_error", message: "Old failure inspection error." } } });
+        return;
+      }
+      const trace = outcome === "trace" ? { output: "Retired failure trace", command: "old-command", exit_code: 9 } : null;
+      await route.fulfill({ headers, json: { result: rpc("FailureTrace", trace), cursor: fixture.cursor } });
+    }, { times: 1 });
+    const inspect = async () => {
+      await page.getByRole("button", { name: "Terminal actions" }).click();
+      await page.getByRole("button", { name: "Inspect runner failure" }).click();
+    };
+    const dialog = page.locator("#failure-dialog");
+    const choices = dialog.locator("#failure-agent option");
+    await inspect();
+    await poll(() => pending);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await inspect();
+    await dialog.getByText("Expected marker was absent", { exact: false }).waitFor();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    assert.match(await dialog.locator("#failure-output").textContent(), /Expected marker was absent/);
+    assert.equal(await dialog.locator("#failure-status").textContent(), "Exit code 4");
+    assert.deepEqual(await choices.evaluateAll((nodes) => nodes.map((node) => node.value)), [fixture.pane]);
   });
 }
 
