@@ -79,6 +79,7 @@ async function start(t, workspace = userWorkspace) {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/workbench.js": ["workbench.js", "text/javascript"],
+      "/workbench-split-layout.js": ["workbench-split-layout.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
       "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
@@ -1517,6 +1518,10 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
 
 test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {
   const { page, calls } = await start(t);
+  const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("src")));
+  const splitScript = scripts.indexOf("/workbench-split-layout.js");
+  assert(splitScript > scripts.indexOf("/workbench.js") && splitScript < scripts.indexOf("/workbench-settings.js"));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
