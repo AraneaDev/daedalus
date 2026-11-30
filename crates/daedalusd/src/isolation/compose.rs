@@ -119,7 +119,7 @@ pub(crate) fn find_compose_file(root_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Sanitizes a workspace name and slot index into a Compose v2 project name (`[a-z0-9_-]`).
-pub(super) fn sanitize_compose_project(name: &str, slot_index: u16) -> String {
+pub(crate) fn sanitize_compose_project(name: &str, slot_index: u16) -> String {
     let mapped: String = name
         .chars()
         .map(|c| {

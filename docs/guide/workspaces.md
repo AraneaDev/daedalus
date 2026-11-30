@@ -28,6 +28,11 @@ Use the **+ Worktree** button to open a branch in its own workspace. If you requ
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
 checkout so you can retry.
 
+If another workspace uses the same checkout, close without removing the worktree.
+Daedalus keeps each generated Compose project name stable across restarts. When older
+workspace state gives one Compose project name to multiple workspaces, Daedalus assigns fresh
+names, records the change in its log, and leaves the previously shared containers running.
+
 Screen readers can select or close individual terminal tabs, edit workspace assignments, and
 read connection status, dialog feedback and search context.
 In **New Git Worktree**, type the branch name and activate **Create**

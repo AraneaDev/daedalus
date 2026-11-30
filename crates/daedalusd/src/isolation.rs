@@ -4,9 +4,8 @@ mod ports;
 
 pub(crate) use compose::find_compose_file;
 pub use compose::run_compose_down;
-use compose::{
-    ParsedPortEntry, parse_compose_ports, render_compose_override, sanitize_compose_project,
-};
+pub(crate) use compose::sanitize_compose_project;
+use compose::{ParsedPortEntry, parse_compose_ports, render_compose_override};
 use daedalus_proto::WorkspaceId;
 use dotenv::{rewrite_localhost_url_port, scan_env_file};
 use ports::allocate_port_offset;
@@ -40,6 +39,24 @@ pub(crate) fn workspace_compose_override_path(root_dir: &Path, id: WorkspaceId) 
     root_dir
         .join(".daedalus")
         .join(format!("compose.{id}.override.yml"))
+}
+
+pub(crate) fn available_compose_project(
+    preferred: String,
+    id: WorkspaceId,
+    reserved: &HashSet<String>,
+) -> String {
+    if !reserved.contains(&preferred) {
+        return preferred;
+    }
+    let qualified = format!("{preferred}-{id}");
+    if !reserved.contains(&qualified) {
+        return qualified;
+    }
+    (2..)
+        .map(|index| format!("{qualified}-{index}"))
+        .find(|name| !reserved.contains(name))
+        .expect("a finite set cannot reserve every project name")
 }
 
 /// Computes a conflict-free port offset, rewrites `.env` port/URL variables,
@@ -91,7 +108,7 @@ pub fn prepare_workspace_isolation_with_extra_ports(
     extra_ports: &[u16],
 ) -> io::Result<IsolationPlan> {
     let (plan, compose_override) = plan_workspace_isolation(
-        name,
+        sanitize_compose_project(name, slot_index),
         root_dir,
         slot_index,
         caller_env,
@@ -107,7 +124,7 @@ pub fn prepare_workspace_isolation_with_extra_ports(
 
 /// Calculates runtime isolation and renders Compose output without writing it.
 pub(crate) fn plan_workspace_isolation(
-    name: &str,
+    compose_project: String,
     root_dir: &Path,
     slot_index: u16,
     caller_env: &HashMap<String, String>,
@@ -165,16 +182,15 @@ pub(crate) fn plan_workspace_isolation(
     let mut injected_env = HashMap::new();
     let (compose_project_name, compose_override) = match compose_file {
         Some(base_path) => {
-            let project = sanitize_compose_project(name, slot_index);
             let yaml = render_compose_override(&compose_services, port_offset)?;
             let sep = if cfg!(windows) { ";" } else { ":" };
-            injected_env.insert("COMPOSE_PROJECT_NAME".to_string(), project.clone());
+            injected_env.insert("COMPOSE_PROJECT_NAME".to_string(), compose_project.clone());
             injected_env.insert(
                 "COMPOSE_FILE".to_string(),
                 format!("{}{sep}{}", base_path.display(), override_path.display()),
             );
             (
-                Some(project),
+                Some(compose_project),
                 Some(PreparedComposeOverride {
                     path: override_path,
                     yaml,

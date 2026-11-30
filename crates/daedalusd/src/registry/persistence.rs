@@ -208,6 +208,7 @@ impl Registry {
             version: STATE_VERSION,
             workspaces,
             recent_projects: self.recent_projects.read().await.clone(),
+            retired_compose_projects: self.retired_compose_projects.read().await.clone(),
             ..PersistedState::default()
         };
         self.project_setups.read().await.save_into(&mut snapshot);

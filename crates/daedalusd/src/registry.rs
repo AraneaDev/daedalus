@@ -32,10 +32,10 @@ use daedalus_proto::{
     PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource, ProtoError, ServerEvent,
     WorkspaceId, WorkspaceInfo, WorkspaceManifest,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock, broadcast};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, broadcast};
 
 struct WorkspaceRecord {
     id: WorkspaceId,
@@ -116,6 +116,7 @@ impl WorkspaceRecord {
             slot_index: self.slot_index,
             manual_launch: matches!(self.default_panes, DefaultPanes::Manual),
             agent_preset: self.manifest.as_ref().and_then(|m| m.agent_preset.clone()),
+            compose_project_name: self.compose_project_name.clone(),
         }
     }
 }
@@ -132,7 +133,7 @@ struct PreparedWorkspaceComponents {
 
 fn prepare_workspace_components(
     id: WorkspaceId,
-    name: &str,
+    compose_project: String,
     root_dir: &Path,
     slot_index: u16,
     caller_env: HashMap<String, String>,
@@ -150,7 +151,7 @@ fn prepare_workspace_components(
     merged_env.extend(caller_env);
 
     let (plan, compose_override) = isolation::plan_workspace_isolation(
-        name,
+        compose_project,
         root_dir,
         slot_index,
         &merged_env,
@@ -233,7 +234,8 @@ pub struct Registry {
     pub(crate) workbench_store: WorkbenchStore,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
     deferred_workspaces: Arc<RwLock<Vec<PersistedWorkspace>>>,
-    create_lock: Mutex<()>,
+    retired_compose_projects: RwLock<BTreeSet<String>>,
+    create_lock: Arc<Mutex<()>>,
     recent_projects: Arc<RwLock<Vec<PersistedRecentProject>>>,
     project_setups: Arc<RwLock<projects::ProjectSetupState>>,
     worktrees_dir: std::sync::RwLock<Option<PathBuf>>,
@@ -273,7 +275,8 @@ impl Registry {
             workbench_store: WorkbenchStore::new(workbench_directory),
             persist_lock: Arc::new(Mutex::new(persistence::PersistenceWriteState::Unchecked)),
             deferred_workspaces: Default::default(),
-            create_lock: Mutex::new(()),
+            retired_compose_projects: Default::default(),
+            create_lock: Default::default(),
             recent_projects: Default::default(),
             project_setups: Default::default(),
             worktrees_dir: std::sync::RwLock::new(None),
@@ -444,7 +447,7 @@ impl Registry {
             )));
         }
 
-        let (slot_index, reserved_ports) = {
+        let (slot_index, reserved_ports, reserved_compose_projects) = {
             let ws_map = self.workspaces.read().await;
             let pending = self.deferred_workspaces.read().await;
             let used_slots: HashSet<u16> = ws_map
@@ -469,7 +472,20 @@ impl Registry {
                 .values()
                 .flat_map(|ws| ws.reserved_ports.iter().copied())
                 .collect();
-            (slot_index, reserved_ports)
+            let retired = self.retired_compose_projects.read().await;
+            let reserved_compose_projects = ws_map
+                .values()
+                .filter_map(|record| record.compose_project_name.as_ref())
+                .chain(
+                    pending
+                        .iter()
+                        .filter(|entry| deferred.as_ref().is_none_or(|retry| retry.id != entry.id))
+                        .filter_map(|entry| entry.compose_project_name.as_ref()),
+                )
+                .chain(retired.iter())
+                .cloned()
+                .collect();
+            (slot_index, reserved_ports, reserved_compose_projects)
         };
 
         let mut entry = deferred.unwrap_or_else(|| PersistedWorkspace {
@@ -479,8 +495,18 @@ impl Registry {
             slot_index,
             manual_launch,
             agent_preset: None,
+            compose_project_name: None,
         });
         entry.slot_index = slot_index;
+        let preferred = entry
+            .compose_project_name
+            .take()
+            .unwrap_or_else(|| isolation::sanitize_compose_project(&entry.name, slot_index));
+        entry.compose_project_name = Some(isolation::available_compose_project(
+            preferred,
+            entry.id,
+            &reserved_compose_projects,
+        ));
         Self::prepare_registered_workspace(&entry, env, reserved_ports).await
     }
 
@@ -489,12 +515,22 @@ impl Registry {
         env: HashMap<String, String>,
         reserved_ports: HashSet<u16>,
     ) -> Result<WorkspaceRecord, ProtoError> {
-        let name = entry.name.clone();
         let id = entry.id;
         let root_dir = entry.root_dir.clone();
         let slot_index = entry.slot_index;
+        let compose_project = entry
+            .compose_project_name
+            .clone()
+            .unwrap_or_else(|| isolation::sanitize_compose_project(&entry.name, slot_index));
         let prepared = tokio::task::spawn_blocking(move || {
-            prepare_workspace_components(id, &name, &root_dir, slot_index, env, &reserved_ports)
+            prepare_workspace_components(
+                id,
+                compose_project,
+                &root_dir,
+                slot_index,
+                env,
+                &reserved_ports,
+            )
         })
         .await
         .map_err(|e| ProtoError::Internal(format!("workspace preparation task failed: {e}")))?
@@ -729,6 +765,11 @@ impl Registry {
         persist: bool,
         committed: &mut bool,
     ) -> Result<(), ProtoError> {
+        let create_guard = if remove_worktree {
+            Some(self.create_lock.clone().lock_owned().await)
+        } else {
+            None
+        };
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let (root_dir, project, remove_worktree) = {
             let workspaces = self.workspaces.read().await;
@@ -743,15 +784,21 @@ impl Registry {
                 remove_worktree && !ws.worktree_removed,
             )
         };
-        if remove_worktree {
-            let path = root_dir.clone();
-            tokio::task::spawn_blocking(move || {
-                worktree::validate_worktree_removal(&path, force_remove_worktree)
-            })
-            .await
-            .map_err(|e| ProtoError::Internal(format!("worktree validation task failed: {e}")))?
-            .map_err(map_worktree_error)?;
+        if let Some(project) = &project
+            && self.retired_compose_projects.read().await.contains(project)
+        {
+            return Err(ProtoError::InvalidRequest(format!(
+                "Compose project {project:?} is shared by legacy registrations. Close without Compose teardown."
+            )));
         }
+        let removal = if let Some(guard) = create_guard.filter(|_| remove_worktree) {
+            let path = self
+                .validate_checkout_removal(workspace_id, root_dir.clone(), force_remove_worktree)
+                .await?;
+            Some((path, guard))
+        } else {
+            None
+        };
 
         // Keep the workspace and its slot reserved until cleanup succeeds. On failure,
         // clients can inspect the remaining record and retry with the same workspace ID.
@@ -778,13 +825,9 @@ impl Registry {
         }
 
         let compose_removed = project.is_some();
-        if let Err(error) = Self::remove_workspace_resources(
-            root_dir,
-            project,
-            remove_worktree,
-            force_remove_worktree,
-        )
-        .await
+        if let Err(error) =
+            Self::remove_workspace_resources(root_dir, project, removal, force_remove_worktree)
+                .await
         {
             if had_panes {
                 self.notify_membership();
@@ -830,10 +873,50 @@ impl Registry {
         Ok(())
     }
 
+    async fn validate_checkout_removal(
+        &self,
+        id: WorkspaceId,
+        root_dir: PathBuf,
+        force: bool,
+    ) -> Result<PathBuf, ProtoError> {
+        let siblings: Vec<_> = self
+            .workspaces
+            .read()
+            .await
+            .values()
+            .filter(|record| record.id != id)
+            .map(|record| {
+                (
+                    record.root_dir.clone(),
+                    record.canonical_root_dir.clone(),
+                    record.name.clone(),
+                )
+            })
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            let canonicalize = |path: &Path| {
+                std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
+            };
+            let target = canonicalize(&root_dir)
+                .map_err(|_| map_worktree_error(WorktreeError::NotAWorktree(root_dir)))?;
+            if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
+                *canonical == target || canonicalize(root).is_ok_and(|path| path == target)
+            }) {
+                return Err(ProtoError::InvalidRequest(format!(
+                    "Workspace {name:?} also uses this checkout. Close without removing the worktree."
+                )));
+            }
+            worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
+            Ok(target)
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(format!("worktree validation task failed: {error}")))?
+    }
+
     async fn remove_workspace_resources(
         root_dir: PathBuf,
         compose_project: Option<String>,
-        remove_worktree: bool,
+        removal: Option<(PathBuf, OwnedMutexGuard<()>)>,
         force_remove_worktree: bool,
     ) -> Result<(), ProtoError> {
         if let Some(project) = compose_project {
@@ -853,9 +936,11 @@ impl Registry {
             })?;
         }
 
-        if remove_worktree {
+        if let Some((checkout, guard)) = removal {
             tokio::task::spawn_blocking(move || {
-                worktree::remove_worktree(&root_dir, force_remove_worktree)
+                // The blocking Git command can outlive its caller after a disconnect.
+                let _create_guard = guard;
+                worktree::remove_worktree(&checkout, force_remove_worktree)
             })
             .await
             .map_err(|error| {
@@ -1314,6 +1399,84 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ProtoError::WorkspaceNotFound(_)));
+    }
+
+    #[tokio::test]
+    async fn checkout_removal_respects_shared_and_pending_registrations() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initial",
+        ]);
+        let checkout = dir.path().join("shared");
+        git(&[
+            "worktree",
+            "add",
+            "-b",
+            "shared",
+            checkout.to_str().unwrap(),
+        ]);
+        let registry = test_registry(dir.path());
+        let first = registry
+            .create_workspace("first".into(), checkout.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let alias = checkout.join("alias");
+        std::fs::create_dir(&alias).unwrap();
+
+        let create_guard = registry.create_lock.lock().await;
+        let close = registry.close_workspace(first.id, false, true, false);
+        tokio::pin!(close);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut close)
+                .await
+                .is_err(),
+            "removal must wait for registrations already in progress"
+        );
+        let sibling = registry
+            .register_workspace("sibling".into(), alias.join(".."), HashMap::new(), true)
+            .await
+            .unwrap();
+        drop(create_guard);
+
+        let error = close.await.unwrap_err();
+        assert!(matches!(error, ProtoError::InvalidRequest(message)
+                if message.contains("sibling") && message.contains("without removing")));
+        assert!(checkout.is_dir());
+        assert_eq!(registry.list_workspaces().await.len(), 2);
+
+        registry
+            .close_workspace(first.id, false, false, false)
+            .await
+            .unwrap();
+        assert!(checkout.is_dir());
+        registry
+            .close_workspace(sibling.id, false, true, false)
+            .await
+            .unwrap();
+        assert!(!checkout.exists());
     }
 
     #[tokio::test]
@@ -2199,6 +2362,122 @@ SHARED_KEY = "from_manifest"
     }
 
     #[tokio::test]
+    async fn compose_projects_are_unique_and_stable_across_restore() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let state_path = root.join("state.json");
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(root).unwrap(),
+                broadcast::channel(8).0,
+                Some(StateStore::new(state_path.clone())),
+            )
+        };
+        std::fs::write(root.join("compose.yml"), "services: {}\n").unwrap();
+        let registry = open_registry();
+        let first = registry
+            .create_workspace("app-wt1".into(), root.into(), HashMap::new())
+            .await
+            .unwrap();
+        let second = registry
+            .create_workspace("app".into(), root.into(), HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(first.compose_project_name.as_deref(), Some("app-wt1"));
+        assert_ne!(first.compose_project_name, second.compose_project_name);
+        assert_eq!(
+            second.injected_env["COMPOSE_PROJECT_NAME"],
+            second.compose_project_name.as_deref().unwrap()
+        );
+        drop(registry);
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 2);
+        for workspace in registry.list_workspaces().await {
+            let prior = if workspace.id == first.id {
+                &first
+            } else {
+                &second
+            };
+            assert_eq!(workspace.compose_project_name, prior.compose_project_name);
+            assert_eq!(
+                workspace.injected_env["COMPOSE_PROJECT_NAME"],
+                prior.injected_env["COMPOSE_PROJECT_NAME"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_compose_collisions_are_retired_without_renaming_other_projects() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let state_path = root.join("state.json");
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(root).unwrap(),
+                broadcast::channel(8).0,
+                Some(StateStore::new(state_path.clone())),
+            )
+        };
+        std::fs::write(root.join("compose.yml"), "services: {}\n").unwrap();
+        let registry = open_registry();
+        for name in ["app-wt1", "app", "independent"] {
+            registry
+                .create_workspace(name.into(), root.into(), HashMap::new())
+                .await
+                .unwrap();
+        }
+        drop(registry);
+
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        for entry in state["workspaces"].as_array_mut().unwrap() {
+            entry
+                .as_object_mut()
+                .unwrap()
+                .remove("compose_project_name");
+        }
+        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 3);
+        let names: HashMap<_, _> = registry
+            .list_workspaces()
+            .await
+            .into_iter()
+            .map(|workspace| (workspace.id, workspace.compose_project_name.unwrap()))
+            .collect();
+        assert_eq!(names.values().collect::<HashSet<_>>().len(), 3);
+        assert!(!names.values().any(|name| name == "app-wt1"));
+        assert!(names.values().any(|name| name == "independent-wt2"));
+        drop(registry);
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 3);
+        for workspace in registry.list_workspaces().await {
+            assert_eq!(
+                workspace.compose_project_name.as_ref(),
+                names.get(&workspace.id)
+            );
+            registry
+                .close_workspace(workspace.id, false, false, false)
+                .await
+                .unwrap();
+        }
+        drop(registry);
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 0);
+        let fresh = registry
+            .create_workspace("app-wt1".into(), root.into(), HashMap::new())
+            .await
+            .unwrap();
+        assert_ne!(fresh.compose_project_name.as_deref(), Some("app-wt1"));
+    }
+
+    #[tokio::test]
     async fn same_checkout_compose_overrides_are_independent_across_restore() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -2672,6 +2951,7 @@ SHARED_KEY = "from_manifest"
             root_dir: ".".into(),
             slot_index: 0,
             agent_preset: None,
+            compose_project_name: None,
         };
         let mut state = crate::persistence::PersistedState::default();
         state.workspaces.push(unresolved.clone());

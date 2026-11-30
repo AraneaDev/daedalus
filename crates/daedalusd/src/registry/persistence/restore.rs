@@ -1,7 +1,8 @@
 use super::{PersistenceWriteState, Registry, WorkspaceRecord, rejected_snapshot};
+use crate::isolation::{available_compose_project, find_compose_file, sanitize_compose_project};
 use crate::persistence::{PersistedState, PersistedWorkspace};
 use daedalus_proto::WorkspaceId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use tracing::{info, warn};
@@ -120,6 +121,55 @@ async fn root_is_directory(root: &Path) -> io::Result<bool> {
     }
 }
 
+fn plan_compose_projects(
+    mut entries: Vec<PersistedWorkspace>,
+    active: HashMap<WorkspaceId, Option<String>>,
+    mut retired: BTreeSet<String>,
+) -> (Vec<PersistedWorkspace>, BTreeSet<String>, bool) {
+    let mut owners: HashMap<_, _> = active
+        .iter()
+        .filter_map(|(id, name)| Some((name.as_ref()?.clone(), *id)))
+        .collect();
+    let proposals: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            if active.contains_key(&entry.id) {
+                return None;
+            }
+            let preferred = entry.compose_project_name.clone().or_else(|| {
+                (entry.root_dir.is_absolute() && find_compose_file(&entry.root_dir).is_some())
+                    .then(|| sanitize_compose_project(&entry.name, entry.slot_index))
+            })?;
+            if owners
+                .insert(preferred.clone(), entry.id)
+                .is_some_and(|owner| owner != entry.id)
+            {
+                // A shared historical label cannot identify which registration
+                // owns a running container. Leave that project alone.
+                retired.insert(preferred.clone());
+            }
+            Some(preferred)
+        })
+        .collect();
+    let mut reserved: HashSet<_> = owners.into_keys().chain(retired.iter().cloned()).collect();
+    let mut changed = false;
+    for (entry, preferred) in entries.iter_mut().zip(proposals) {
+        let Some(preferred) = preferred else { continue };
+        let project = if retired.contains(&preferred) {
+            let new_name = available_compose_project(preferred.clone(), entry.id, &reserved);
+            warn!(workspace_id = %entry.id, retired_project = %preferred, project = %new_name,
+                "legacy Compose project identity is shared; old containers were left untouched");
+            new_name
+        } else {
+            preferred
+        };
+        reserved.insert(project.clone());
+        changed |= entry.compose_project_name.as_ref() != Some(&project);
+        entry.compose_project_name = Some(project);
+    }
+    (entries, retired, changed)
+}
+
 impl Registry {
     pub(in crate::registry) async fn find_deferred_workspace(
         &self,
@@ -197,11 +247,23 @@ impl Registry {
         self.load_project_lists(&mut state).await;
         state.workspaces.sort_by_key(|ws| ws.slot_index);
 
-        let mut batch = {
+        let (mut batch, active) = {
             let workspaces = self.workspaces.read().await;
-            RestoreBatch::new(&workspaces)
+            let active = workspaces
+                .iter()
+                .map(|(id, record)| (*id, record.compose_project_name.clone()))
+                .collect();
+            (RestoreBatch::new(&workspaces), active)
         };
-        for entry in state.workspaces {
+        let (entries, retired_projects, changed_projects) =
+            tokio::task::spawn_blocking(move || {
+                plan_compose_projects(state.workspaces, active, state.retired_compose_projects)
+            })
+            .await
+            .map_err(io::Error::other)?;
+        batch.needs_resave |= changed_projects;
+        *self.retired_compose_projects.write().await = retired_projects;
+        for entry in entries {
             batch.add(entry).await;
         }
 

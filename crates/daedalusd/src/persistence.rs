@@ -1,5 +1,6 @@
 use daedalus_proto::{Assignment, WorkspaceId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 #[cfg(unix)]
@@ -21,6 +22,8 @@ pub struct PersistedWorkspace {
     pub manual_launch: bool,
     #[serde(default)]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_project_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +67,8 @@ pub struct PersistedState {
     pub project_setups: Vec<PersistedProjectSetup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspace_setups: Vec<PersistedWorkspaceSetup>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired_compose_projects: BTreeSet<String>,
 }
 
 impl Default for PersistedState {
@@ -74,6 +79,7 @@ impl Default for PersistedState {
             recent_projects: Vec::new(),
             project_setups: Vec::new(),
             workspace_setups: Vec::new(),
+            retired_compose_projects: BTreeSet::new(),
         }
     }
 }
@@ -210,6 +216,7 @@ mod tests {
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: Some("agy".to_string()),
+                compose_project_name: Some("alpha".to_string()),
             }],
             ..PersistedState::default()
         };
@@ -303,6 +310,7 @@ mod tests {
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: None,
+                compose_project_name: None,
             }],
             ..PersistedState::default()
         };
@@ -317,6 +325,7 @@ mod tests {
                 slot_index: 1,
                 manual_launch: false,
                 agent_preset: Some("claude".to_string()),
+                compose_project_name: None,
             }],
             ..PersistedState::default()
         };
@@ -355,6 +364,7 @@ mod tests {
                 }],
             }],
             workspace_setups: Vec::new(),
+            retired_compose_projects: BTreeSet::from(["shared-legacy".to_string()]),
         }
     }
 
