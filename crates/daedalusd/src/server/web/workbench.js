@@ -1020,7 +1020,8 @@ function openPaneForm(replace = false, reviewedPane = null) {
     announce("The terminal selection changed. Reopen terminal actions.", true);
     return;
   }
-  paneRequest = { workspace: activeWorkspace.id, oldPane: oldPane?.id, replace };
+  const assignments = new Map();
+  paneRequest = { workspace: activeWorkspace.id, oldPane: oldPane?.id, replace, assignments };
   byId("pane-dialog-heading").textContent = replace ? "Replace agent" : "Add terminal";
   byId("pane-form").reset();
   byId("pane-role").disabled = replace;
@@ -1032,7 +1033,10 @@ function openPaneForm(replace = false, reviewedPane = null) {
     if (option.value.startsWith("saved:")) option.remove();
   }
   for (const assignment of activeWorkspace.setup ?? []) {
-    if (!replace || assignment.role === "agent") presets.add(new Option(assignment.name + " · Saved", "saved:" + assignment.id));
+    if (replace && assignment.role !== "agent") continue;
+    const value = "saved:" + assignment.id;
+    assignments.set(value, structuredClone(assignment));
+    presets.add(new Option(assignment.name + " · Saved", value));
   }
   if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
   if (replace && ["shell", "codex", "claude", "agy"].includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
@@ -1044,22 +1048,25 @@ function updatePaneForm() {
   const preset = byId("pane-preset").value;
   byId("pane-custom").hidden = preset !== "custom";
   byId("pane-command").required = preset === "custom";
-  const saved = (activeWorkspace?.setup ?? []).find(({ id }) => preset === "saved:" + id);
+  const saved = paneRequest?.assignments.get(preset);
   if (saved) byId("pane-role").value = saved.role;
   byId("pane-role").disabled = paneRequest?.replace || Boolean(saved);
 }
 on("add-terminal", "click", () => openPaneForm());
 on("replace-agent", "click", () => openPaneForm(true, menuPane));
 on("pane-preset", "change", updatePaneForm);
-function launchCommand(preset) {
+function launchCommand(preset, reviewed) {
   if (preset === "shell") return null;
   if (preset === "custom") return [byId("pane-command").value.trim(), ...argumentLines(byId("pane-arguments").value)];
   if (preset.startsWith("saved:")) {
-    const assignment = activeWorkspace.setup?.find(({ id }) => preset === "saved:" + id);
-    if (!assignment) throw new Error("This saved assignment changed. Reopen the terminal dialog.");
-    if (assignment.role === "agent" && /^manifest-agent-*$/.test(assignment.id) &&
-        assignment.argv.length === 1 && assignment.argv[0].toLowerCase() === "shell") return null;
-    return assignment.argv;
+    const current = activeWorkspace.setup?.find(({ id }) => id === reviewed?.id);
+    if (!current || current.name !== reviewed.name || current.role !== reviewed.role ||
+        current.argv.length !== reviewed.argv.length || current.argv.some((arg, index) => arg !== reviewed.argv[index])) {
+      throw new Error("This saved assignment changed. Reopen the terminal dialog.");
+    }
+    if (reviewed.role === "agent" && /^manifest-agent-*$/.test(reviewed.id) &&
+        reviewed.argv.length === 1 && reviewed.argv[0].toLowerCase() === "shell") return null;
+    return reviewed.argv;
   }
   return [preset];
 }
@@ -1082,7 +1089,8 @@ on("pane-form", "submit", (event) => {
     if (saved?.workspace !== workspaceId || (saved.replace && saved.oldPane !== paneId)) {
       throw new Error("The terminal selection changed. Reopen the dialog to continue.");
     }
-    const command = launchCommand(byId("pane-preset").value);
+    const preset = byId("pane-preset").value;
+    const command = launchCommand(preset, saved.assignments.get(preset));
     const fields = { workspace_id: saved.workspace, command, ...terminalSize() };
     if (saved.replace) fields.old_pane_id = saved.oldPane ?? null;
     else Object.assign(fields, {

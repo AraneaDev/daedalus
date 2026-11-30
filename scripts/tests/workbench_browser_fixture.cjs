@@ -2406,6 +2406,48 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
     { action: "terminal.preview_image", workspace_id: fixture.workspace, path: "reports/plot.png" });
 });
 
+test("terminal dialogs reject changed saved choices until the assignment is reviewed again", async (t) => {
+  const original = { id: "saved-agent", name: "Reviewed agent", role: "agent", argv: ["codex", "--old"] };
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: [original] });
+  const writes = (action) => calls.filter(({ request }) => request.action === action).map(({ request }) => request);
+  async function publish(assignment) {
+    state.workspace = { ...state.workspace, setup: [assignment] };
+    await page.evaluate(() => window.refreshWorkspace(true));
+  }
+  async function reopen(replace) {
+    if (replace) {
+      await page.getByRole("button", { name: "Terminal actions" }).click();
+      await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Add terminal", exact: true }).click();
+    }
+    return page.getByRole("dialog", { name: replace ? "Replace agent" : "Add terminal" });
+  }
+
+  for (const replace of [false, true]) {
+    const action = replace ? "terminal.replace_agent" : "terminal.spawn";
+    await publish(original);
+    if (replace) await page.getByRole("button", { name: "Agent", exact: true }).click();
+    let dialog = await reopen(replace);
+    await dialog.getByLabel("Launch preset").selectOption({ label: "Reviewed agent · Saved" });
+    const updated = { ...original, name: "Changed terminal", role: "service", argv: ["node", "serve"] };
+    await publish(updated);
+    await dialog.getByRole("button", { name: "Start terminal" }).click();
+    await dialog.getByText("This saved assignment changed. Reopen the terminal dialog.").waitFor();
+    assert.deepEqual(writes(action), []);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    const reviewed = replace ? { ...updated, role: "agent" } : updated;
+    await publish(reviewed);
+    dialog = await reopen(replace);
+    await dialog.getByLabel("Launch preset").selectOption({ label: "Changed terminal · Saved" });
+    await dialog.getByRole("button", { name: "Start terminal" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(writes(action).map(({ command }) => command), [reviewed.argv]);
+    if (!replace) assert.equal(writes(action)[0].role, "service");
+  }
+});
+
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);
   const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
