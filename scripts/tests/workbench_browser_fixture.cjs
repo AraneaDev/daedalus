@@ -2743,7 +2743,7 @@ for (const template of [false, true]) {
       name: "bad.toml", mimeType: "application/toml",
       buffer: Buffer.concat([Buffer.from('version = 1\nname = "Bad '), Buffer.from([0xff]), Buffer.from('"\n')]),
     };
-    await page.getByRole("button", { name: template ? "Settings" : "Sharing", exact: true }).click();
+    await page.getByRole("button", { name: template ? "Workspace settings" : "Sharing", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: template ? "Settings" : "Sharing" });
     if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
     await dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file").setInputFiles(file);
