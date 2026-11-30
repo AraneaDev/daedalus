@@ -602,6 +602,108 @@ fn review_revisit_preserves_tool_commands_and_disconnect_clears_pending_creation
 }
 
 #[test]
+fn r7_find_submits_the_current_query_after_initial_hydration() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connecting;
+    let ws = workspace("Search during startup");
+    let pane_id = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app
+        .handle_ui_action(UiAction::SearchText("during startup".into()));
+    w.app
+        .handle_ui_action(UiAction::SearchSetQuery("current query".into()));
+    w.app.handle_ui_action(UiAction::SearchNext);
+    assert!(w.app.state.search.as_ref().unwrap().error.is_some());
+    assert!(w.idle());
+
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(matches!(
+        w.command(),
+        UiCommand::SearchPane { pane_id: target, query, .. }
+            if target == pane_id && query == "current query"
+    ));
+    assert!(w.app.state.search.as_ref().unwrap().error.is_none());
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(w.idle());
+}
+
+#[test]
+fn r7_find_retries_the_retained_query_when_the_bridge_reconnects() {
+    let mut w = Workbench::new();
+    let ws = workspace("Search");
+    let pane_id = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app
+        .handle_ui_action(UiAction::SearchText("retained".into()));
+    let UiCommand::SearchPane {
+        generation: interrupted,
+        ..
+    } = w.command()
+    else {
+        panic!("expected the original search");
+    };
+
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    let bridge = w.app.bridge.take();
+    w.app.handle_ui_action(UiAction::SearchNext);
+    assert!(w.app.state.search.as_ref().unwrap().error.is_some());
+    assert!(w.idle());
+
+    w.app.bridge = bridge;
+    w.app
+        .handle_daemon_event(UiEvent::Snapshot(daedalus_proto::GridSnapshot {
+            pane_id,
+            seq: 1,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: Vec::new(),
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: None,
+            insight: None,
+        }));
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let UiCommand::SearchPane {
+        pane_id: target,
+        query,
+        generation,
+        ..
+    } = w.command()
+    else {
+        panic!("expected the retained query after reconnect");
+    };
+    assert_eq!(target, pane_id);
+    assert_eq!(query, "retained");
+    assert_ne!(interrupted, generation);
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id,
+        generation,
+        matches: Vec::new(),
+        total_scrollback: 0,
+    });
+    assert_eq!(
+        w.app
+            .state
+            .search
+            .as_ref()
+            .unwrap()
+            .result_label()
+            .as_deref(),
+        Some("No matches")
+    );
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(w.idle());
+}
+
+#[test]
 fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_session() {
     use daedalus_proto::{GridRow, GridSnapshot, SearchMatch};
     let mut w = Workbench::new();
@@ -1318,6 +1420,81 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
 }
 
 #[test]
+fn r7_resize_retries_once_and_ignores_superseded_geometry() {
+    use daedalus_ui::bridge::TerminalResizeOutcome;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Sizing");
+    let pane_id = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    let mut metrics = ViewportMetrics {
+        size: (900, 600).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let failure = |ticket| UiEvent::TerminalResizeFinished {
+        pane_id,
+        ticket,
+        outcome: TerminalResizeOutcome::Failed {
+            retryable: true,
+            message: "PTY resize refused".into(),
+        },
+    };
+    let request = |w: &Workbench| {
+        let UiCommand::ResizePane {
+            pane_id: pane,
+            cols,
+            rows,
+            ticket,
+        } = w.command()
+        else {
+            panic!("expected a resize command");
+        };
+        assert_eq!(pane, pane_id);
+        (ticket, (cols, rows))
+    };
+
+    w.app.resize_panes(&layout);
+    let (first, target) = request(&w);
+    w.app.resize_panes(&layout);
+    assert!(w.idle());
+    w.app.handle_daemon_event(failure(first));
+    w.app.resize_panes(&layout);
+    let (retry, retried) = request(&w);
+    assert_ne!(first, retry);
+    assert_eq!(retried, target);
+
+    w.app.handle_daemon_event(failure(first));
+    w.app.resize_panes(&layout);
+    assert!(w.idle());
+    w.app.handle_daemon_event(failure(retry));
+    w.app.resize_panes(&layout);
+    assert!(w.idle());
+
+    metrics.size.height += 120;
+    let newer = w.app.layout_for(metrics);
+    w.app.resize_panes(&newer);
+    let (old, old_target) = request(&w);
+    metrics.size.height += 120;
+    let latest = w.app.layout_for(metrics);
+    w.app.resize_panes(&latest);
+    assert!(w.idle());
+    w.app.handle_daemon_event(failure(old));
+    w.app.resize_panes(&latest);
+    let (new, new_target) = request(&w);
+    assert_ne!(new_target, old_target);
+    w.app.handle_daemon_event(UiEvent::TerminalResizeFinished {
+        pane_id,
+        ticket: new,
+        outcome: TerminalResizeOutcome::Confirmed,
+    });
+    w.app.resize_panes(&latest);
+    assert!(w.idle());
+}
+
+#[test]
 fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_rows() {
     use daedalus_proto::{GridRow, GridSnapshot};
     use daedalus_ui::selection::{CellPos, Selection};
@@ -1335,11 +1512,11 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
     let agent = layout.pane(PaneRole::Agent).unwrap();
     let transport = w.app.bridge.take();
     w.app.resize_panes(&layout);
-    assert!(w.app.state.last_sent_sizes.is_empty());
+    assert!(w.app.resize_requests.is_empty());
     w.app.bridge = transport;
     w.app.resize_panes(&layout);
     assert!(
-        matches!(w.command(), UiCommand::ResizePane { pane_id, rows, cols}
+        matches!(w.command(), UiCommand::ResizePane { pane_id, rows, cols, ..}
             if pane_id == pane && (cols, rows) == (agent.cols, agent.rows))
     );
     w.app.resize_panes(&layout);
@@ -1380,7 +1557,7 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
     w.app.handle_ui_action(UiAction::SendBytes(vec![b'x']));
     assert!(w.app.state.panes[&pane].selection.is_none());
     w.app.handle_daemon_event(UiEvent::Disconnected);
-    assert!(w.app.state.last_sent_sizes.is_empty());
+    assert!(w.app.resize_requests.is_empty());
 }
 
 #[test]
@@ -3494,6 +3671,43 @@ fn rejected_terminal_input_preserves_history_and_selection() {
 }
 
 #[test]
+fn r7_vanished_recap_focus_does_not_consume_terminal_ime_or_keypresses() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Recap");
+    let pane_id = ws.panes[0].id;
+    let closed = ws.panes[2].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    let row = daedalus_ui::recap::RecapEntry {
+        pane: Some(closed),
+        label: "Runner finished".into(),
+    };
+    w.app.state.recap.keyboard_row = Some(row.clone());
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: closed });
+    w.app.commit_text("日本語".into());
+    assert!(
+        matches!(w.command(), UiCommand::SendTerminalText { pane_id: target, text }
+        if target == pane_id && text == "日本語")
+    );
+
+    w.app.state.recap.keyboard_row = Some(row);
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::KeyA),
+        &Key::Character("a".into()),
+        Some("a"),
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id: target, data }
+        if target == pane_id && data == b"a")
+    );
+    assert!(w.app.state.recap.keyboard_row.is_none());
+}
+
+#[test]
 fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
     use accesskit::{Action, ActionRequest, Role, TreeId};
     use daedalus_proto::{ActivityCursor, ActivityEntry, ActivityKind, ActivityPage};
@@ -3541,22 +3755,38 @@ fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
         .into_iter()
         .find(|row| row.pane == Some(pane_id))
         .unwrap();
-    w.app.state.recap.keyboard_row = Some(row.clone());
-    let mut controls = accessibility::TerminalControls::default();
-    controls.register_recap(
+    let (width, height, scale) = (1200., 800., 1.);
+    w.app.state.zoomed = false;
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: (width as u32, height as u32).into(),
+        scale_factor: scale,
+        cell: (8., 16.),
+    });
+    let divider = layout.dividers(scale)[0].divider;
+    w.app.focus_divider(Some(divider));
+    w.app.terminal_controls.register_recap(
         &w.app.state,
         &[(
             daedalus_ui::layout::Rect::new(5., 5., 200., 30.),
             row.clone(),
         )],
     );
-    let tree = accessibility::workbench_tree(&w.app.state, 960., 640., 1., &mut controls);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        width,
+        height,
+        scale,
+        &mut w.app.terminal_controls,
+        None,
+        Some(&layout),
+    );
     let (node_id, control) = tree
         .nodes
         .iter()
         .find(|(_, node)| node.label() == Some(row.label.as_str()) && node.role() == Role::Button)
         .expect("actionable rendered recap row");
-    assert_eq!(*node_id, tree.focus);
+    let node_id = *node_id;
+    assert_ne!(node_id, tree.focus);
     assert!(control.supports_action(Action::Click));
     assert!(
         tree.nodes
@@ -3564,15 +3794,27 @@ fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
             .all(|(_, node)| node.label() != Some("Git state changed")
                 || !node.supports_action(Action::Click))
     );
-    let request = ActionRequest {
+    let mut request = ActionRequest {
         target_tree: TreeId::ROOT,
-        target_node: *node_id,
-        action: Action::Click,
+        target_node: node_id,
+        action: Action::Focus,
         data: None,
     };
-    let target = controls.recap_action(&w.app.state, &request).unwrap();
-    assert!(w.app.state.focus_recap_row(&target));
+    assert!(w.app.handle_recap_accessibility(&request));
+    assert_eq!(w.app.state.focused_divider, None);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        width,
+        height,
+        scale,
+        &mut w.app.terminal_controls,
+        None,
+        Some(&layout),
+    );
+    assert_eq!(tree.focus, node_id);
+    request.action = Action::Click;
+    assert!(w.app.handle_recap_accessibility(&request));
     assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
     w.app.state.remove_session(pane_id);
-    assert!(controls.recap_action(&w.app.state, &request).is_none());
+    assert!(!w.app.handle_recap_accessibility(&request));
 }

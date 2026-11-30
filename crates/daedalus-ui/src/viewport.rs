@@ -1,7 +1,7 @@
 use super::DaedalusApp;
-use daedalus_proto::PaneRole;
+use daedalus_proto::{PaneId, PaneRole};
 use daedalus_ui::{
-    bridge::UiCommand,
+    bridge::{TerminalResizeOutcome, UiCommand},
     layout::{LayoutInput, WorkspaceLayout, compute_split_layout},
     state::ConnectionState,
 };
@@ -17,6 +17,21 @@ pub(super) struct ViewportMetrics {
     pub(super) cell: (f32, f32),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ResizeRequest {
+    target: (u16, u16),
+    ticket: u64,
+    state: ResizeState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeState {
+    Pending { retried: bool },
+    Confirmed,
+    Blocked,
+    Retry,
+}
+
 impl DaedalusApp {
     pub(super) fn claim_focused_terminal_size(&mut self) {
         self.state.focused_divider = None;
@@ -25,7 +40,7 @@ impl DaedalusApp {
             && let Some(pane_id) = self.state.focused_pane_id()
             && self.send_command(UiCommand::ClaimTerminalSize(pane_id))
         {
-            self.state.last_sent_sizes.remove(&pane_id);
+            self.resize_requests.remove(&pane_id);
             self.schedule_resize_flush();
         }
     }
@@ -40,7 +55,7 @@ impl DaedalusApp {
             if let Some(pane_id) = self.state.pane_id_for_role(role)
                 && self.send_command(UiCommand::ClaimTerminalSize(pane_id))
             {
-                self.state.last_sent_sizes.remove(&pane_id);
+                self.resize_requests.remove(&pane_id);
             }
         }
     }
@@ -245,7 +260,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn resize_panes(&mut self, layout: &WorkspaceLayout) {
-        let mut pending = Vec::new();
+        let mut desired = Vec::new();
         for pane_rect in &layout.panes {
             let Some(pane_id) = self.state.pane_id_for_role(pane_rect.role) else {
                 continue;
@@ -254,21 +269,76 @@ impl DaedalusApp {
                 pane.set_rendered_rows(pane_rect.rows);
             }
             self.request_scrollback_if_needed(pane_id);
-            let target = (pane_rect.cols.max(1), pane_rect.rows.max(1));
-            if self.state.last_sent_sizes.get(&pane_id).copied() != Some(target) {
-                pending.push((pane_id, target.0, target.1));
-            }
+            desired.push((pane_id, (pane_rect.cols.max(1), pane_rect.rows.max(1))));
         }
 
-        for (pane_id, cols, rows) in pending {
+        self.resize_requests.retain(|pane_id, request| {
+            request.state != ResizeState::Retry
+                || desired.iter().any(|(current, _)| pane_id == current)
+        });
+        for (pane_id, target) in desired {
+            let retried = match self.resize_requests.get(&pane_id) {
+                Some(request) if matches!(request.state, ResizeState::Pending { .. }) => continue,
+                Some(request) if request.target == target => {
+                    if request.state != ResizeState::Retry {
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            self.next_resize_ticket = self.next_resize_ticket.wrapping_add(1);
+            let ticket = self.next_resize_ticket;
             if self.send_command(UiCommand::ResizePane {
                 pane_id,
-                cols,
-                rows,
+                cols: target.0,
+                rows: target.1,
+                ticket,
             }) {
-                self.state.last_sent_sizes.insert(pane_id, (cols, rows));
+                self.resize_requests.insert(
+                    pane_id,
+                    ResizeRequest {
+                        target,
+                        ticket,
+                        state: ResizeState::Pending { retried },
+                    },
+                );
             }
         }
+    }
+
+    pub(super) fn terminal_resize_finished(
+        &mut self,
+        pane_id: PaneId,
+        ticket: u64,
+        outcome: TerminalResizeOutcome,
+    ) {
+        let Some(request) = self
+            .resize_requests
+            .get_mut(&pane_id)
+            .filter(|request| request.ticket == ticket)
+        else {
+            return;
+        };
+        let ResizeState::Pending { retried } = request.state else {
+            return;
+        };
+        request.state = match outcome {
+            TerminalResizeOutcome::Confirmed => ResizeState::Confirmed,
+            TerminalResizeOutcome::Passive => ResizeState::Blocked,
+            TerminalResizeOutcome::Failed {
+                retryable: true, ..
+            } if !retried => ResizeState::Retry,
+            TerminalResizeOutcome::Failed { message, .. } => {
+                request.state = ResizeState::Blocked;
+                self.show_toast(message, true);
+                self.schedule_resize_flush();
+                return;
+            }
+        };
+        // Geometry may have changed while an earlier request was pending. Read
+        // the current visible layout before dispatching a retry or a new size.
+        self.schedule_resize_flush();
     }
 }
 

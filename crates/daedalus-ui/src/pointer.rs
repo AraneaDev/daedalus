@@ -223,18 +223,15 @@ impl DaedalusApp {
             self.pointer.divider_drag = Some(drag);
             return true;
         }
-        self.state.recap.keyboard_row = None;
-        if let Some((_, row)) = self
+        self.focus_recap(None);
+        if let Some(row) = self
             .renderer
             .as_ref()
             .into_iter()
             .flat_map(|r| r.recap_targets())
-            .find(|(rect, _)| rect.contains(x, y))
+            .find_map(|(rect, row)| rect.contains(x, y).then(|| row.clone()))
+            && self.activate_recap(row)
         {
-            if self.state.focus_recap_row(row) {
-                self.schedule_resize_flush();
-                self.request_redraw();
-            }
             return true;
         }
         false

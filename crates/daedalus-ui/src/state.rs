@@ -186,7 +186,6 @@ pub struct AppState {
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
-    pub last_sent_sizes: HashMap<PaneId, (u16, u16)>,
 }
 
 impl Default for AppState {
@@ -297,7 +296,6 @@ impl AppState {
             search: None,
             spawning_workspaces: HashSet::new(),
             toast: None,
-            last_sent_sizes: HashMap::new(),
         }
     }
 
@@ -794,7 +792,6 @@ impl AppState {
         let focused = self.focused_pane_id() == Some(id);
         self.session_names.remove(&id);
         self.panes.remove(&id);
-        self.last_sent_sizes.remove(&id);
         self.selected_panes.retain(|_, pane| *pane != id);
         if self
             .search

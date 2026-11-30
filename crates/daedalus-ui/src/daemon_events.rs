@@ -7,10 +7,14 @@ use daedalus_ui::{
 
 impl DaedalusApp {
     fn on_daemon_connected(&mut self) {
-        if self.state.connection == ConnectionState::Reconnecting {
+        let previous = self.state.connection;
+        if previous == ConnectionState::Reconnecting {
             self.state.workbench = None;
         }
         self.state.connection = ConnectionState::Connected;
+        if previous != ConnectionState::Connected {
+            self.run_pane_search();
+        }
         if self.state.workspace_list_loaded {
             self.refresh_inactive_layout_saves();
             self.ensure_active_workspace_panes();
@@ -79,15 +83,13 @@ impl DaedalusApp {
             Some("Connection lost. Check the workspace list before retrying.".into()),
         );
         self.state.close_modal.submitting = false;
-        self.state.last_sent_sizes.clear();
+        self.resize_requests.clear();
         if self.state.worktree_modal.discovery_pending {
             self.state.worktree_modal.discovery_pending = false;
             self.state.worktree_modal.discovery_error = Some("Reconnect to list worktrees.".into());
         }
-        if let Some(search) = self.state.search.as_mut()
-            && !search.query.is_empty()
-        {
-            search.error = Some("Reconnect to search this terminal.".into());
+        if let Some(search) = self.state.search.as_mut() {
+            search.disconnected();
         }
         self.state.spawning_workspaces.clear();
         self.schedule_resize_flush();
@@ -186,6 +188,13 @@ impl DaedalusApp {
             UiEvent::JournalCapability(supported) => self.history.connection(supported),
             UiEvent::TerminalResizeOwnershipCapability(supported) => {
                 self.state.terminal_resize_ownership = supported;
+            }
+            UiEvent::TerminalResizeFinished {
+                pane_id,
+                ticket,
+                outcome,
+            } => {
+                self.terminal_resize_finished(pane_id, ticket, outcome);
             }
             UiEvent::WorktreeDiscoveryCapability(supported) => {
                 self.state.worktree_discovery_supported = supported;
@@ -371,6 +380,7 @@ impl DaedalusApp {
                 navigation,
             } => self.assignment_started(workspace_id, pane_id, assignment, navigation),
             UiEvent::PaneClosed { pane_id } => {
+                self.resize_requests.remove(&pane_id);
                 self.deferred_snapshot_needed.remove(&pane_id);
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);
@@ -555,6 +565,8 @@ impl DaedalusApp {
         }
         self.restore_session_names(&workspaces);
         self.state.set_workspaces(workspaces);
+        self.resize_requests
+            .retain(|pane_id, _| self.state.panes.contains_key(pane_id));
         self.deferred_snapshot_needed
             .retain(|pane_id| self.state.panes.contains_key(pane_id));
         self.prune_layout_saves();

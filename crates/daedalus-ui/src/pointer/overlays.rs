@@ -260,6 +260,28 @@ mod tests {
     }
 
     #[test]
+    fn r7_compact_picker_clicks_the_row_with_the_accessible_bounds() {
+        let (width, height, scale) = (300., 96., 2.);
+        let mut state = AppState::new();
+        state.picker.open = true;
+        state.picker.selected_index = 3;
+        let mut controls = crate::accessibility::TerminalControls::default();
+        let tree =
+            crate::accessibility::workbench_tree(&state, width, height, scale, &mut controls);
+        let (_, selected) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let bounds = selected.bounds().expect("painted preset row");
+        assert!(bounds.y1 <= f64::from(height) && bounds.x1 <= f64::from(width));
+        let target = (
+            ((bounds.x0 + bounds.x1) / 2.) as f32,
+            ((bounds.y0 + bounds.y1) / 2.) as f32,
+        );
+        assert!(matches!(
+            handle_overlay_click(&mut state, target, width, height, scale),
+            Some(OverlayClick::ApplyPreset(preset)) if preset == AgentPreset::ALL[3]
+        ));
+    }
+
+    #[test]
     fn worktree_buttons_share_rendered_targets_and_require_nonblank_input() {
         for (w, h, dpi) in [
             (1200.0, 800.0, 1.0),

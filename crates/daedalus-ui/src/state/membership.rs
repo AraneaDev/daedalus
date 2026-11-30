@@ -22,7 +22,6 @@ impl AppState {
             .collect();
         self.panes.retain(|id, _| live_panes.contains(id));
         self.session_names.retain(|id, _| live_panes.contains(id));
-        self.last_sent_sizes.retain(|id, _| live_panes.contains(id));
         if self
             .search
             .as_ref()

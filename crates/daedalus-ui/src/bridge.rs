@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use daedalus_proto::{
     AgentState, ClientMessage, ContainerHealth, GitWorkspaceStatus, GridRow, GridSnapshot, PaneId,
-    PaneSummary, PortMapping, ResponsePayload, SearchMatch, ServerEvent, WorkspaceId,
+    PaneSummary, PortMapping, ProtoError, ResponsePayload, SearchMatch, ServerEvent, WorkspaceId,
     WorkspaceInfo, WorkspaceManifest,
 };
 use launch::{connect_endpoint, should_auto_spawn_daemon, spawn_daemon_detached};
@@ -56,6 +56,13 @@ pub trait UiEventSink: Send + Sync + 'static {
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
         None
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum TerminalResizeOutcome {
+    Confirmed,
+    Passive,
+    Failed { retryable: bool, message: String },
 }
 
 /// Configuration for `DaemonBridge`.
@@ -283,6 +290,7 @@ pub enum UiCommand {
         pane_id: PaneId,
         cols: u16,
         rows: u16,
+        ticket: u64,
     },
     RequestSnapshot {
         pane_id: PaneId,
@@ -384,6 +392,11 @@ pub enum UiEvent {
     },
     JournalCapability(bool),
     TerminalResizeOwnershipCapability(bool),
+    TerminalResizeFinished {
+        pane_id: PaneId,
+        ticket: u64,
+        outcome: TerminalResizeOutcome,
+    },
     WorktreeDiscoveryCapability(bool),
     WorktreesDiscovered {
         session: u64,
@@ -1280,8 +1293,22 @@ async fn handle_command(
             pane_id,
             cols,
             rows,
+            ticket,
         } => {
-            terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await?;
+            let outcome = match terminal::resize(conn, pane_id, cols.max(1), rows.max(1)).await {
+                Ok(true) => TerminalResizeOutcome::Confirmed,
+                Ok(false) => TerminalResizeOutcome::Passive,
+                Err(RpcError::Proto(error)) => TerminalResizeOutcome::Failed {
+                    retryable: matches!(error, ProtoError::IoError(_)),
+                    message: format!("Could not resize terminal: {error}"),
+                },
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::TerminalResizeFinished {
+                pane_id,
+                ticket,
+                outcome,
+            });
         }
         UiCommand::RequestSnapshot { pane_id } => {
             terminal::snapshot(conn, sink, pane_id).await?;

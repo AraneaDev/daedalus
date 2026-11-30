@@ -56,6 +56,13 @@ impl SearchState {
         self.error = None;
     }
 
+    pub fn disconnected(&mut self) {
+        if !self.query.is_empty() {
+            self.invalidate_results();
+            self.error = Some("Reconnect to search this terminal.".into());
+        }
+    }
+
     pub fn toggle_case(&mut self) {
         self.case_sensitive = !self.case_sensitive;
         self.invalidate_results();

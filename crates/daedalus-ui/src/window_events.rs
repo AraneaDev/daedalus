@@ -125,17 +125,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                         }
                         accesskit_winit::WindowEvent::ActionRequested(request) => {
                             if self.accessibility_active {
-                                if let Some(row) =
-                                    self.terminal_controls.recap_action(&self.state, &request)
-                                {
-                                    if request.action == accesskit::Action::Focus {
-                                        self.state.recap.keyboard_row = Some(row);
-                                        self.request_redraw();
-                                    } else if self.state.focus_recap_row(&row) {
-                                        self.schedule_resize_flush();
-                                        self.request_redraw();
-                                    }
-                                } else if self.state.active_overlay().is_none()
+                                if self.handle_recap_accessibility(&request) {
+                                    return;
+                                }
+                                if self.state.active_overlay().is_none()
                                     && let Some(action) =
                                         self.compute_current_layout().as_ref().and_then(|layout| {
                                             accessibility::agent_board_action(

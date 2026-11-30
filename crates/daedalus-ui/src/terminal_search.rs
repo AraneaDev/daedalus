@@ -1,21 +1,32 @@
 use super::DaedalusApp;
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::input::{UiAction, filter_modal_text};
+use daedalus_ui::state::ConnectionState;
 
 impl DaedalusApp {
-    pub(super) fn run_pane_search(&self) {
-        let Some(ref search) = self.state.search else {
+    pub(super) fn run_pane_search(&mut self) {
+        let Some(search) = self
+            .state
+            .search
+            .as_ref()
+            .filter(|search| !search.query.is_empty())
+        else {
             return;
         };
-        if search.query.is_empty() {
-            return;
+        let accepted = self.state.connection == ConnectionState::Connected
+            && self.send_command(UiCommand::SearchPane {
+                pane_id: search.pane_id,
+                query: search.query.clone(),
+                case_sensitive: search.case_sensitive,
+                generation: search.generation,
+            });
+        if let Some(search) = self.state.search.as_mut() {
+            if accepted {
+                search.error = None;
+            } else if search.error.is_none() {
+                search.error = Some("Reconnect to search this terminal.".into());
+            }
         }
-        self.send_command(UiCommand::SearchPane {
-            pane_id: search.pane_id,
-            query: search.query.clone(),
-            case_sensitive: search.case_sensitive,
-            generation: search.generation,
-        });
     }
 
     pub(super) fn scroll_to_active_search_match(&mut self) {
@@ -144,9 +155,6 @@ impl DaedalusApp {
                     .as_ref()
                     .is_some_and(|search| search.error.is_some()) =>
             {
-                if let Some(search) = self.state.search.as_mut() {
-                    search.error = None;
-                }
                 self.run_pane_search();
                 self.request_redraw();
             }
