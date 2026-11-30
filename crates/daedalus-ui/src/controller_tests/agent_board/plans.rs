@@ -843,6 +843,63 @@ fn attention_items_route_and_deduplicate() {
 }
 
 #[test]
+fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
+    let mut w = Workbench::new();
+    let mut plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    let plan_id = plan.id;
+    let mut board = agent_plan::Board {
+        active: Some(plan.clone()),
+        ..Default::default()
+    };
+    let id = start_managed_board(
+        &mut w,
+        workspace("Attention refresh failure"),
+        board.clone(),
+    );
+    w.app.state.agent_board.supported = true;
+    w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
+    w.app.state.agent_board.snapshot = Some(Board::default());
+    let revision = attention_action(&w, "Review revision 2");
+    click(&mut w, revision.clone());
+    let detail_focus = w.app.state.agent_board.focused.clone();
+    assert_eq!(
+        w.app.state.agent_board.plans.view,
+        Some(PlanView::Plan(plan_id))
+    );
+
+    let ticket = refresh(&mut w, id);
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket,
+        result: Box::new(Err("Plan read failed".into())),
+    });
+    assert_eq!(
+        w.app.state.agent_board.plans.view,
+        Some(PlanView::Plan(plan_id))
+    );
+    assert_eq!(w.app.state.agent_board.focused, detail_focus);
+    assert!(shown(&w, "Approve revision 2"));
+    assert!(shown(&w, "Plan read failed"));
+    click(&mut w, Action::AttentionBack);
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&revision));
+    assert_eq!(attention_action(&w, "Review revision 2"), revision);
+    assert!(shown(&w, "Goal plans · Plan read failed"));
+
+    plan.revision = 3;
+    board.active = Some(plan);
+    let ticket = refresh(&mut w, id);
+    snapshot(&mut w, id, ticket, board);
+    assert!(!shown(&w, "Plan read failed"));
+    assert!(!shown(&w, "Review revision 2"));
+    let updated = attention_action(&w, "Review revision 3");
+    click(&mut w, updated);
+    assert!(shown(&w, "Approve revision 3"));
+}
+
+#[test]
 fn attention_focus_returns_to_the_available_tasks_control() {
     use daedalus_ui::{
         agent_board::{self, Tab},

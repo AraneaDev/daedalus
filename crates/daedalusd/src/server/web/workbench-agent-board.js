@@ -287,7 +287,7 @@ on("board-task-filter", "change", () => {
 });
 
 function attentionItems(view) {
-  const { workspace, state, plans, planError } = view;
+  const { workspace, state, plans } = view;
   const items = [];
   const add = (kind, ids, label, reason, action, target = {}) => {
     items.push({ kind, key: JSON.stringify([workspace, kind, ...ids]), label, reason, action, ...target });
@@ -295,13 +295,13 @@ function attentionItems(view) {
   for (const proposal of state?.proposals ?? []) {
     add("task", [proposal.id], proposal.goal, "Awaiting approval · To " + proposal.to, "Review task", { taskId: proposal.id });
   }
-  const active = !planError && plans?.active;
+  const active = plans?.active;
   if (active?.status === "awaiting_approval") {
     add("revision", [active.id, active.revision], active.goal, "Revision " + active.revision + " awaits approval.",
       "Review revision", { planId: active.id });
   }
 
-  const holds = planError ? [] : plans?.write_holds ?? [];
+  const holds = plans?.write_holds ?? [];
   const currentWriterPanes = new Set();
   if (active?.status === "running") {
     for (const { spec, status, attempts } of active.tasks) {
@@ -980,7 +980,6 @@ document.addEventListener("workbench:workspace", () => {
   if (view.state) {
     renderMembers(view);
     renderPlanBoard(view);
-    updateBoardOperationOptions(view);
   }
   if (Date.now() - view.lastRead > 4500) void refreshBoard(view);
 });

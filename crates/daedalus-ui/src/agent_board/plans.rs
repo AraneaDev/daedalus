@@ -1,6 +1,6 @@
 use super::{
-    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, button, control,
-    eligible_panes, label, pane_name,
+    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, append_wrapped, button,
+    control, eligible_panes, label, pane_name,
 };
 use crate::state::AppState;
 use daedalus_proto::actions::ActionOrigin;
@@ -155,7 +155,7 @@ fn access_label(access: TaskAccess) -> &'static str {
     }
 }
 
-pub(super) fn compact_rows(panel: &AgentBoard) -> Rows {
+pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
     let plans = &panel.plans;
     let summary = plans
         .board
@@ -188,13 +188,18 @@ pub(super) fn compact_rows(panel: &AgentBoard) -> Rows {
                 .unwrap_or_else(|| "Loading workspace plans…".into())
         }
     });
-    vec![
-        vec![label(summary, Appearance::Section)],
-        vec![button(
-            "Plans",
-            Action::Plan(PlanAction::Open(PlanView::Overview)),
-        )],
-    ]
+    let mut rows = vec![vec![label(summary, Appearance::Section)]];
+    if plans.board.is_some()
+        && !plans.write_error
+        && let Some(error) = &plans.error
+    {
+        append_wrapped(&mut rows, &format!("Goal plans · {error}"), width);
+    }
+    rows.push(vec![button(
+        "Plans",
+        Action::Plan(PlanAction::Open(PlanView::Overview)),
+    )]);
+    rows
 }
 
 pub fn can_create(state: &AppState) -> bool {

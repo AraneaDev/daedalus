@@ -308,6 +308,10 @@ async function start(t, workspace = userWorkspace, configurePage) {
         });
         break;
       case "agent.plan.get":
+        if (state.planReadError) {
+          send({ error: { code: "io_error", message: state.planReadError } }, 500);
+          return;
+        }
         if (state.planUnsupported) {
           send({ error: { code: "invalid_request", message: "Unknown action agent.plan.get" } }, 400);
           return;
@@ -1009,6 +1013,67 @@ test("Agent Board keeps attention focus during live changes", async (t) => {
   await board.getByRole("button", { name: "Back to Tasks" }).click();
   assert(await board.getByRole("button", { name: "Tasks", exact: true })
     .evaluate((button) => button === document.activeElement));
+});
+
+test("Agent Board retains managed attention and focus during a failed plan refresh", async (t) => {
+  const { page, state, calls } = await start(t);
+  const { plan } = setupAttentionFixture(state);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  const revision = attention.getByRole("button", { name: "Review revision", exact: true });
+  const collapse = board.getByRole("button", { name: "Hide plan details", exact: true });
+  await revision.click();
+  assert(await collapse.evaluate((button) => button === document.activeElement));
+
+  state.planReadError = "Plan read failed";
+  plan.revision = 5;
+  await refreshAttentionFixture(page);
+  const warning = board.getByText("Could not refresh goal plans · Plan read failed", { exact: true });
+  await warning.waitFor();
+  assert(await revision.isVisible());
+  assert(await attention.getByText(/Revision 4 awaits approval/).isVisible());
+  assert(await attention.getByRole("button", { name: "Review task", exact: true }).isVisible());
+  assert(await collapse.evaluate((button) => button === document.activeElement));
+  await board.getByRole("button", { name: "Approve revision 4", exact: true }).click();
+  await board.locator("#board-status").getByText("Plan read failed", { exact: true }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.plan.apply"));
+  await collapse.click();
+  assert(await revision.evaluate((button) => button === document.activeElement));
+
+  state.planReadError = "";
+  await refreshAttentionFixture(page);
+  await attention.getByText(/Revision 5 awaits approval/).waitFor();
+  await warning.waitFor({ state: "hidden" });
+  await revision.click();
+  await board.getByRole("button", { name: "Approve revision 5", exact: true }).waitFor();
+});
+
+test("Agent Board refreshes goal draft options once per workspace event", async (t) => {
+  const { page, state } = await start(t);
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  await draft.getByLabel("Goal", { exact: true }).fill("Prepare the release");
+  const calls = await page.evaluate(() => {
+    const operation = boardView.operation;
+    const refreshOptions = operation.refreshOptions;
+    let calls = 0;
+    operation.refreshOptions = () => {
+      calls++;
+      refreshOptions();
+    };
+    try {
+      document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: activeWorkspace }));
+      return calls;
+    } finally {
+      operation.refreshOptions = refreshOptions;
+    }
+  });
+  assert.equal(calls, 1);
+  assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Prepare the release");
 });
 
 test("Agent Board registers an existing terminal from a goal draft", async (t) => {

@@ -1123,7 +1123,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     Tab::Tasks => {
                         let mut tasks = attention::attention_rows(panel, snapshot);
                         if panel.plans_supported {
-                            tasks.extend(plans::compact_rows(panel));
+                            tasks.extend(plans::compact_rows(panel, width));
                         }
                         tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
                         tasks

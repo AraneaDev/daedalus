@@ -46,7 +46,9 @@ snapshots change.
   inbox.
 - Managed goals use `agent.plan.get` and `agent.plan.apply`. The Tasks destination keeps plan
   review, history, and task recovery accessible alongside standalone work. Plans require approval
-  of the reviewed revision under either standalone dispatch policy.
+  of the reviewed revision under either standalone dispatch policy. If a plan refresh fails,
+  both clients show a warning and keep the last successful plan snapshot, including its
+  **Needs you** entries and current review. A successful refresh updates those entries.
 - **New goal** sits beside the standalone action in Tasks. **Add existing terminal** registers an
   open, unbound Agent terminal with `agent.join`. Confirmed registration persists independently of
   the goal. Restore the same draft and let the operator select the new participant's role. Keep
