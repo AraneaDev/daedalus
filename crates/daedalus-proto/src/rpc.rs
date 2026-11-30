@@ -381,6 +381,9 @@ pub struct PongInfo {
     pub action_api_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_v2_ids: Vec<String>,
+    /// Narrow history pages can use offsets beyond the number of retained rows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bounded_scrollback_offsets_supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,6 +578,7 @@ mod tests {
             };
             assert_eq!(info.journal_supported, advertised);
             assert_eq!(info.default_pane_fallback_supported, advertised);
+            assert!(!info.bounded_scrollback_offsets_supported);
             let current_bytes = rmp_serde::to_vec_named(&current).unwrap();
             assert_eq!(current_bytes, old_bytes);
             assert_eq!(

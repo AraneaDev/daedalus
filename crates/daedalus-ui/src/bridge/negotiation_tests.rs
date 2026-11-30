@@ -866,3 +866,95 @@ async fn ime_commits_use_typed_terminal_input_and_preserve_byte_fallbacks() {
         conn.close().await;
     }
 }
+
+#[tokio::test]
+async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_daemons() {
+    use daedalus_proto::GridRow;
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    for (typed, bounded) in [(true, true), (true, false), (false, false)] {
+        let (client, mut peer) = ipc_pair().await;
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+        let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+        if typed {
+            conn.capabilities
+                .action_v2_ids
+                .push("terminal.scrollback".into());
+        }
+        conn.capabilities.bounded_scrollback_offsets_supported = bounded;
+        let pane_id = PaneId::new();
+        let reply = |first, count| ResponsePayload::ScrollbackRows {
+            pane_id,
+            total_scrollback: 100,
+            rows: (0..count)
+                .map(|row_index| GridRow {
+                    row_index,
+                    abs_row: first + u64::from(row_index),
+                    wraps: false,
+                    links: Vec::new(),
+                    cells: Vec::new(),
+                })
+                .collect(),
+        };
+        tokio::time::timeout(WAIT, async {
+            let (result, ()) = tokio::join!(
+                super::terminal::scrollback(&conn, &sink, pane_id, 42, 244, 256, 400),
+                async {
+                    if bounded {
+                        let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                        let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                            panic!("expected typed scrollback");
+                        };
+                        assert_eq!(
+                            call.request,
+                            ActionRequest::TerminalScrollback {
+                                pane_id,
+                                offset_from_bottom: 244,
+                                count: 256,
+                            }
+                        );
+                        super::test_support::action_reply(
+                            &mut peer,
+                            frame.id,
+                            reply(0, 256).into(),
+                        )
+                        .await;
+                    } else {
+                        let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+                        assert!(matches!(frame.payload, ClientMessage::GetScrollback {
+                            pane_id: id,
+                            offset_from_bottom: 100,
+                            count: 400,
+                        } if id == pane_id));
+                        write_frame(
+                            &mut peer,
+                            &ServerMessage::Response {
+                                id: frame.id,
+                                result: Ok(reply(0, 400)),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    }
+                }
+            );
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        let UiEvent::ScrollbackLoaded {
+            pane_id: actual,
+            generation,
+            total_scrollback,
+            rows,
+        } = events.try_recv().unwrap()
+        else {
+            panic!("expected the bounded page");
+        };
+        assert_eq!((actual, generation, total_scrollback), (pane_id, 42, 100));
+        assert_eq!(rows.len(), 256);
+        assert_eq!((rows[0].abs_row, rows[255].abs_row), (0, 255));
+        conn.close().await;
+    }
+}

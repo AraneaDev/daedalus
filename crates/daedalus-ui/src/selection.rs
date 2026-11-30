@@ -76,8 +76,8 @@ pub fn normalize_selection(selection: &Selection) -> (CellPos, CellPos) {
     selection.normalized()
 }
 
-/// Extracts plain text covered by `selection` from `rows`, trimming trailing
-/// whitespace on each line and joining multiple lines with `'\n'`.
+/// Extracts plain text covered by `selection`, preserving soft wraps and trimming
+/// trailing whitespace at the end of each logical line.
 pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String {
     let (start, end) = selection.normalized();
 
@@ -87,13 +87,10 @@ pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String 
         .collect();
     matching.sort_by_key(|row| row.abs_row);
 
-    let mut lines = Vec::with_capacity(matching.len());
-    for row in matching {
-        if row.cells.is_empty() {
-            lines.push(String::new());
-            continue;
-        }
-
+    let mut matching = matching.into_iter().peekable();
+    let mut text = String::new();
+    let mut line_start = 0;
+    while let Some(row) = matching.next() {
         let col_start = if row.abs_row == start.abs_row {
             start.col as usize
         } else {
@@ -105,31 +102,36 @@ pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String 
             row.cells.len().saturating_sub(1)
         };
 
-        if col_start > col_end || col_start >= row.cells.len() {
-            lines.push(String::new());
-            continue;
-        }
-
-        let col_start = if row.cells[col_start].width == 0 {
+        let col_start = if row.cells.get(col_start).is_some_and(|cell| cell.width == 0) {
             col_start.saturating_sub(1)
         } else {
             col_start
         };
-        let mut line = String::new();
-        for cell in &row.cells[col_start..=col_end] {
-            if cell.width == 0 {
-                continue;
-            }
-            if cell.text.is_empty() {
-                line.push(' ');
-            } else {
-                line.push_str(&cell.text);
+        if let Some(cells) = row.cells.get(col_start..=col_end) {
+            for cell in cells.iter().filter(|cell| cell.width != 0) {
+                if cell.text.is_empty() {
+                    text.push(' ');
+                } else {
+                    text.push_str(&cell.text);
+                }
             }
         }
-        lines.push(line.trim_end().to_string());
-    }
 
-    lines.join("\n")
+        let next = matching.peek();
+        if row.wraps
+            && next.is_some_and(|next| row.row_index.checked_add(1) == Some(next.row_index))
+        {
+            // A plain written space and a padding cell can look identical here.
+            // Keep the spaces at a soft wrap so an entered separator is not lost.
+            continue;
+        }
+        text.truncate(line_start + text[line_start..].trim_end().len());
+        if next.is_some() {
+            text.push('\n');
+            line_start = text.len();
+        }
+    }
+    text
 }
 
 fn is_whitespace_cell(cell: &Cell) -> bool {
@@ -269,6 +271,37 @@ mod tests {
             extract_selected_text(&rows, &multi),
             "world\n  middle line\nfinal"
         );
+    }
+
+    #[test]
+    fn copy_joins_soft_wraps_and_retains_spaces_and_hard_breaks() {
+        let mut wrapped = make_row(0, 7, "wide 界 ", 7);
+        wrapped.wraps = true;
+        wrapped.cells[5].width = 2;
+        wrapped.cells[6].width = 0;
+        wrapped.cells[6].text.clear();
+        let mut continuation = make_row(1, 8, " word ", 6);
+        continuation.wraps = true;
+        let rows = [
+            wrapped,
+            continuation,
+            make_row(2, 9, "next", 4),
+            make_row(3, 10, "hard", 4),
+        ];
+        let selection = Selection::new(CellPos::new(0, 7), CellPos::new(3, 10));
+        assert_eq!(
+            extract_selected_text(&rows, &selection),
+            "wide 界 word next\nhard"
+        );
+    }
+
+    #[test]
+    fn copy_never_joins_rows_across_a_missing_physical_row() {
+        let mut first = make_row(0, 7, "left", 4);
+        first.wraps = true;
+        let rows = [first, make_row(2, 9, "right", 5)];
+        let selection = Selection::new(CellPos::new(0, 7), CellPos::new(4, 9));
+        assert_eq!(extract_selected_text(&rows, &selection), "left\nright");
     }
 
     #[test]

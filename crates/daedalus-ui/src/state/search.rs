@@ -251,16 +251,29 @@ impl SearchState {
         viewport_rows: usize,
         live_start_abs_row: Option<u64>,
     ) -> Option<usize> {
+        let rows = viewport_rows.max(1);
+        self.target_scroll_offset_for_page(rows, rows, live_start_abs_row)
+    }
+
+    /// Computes a history offset for a page that can be smaller than the live grid.
+    pub fn target_scroll_offset_for_page(
+        &self,
+        live_rows: usize,
+        page_rows: usize,
+        live_start_abs_row: Option<u64>,
+    ) -> Option<usize> {
         let active = self.active_match()?;
-        let vp = viewport_rows.max(1);
         let live_start = live_start_abs_row.unwrap_or(self.total_scrollback as u64);
         if active.abs_row >= live_start {
             return Some(0);
         }
         let rows_above_live = (live_start - active.abs_row) as usize;
+        let oldest = self
+            .total_scrollback
+            .saturating_add(live_rows.saturating_sub(page_rows));
         let offset = rows_above_live
-            .saturating_add(vp / 2)
-            .min(self.total_scrollback);
+            .saturating_add(live_rows.saturating_sub(page_rows.div_ceil(2)))
+            .min(oldest);
         Some(offset)
     }
 }

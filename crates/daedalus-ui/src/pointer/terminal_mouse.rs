@@ -62,7 +62,7 @@ fn terminal_mouse_report(
 }
 
 fn live_terminal_modes(pane: &PaneViewState) -> Option<TerminalModes> {
-    (pane.scroll_offset == 0
+    (pane.follows_live()
         && pane.requested_scroll_offset == 0
         && !matches!(pane.summary.status, PaneStatus::Exited { .. }))
     .then_some(pane.terminal_modes)

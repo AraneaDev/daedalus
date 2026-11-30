@@ -99,10 +99,12 @@ pub enum WorkbenchOperation {
         widget: String,
         detail_session: uuid::Uuid,
         revision: u64,
+        navigation: u64,
     },
     WidgetButton {
         widget: String,
         revision: u64,
+        navigation: u64,
     },
     ImportPreview(uuid::Uuid),
     Import,
@@ -285,6 +287,7 @@ pub enum UiCommand {
         generation: u64,
         offset_from_bottom: usize,
         count: usize,
+        live_rows: usize,
     },
     SearchPane {
         pane_id: PaneId,
@@ -1260,9 +1263,18 @@ async fn handle_command(
             generation,
             offset_from_bottom,
             count,
+            live_rows,
         } => {
-            terminal::scrollback(conn, sink, pane_id, generation, offset_from_bottom, count)
-                .await?;
+            terminal::scrollback(
+                conn,
+                sink,
+                pane_id,
+                generation,
+                offset_from_bottom,
+                count,
+                live_rows,
+            )
+            .await?;
         }
         UiCommand::SearchPane {
             pane_id,

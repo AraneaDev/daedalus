@@ -94,6 +94,7 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
     let ws = workspace("Widget button");
     let id = ws.id;
     let agent = ws.panes[0].id;
+    let original_runner = ws.panes[2].id;
     let mut runner = ws.panes[2].clone();
     runner.id = daedalus_proto::PaneId::new();
     w.app.state.set_workspaces(vec![ws]);
@@ -129,7 +130,7 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
         .unwrap();
     w.app.activate_session(target);
 
-    for _ in 0..2 {
+    for index in 0..2 {
         let UiCommand::Workbench {
             request, operation, ..
         } = w.command()
@@ -140,13 +141,18 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
             matches!(*request, ClientMessage::ActivateWidget { workspace_id, widget, revision: 1, .. }
             if workspace_id == id && widget == "widget-0")
         );
-        if !w.app.state.panes.contains_key(&runner.id) {
-            w.app.workbench_response(
-                id,
-                operation,
-                Ok(ResponsePayload::WidgetAction(
-                    WidgetActionResult::RunnerStarted(runner.clone()),
-                )),
+        w.app.workbench_response(
+            id,
+            operation,
+            Ok(ResponsePayload::WidgetAction(
+                WidgetActionResult::RunnerStarted(runner.clone()),
+            )),
+        );
+        if index == 0 {
+            assert!(w.app.state.panes.contains_key(&runner.id));
+            assert_eq!(
+                w.app.state.pane_id_for_role(PaneRole::Runner),
+                Some(original_runner)
             );
         }
     }
@@ -270,6 +276,47 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     assert_eq!(w.app.state.settings.dialog_title(), "Workspace settings");
     assert!(w.commands.try_iter().all(|command| !matches!(command,
         UiCommand::Workbench { request, .. } if matches!(*request, ClientMessage::ActivateWidget { .. }))));
+}
+
+#[test]
+fn a_delayed_pinned_widget_output_keeps_newer_terminal_search_open() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget output navigation");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut state = widgets(&[true]);
+    state.document.widgets[0]
+        .definition
+        .as_mut()
+        .unwrap()
+        .display
+        .primary_action = Some("terminal".into());
+    w.app.state.workbench = Some((id, state));
+    w.app.activate_widget(Some(0));
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected a widget action");
+    };
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation,
+        response: Box::new(Ok(ResponsePayload::WidgetAction(
+            WidgetActionResult::Output(WidgetResult {
+                label: "Older result".into(),
+                level: StatusLevel::Ok,
+                details: vec![("Output".into(), "old result".into())],
+                element_values: Default::default(),
+            }),
+        ))),
+    });
+    assert_eq!(
+        w.app.state.search.as_ref().map(|search| search.pane_id),
+        Some(pane)
+    );
+    assert!(!w.app.state.settings.open);
 }
 
 #[test]
@@ -743,6 +790,32 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     );
     w.app.open_widget_details(Some(2));
     w.commands.try_iter().for_each(drop);
+    w.app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: id,
+        operation,
+        response: Box::new(Ok(ResponsePayload::WidgetAction(WidgetActionResult::Pane(
+            runner,
+        )))),
+    });
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.heading(), "Widget 2");
+    assert_eq!(w.app.state.focused_pane_id(), Some(agent));
+
+    let action = w.app.state.settings.activate(Control::CustomViewAction(0));
+    w.app.handle_settings_action(action);
+    let UiCommand::Workbench {
+        workspace_id,
+        operation,
+        request,
+    } = w.command()
+    else {
+        panic!("expected the current widget action");
+    };
+    assert_eq!(workspace_id, id);
+    assert!(
+        matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { widget, .. }
+        if widget == "widget-2")
+    );
     w.app.handle_daemon_event(UiEvent::Workbench {
         workspace_id: id,
         operation,

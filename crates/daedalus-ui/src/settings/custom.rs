@@ -245,6 +245,7 @@ impl SettingsDialog {
                             widget: widget.clone(),
                             detail_session,
                             revision,
+                            navigation: 0,
                         }
                     }
                     ClientMessage::PreviewWorkspaceImport { .. }

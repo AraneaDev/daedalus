@@ -323,7 +323,7 @@ impl PaneGrid<'_> {
         let (cell_w, cell_h) = self.cell_size;
         if pane.cursor.visible
             && !matches!(pane.summary.status, PaneStatus::Exited { .. })
-            && pane.scroll_offset == 0
+            && pane.follows_live()
             && pane.cursor.col < self.pane_rect.cols
             && pane.cursor.row < self.pane_rect.rows
         {

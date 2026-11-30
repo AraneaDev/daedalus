@@ -18,9 +18,14 @@ impl DaedalusApp {
     pub(super) fn request_workbench_as(
         &mut self,
         id: WorkspaceId,
-        operation: WorkbenchOperation,
+        mut operation: WorkbenchOperation,
         request: ClientMessage,
     ) -> bool {
+        if let WorkbenchOperation::WidgetAction { navigation, .. }
+        | WorkbenchOperation::WidgetButton { navigation, .. } = &mut operation
+        {
+            *navigation = self.state.advance_terminal_navigation();
+        }
         let widget_test = match operation {
             WorkbenchOperation::WidgetPreview(token) => Some(token),
             _ => None,
@@ -113,6 +118,24 @@ impl DaedalusApp {
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
         let applies = match operation {
+            WorkbenchOperation::WidgetButton { navigation, .. } => {
+                self.state.launch_selection_is_current(id, navigation) && !self.state.settings.open
+            }
+            WorkbenchOperation::WidgetAction {
+                ref widget,
+                detail_session,
+                navigation,
+                ..
+            } => {
+                self.state.launch_selection_is_current(id, navigation)
+                    && settings
+                    && self.state.settings.is_custom_page()
+                    && self
+                        .state
+                        .settings
+                        .custom
+                        .matches_detail_session(widget, detail_session)
+            }
             WorkbenchOperation::WidgetPreview(token) => {
                 settings && self.state.settings.custom.finish_widget_test(token)
             }
@@ -127,6 +150,15 @@ impl DaedalusApp {
             _ => true,
         };
         if !applies {
+            if matches!(
+                operation,
+                WorkbenchOperation::WidgetAction { .. } | WorkbenchOperation::WidgetButton { .. }
+            ) && let Ok(ResponsePayload::WidgetAction(
+                daedalus_proto::workbench::WidgetActionResult::RunnerStarted(pane),
+            )) = response
+            {
+                self.register_widget_runner(pane);
+            }
             return;
         }
         if matches!(operation, WorkbenchOperation::Migration) {
@@ -262,6 +294,7 @@ impl DaedalusApp {
                 WorkbenchOperation::WidgetButton {
                     widget: widget.clone(),
                     revision,
+                    navigation: 0,
                 },
                 ClientMessage::ActivateWidget {
                     workspace_id: id,

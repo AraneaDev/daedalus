@@ -994,7 +994,7 @@ impl DaedalusApp {
             let steps = self
                 .wheel_scroll
                 .steps(ScrollTarget::Pane(pane_id), delta, cell_h);
-            self.scroll_pane(role, steps);
+            self.scroll_pane(pane_id, steps, layout.pane(role).map(|pane| pane.rows));
         } else {
             self.wheel_scroll = WheelScroll::default();
         }

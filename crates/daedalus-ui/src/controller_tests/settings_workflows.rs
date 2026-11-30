@@ -3,7 +3,7 @@ use daedalus_proto::workbench::{
     ConflictChoice, MergeConflict, PaneWidgets, WorkbenchState, WorkspaceImportPreview,
 };
 use daedalus_proto::{ClientMessage, ResponsePayload};
-use daedalus_ui::settings::Control;
+use daedalus_ui::settings::{Control, SettingsAction};
 use daedalus_ui::workspace_widgets::{self, WorkspaceWidgets};
 
 fn workbench_snapshot(revision: u64) -> daedalus_proto::workbench::WorkbenchState {
@@ -1115,6 +1115,78 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
     );
     assert!(!w.app.state.settings.open);
     assert_eq!(w.app.state.focused_pane_id(), Some(agent));
+}
+
+#[test]
+fn delayed_widget_action_cannot_close_or_report_into_reopened_settings() {
+    use daedalus_proto::workbench::{
+        NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetInstance,
+    };
+
+    for reply_kind in ["pane", "error", "runner"] {
+        let mut ws = workspace("Widget navigation");
+        let id = ws.id;
+        let agent = ws.panes[0].id;
+        let runner = ws.panes[2].id;
+        let mut started = ws.panes[2].clone();
+        started.id = PaneId::new();
+        let started_id = started.id;
+        ws.panes[0].status = PaneStatus::Idle;
+        let mut w = modern_client(ws);
+        let mut state = workbench_snapshot(1);
+        state.document.widgets.push(WidgetInstance {
+            id: "terminal".into(),
+            name: "Terminal".into(),
+            pinned: true,
+            template: None,
+            definition: Some(WidgetDefinition {
+                actions: vec![NamedAction {
+                    id: "terminal".into(),
+                    label: "Terminal".into(),
+                    action: WidgetAction::Terminal {
+                        role: PaneRole::Runner,
+                    },
+                }],
+                ..Default::default()
+            }),
+        });
+        daemon_workbench_reply(
+            &mut w,
+            id,
+            WorkbenchOperation::Read,
+            Ok(ResponsePayload::Workbench(state)),
+        );
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+        apply_control(&mut w, Control::CustomViewAction(0));
+        let UiCommand::Workbench { operation, .. } = w.command() else {
+            panic!("expected a widget action");
+        };
+        w.app.handle_settings_action(SettingsAction::Cancel);
+        w.app.open_widget_details(Some(0));
+        w.commands.try_iter().for_each(drop);
+        let reply = match reply_kind {
+            "pane" => Ok(ResponsePayload::WidgetAction(WidgetActionResult::Pane(
+                runner,
+            ))),
+            "error" => Err("Older widget failure".into()),
+            "runner" => Ok(ResponsePayload::WidgetAction(
+                WidgetActionResult::RunnerStarted(started),
+            )),
+            _ => unreachable!(),
+        };
+        daemon_workbench_reply(&mut w, id, operation, reply);
+        assert!(w.app.state.settings.open, "reply: {reply_kind}");
+        assert!(w.app.state.settings.error.is_none(), "reply: {reply_kind}");
+        assert_eq!(w.app.state.focused_pane_id(), Some(agent));
+        if reply_kind == "runner" {
+            assert!(w.app.state.panes.contains_key(&started_id));
+            assert_eq!(w.app.state.pane_id_for_role(PaneRole::Runner), Some(runner));
+            assert!(
+                matches!(w.command(), UiCommand::RequestSnapshot { pane_id } if pane_id == started_id)
+            );
+        }
+    }
 }
 
 #[test]

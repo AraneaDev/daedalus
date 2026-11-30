@@ -250,6 +250,10 @@ impl DaedalusApp {
             let Some(pane_id) = self.state.pane_id_for_role(pane_rect.role) else {
                 continue;
             };
+            if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                pane.set_rendered_rows(pane_rect.rows);
+            }
+            self.request_scrollback_if_needed(pane_id);
             let target = (pane_rect.cols.max(1), pane_rect.rows.max(1));
             if self.state.last_sent_sizes.get(&pane_id).copied() != Some(target) {
                 pending.push((pane_id, target.0, target.1));

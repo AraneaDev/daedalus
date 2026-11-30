@@ -203,10 +203,17 @@ impl AppState {
     pub fn selected_png_path(&self) -> Option<String> {
         let pane = self.panes.get(&self.focused_pane_id()?)?;
         let selection = pane.selection?;
-        if selection.anchor.abs_row != selection.head.abs_row {
+        let rows = pane.visible_rows();
+        let (start, end) = selection.normalized();
+        if !rows.iter().any(|row| row.abs_row == start.abs_row)
+            || !rows.iter().any(|row| row.abs_row == end.abs_row)
+        {
             return None;
         }
-        let text = crate::selection::extract_selected_text(pane.visible_rows(), &selection);
+        let text = crate::selection::extract_selected_text(rows, &selection);
+        if text.contains('\n') {
+            return None;
+        }
         let path = text.trim();
         (path.len() <= 4096
             && !path.chars().any(char::is_control)

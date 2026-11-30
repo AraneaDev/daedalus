@@ -101,6 +101,7 @@ impl DaedalusApp {
         }
         match self.project_setups.settings_draft(id, defaults) {
             Ok((entries, baseline)) => {
+                self.state.advance_terminal_navigation();
                 self.state.close_search();
                 self.state.action_palette.close();
                 self.state.picker.close();

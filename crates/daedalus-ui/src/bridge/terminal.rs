@@ -113,19 +113,46 @@ pub(super) async fn scrollback(
     generation: u64,
     offset_from_bottom: usize,
     count: usize,
+    live_rows: usize,
 ) -> Result<(), RpcError> {
+    let request = |offset_from_bottom, count| ClientMessage::GetScrollback {
+        pane_id,
+        offset_from_bottom,
+        count,
+    };
+    // Older daemons clamp offsets at the retained history length. Use their
+    // full-height legacy read and extract the requested page locally.
+    let legacy_extra = if conn.capabilities.bounded_scrollback_offsets_supported {
+        0
+    } else {
+        live_rows.saturating_sub(count)
+    };
+    let response = if legacy_extra == 0 {
+        conn.call(request(offset_from_bottom, count)).await?
+    } else {
+        conn.call_legacy(request(
+            offset_from_bottom.saturating_sub(legacy_extra),
+            count + legacy_extra,
+        ))
+        .await?
+    };
     if let ResponsePayload::ScrollbackRows {
         pane_id,
         total_scrollback,
-        rows,
-    } = conn
-        .call(ClientMessage::GetScrollback {
-            pane_id,
-            offset_from_bottom,
-            count,
-        })
-        .await?
+        mut rows,
+    } = response
     {
+        if legacy_extra > 0 {
+            rows.drain(
+                ..legacy_extra
+                    .saturating_sub(offset_from_bottom)
+                    .min(rows.len()),
+            );
+            rows.truncate(count);
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.row_index = index as u16;
+            }
+        }
         sink.emit(UiEvent::ScrollbackLoaded {
             pane_id,
             generation,

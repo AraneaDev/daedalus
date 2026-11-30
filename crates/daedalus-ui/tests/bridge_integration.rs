@@ -738,6 +738,7 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
         generation: 42,
         offset_from_bottom: 1,
         count: 2,
+        live_rows: 2,
     });
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1309,6 +1310,7 @@ read step
             generation,
             offset_from_bottom: 5,
             count: usize::from(pane.summary.rows),
+            live_rows: usize::from(pane.summary.rows),
         });
         loop {
             if let UiEvent::ScrollbackLoaded {

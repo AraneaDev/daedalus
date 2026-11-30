@@ -29,30 +29,41 @@ impl DaedalusApp {
         let Some(ref search) = self.state.search else {
             return;
         };
+        let pane_id = search.pane_id;
+        self.configure_history_page(pane_id);
+        let Some(search) = &self.state.search else {
+            return;
+        };
         let Some(active) = search.active_match() else {
             return;
         };
-        let pane_id = search.pane_id;
         {
             let Some(pane) = self.state.panes.get_mut(&pane_id) else {
                 return;
             };
             pane.scrollback_len = search.total_scrollback;
+            let page_rows = pane.history_page_rows();
+            let rendered_rows = if pane.scroll_offset == 0 {
+                pane.rendered_live_rows()
+            } else {
+                page_rows
+            };
             if pane
                 .visible_rows()
                 .iter()
+                .take(rendered_rows)
                 .any(|r| r.abs_row == active.abs_row)
             {
                 pane.set_scroll_offset(pane.scroll_offset);
-            } else {
+            } else if !pane.reveal_live_row(active.abs_row) {
                 let viewport_rows = (pane.summary.rows as usize).max(1);
                 let live_start = pane
                     .viewport_rows
                     .last()
-                    .and_then(|r| (r.abs_row + 1).checked_sub(viewport_rows as u64))
+                    .and_then(|r| r.abs_row.checked_add(1)?.checked_sub(viewport_rows as u64))
                     .max(Some(search.total_scrollback as u64));
                 let target_offset = search
-                    .target_scroll_offset_with_live_start(viewport_rows, live_start)
+                    .target_scroll_offset_for_page(viewport_rows, page_rows, live_start)
                     .unwrap_or(0);
                 pane.set_scroll_offset(target_offset);
             }

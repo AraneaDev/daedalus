@@ -1,6 +1,6 @@
 use super::{DaedalusApp, import_review};
 use daedalus_proto::workbench::WidgetActionResult;
-use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
+use daedalus_proto::{ClientMessage, PaneSummary, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 
 impl DaedalusApp {
@@ -159,6 +159,16 @@ impl DaedalusApp {
         }
     }
 
+    pub(super) fn register_widget_runner(&mut self, pane: PaneSummary) {
+        let pane_id = pane.id;
+        if !self.state.panes.contains_key(&pane_id) {
+            self.state.register_pane_preserving_tab(pane);
+            self.send_command(UiCommand::RequestSnapshot { pane_id });
+        }
+        self.schedule_resize_flush();
+        self.request_redraw();
+    }
+
     fn show_widget_action(
         &mut self,
         id: WorkspaceId,
@@ -166,21 +176,12 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         action: WidgetActionResult,
     ) {
-        if matches!(operation, WorkbenchOperation::WidgetButton { .. })
-            && self.state.active_workspace_id != Some(id)
-        {
-            return;
-        }
         match action {
             WidgetActionResult::RunnerStarted(pane) => {
                 let pane_id = pane.id;
                 let role = pane.role;
-                if !self.state.panes.contains_key(&pane_id) {
-                    self.state.register_pane(pane, false);
-                    self.send_command(UiCommand::RequestSnapshot { pane_id });
-                }
+                self.register_widget_runner(pane);
                 self.state.select_role_pane(id, role, pane_id);
-                self.schedule_resize_flush();
                 self.show_toast("Runner started", false);
             }
             WidgetActionResult::Pane(pane) => {
@@ -197,7 +198,10 @@ impl DaedalusApp {
                 }
             }
             WidgetActionResult::Output(result) => {
-                if let WorkbenchOperation::WidgetButton { widget, revision } = &operation {
+                if let WorkbenchOperation::WidgetButton {
+                    widget, revision, ..
+                } = &operation
+                {
                     let matching_widget = self
                         .state
                         .workbench

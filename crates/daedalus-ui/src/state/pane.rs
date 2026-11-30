@@ -4,6 +4,8 @@ use daedalus_proto::{CursorState, FailureTrace, GridDelta, GridRow, GridSnapshot
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_SCROLLBACK_GENERATION: AtomicU64 = AtomicU64::new(1);
+// The daemon caps the typed TerminalScrollback request at 256 rows.
+const MAX_HISTORY_PAGE_ROWS: usize = 256;
 
 /// Client-side cached terminal state for a single daemon pane.
 #[derive(Debug, Clone)]
@@ -18,6 +20,8 @@ pub struct PaneViewState {
     /// Latest scroll target, including requests awaiting a daemon reply.
     pub requested_scroll_offset: usize,
     pending_scrollback: Option<u64>,
+    rendered_rows: Option<usize>,
+    live_view_start: usize,
     pub(crate) history_generation: u64,
     pub scrolled_rows: Option<Vec<GridRow>>,
     pub dirty_row_indices: Vec<usize>,
@@ -63,6 +67,8 @@ impl PaneViewState {
             scroll_offset: 0,
             requested_scroll_offset: 0,
             pending_scrollback: None,
+            rendered_rows: None,
+            live_view_start: 0,
             history_generation: 0,
             scrolled_rows: None,
             dirty_row_indices: Vec::new(),
@@ -120,6 +126,7 @@ impl PaneViewState {
         }
         self.requested_scroll_offset = 0;
         self.scroll_offset = 0;
+        self.live_view_start = 0;
         self.pending_scrollback = None;
         self.scrolled_rows = None;
         self.mark_all_visible_dirty();
@@ -140,7 +147,10 @@ impl PaneViewState {
         self.last_seq = snapshot.seq;
         self.scrollback_len = snapshot.scrollback_len;
         self.viewport_rows = snapshot.rows_data;
-        self.requested_scroll_offset = self.requested_scroll_offset.min(self.scrollback_len);
+        self.live_view_start = self.live_view_start.min(self.last_live_view_start());
+        self.requested_scroll_offset = self
+            .requested_scroll_offset
+            .min(self.oldest_history_offset());
         self.scroll_offset = 0;
         self.pending_scrollback = None;
         self.scrolled_rows = None;
@@ -198,18 +208,114 @@ impl PaneViewState {
                 }
             }
             self.viewport_rows[idx] = row;
-            if !self.dirty_row_indices.contains(&idx) {
-                self.dirty_row_indices.push(idx);
+            if let Some(visible_index) = idx.checked_sub(self.live_view_start)
+                && !self.dirty_row_indices.contains(&visible_index)
+            {
+                self.dirty_row_indices.push(visible_index);
             }
         }
 
         if resized {
+            self.live_view_start = self.live_view_start.min(self.last_live_view_start());
             self.scroll_offset = 0;
             self.pending_scrollback = None;
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
         }
         erased
+    }
+
+    pub fn rendered_live_rows(&self) -> usize {
+        let rows = usize::from(self.summary.rows).max(1);
+        self.rendered_rows.unwrap_or(rows).clamp(1, rows)
+    }
+
+    pub fn history_page_rows(&self) -> usize {
+        self.rendered_live_rows().min(MAX_HISTORY_PAGE_ROWS)
+    }
+
+    fn last_live_view_start(&self) -> usize {
+        self.viewport_rows
+            .len()
+            .saturating_sub(self.rendered_live_rows())
+    }
+
+    pub fn follows_live(&self) -> bool {
+        self.scroll_offset == 0 && self.live_view_start == 0
+    }
+
+    pub fn visible_scroll_distance(&self) -> usize {
+        self.scroll_offset
+            .saturating_sub(self.history_live_origin())
+    }
+
+    pub fn reveal_live_row(&mut self, row: u64) -> bool {
+        let Some(idx) = self.viewport_rows.iter().position(|r| r.abs_row == row) else {
+            return false;
+        };
+        let rows = self.rendered_live_rows();
+        let start = if idx < rows {
+            0
+        } else {
+            idx.saturating_sub(rows / 2)
+                .min(self.last_live_view_start())
+        };
+        self.set_live_view_start(start);
+        true
+    }
+
+    pub fn scroll_shifted_live(&mut self, delta: isize) -> isize {
+        let previous = self.live_view_start;
+        if previous == 0 {
+            return delta;
+        }
+        let start = previous
+            .saturating_add_signed(delta.saturating_neg())
+            .min(self.last_live_view_start());
+        self.set_live_view_start(start);
+        if delta > 0 {
+            delta.saturating_sub(previous.saturating_sub(start) as isize)
+        } else {
+            0
+        }
+    }
+
+    fn set_live_view_start(&mut self, start: usize) {
+        self.set_scroll_offset(0);
+        if self.live_view_start != start {
+            self.live_view_start = start;
+            self.mark_all_visible_dirty();
+        }
+    }
+
+    /// Offset just before entering history when drawing the start of a clipped live grid.
+    pub fn history_live_origin(&self) -> usize {
+        usize::from(self.summary.rows).saturating_sub(self.history_page_rows())
+    }
+
+    fn oldest_history_offset(&self) -> usize {
+        if self.scrollback_len == 0 {
+            return 0;
+        }
+        self.scrollback_len
+            .saturating_add(self.history_live_origin())
+    }
+
+    pub fn set_rendered_rows(&mut self, rows: u16) {
+        let previous_origin = self.history_live_origin();
+        self.rendered_rows = Some(usize::from(rows));
+        if self.live_view_start > self.last_live_view_start() {
+            self.set_live_view_start(self.last_live_view_start());
+        }
+        let origin = self.history_live_origin();
+        if origin != previous_origin && self.requested_scroll_offset > 0 {
+            let distance = self.requested_scroll_offset.saturating_sub(previous_origin);
+            self.requested_scroll_offset = origin.saturating_add(distance);
+            self.scroll_offset = 0;
+            self.pending_scrollback = None;
+            self.scrolled_rows = None;
+            self.mark_all_visible_dirty();
+        }
     }
 
     /// Claims a request for the desired history viewport, unless already loaded or pending.
@@ -233,7 +339,9 @@ impl PaneViewState {
         }
         self.pending_scrollback = None;
         self.scrollback_len = total_scrollback;
-        self.requested_scroll_offset = self.requested_scroll_offset.min(total_scrollback);
+        self.requested_scroll_offset = self
+            .requested_scroll_offset
+            .min(self.oldest_history_offset());
         self.scroll_offset = self.requested_scroll_offset;
         if self.scroll_offset == 0 {
             self.scrolled_rows = None;
@@ -247,6 +355,10 @@ impl PaneViewState {
     pub fn visible_rows(&self) -> &[GridRow] {
         if self.scroll_offset > 0 {
             self.scrolled_rows.as_deref().unwrap_or_default()
+        } else if self.live_view_start > 0 {
+            let start = self.live_view_start.min(self.viewport_rows.len());
+            let end = (start + self.rendered_live_rows()).min(self.viewport_rows.len());
+            &self.viewport_rows[start..end]
         } else {
             &self.viewport_rows
         }
@@ -256,7 +368,10 @@ impl PaneViewState {
         if self.requested_scroll_offset != offset {
             self.requested_scroll_offset = offset;
             self.pending_scrollback = None;
-            if offset == 0 {
+            if offset > 0 && self.live_view_start != 0 {
+                self.live_view_start = 0;
+                self.mark_all_visible_dirty();
+            } else if offset == 0 {
                 self.scroll_offset = 0;
                 self.scrolled_rows = None;
                 self.mark_all_visible_dirty();
@@ -265,22 +380,25 @@ impl PaneViewState {
     }
 
     /// Adjusts the requested offset by `delta` (positive = scroll up into history,
-    /// negative = scroll down toward live output), clamped to `0..=scrollback_len`.
+    /// negative = scroll down toward live output), clamped to the available history.
     pub fn adjust_scroll_offset(&mut self, delta: isize) -> usize {
-        let candidate = if delta >= 0 {
-            self.requested_scroll_offset.saturating_add(delta as usize)
+        let origin = self.history_live_origin();
+        let candidate = self
+            .requested_scroll_offset
+            .max(origin)
+            .saturating_add_signed(delta);
+        let clamped = if candidate > origin {
+            candidate.min(self.oldest_history_offset())
         } else {
-            self.requested_scroll_offset
-                .saturating_sub(delta.unsigned_abs())
+            0
         };
-        let clamped = candidate.min(self.scrollback_len);
         self.set_scroll_offset(clamped);
         self.requested_scroll_offset
     }
 
-    /// Returns the pane to the live bottom viewport (`scroll_offset = 0`).
+    /// Restores the pane's normal live viewport.
     pub fn reset_scroll(&mut self) {
-        self.set_scroll_offset(0);
+        self.set_live_view_start(0);
     }
 
     /// Drains and returns dirty row indices that need `glyphon` re-shaping.

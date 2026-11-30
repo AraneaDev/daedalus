@@ -677,6 +677,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         generation,
         offset_from_bottom,
         count,
+        ..
     } = w.command()
     else {
         panic!("expected history request")
@@ -2702,6 +2703,120 @@ fn image_preview_button_does_not_report_terminal_motion() {
 }
 
 #[test]
+fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
+    use daedalus_proto::{GridRow, GridSnapshot, SearchMatch};
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Tall terminal history");
+    let pane = ws.panes[0].id;
+    ws.panes[0].cols = 120;
+    ws.panes[0].rows = 400;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index: u16, abs_row: u64| GridRow {
+        row_index: index,
+        abs_row,
+        wraps: false,
+        links: vec![],
+        cells: vec![],
+    };
+    w.app.handle_daemon_event(UiEvent::Snapshot(GridSnapshot {
+        pane_id: pane,
+        seq: 1,
+        cols: 120,
+        rows: 400,
+        cursor: Default::default(),
+        rows_data: (0..400).map(|i| row(i, 100 + u64::from(i))).collect(),
+        scrollback_len: 100,
+        history_generation: 0,
+        terminal_modes: Default::default(),
+        activity: None,
+        insight: None,
+    }));
+    w.app.handle_ui_action(UiAction::ToggleSearch);
+    w.app
+        .handle_ui_action(UiAction::SearchText("needle".into()));
+    let UiCommand::SearchPane { generation, .. } = w.command() else {
+        panic!("expected search");
+    };
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id: pane,
+        generation,
+        total_scrollback: 100,
+        matches: vec![SearchMatch {
+            abs_row: 0,
+            start_col: 0,
+            end_col: 6,
+        }],
+    });
+    let load_history = |w: &mut Workbench, requested, applied, first| {
+        let UiCommand::RequestScrollback {
+            pane_id,
+            generation,
+            offset_from_bottom,
+            count,
+            ..
+        } = w.command()
+        else {
+            panic!("expected a bounded history request");
+        };
+        assert_eq!((pane_id, offset_from_bottom, count), (pane, requested, 256));
+        w.app.handle_daemon_event(UiEvent::ScrollbackLoaded {
+            pane_id,
+            generation,
+            total_scrollback: 100,
+            rows: (0..256).map(|i| row(i, first + u64::from(i))).collect(),
+        });
+        let view = &w.app.state.panes[&pane];
+        assert_eq!(
+            (view.scroll_offset, view.visible_rows()[0].abs_row),
+            (applied, first)
+        );
+    };
+    load_history(&mut w, 244, 244, 0);
+    w.app.scroll_pane(pane, -1, Some(400));
+    load_history(&mut w, 243, 243, 1);
+    w.app.handle_ui_action(UiAction::ScrollPageUp);
+    load_history(&mut w, 498, 244, 0);
+    w.app.handle_ui_action(UiAction::ScrollPageDown);
+    let view = &w.app.state.panes[&pane];
+    assert_eq!(
+        (view.scroll_offset, view.visible_rows()[0].abs_row),
+        (0, 100)
+    );
+
+    w.app
+        .state
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .set_rendered_rows(40);
+    w.app
+        .handle_ui_action(UiAction::SearchSetQuery("another needle".into()));
+    let UiCommand::SearchPane { generation, .. } = w.command() else {
+        panic!("expected search for offscreen live content");
+    };
+    w.app.handle_daemon_event(UiEvent::SearchResults {
+        pane_id: pane,
+        generation,
+        total_scrollback: 100,
+        matches: vec![SearchMatch {
+            abs_row: 300,
+            start_col: 0,
+            end_col: 6,
+        }],
+    });
+    let view = &w.app.state.panes[&pane];
+    assert!(!view.follows_live());
+    assert_eq!(view.visible_rows().len(), 40);
+    assert_eq!(view.visible_rows()[20].abs_row, 300);
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::ScrollToBottom);
+    let view = &w.app.state.panes[&pane];
+    assert!(view.follows_live());
+    assert_eq!(view.visible_rows()[0].abs_row, 100);
+}
+
+#[test]
 fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
     use daedalus_proto::{Cell, GridRow, rpc::ImagePreview};
     use daedalus_ui::selection::{CellPos, Selection};
@@ -2822,6 +2937,39 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         (4, 4, Some(selection))
     );
     assert!(w.idle());
+}
+
+#[test]
+fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
+    use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::selection::{CellPos, Selection};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Wrapped preview");
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index, wraps, text: &str| GridRow {
+        row_index: index,
+        abs_row: u64::from(index) * 2,
+        wraps,
+        links: vec![],
+        cells: text
+            .chars()
+            .map(|ch| Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let view = w.app.state.panes.get_mut(&pane).unwrap();
+    view.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(5, 2)));
+    view.viewport_rows = vec![row(0, true, "reports/ima"), row(1, false, "ge.png   ")];
+    assert_eq!(
+        w.app.state.selected_png_path().as_deref(),
+        Some("reports/image.png")
+    );
+    w.app.state.panes.get_mut(&pane).unwrap().viewport_rows[0].wraps = false;
+    assert!(w.app.state.selected_png_path().is_none());
 }
 
 #[test]
