@@ -394,6 +394,17 @@ impl DaedalusApp {
         let visible = agent_board::is_visible(&self.state);
         let workspace = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
+        if panel.editor_submitting()
+            && matches!(
+                action,
+                Action::Field(..)
+                    | Action::SetField(..)
+                    | Action::SelectRecipient(_)
+                    | Action::SetOutcome(_)
+            )
+        {
+            return;
+        }
         match action {
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
@@ -577,6 +588,11 @@ impl DaedalusApp {
                         Ok(request) => {
                             panel.submitted_editor = Some(editor.session);
                             self.request_agent_board(request);
+                            let panel = &mut self.state.agent_board;
+                            if panel.editor_submitting() {
+                                panel.focused = Some(Action::CancelEdit);
+                                panel.first = 0;
+                            }
                         }
                         Err(error) => editor.error = Some(error),
                     }
@@ -810,6 +826,9 @@ impl DaedalusApp {
             return false;
         }
         let panel = &mut self.state.agent_board;
+        if panel.editor_submitting() {
+            return true;
+        }
         let (Some(Action::Field(field, session)), Some(editor)) =
             (&panel.focused, &mut panel.editor)
         else {

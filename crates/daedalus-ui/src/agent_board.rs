@@ -158,6 +158,14 @@ pub struct AgentBoard {
 }
 
 impl AgentBoard {
+    pub fn editor_submitting(&self) -> bool {
+        self.pending.is_some()
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| self.submitted_editor == Some(editor.session))
+    }
+
     pub fn restore_goal_draft(&mut self, workspace: Option<WorkspaceId>) -> bool {
         if self.workspace != workspace || !self.scope.is_current() || !self.plans_supported {
             return false;
@@ -873,6 +881,16 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
         },
         Appearance::Title,
     )]];
+    let cancel_label = if editor.goal_parent.is_some() {
+        "Back"
+    } else {
+        "Cancel"
+    };
+    if state.agent_board.editor_submitting() {
+        rows.push(vec![label("Submitting changes…", Appearance::Muted)]);
+        rows.push(vec![button(cancel_label, Action::CancelEdit)]);
+        return rows;
+    }
     if let Some(task) = &editor.brief {
         brief(&mut rows, task, width);
     }
@@ -962,11 +980,6 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
                 .collect(),
         );
     }
-    let cancel_label = if editor.goal_parent.is_some() {
-        "Back"
-    } else {
-        "Cancel"
-    };
     let mut actions = vec![button(cancel_label, Action::CancelEdit)];
     if !matches!(editor.kind, EditorKind::Reconnect(_))
         && !state.agent_board.needs_review

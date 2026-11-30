@@ -289,7 +289,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.commit_text(text),
-            WindowEvent::CursorLeft { .. } => self.update_link_hover(None),
+            WindowEvent::CursorLeft { .. } => self.leave_pointer(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_cursor_moved(position.x as f32, position.y as f32);
             }
@@ -317,9 +317,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 self.expire_toast_if_due(Instant::now());
                 self.flush_due_resizes(false);
 
-                let Some(layout) = self.compute_current_layout() else {
+                let Some(metrics) = self.viewport_metrics() else {
                     return;
                 };
+                let layout = self.layout_for(metrics);
+                self.refresh_pointer_feedback(&layout, metrics);
                 let Some(renderer) = self.renderer.as_mut() else {
                     return;
                 };

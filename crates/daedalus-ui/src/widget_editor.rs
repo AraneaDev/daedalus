@@ -28,6 +28,8 @@ enum WidgetSelection {
 pub struct WidgetEditor {
     pub state: Option<WorkbenchState>,
     pub library: WidgetLibrary,
+    template_library_loaded: bool,
+    template_import: Option<uuid::Uuid>,
     selection: WidgetSelection,
     pub draft: Option<WidgetDraft>,
     pub preview: Option<WidgetResult>,
@@ -49,6 +51,35 @@ pub struct WidgetEditor {
 }
 
 impl WidgetEditor {
+    pub fn accept_template_library(&mut self, library: WidgetLibrary) {
+        self.template_library_loaded = true;
+        self.library = library;
+    }
+
+    pub(crate) fn can_update_template_library(&self) -> bool {
+        self.template_library_loaded && self.template_import.is_none()
+    }
+
+    pub(crate) fn start_template_import(&mut self) -> Option<uuid::Uuid> {
+        let token = self
+            .can_update_template_library()
+            .then(uuid::Uuid::new_v4)?;
+        self.template_import = Some(token);
+        Some(token)
+    }
+
+    pub fn matches_template_import(&self, token: uuid::Uuid) -> bool {
+        self.template_import == Some(token)
+    }
+
+    pub fn finish_template_import(&mut self, token: uuid::Uuid) {
+        self.template_import.take_if(|pending| *pending == token);
+    }
+
+    pub fn interrupt_template_import(&mut self) -> bool {
+        self.template_import.take().is_some()
+    }
+
     pub fn open_details(&mut self, index: usize) -> bool {
         let Some(widget) = self
             .state

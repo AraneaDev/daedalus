@@ -1917,3 +1917,108 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
 }
 
 mod plans;
+
+#[test]
+fn submitted_standalone_board_editor_pauses_edits_until_failure() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Submitted standalone draft");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = Board {
+        mode: ApprovalMode::RequireApproval,
+        orchestrator: Some("lead".into()),
+        participants: vec![Participant {
+            name: "lead".into(),
+            pane: daedalus_proto::PaneId::new(),
+            online: true,
+        }],
+        ..Default::default()
+    };
+    show_board(&mut w, id, board.clone());
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    for (field, value) in [
+        (Field::To, "lead"),
+        (Field::DoneWhen, "Checks pass"),
+        (Field::Goal, "Run checks"),
+    ] {
+        w.app
+            .activate_agent_board(Action::SetField(field, session, value.into()));
+    }
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
+    );
+    let UiCommand::AgentBoard {
+        request: Request::Dispatch { goal, .. },
+        ticket,
+        ..
+    } = w.command()
+    else {
+        panic!("expected standalone dispatch");
+    };
+    assert_eq!(goal, "Run checks");
+    w.app.commit_text(" with newer text".into());
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(editor.value(Field::Goal), "Run checks");
+    w.app.activate_agent_board(Action::SetField(
+        Field::Goal,
+        session,
+        "stale accessibility edit".into(),
+    ));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Goal),
+        "Run checks"
+    );
+    let pending = rendered_board(&w);
+    assert!(
+        pending
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::CancelEdit))
+    );
+    assert!(
+        !pending
+            .items
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Field(..))))
+    );
+
+    board_reply(
+        &mut w,
+        id,
+        ticket,
+        Err("Could not complete dispatch".into()),
+    );
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        session
+    );
+    w.app.activate_agent_board(Action::SetField(
+        Field::Goal,
+        session,
+        "Retry these checks".into(),
+    ));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Goal),
+        "Retry these checks"
+    );
+    assert!(w.idle());
+}

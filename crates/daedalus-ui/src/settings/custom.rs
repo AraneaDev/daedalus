@@ -131,6 +131,7 @@ impl SettingsDialog {
                 .as_ref()
                 .is_some_and(|state| index < state.document.widgets.len()),
             CustomTemplate => !self.custom.library.templates.is_empty(),
+            CustomImportTemplate | CustomSaveTemplate => self.custom.can_update_template_library(),
             CustomPrev | CustomNext => self.custom.state.as_ref().is_some_and(|state| {
                 let count = state.document.widgets.len();
                 count > 1 || (count == 1 && self.custom.selected().is_none())
@@ -269,6 +270,12 @@ impl SettingsDialog {
                     | ClientMessage::PreviewWorkspaceCreation { .. }
                     | ClientMessage::ResolveWorkspaceImport { .. } => {
                         WorkbenchOperation::ImportPreview(self.custom.start_import_review())
+                    }
+                    ClientMessage::DecodeWidgetTemplate { .. } => {
+                        let Some(token) = self.custom.start_template_import() else {
+                            return SettingsAction::None;
+                        };
+                        WorkbenchOperation::DecodeTemplateImport(token)
                     }
                     _ if matches!(
                         control,

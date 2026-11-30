@@ -4494,3 +4494,87 @@ fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
     }
     assert_eq!(w.app.state.selected_png_path().as_deref(), Some("ge.png"));
 }
+
+#[test]
+fn stationary_hover_tracks_a_terminal_link_update_without_sending_pty_motion() {
+    use daedalus_proto::{
+        Cell, GridDelta, GridRow, MouseTracking, ServerEvent, TerminalModes, types::LinkSpan,
+    };
+    use daedalus_ui::links::DetectedLink;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Stationary link");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |url: &str| GridRow {
+        abs_row: 20,
+        row_index: 0,
+        wraps: false,
+        wrap_column: None,
+        links: vec![LinkSpan {
+            start: 0,
+            end: 1,
+            url: url.into(),
+        }],
+        cells: vec![Cell {
+            text: "link".into(),
+            ..Default::default()
+        }],
+    };
+    let modes = TerminalModes {
+        mouse: MouseTracking::Any,
+        sgr_mouse: true,
+        ..Default::default()
+    };
+    let first = "https://first.example/path";
+    let second = "https://second.example/path";
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.terminal_modes = modes;
+    pane.viewport_rows.push(row(first));
+    let (cols, rows) = (pane.summary.cols, pane.summary.rows);
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let area = layout.pane(PaneRole::Agent).unwrap().viewport;
+    w.app.move_pointer(area.x + 2., area.y + 2., Some(metrics));
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(first));
+    assert!(matches!(w.command(), UiCommand::SendInput { pane_id: id, .. } if id == pane_id));
+
+    let update = |seq, url| {
+        UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+            pane_id,
+            seq,
+            cols,
+            rows,
+            cursor: Default::default(),
+            dirty_rows: vec![row(url)],
+            history_generation: 0,
+            scrollback_len: None,
+            terminal_modes: modes,
+            activity: None,
+            insight: None,
+        }))
+    };
+    w.app.handle_daemon_event(update(1, second));
+    assert_eq!(
+        w.app.clicked_link(PaneRole::Agent, 0, 0),
+        Some(DetectedLink::Url(second.into()))
+    );
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(first));
+    assert_eq!(w.app.reviewed_clicked_link(PaneRole::Agent, 0, 0), None);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(second));
+    assert_eq!(
+        w.app.reviewed_clicked_link(PaneRole::Agent, 0, 0),
+        Some(DetectedLink::Url(second.into()))
+    );
+    w.app.handle_daemon_event(update(2, first));
+    w.app.refresh_pointer_feedback(&layout, metrics);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(first));
+    w.app.leave_pointer();
+    w.app.refresh_pointer_feedback(&layout, metrics);
+    assert!(w.app.pointer.hovered_url.is_none());
+    assert!(w.idle(), "refreshing hover sent mouse motion to the PTY");
+}

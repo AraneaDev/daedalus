@@ -35,6 +35,7 @@ impl DaedalusApp {
             WorkbenchOperation::ImportCreation { token, .. } => Some(token),
             _ => None,
         };
+        let template_import = operation.template_import_token();
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
             operation,
@@ -46,6 +47,9 @@ impl DaedalusApp {
             }
             if let Some(token) = creation {
                 self.state.settings.custom.finish_import_review(token);
+            }
+            if let Some(token) = template_import {
+                self.state.settings.custom.finish_template_import(token);
             }
             self.state.settings.error =
                 Some("Reconnect to the daemon to configure widgets.".into());
@@ -125,6 +129,11 @@ impl DaedalusApp {
             return;
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
+        if let Some(token) = operation.template_import_token()
+            && (!settings || !self.state.settings.custom.matches_template_import(token))
+        {
+            return;
+        }
         let applies = match operation {
             WorkbenchOperation::WidgetButton { navigation, .. } => {
                 self.state.launch_selection_is_current(id, navigation) && !self.state.settings.open
@@ -191,7 +200,9 @@ impl DaedalusApp {
         } else {
             Vec::new()
         };
-        if let WorkbenchOperation::Layout(token) = operation {
+        if let Some(token) = operation.template_import_token() {
+            self.widget_template_import_response(id, operation, token, response);
+        } else if let WorkbenchOperation::Layout(token) = operation {
             self.layout_save_response(id, token, response);
         } else if let WorkbenchOperation::PaneWidgets(token) = operation {
             self.pane_widgets_response(id, token, response);

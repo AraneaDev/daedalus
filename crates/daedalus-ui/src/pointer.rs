@@ -43,8 +43,9 @@ pub(super) fn preview_at(
 #[derive(Default)]
 pub(super) struct PointerState {
     pub(super) position: (f32, f32),
+    inside_window: bool,
     pub(super) splits: PaneSplits,
-    hovered_url: Option<String>,
+    pub(super) hovered_url: Option<String>,
     divider_drag: Option<DividerDrag>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
@@ -65,6 +66,12 @@ struct PaintedWidgetFooter {
     workspace: WorkspaceId,
     revision: u64,
     buttons: Vec<(HitTarget, Rect)>,
+}
+
+struct PointerHit {
+    divider: Option<Divider>,
+    target: HitTarget,
+    viewport_available: bool,
 }
 
 impl PointerState {
@@ -313,11 +320,15 @@ impl DaedalusApp {
 
     pub(super) fn handle_left_mouse_up(&mut self) {
         let resized = self.pointer.divider_drag.is_some();
+        let selected = self.pointer.drag_anchor.is_some();
         self.pointer.end_drag();
         if resized {
             self.save_workbench_layout();
         }
         self.release_terminal_mouse();
+        if resized || selected {
+            self.request_redraw();
+        }
     }
 
     pub(super) fn update_link_hover(&mut self, url: Option<String>) {
@@ -336,8 +347,84 @@ impl DaedalusApp {
         self.move_pointer(x, y, self.viewport_metrics());
     }
 
+    pub(super) fn leave_pointer(&mut self) {
+        self.pointer.inside_window = false;
+        self.update_link_hover(None);
+    }
+
+    fn pointer_hit(&self, layout: &WorkspaceLayout, metrics: ViewportMetrics) -> PointerHit {
+        let (x, y) = self.pointer.position;
+        let overlay = self.state.has_input_overlay();
+        let divider = (!self.state.zoomed && !overlay)
+            .then(|| divider_at(layout, x, y, metrics.scale_factor))
+            .flatten()
+            .map(|handle| handle.divider);
+        let target = hit_test(
+            layout,
+            self.state.workspaces.len(),
+            metrics.scale_factor,
+            metrics.cell.0,
+            metrics.cell.1,
+            x,
+            y,
+        );
+        let viewport_available = divider.is_none()
+            && !overlay
+            && preview_at(layout, &self.state, metrics.scale_factor, (x, y)).is_none();
+        PointerHit {
+            divider,
+            target,
+            viewport_available,
+        }
+    }
+
+    fn apply_pointer_feedback(&mut self, hit: PointerHit) {
+        let url = if hit.viewport_available
+            && let HitTarget::PaneViewport { role, col, row } = hit.target
+            && let Some(pane) = self.state.pane_for_role(role)
+            && let Some(daedalus_ui::links::DetectedLink::Url(url)) =
+                daedalus_ui::links::browser_link_at(pane.visible_rows(), row as usize, col as usize)
+        {
+            Some(url)
+        } else {
+            None
+        };
+        self.update_link_hover(url);
+        if let Some(window) = &self.window {
+            use winit::window::CursorIcon;
+            window.set_cursor(match hit.divider {
+                Some(Divider::Column) => CursorIcon::ColResize,
+                Some(_) => CursorIcon::RowResize,
+                None if self.pointer.hovered_url.is_some() => CursorIcon::Pointer,
+                None if hit.viewport_available
+                    && matches!(
+                        hit.target,
+                        HitTarget::CustomWidget(_) | HitTarget::WidgetElementAction { .. }
+                    ) =>
+                {
+                    CursorIcon::Pointer
+                }
+                None => CursorIcon::Default,
+            });
+        }
+    }
+
+    pub(super) fn refresh_pointer_feedback(
+        &mut self,
+        layout: &WorkspaceLayout,
+        metrics: ViewportMetrics,
+    ) {
+        if self.pointer.inside_window
+            && self.pointer.drag_anchor.is_none()
+            && self.pointer.divider_drag.is_none()
+        {
+            self.apply_pointer_feedback(self.pointer_hit(layout, metrics));
+        }
+    }
+
     pub(super) fn move_pointer(&mut self, x: f32, y: f32, metrics: Option<ViewportMetrics>) {
         self.pointer.position = (x, y);
+        self.pointer.inside_window = true;
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
             return;
@@ -346,53 +433,9 @@ impl DaedalusApp {
             && let Some(metrics) = metrics
         {
             let layout = self.layout_for(metrics);
-            let handle = (!self.state.zoomed)
-                .then(|| divider_at(&layout, x, y, metrics.scale_factor))
-                .flatten();
-            let target = hit_test(
-                &layout,
-                self.state.workspaces.len(),
-                metrics.scale_factor,
-                metrics.cell.0,
-                metrics.cell.1,
-                x,
-                y,
-            );
-            let viewport_available = handle.is_none()
-                && !self.state.has_input_overlay()
-                && preview_at(&layout, &self.state, metrics.scale_factor, (x, y)).is_none();
-            self.report_terminal_motion(viewport_available.then_some(target));
-            let url = if viewport_available
-                && let HitTarget::PaneViewport { role, col, row } = target
-                && let Some(pane) = self.state.pane_for_role(role)
-                && let Some(daedalus_ui::links::DetectedLink::Url(url)) =
-                    daedalus_ui::links::browser_link_at(
-                        pane.visible_rows(),
-                        row as usize,
-                        col as usize,
-                    ) {
-                Some(url)
-            } else {
-                None
-            };
-            self.update_link_hover(url);
-            if let Some(window) = &self.window {
-                use winit::window::CursorIcon;
-                window.set_cursor(match handle.map(|h| h.divider) {
-                    Some(Divider::Column) => CursorIcon::ColResize,
-                    Some(_) => CursorIcon::RowResize,
-                    None if self.pointer.hovered_url.is_some() => CursorIcon::Pointer,
-                    None if viewport_available
-                        && matches!(
-                            target,
-                            HitTarget::CustomWidget(_) | HitTarget::WidgetElementAction { .. }
-                        ) =>
-                    {
-                        CursorIcon::Pointer
-                    }
-                    None => CursorIcon::Default,
-                });
-            }
+            let hit = self.pointer_hit(&layout, metrics);
+            self.report_terminal_motion(hit.viewport_available.then_some(hit.target));
+            self.apply_pointer_feedback(hit);
         }
 
         if self.pointer.drag_anchor.is_some()

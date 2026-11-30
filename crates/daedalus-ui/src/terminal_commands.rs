@@ -128,8 +128,27 @@ impl DaedalusApp {
         })
     }
 
+    pub(super) fn reviewed_clicked_link(
+        &mut self,
+        role: PaneRole,
+        col: u16,
+        row: u16,
+    ) -> Option<daedalus_ui::links::DetectedLink> {
+        let link = self.clicked_link(role, col, row);
+        let advertised = self.pointer.hovered_url.as_deref();
+        let current = match &link {
+            Some(daedalus_ui::links::DetectedLink::Url(url)) => Some(url.as_str()),
+            _ => None,
+        };
+        if advertised.is_some() && advertised != current {
+            self.update_link_hover(current.map(str::to_owned));
+            return None;
+        }
+        link
+    }
+
     pub(super) fn open_clicked_link(&mut self, role: PaneRole, col: u16, row: u16) {
-        let Some(link) = self.clicked_link(role, col, row) else {
+        let Some(link) = self.reviewed_clicked_link(role, col, row) else {
             return;
         };
 

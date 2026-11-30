@@ -120,12 +120,23 @@ pub enum WorkbenchOperation {
         navigation: u64,
     },
     ImportPreview(uuid::Uuid),
+    DecodeTemplateImport(uuid::Uuid),
+    CommitTemplateImport(uuid::Uuid),
     Import,
     ImportCreation {
         token: uuid::Uuid,
         navigation: u64,
     },
     Export(PathBuf),
+}
+
+impl WorkbenchOperation {
+    pub fn template_import_token(&self) -> Option<uuid::Uuid> {
+        match self {
+            Self::DecodeTemplateImport(token) | Self::CommitTemplateImport(token) => Some(*token),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

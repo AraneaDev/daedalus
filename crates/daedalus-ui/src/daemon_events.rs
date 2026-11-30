@@ -82,6 +82,10 @@ impl DaedalusApp {
             self.state.settings.error =
                 Some("Connection lost. Run the preview again when reconnected.".into());
         }
+        if self.state.settings.custom.interrupt_template_import() && self.state.settings.open {
+            self.state.settings.error =
+                Some("Connection lost. Check the template library before trying again.".into());
+        }
         self.history.connection(false);
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;

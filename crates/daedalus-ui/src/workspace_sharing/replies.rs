@@ -43,10 +43,10 @@ impl DaedalusApp {
     ) {
         match response {
             ResponsePayload::WidgetLibrary(library) if settings => {
-                self.state.settings.custom.library = library
+                self.state.settings.custom.accept_template_library(library);
             }
             ResponsePayload::WidgetLibraryConflict(library) if settings => {
-                self.state.settings.custom.library = library;
+                self.state.settings.custom.accept_template_library(library);
                 self.state.settings.error = Some("The template library changed. Try again.".into());
             }
             ResponsePayload::WidgetResult(result)
@@ -69,29 +69,61 @@ impl DaedalusApp {
                 }
                 self.state.widget_results = results;
             }
-            ResponsePayload::WidgetTemplate(template) if settings => {
-                let library = &self.state.settings.custom.library;
+            _ => {}
+        }
+    }
+
+    pub(super) fn widget_template_import_response(
+        &mut self,
+        id: WorkspaceId,
+        operation: WorkbenchOperation,
+        token: uuid::Uuid,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let editor = &mut self.state.settings.custom;
+        let error = match (operation, response) {
+            (
+                WorkbenchOperation::DecodeTemplateImport(_),
+                Ok(ResponsePayload::WidgetTemplate(template)),
+            ) => {
+                let library = &editor.library;
                 if library
                     .templates
                     .iter()
                     .any(|existing| existing.id == template.id)
                 {
-                    self.state.settings.error =
-                        Some(format!("Template '{}' already exists.", template.id));
+                    format!("Template '{}' already exists.", template.id)
                 } else {
+                    let revision = library.revision;
                     let mut templates = library.templates.clone();
                     templates.push(template);
-                    self.request_workbench(
+                    self.request_workbench_as(
                         id,
+                        WorkbenchOperation::CommitTemplateImport(token),
                         ClientMessage::UpdateWidgetTemplates {
-                            revision: library.revision,
+                            revision,
                             templates,
                         },
                     );
+                    return;
                 }
             }
-            _ => {}
-        }
+            (
+                operation @ WorkbenchOperation::CommitTemplateImport(_),
+                Ok(
+                    payload @ (ResponsePayload::WidgetLibrary(_)
+                    | ResponsePayload::WidgetLibraryConflict(_)),
+                ),
+            ) => {
+                editor.finish_template_import(token);
+                self.widget_editor_response(id, true, operation, payload);
+                return;
+            }
+            (_, Err(error)) => error,
+            _ => "Unexpected reply while importing a widget template.".into(),
+        };
+        editor.finish_template_import(token);
+        self.state.settings.error = Some(error);
     }
 
     fn workspace_sharing_response(
