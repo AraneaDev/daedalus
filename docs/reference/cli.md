@@ -36,10 +36,13 @@ printf '{"request":{"action":"workspace.inspect","workspace_id":"%s"}}\n' "$WORK
   daedalus-ctl rpc run
 ```
 
-For a mutation, include a UUID in `request_id`. The daemon remembers workspace and terminal
-mutation IDs until it restarts. If the connection ends before it acknowledges a change,
-read the workspace and resume the event feed. Use the same request ID and payload if you need
-to submit it again in the same daemon epoch. The reply includes the result, epoch, and cursor.
+For a daemon-managed mutation, include a UUID in `request_id`. The daemon reserves accepted
+mutation IDs until it restarts. If the connection ends before it acknowledges a change, read
+the workspace and resume the event feed. Resubmitting the same ID and payload in the same
+daemon epoch returns the original result, epoch, and cursor while the reply is retained.
+Replaying a plan claim also requires the original attempt to still be active. The daemon
+keeps a bounded window of completed replies. If a reply expires, the same ID returns an
+error and the action stays consumed. Inspect the current state before starting a new action.
 
 Use `daedalus-ctl workspace create NAME --dir PATH --provision` to start the default
 terminals as part of workspace creation. The form without `--provision` leaves terminal
