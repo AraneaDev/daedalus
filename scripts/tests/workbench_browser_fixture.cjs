@@ -86,6 +86,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/workbench-terminal-input.js": ["workbench-terminal-input.js", "text/javascript"],
       "/workbench-setup.js": ["workbench-setup.js", "text/javascript"],
       "/workbench-split-layout.js": ["workbench-split-layout.js", "text/javascript"],
+      "/workbench-widget-surfaces.js": ["workbench-widget-surfaces.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
       "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
@@ -1940,15 +1941,42 @@ test("template instantiation keeps the reference and separates displayed and oth
   const result = page.getByRole("dialog", { name: "Widget result" });
   await result.getByText(/Declared action performed/).waitFor();
   await result.getByRole("button", { name: "Close", exact: true }).click();
+  await page.waitForFunction(() => document.activeElement.id === "open-settings");
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const text = await pinned.textContent();
   assert(text.indexOf("First element") < text.indexOf("Show result"));
   assert(text.indexOf("Show result") < text.indexOf("Last element"));
-  await pinned.getByRole("button", { name: "Show result" }).click();
+  const action = pinned.getByRole("button", { name: "Show result" });
+  await action.click();
   await result.getByText(/Action performed/).waitFor();
-  assert.equal(calls.find(({ request }) => request.action === "widget.create").request.widget.template, "health");
-  assert.equal(calls.find(({ request }) => request.action === "widget.invoke").request.revision, 5);
-  assert.equal(calls.find(({ request }) => request.action === "widget.activate").request.action_id, "visible");
+  await result.getByRole("button", { name: "Close", exact: true }).click();
+  assert(await action.evaluate((control) => document.activeElement === control));
+  const { widget } = calls.find(({ request }) => request.action === "widget.create").request;
+  assert.equal(widget.template, "health");
+  const direct = calls.find(({ request }) => request.action === "widget.invoke").request;
+  const { cols, rows, ...activation } = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual(direct, {
+    action: "widget.invoke", workspace_id: fixture.workspace, widget: widget.id, revision: 5, action_id: "other",
+  });
+  assert.deepEqual(activation, { ...direct, action: "widget.activate", action_id: "visible" });
+  assert(Number.isInteger(cols) && Number.isInteger(rows));
+  const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("src")));
+  const surfaces = scripts.indexOf("/workbench-widget-surfaces.js");
+  assert(surfaces > scripts.indexOf("/workbench.js") && surfaces < scripts.indexOf("/workbench-settings.js"));
+});
+
+test("Cargo pane shortcuts launch and select a runner in the current workspace", async (t) => {
+  const workspace = { ...userWorkspace, project: { ...userWorkspace.project, tools: ["Cargo"] } };
+  const { page, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Cargo Test", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cargo Check", exact: true }).click();
+  await page.getByTestId("terminal-output").getByText("Started runner output", { exact: false }).waitFor();
+  const { cols, rows, ...spawn } = calls.find(({ request }) => request.action === "terminal.spawn").request;
+  assert.deepEqual(spawn, {
+    action: "terminal.spawn", workspace_id: workspace.id, role: "runner", command: ["cargo", "check"], shell: null, env: {},
+  });
+  assert(Number.isInteger(cols) && Number.isInteger(rows));
 });
 
 test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
