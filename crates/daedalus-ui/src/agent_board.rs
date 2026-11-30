@@ -168,6 +168,9 @@ impl AgentBoard {
         if !matches!(join.kind, EditorKind::Join(_)) || join.goal_parent != Some(goal.session) {
             return false;
         }
+        if goal.goal_submitted {
+            self.plans.refresh_at = Some(Instant::now());
+        }
         self.focused = Some(Action::Field(Field::Goal, goal.session));
         self.editor = self.suspended_goal.take();
         self.first = 0;

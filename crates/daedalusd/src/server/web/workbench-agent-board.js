@@ -191,6 +191,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
       }, { replayUnconfirmed: false }), planAction ? "AgentPlan" : "AgentBus");
     } catch (error) {
       if (error.unconfirmed || !error.code) {
+        const draft = operation?.goalDraft;
+        if (isCurrentBoard(view) && draft && view.operation?.goalDraft === draft && values.command?.kind === "create") {
+          draft.unconfirmedCreate = values.command.plan_id;
+        }
         view.requireCheck = planAction ? "plan" : "tasks";
         throw new Error("The daemon did not confirm the action. Refresh board to check whether it took effect.");
       }

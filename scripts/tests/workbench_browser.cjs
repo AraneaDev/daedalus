@@ -328,7 +328,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   await page.waitForFunction(() => document.activeElement?.id === "terminal-capture");
 }
 
-async function submitGoal(board, title, reviewerPane) {
+async function fillGoalDraft(board, title, reviewerPane) {
   await board.getByRole("button", { name: "Tasks", exact: true }).click();
   await board.getByRole("button", { name: "New goal", exact: true }).click();
   const goal = board.getByRole("region", { name: "New goal", exact: true });
@@ -348,7 +348,10 @@ async function submitGoal(board, title, reviewerPane) {
     assert(!(await goal.getByRole("checkbox", { name: "browser-reviewer" }).isChecked()));
   }
   await goal.getByRole("checkbox", { name: "browser-reviewer" }).check();
-  await goal.getByRole("button", { name: "Create goal" }).click();
+  return goal;
+}
+
+async function waitForGoalHandoff(board, goal) {
   await goal.waitFor({ state: "hidden" });
   await board.getByText("Waiting for plan", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Open lead terminal", exact: true }).waitFor();
@@ -361,8 +364,34 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   const pane = cli(["pane", "spawn", workspace, "--role", "agent", "--shell", shell]);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await submitGoal(board, "Build and review the workspace patch", pane);
+  const goal = await fillGoalDraft(board, "Build and review the workspace patch", pane);
+  const planApply = "**/api/v2/actions/agent.plan.apply";
+  const planRead = "**/api/v2/actions/agent.plan.get";
+  const submitted = [];
+  const refreshAllowed = Promise.withResolvers();
+  await page.route(planRead, async (route) => {
+    if (submitted.length) await refreshAllowed.promise;
+    await route.continue();
+  });
+  await page.route(planApply, async (route) => {
+    submitted.push(route.request().postDataJSON().request.command);
+    const response = await route.fetch({ maxRetries: 0 });
+    assert(response.ok());
+    await route.abort("failed");
+  });
+  try {
+    await goal.getByRole("button", { name: "Create goal" }).click();
+    await goal.getByText(/daemon did not confirm the action/i).waitFor();
+    await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+    refreshAllowed.resolve();
+    await waitForGoalHandoff(board, goal);
+  } finally {
+    refreshAllowed.resolve();
+    await page.unroute(planRead);
+    await page.unroute(planApply);
+  }
   const pending = plan(["status"]).board.active;
+  assert.deepEqual(submitted.map(({ kind, plan_id }) => [kind, plan_id]), [["create", pending.id]]);
   assert.equal(pending.lead, "browser-lead");
   assert.deepEqual([...pending.team].sort(), ["browser-reviewer", "browser-worker"]);
   const tasks = [
@@ -415,7 +444,9 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await second.getByRole("button", { name: "Plan details · Build and review the workspace patch" }).waitFor();
     await second.getByText("Approved the exact commit", { exact: true }).waitFor();
 
-    await submitGoal(second, "Recover an interrupted patch");
+    const nextGoal = await fillGoalDraft(second, "Recover an interrupted patch");
+    await nextGoal.getByRole("button", { name: "Create goal" }).click();
+    await waitForGoalHandoff(second, nextGoal);
     const interrupted = plan(["status"]).board.active;
     plan(["propose", interrupted.id, "0", "browser-lead"], tasks);
     await second.getByRole("button", { name: "Review revision 1" }).click();

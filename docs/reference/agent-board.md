@@ -68,6 +68,10 @@ draft if cancellation already opened one. When the write itself lacks confirmati
 uncertainty and let the operator check the latest state before retrying. Apply an asynchronous
 reply only while its workspace, selection, or form still matches.
 
+If a goal was saved and its Create reply was lost, a fresh plan read can confirm the submitted
+goal ID for the still-open draft in the same workspace. Show the lead handoff without submitting
+Create again. Keep the draft open if the read returns a different goal.
+
 ## Shared scenarios
 
 - Register two Agent terminals, select an orchestrator, propose two tasks, approve them in reverse

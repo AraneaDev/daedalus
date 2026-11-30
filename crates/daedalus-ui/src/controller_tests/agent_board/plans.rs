@@ -984,6 +984,140 @@ fn refresh_goal_plan(w: &mut Workbench, id: WorkspaceId) -> uuid::Uuid {
     refresh(w, id)
 }
 
+fn lose_goal_create_reply(w: &mut Workbench, id: WorkspaceId) -> (uuid::Uuid, uuid::Uuid) {
+    click_label(w, "New goal");
+    w.app.commit_text("Recover the submitted goal".into());
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    click_label(w, "Create goal");
+    let write = plan_write(
+        w,
+        id,
+        Command::Create {
+            plan_id: session,
+            goal: "Recover the submitted goal".into(),
+            lead: "lead".into(),
+            team: vec![],
+        },
+    );
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket: write,
+        result: Box::new(Err("The Create reply timed out.".into())),
+    });
+    assert!(shown(w, "The Create reply timed out."));
+    (session, write)
+}
+
+#[test]
+fn lost_create_reply_recovers_only_the_current_submitted_goal() {
+    for close_draft in [false, true] {
+        let mut w = Workbench::new();
+        let ws = workspace("Lost goal response");
+        let mut board = agent_plan::Board {
+            participants: vec![participant("lead", ws.panes[0].id, true)],
+            ..Default::default()
+        };
+        let id = start_managed_board(&mut w, ws, board.clone());
+        let (session, write) = lose_goal_create_reply(&mut w, id);
+        let mut plan = managed_plan(PlanStatus::WaitingForPlan, TaskStatus::Ready);
+        plan.team.clear();
+        plan.tasks.clear();
+        if close_draft {
+            click(&mut w, Action::CancelEdit);
+            assert!(w.app.state.agent_board.editor.is_none());
+            click_label(&mut w, "New goal");
+            w.app.commit_text("A replacement draft".into());
+        } else {
+            board.active = Some(plan.clone());
+            let ticket = refresh_goal_plan(&mut w, id);
+            snapshot(&mut w, id, ticket, board.clone());
+            assert!(shown(&w, "Another goal is active"));
+            assert!(!shown(&w, "Copy lead brief"));
+            assert_eq!(
+                w.app.state.agent_board.editor.as_ref().unwrap().session,
+                session
+            );
+        }
+
+        plan.id = session;
+        plan.goal = "Recover the submitted goal".into();
+        board.active = Some(plan);
+        let ticket = refresh_goal_plan(&mut w, id);
+        snapshot(&mut w, id, write, board.clone());
+        snapshot(&mut w, WorkspaceId::new(), ticket, board.clone());
+        assert!(w.app.state.agent_board.editor.is_some());
+        snapshot(&mut w, id, ticket, board);
+        assert!(w.idle());
+        if close_draft {
+            let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+            assert_ne!(editor.session, session);
+            assert_eq!(editor.value(Field::Goal), "A replacement draft");
+            assert!(!shown(&w, "Copy lead brief"));
+        } else {
+            assert!(w.app.state.agent_board.editor.is_none());
+            let plans = &w.app.state.agent_board.plans;
+            assert_eq!(plans.view, Some(PlanView::Plan(session)));
+            assert!(plans.error.is_none());
+            assert!(!plans.write_error);
+            assert!(shown(&w, "Open lead terminal"));
+            assert!(shown(&w, "Copy lead brief"));
+        }
+    }
+}
+
+#[test]
+fn lost_create_reply_waits_until_the_goal_draft_is_restored() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Restore the submitted goal");
+    let lead = ws.panes[0].id;
+    let spare = PaneId::new();
+    ws.panes.push(daedalus_proto::PaneSummary {
+        id: spare,
+        ..ws.panes[0].clone()
+    });
+    let mut board = agent_plan::Board {
+        participants: vec![participant("lead", lead, true)],
+        ..Default::default()
+    };
+    let id = start_managed_board(&mut w, ws, board.clone());
+    show_standalone_snapshot(
+        &mut w,
+        id,
+        Board {
+            participants: board.participants.clone(),
+            ..Default::default()
+        },
+    );
+    let (session, _) = lose_goal_create_reply(&mut w, id);
+    click_label(&mut w, "Add existing terminal");
+
+    let mut plan = managed_plan(PlanStatus::WaitingForPlan, TaskStatus::Ready);
+    plan.id = session;
+    plan.goal = "Recover the submitted goal".into();
+    plan.team.clear();
+    plan.tasks.clear();
+    board.active = Some(plan);
+    let ticket = refresh_goal_plan(&mut w, id);
+    snapshot(&mut w, id, ticket, board.clone());
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().kind,
+        EditorKind::Join(spare)
+    );
+    assert!(!shown(&w, "Copy lead brief"));
+
+    click_label(&mut w, "Back");
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        session
+    );
+    w.app.poll_agent_board(Instant::now());
+    let ticket = plan_read(&w, id);
+    snapshot(&mut w, id, ticket, board);
+    assert!(w.idle());
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert!(shown(&w, "Copy lead brief"));
+}
+
 #[test]
 fn register_existing_terminal_preserves_the_goal_editor() {
     let mut w = Workbench::new();

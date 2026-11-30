@@ -1184,6 +1184,85 @@ test("Agent Board retains a goal draft when its roster or active goal changes", 
   assert.equal(planIds[0], planIds[1]);
 });
 
+for (const scenario of ["matching goal", "competing goal", "replaced draft", "registration before loss", "registration after loss"]) {
+  test(`Agent Board refreshes a goal after a lost Create reply with a ${scenario}`, async (t) => {
+    const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+    const { page, state, calls } = await start(t, workspace);
+    state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+    const nested = scenario.startsWith("registration");
+    let allowReplyLoss;
+    const delivery = new Promise((resolve) => { allowReplyLoss = resolve; });
+    t.after(allowReplyLoss);
+    let committedGoal;
+    await page.route("**/api/v2/actions/agent.plan.apply", async (route) => {
+      const response = await route.fetch();
+      assert(response.ok());
+      committedGoal = state.plans.active;
+      // Keep the committed goal out of reads until the test publishes its chosen snapshot.
+      state.plans.active = null;
+      if (scenario === "registration before loss") await delivery;
+      await route.abort("failed");
+    });
+    await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+    const board = page.getByRole("region", { name: "Agent Board", exact: true });
+    const newGoal = board.getByRole("button", { name: "New goal", exact: true });
+    const draft = board.getByRole("region", { name: "New goal", exact: true });
+    const goal = draft.getByLabel("Goal", { exact: true });
+    const submit = draft.getByRole("button", { name: "Create goal", exact: true });
+    const brief = board.getByRole("button", { name: "Copy lead brief", exact: true });
+    const registration = board.getByRole("region", { name: "Add existing terminal", exact: true });
+    const registrationName = registration.getByLabel("Participant name", { exact: true });
+    const register = draft.getByRole("button", { name: "Add existing terminal", exact: true });
+    await newGoal.click();
+    await goal.fill("Prepare handoff after a lost reply");
+    await submit.click();
+    if (scenario === "registration before loss") {
+      await poll(() => Boolean(committedGoal));
+      await register.click();
+      allowReplyLoss();
+    }
+    await board.getByText(/daemon did not confirm the action/i).waitFor();
+    if (scenario === "registration after loss") await register.click();
+    if (nested) await registrationName.fill("Keep this registration open");
+    const creates = () => calls.filter(({ request }) => request.command?.kind === "create");
+    assert.equal(creates().length, 1);
+    assert.equal(creates()[0].request.command.plan_id, committedGoal.id);
+
+    if (scenario === "replaced draft") {
+      await draft.getByRole("button", { name: "Back", exact: true }).click();
+      await newGoal.click();
+      await goal.fill("Keep this replacement draft");
+    }
+    state.plans.active = scenario === "competing goal"
+      ? { ...committedGoal, id: "10300000-0000-4000-8000-000000000020", goal: "A different goal" }
+      : committedGoal;
+    if (scenario === "registration before loss") await refreshAttentionFixture(page);
+    else await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+
+    if (nested) {
+      await board.getByRole("heading", { name: committedGoal.goal, exact: true, includeHidden: true }).waitFor({ state: "attached" });
+      assert.equal(await registrationName.inputValue(), "Keep this registration open");
+      assert.equal(await brief.count(), 0);
+      await registration.getByRole("button", { name: "Back", exact: true }).click();
+    }
+    if (scenario === "matching goal" || nested) {
+      await draft.waitFor({ state: "hidden", timeout: 3000 });
+      await brief.waitFor();
+      assert(await board.getByRole("button", { name: "Open lead terminal", exact: true }).isVisible());
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), committedGoal.goal);
+      if (scenario === "registration before loss") await board.getByText("Goal submitted.", { exact: true }).waitFor({ timeout: 3000 });
+      await refreshAttentionFixture(page);
+      assert.equal(await brief.count(), 1);
+    } else {
+      await draft.getByText(/another goal is active/i).waitFor();
+      assert.equal(await goal.inputValue(), scenario === "replaced draft" ? "Keep this replacement draft" : committedGoal.goal);
+      assert(await submit.isDisabled());
+      assert.equal(await brief.count(), 0);
+    }
+    assert.equal(creates().length, 1);
+  });
+}
+
 test("Agent Board keeps standalone coordination available when the daemon lacks goal plans", async (t) => {
   const { page, calls, state } = await start(t);
   state.planUnsupported = true;

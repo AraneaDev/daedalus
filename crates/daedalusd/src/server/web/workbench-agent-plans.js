@@ -23,6 +23,7 @@ function readPlanBoard(view) {
       if (!isCurrentBoard(view)) return;
       view.plans = board;
       view.planError = "";
+      reconcileGoalCreate(view);
       renderPlanBoard(view);
     }).catch((error) => {
       if (isCurrentBoard(view)) {
@@ -470,17 +471,35 @@ function openGoalDraft(view, draft) {
     return planCommand(view, { kind: "create", plan_id: draft.planId, goal, lead: draft.lead, team: [...draft.team] });
   }, ({ board }, selected) => {
     if (board.active?.id !== draft.planId) return "The daemon did not confirm this goal.";
-    if (selected) {
-      view.goalHandoff = draft.planId;
-      queueMicrotask(() => {
-        if (isCurrentBoard(view) && view.section === "tasks" && !view.operation) byId("board-goal-handoff")?.focus();
-      });
-    }
+    if (selected) showGoalHandoff(view, draft.planId);
     return "Goal submitted.";
   }, updateDraft, {
     goalDraft: draft,
     origin: draft.origin,
     shouldClose: ({ board }) => board.active?.id === draft.planId,
+  });
+  if (reconcileGoalCreate(view)) renderPlanBoard(view);
+}
+
+function reconcileGoalCreate(view) {
+  const operation = view.operation;
+  const draft = operation?.goalDraft;
+  const planId = draft?.unconfirmedCreate;
+  if (operation?.action !== "agent.plan.apply" || !planId || view.planError || view.plans?.active?.id !== planId) return false;
+  delete draft.unconfirmedCreate;
+  if (view.requireCheck === "plan") {
+    view.requireCheck = false;
+    boardStatus("Goal submitted.");
+  }
+  closeBoardOperation(view, false);
+  showGoalHandoff(view, planId);
+  return true;
+}
+
+function showGoalHandoff(view, planId) {
+  view.goalHandoff = planId;
+  queueMicrotask(() => {
+    if (isCurrentBoard(view) && view.section === "tasks" && !view.operation) byId("board-goal-handoff")?.focus();
   });
 }
 

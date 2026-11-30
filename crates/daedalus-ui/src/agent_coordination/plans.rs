@@ -37,6 +37,10 @@ impl DaedalusApp {
         {
             return;
         }
+        let submitted_goal = match &command {
+            Some(Command::Create { plan_id, .. }) => Some(*plan_id),
+            _ => None,
+        };
         let request = match command {
             Some(command) => ActionRequest::AgentPlanApply {
                 workspace_id,
@@ -60,6 +64,14 @@ impl DaedalusApp {
             plans.pending = None;
             plans.error = Some("The agent plan request could not be sent.".into());
             plans.write_error = write;
+        } else if let Some(editor) = self
+            .state
+            .agent_board
+            .editor
+            .as_mut()
+            .filter(|editor| Some(editor.session) == submitted_goal)
+        {
+            editor.goal_submitted = true;
         }
     }
 
@@ -99,7 +111,9 @@ impl DaedalusApp {
                 if let Some(editor) = panel.editor.as_ref().filter(|editor| editor.kind.is_plan()) {
                     let succeeded = pending.editor_session == Some(editor.session);
                     if editor.kind == EditorKind::NewGoal {
-                        if succeeded
+                        let confirms_create =
+                            succeeded || (!pending.write && editor.goal_submitted);
+                        if confirms_create
                             && board
                                 .active
                                 .as_ref()
@@ -108,6 +122,8 @@ impl DaedalusApp {
                             let id = editor.session;
                             panel.plans.created_goal = Some(id);
                             panel.plans.view = Some(PlanView::Plan(id));
+                            panel.plans.error = None;
+                            panel.plans.write_error = false;
                             closed_editor = true;
                         } else if succeeded {
                             panel.plans.error =
