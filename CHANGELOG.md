@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.28](https://github.com/AraneaDev/daedalus/compare/v0.0.27...v0.0.28) (2026-11-30)
+
+
+### Bug Fixes
+
+* harden workbench runtime and verification ([#82](https://github.com/AraneaDev/daedalus/issues/82)) ([b94c676](https://github.com/AraneaDev/daedalus/commit/b94c6762a2860cc41ee3a6793ba2f93cbaf13b66))
+
 ## [0.0.27](https://github.com/AraneaDev/daedalus/compare/v0.0.26...v0.0.27) (2026-11-30)
 
 

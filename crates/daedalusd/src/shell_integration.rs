@@ -601,25 +601,27 @@ prompt | Out-Null
         use daedalus_vt::SemanticEvent::{self, CommandExecuted, CommandFinished};
 
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
-        // Bash versions differ in how they signal input readiness after Ctrl-C.
+        // Bash versions differ in whether they redraw the prompt after Ctrl-C.
         let after_empty_interrupt: &[(&[u8], usize)] = if shell.ends_with("bash") {
-            &[(PROMPT_END, 4), (b"\x1b[?2004h", 4)]
+            &[(PROMPT_END, 5), (b"\x1b[?2004h", 5)]
         } else {
-            &[(PROMPT_END, 4)]
+            &[(PROMPT_END, 5)]
         };
+        // Readline can report a redraw before it finishes recovering from an
+        // idle interrupt. Observe that interrupt after all command input.
         let (events, _) = run_interactive_shell(
             shell,
             rc,
             &[
                 (&[(PROMPT_END, 1)], b"false\n"),
                 (&[(PROMPT_END, 2)], b"\n"),
-                (&[(PROMPT_END, 3)], b"\x03"),
                 (
-                    after_empty_interrupt,
+                    &[(PROMPT_END, 3)],
                     b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
                 ),
                 (&[(b"READY\r\n", 1)], b"\x03"),
-                (&[(b"\x1b]133;D;130\x07", 1)], b""),
+                (&[(PROMPT_END, 4)], b"\x03"),
+                (after_empty_interrupt, b""),
             ],
         );
         let commands: Vec<_> = events
