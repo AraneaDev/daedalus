@@ -76,6 +76,8 @@ impl RestoreBatch {
         match prepare_restored_workspace(&entry, HashMap::new(), self.reserved_ports.clone()).await
         {
             Ok(record) => {
+                self.needs_resave |= entry.registered_checkout_root.is_none()
+                    && record.registered_checkout_root.is_some();
                 self.reserved_ports
                     .extend(record.reserved_ports.iter().copied());
                 self.ready.push(record);
@@ -96,9 +98,14 @@ async fn prepare_restored_workspace(
 ) -> Result<WorkspaceRecord, daedalus_proto::ProtoError> {
     use daedalus_proto::ProtoError;
     // Restore planned these identities together before preparing any workspace.
-    let mut record =
-        Registry::prepare_registered_workspace(entry, environment, reserved_ports, &HashSet::new())
-            .await?;
+    let mut record = Registry::prepare_registered_workspace(
+        entry,
+        environment,
+        reserved_ports,
+        &HashSet::new(),
+        false,
+    )
+    .await?;
     if record.pending_compose_override.is_none() {
         return Ok(record);
     }
@@ -249,7 +256,7 @@ impl Registry {
                 Ok(snapshot)
             }
             Err(err) => {
-                *mode = PersistenceWriteState::Rejected;
+                mode.reject(&self.snapshot_rejected);
                 Err(io::Error::new(
                     err.kind(),
                     format!("failed to load {}: {err}", path.display()),

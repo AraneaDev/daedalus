@@ -518,7 +518,7 @@ async fn dispatch(
                     .iter()
                     .map(|id| (*id).to_owned())
                     .collect(),
-                persistence_health: Some(registry.persistence_health().await),
+                persistence_health: Some(registry.persistence_health()),
                 home_dir: std::env::home_dir(),
             }))
         }

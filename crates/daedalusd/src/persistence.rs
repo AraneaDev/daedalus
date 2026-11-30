@@ -17,6 +17,9 @@ pub struct PersistedWorkspace {
     pub id: WorkspaceId,
     pub name: String,
     pub root_dir: PathBuf,
+    /// The canonical target verified when registering this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_checkout_root: Option<PathBuf>,
     pub slot_index: u16,
     #[serde(default)]
     pub manual_launch: bool,
@@ -215,6 +218,7 @@ mod tests {
                 id: WorkspaceId::new(),
                 name: "alpha".to_string(),
                 root_dir: PathBuf::from("/tmp/alpha"),
+                registered_checkout_root: Some(PathBuf::from("/tmp/canonical-alpha")),
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: Some("agy".to_string()),
@@ -310,6 +314,7 @@ mod tests {
                 id: WorkspaceId::new(),
                 name: "one".to_string(),
                 root_dir: PathBuf::from("/tmp/one"),
+                registered_checkout_root: None,
                 slot_index: 0,
                 manual_launch: false,
                 agent_preset: None,
@@ -326,6 +331,7 @@ mod tests {
                 id: WorkspaceId::new(),
                 name: "two".to_string(),
                 root_dir: PathBuf::from("/tmp/two"),
+                registered_checkout_root: None,
                 slot_index: 1,
                 manual_launch: false,
                 agent_preset: Some("claude".to_string()),

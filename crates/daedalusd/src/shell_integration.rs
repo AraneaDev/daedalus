@@ -139,6 +139,52 @@ mod tests {
     }
 
     #[test]
+    fn powershell_path_encoding_preserves_unc_and_local_roots() {
+        let dir = TempDir::new().unwrap();
+        let integration = ShellIntegration::prepare(dir.path()).unwrap();
+        let mut command =
+            std::process::Command::new(if cfg!(windows) { "powershell" } else { "pwsh" });
+        if cfg!(windows) {
+            command.args(["-ExecutionPolicy", "Bypass"]);
+        }
+        let output = command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+. $env:DAEDALUS_TEST_POWERSHELL_SCRIPT
+$ErrorActionPreference = 'Stop'
+foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé folder', '/tmp/literal%20;é')) {
+    Write-Output ("file://prompt-host" + (__daedalus_ps_encode_path $path))
+}
+"#,
+            ])
+            .env("DAEDALUS_TEST_POWERSHELL_SCRIPT", &integration.powershell_script)
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            output => output.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "file://prompt-host//server/share%20name/literal%2520%3B%C3%A9",
+                "file://prompt-host/C:/Users/R%C3%A9sum%C3%A9%20folder",
+                "file://prompt-host/tmp/literal%2520%3B%C3%A9",
+            ]
+        );
+    }
+
+    #[test]
     fn prepares_powershell_script_and_builds_launch_specs_for_pwsh_and_powershell() {
         let dir = TempDir::new().unwrap();
         let integration = ShellIntegration::prepare(dir.path()).unwrap();

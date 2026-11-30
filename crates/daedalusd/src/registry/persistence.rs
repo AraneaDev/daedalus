@@ -10,6 +10,7 @@ use daedalus_proto::{Assignment, ProtoError, ServerEvent, WorkspaceId};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
 pub(super) enum PersistenceWriteState {
@@ -17,6 +18,14 @@ pub(super) enum PersistenceWriteState {
     Missing,
     Loaded,
     Rejected,
+}
+
+impl PersistenceWriteState {
+    fn reject(&mut self, published: &AtomicBool) {
+        *self = Self::Rejected;
+        // Rejection is terminal until daemon restart.
+        published.store(true, Ordering::Release);
+    }
 }
 
 pub(super) enum WorkspaceChange {
@@ -27,6 +36,7 @@ pub(super) enum WorkspaceChange {
 fn write_snapshot(
     store: &StateStore,
     mode: &mut PersistenceWriteState,
+    rejected: &AtomicBool,
     state: &PersistedState,
 ) -> io::Result<()> {
     if matches!(mode, PersistenceWriteState::Unchecked) {
@@ -34,7 +44,7 @@ fn write_snapshot(
             Ok(Some(_)) => PersistenceWriteState::Loaded,
             Ok(None) => PersistenceWriteState::Missing,
             Err(err) => {
-                *mode = PersistenceWriteState::Rejected;
+                mode.reject(rejected);
                 return Err(err);
             }
         };
@@ -84,14 +94,15 @@ fn apply_workspace_change_to_snapshot(
 }
 
 impl Registry {
-    pub(crate) async fn persistence_health(&self) -> daedalus_proto::PersistenceHealth {
+    pub(crate) fn persistence_health(&self) -> daedalus_proto::PersistenceHealth {
         use daedalus_proto::PersistenceHealth;
         if self.state_store.is_none() {
             return PersistenceHealth::NotConfigured;
         }
-        match *self.persist_lock.lock().await {
-            PersistenceWriteState::Rejected => PersistenceHealth::TemporarySnapshotRejected,
-            _ => PersistenceHealth::Durable,
+        if self.snapshot_rejected.load(Ordering::Acquire) {
+            PersistenceHealth::TemporarySnapshotRejected
+        } else {
+            PersistenceHealth::Durable
         }
     }
 
@@ -133,6 +144,7 @@ impl Registry {
         apply_workspace_change_to_snapshot(&mut state, &change, id, &recent);
 
         let store = self.state_store.clone();
+        let snapshot_rejected = self.snapshot_rejected.clone();
         let mut workspaces = self.workspaces.clone().write_owned().await;
         let mut deferred = self.deferred_workspaces.clone().write_owned().await;
         let workbench_store = self.workbench_store.clone();
@@ -148,7 +160,7 @@ impl Registry {
                 if matches!(*mode, PersistenceWriteState::Rejected) {
                     warn!(workspace = %id, "workspace change is temporary because the startup snapshot was rejected");
                 } else {
-                    write_snapshot(store, &mut mode, &state)
+                    write_snapshot(store, &mut mode, &snapshot_rejected, &state)
                         .map_err(|err| ProtoError::IoError(format!("Failed to save workspace state: {err}")))?;
                 }
             }
@@ -232,7 +244,12 @@ impl Registry {
         };
         let mut mode = self.persist_lock.clone().lock_owned().await;
         let state = self.persistence_snapshot().await;
-        match tokio::task::spawn_blocking(move || write_snapshot(&store, &mut mode, &state)).await {
+        let snapshot_rejected = self.snapshot_rejected.clone();
+        match tokio::task::spawn_blocking(move || {
+            write_snapshot(&store, &mut mode, &snapshot_rejected, &state)
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 warn!(error = %err, "failed to persist daemon workspace state");
@@ -298,11 +315,12 @@ impl Registry {
         };
         let project_setups = self.project_setups.clone();
         let event_tx = self.event_tx.clone();
+        let snapshot_rejected = self.snapshot_rejected.clone();
         // Keep the write locks, state update, and announcement together even if the
         // connection drops while the blocking file operation is in progress.
         tokio::task::spawn_blocking(move || {
             if let Some((store, state)) = snapshot {
-                write_snapshot(&store, &mut mode, &state).map_err(|err| {
+                write_snapshot(&store, &mut mode, &snapshot_rejected, &state).map_err(|err| {
                     ProtoError::IoError(format!("Failed to save project setup: {err}"))
                 })?;
             }

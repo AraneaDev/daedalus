@@ -35,6 +35,7 @@ use daedalus_proto::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
 struct WorkspaceRecord {
@@ -42,6 +43,7 @@ struct WorkspaceRecord {
     name: String,
     root_dir: PathBuf,
     canonical_root_dir: PathBuf,
+    registered_checkout_root: Option<PathBuf>,
     slot_index: u16,
     port_offset: u16,
     // An assigned identity stays reserved while its Compose file is absent.
@@ -126,6 +128,7 @@ impl WorkspaceRecord {
             id: self.id,
             name: self.name.clone(),
             root_dir: self.root_dir.clone(),
+            registered_checkout_root: self.registered_checkout_root.clone(),
             slot_index: self.slot_index,
             manual_launch: matches!(self.default_panes, DefaultPanes::Manual),
             agent_preset: self.manifest.as_ref().and_then(|m| m.agent_preset.clone()),
@@ -183,7 +186,7 @@ struct PreparedWorkspaceComponents {
     compose_override: Option<isolation::PreparedComposeOverride>,
     git_branch: Option<String>,
     git_status: Option<GitWorkspaceStatus>,
-    canonical_root_dir: PathBuf,
+    canonical_root_dir: Option<PathBuf>,
     manifest: Option<WorkspaceManifest>,
     project: daedalus_proto::ProjectInfo,
     external_compose_project: Option<String>,
@@ -224,9 +227,9 @@ fn prepare_workspace_components(
         Some((status, branch)) => (Some(status), branch),
         None => (None, worktree::current_branch(root_dir)),
     };
-    let canonical_root_dir = daedalus_proto::strip_windows_verbatim_prefix(
-        std::fs::canonicalize(root_dir).unwrap_or_else(|_| root_dir.to_path_buf()),
-    );
+    let canonical_root_dir = std::fs::canonicalize(root_dir)
+        .ok()
+        .map(daedalus_proto::strip_windows_verbatim_prefix);
     let project = daedalus_proto::ProjectInfo {
         repository: worktree::primary_checkout(root_dir),
         tools: manifest::detect_tools(root_dir, compose_override.is_some()),
@@ -245,12 +248,10 @@ fn prepare_workspace_components(
 }
 
 fn build_workspace_record(
-    id: WorkspaceId,
-    name: String,
-    root_dir: PathBuf,
+    entry: &PersistedWorkspace,
     prepared: PreparedWorkspaceComponents,
-    manual_launch: bool,
     saved_compose_project: Option<String>,
+    registered_checkout_root: Option<PathBuf>,
 ) -> WorkspaceRecord {
     let reserved_ports: HashSet<u16> = prepared.plan.remapped_ports.values().copied().collect();
     let compose_project_identity = if prepared.external_compose_project.is_some() {
@@ -263,10 +264,13 @@ fn build_workspace_record(
             .or(saved_compose_project)
     };
     WorkspaceRecord {
-        id,
-        name,
-        root_dir,
-        canonical_root_dir: prepared.canonical_root_dir,
+        id: entry.id,
+        name: entry.name.clone(),
+        root_dir: entry.root_dir.clone(),
+        canonical_root_dir: prepared.canonical_root_dir.unwrap_or_else(|| {
+            daedalus_proto::strip_windows_verbatim_prefix(entry.root_dir.clone())
+        }),
+        registered_checkout_root,
         slot_index: prepared.plan.slot_index,
         port_offset: prepared.plan.port_offset,
         compose_project_identity,
@@ -279,7 +283,7 @@ fn build_workspace_record(
         injected_env: prepared.plan.injected_env,
         reserved_ports,
         pane_ids: Vec::new(),
-        default_panes: if manual_launch {
+        default_panes: if entry.manual_launch {
             DefaultPanes::Manual
         } else {
             DefaultPanes::Pending(HashSet::new())
@@ -309,6 +313,7 @@ pub struct Registry {
     agent_bus: crate::agent_bus::Store,
     pub(crate) workbench_store: WorkbenchStore,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
+    snapshot_rejected: Arc<AtomicBool>,
     deferred_workspaces: Arc<RwLock<Vec<PersistedWorkspace>>>,
     retired_compose_projects: Arc<RwLock<BTreeSet<String>>>,
     create_lock: Arc<Mutex<()>>,
@@ -350,6 +355,7 @@ impl Registry {
             agent_bus,
             workbench_store: WorkbenchStore::new(workbench_directory),
             persist_lock: Arc::new(Mutex::new(persistence::PersistenceWriteState::Unchecked)),
+            snapshot_rejected: Default::default(),
             deferred_workspaces: Default::default(),
             retired_compose_projects: Default::default(),
             create_lock: Default::default(),
@@ -564,10 +570,12 @@ impl Registry {
             (slot_index, reserved_ports, reserved_compose_projects)
         };
 
+        let new_registration = deferred.is_none();
         let mut entry = deferred.unwrap_or_else(|| PersistedWorkspace {
             id: WorkspaceId::new(),
             name,
             root_dir,
+            registered_checkout_root: None,
             slot_index,
             manual_launch,
             agent_preset: None,
@@ -575,8 +583,14 @@ impl Registry {
             compose_project_override: None,
         });
         entry.slot_index = slot_index;
-        Self::prepare_registered_workspace(&entry, env, reserved_ports, &reserved_compose_projects)
-            .await
+        Self::prepare_registered_workspace(
+            &entry,
+            env,
+            reserved_ports,
+            &reserved_compose_projects,
+            new_registration,
+        )
+        .await
     }
 
     async fn prepare_registered_workspace(
@@ -584,6 +598,7 @@ impl Registry {
         mut env: HashMap<String, String>,
         reserved_ports: HashSet<u16>,
         reserved_compose_projects: &HashSet<String>,
+        new_registration: bool,
     ) -> Result<WorkspaceRecord, ProtoError> {
         let id = entry.id;
         let root_dir = entry.root_dir.clone();
@@ -616,13 +631,23 @@ impl Registry {
         .map_err(|e| ProtoError::Internal(format!("workspace preparation task failed: {e}")))?
         .map_err(|e| ProtoError::IoError(e.to_string()))?;
 
+        let registered_checkout_root = entry.registered_checkout_root.clone().or_else(|| {
+            let canonical = prepared.canonical_root_dir.as_ref()?;
+            if new_registration {
+                return Some(canonical.clone());
+            }
+            // A legacy entry can only identify its registration target if its
+            // persisted path already names the canonical checkout directly.
+            let lexical = daedalus_proto::strip_windows_verbatim_prefix(
+                entry.root_dir.components().collect(),
+            );
+            (lexical.is_absolute() && &lexical == canonical).then(|| canonical.clone())
+        });
         Ok(build_workspace_record(
-            entry.id,
-            entry.name.clone(),
-            entry.root_dir.clone(),
+            entry,
             prepared,
-            entry.manual_launch,
             saved_compose_project,
+            registered_checkout_root,
         ))
     }
 
@@ -864,7 +889,7 @@ impl Registry {
             None
         };
         let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        let (root_dir, project, remove_worktree) = {
+        let (root_dir, registered_root, project, remove_worktree) = {
             let workspaces = self.workspaces.read().await;
             let ws = workspaces
                 .get(&workspace_id)
@@ -877,6 +902,7 @@ impl Registry {
             };
             (
                 ws.root_dir.clone(),
+                ws.registered_checkout_root.clone(),
                 project,
                 remove_worktree && !ws.worktree_removed,
             )
@@ -886,6 +912,7 @@ impl Registry {
                 self.validate_checkout_removal(
                     workspace_id,
                     root_dir.clone(),
+                    registered_root,
                     force_remove_worktree,
                 )
                 .await?,
@@ -893,6 +920,8 @@ impl Registry {
         } else {
             None
         };
+
+        let cleanup_root = removal.as_ref().unwrap_or(&root_dir).clone();
 
         // Keep the workspace and its slot reserved until cleanup succeeds. On failure,
         // clients can inspect the remaining record and retry with the same workspace ID.
@@ -925,7 +954,7 @@ impl Registry {
                 let mut cleaned = false;
                 let result = (|| {
                     if let Some(project) = project {
-                        (commands.compose_down)(&root_dir, &project).map_err(|error| {
+                        (commands.compose_down)(&cleanup_root, &project).map_err(|error| {
                             ProtoError::IoError(format!(
                                 "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
                             ))
@@ -1005,8 +1034,15 @@ impl Registry {
         &self,
         id: WorkspaceId,
         root_dir: PathBuf,
+        registered_root: Option<PathBuf>,
         force: bool,
     ) -> Result<PathBuf, ProtoError> {
+        let Some(registered_root) = registered_root else {
+            return Err(ProtoError::InvalidRequest(
+                "Workspace has no recorded checkout target. Close without removing the worktree and reopen it to register its current checkout."
+                    .into(),
+            ));
+        };
         let siblings: Vec<_> = self
             .workspaces
             .read()
@@ -1027,6 +1063,12 @@ impl Registry {
             };
             let target = canonicalize(&root_dir)
                 .map_err(|_| map_worktree_error(WorktreeError::NotAWorktree(root_dir)))?;
+            if target != registered_root {
+                return Err(ProtoError::InvalidRequest(
+                    "Workspace checkout target changed since registration. Close without removing the worktree."
+                        .into(),
+                ));
+            }
             if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
                 canonical.starts_with(&target)
                     || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
@@ -1617,6 +1659,224 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ProtoError::WorkspaceNotFound(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checkout_removal_refuses_an_alias_that_changed_targets() {
+        check_removal_with_moved_alias(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checkout_removal_retains_the_registered_alias_target_after_restore() {
+        check_removal_with_moved_alias(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_removal_with_moved_alias(restart: bool) {
+        use std::os::unix::fs::symlink;
+
+        fn record_removal(path: &Path, _force: bool) -> Result<(), WorktreeError> {
+            std::fs::write(
+                path.parent().unwrap().join("removal-record"),
+                path.to_str().unwrap(),
+            )
+            .map_err(|error| WorktreeError::GitFailed(error.to_string()))
+        }
+
+        async fn close_with_removal(
+            registry: &Registry,
+            id: WorkspaceId,
+        ) -> (Result<(), ProtoError>, bool) {
+            let mut committed = false;
+            let result = registry
+                .close_workspace_internal(
+                    id,
+                    WorkspaceCloseOptions {
+                        compose_down: false,
+                        remove_worktree: true,
+                        force_remove_worktree: false,
+                        persist: true,
+                    },
+                    WorkspaceCleanupCommands {
+                        remove_worktree: record_removal,
+                        ..WorkspaceCleanupCommands::default()
+                    },
+                    &mut committed,
+                )
+                .await;
+            (result, committed)
+        }
+
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ]);
+        let original = dir.path().join("original");
+        let replacement = dir.path().join("replacement");
+        for checkout in [&original, &replacement] {
+            git(&["worktree", "add", "--detach", checkout.to_str().unwrap()]);
+        }
+        let alias = dir.path().join("alias");
+        symlink(&original, &alias).unwrap();
+        let state_path = dir.path().join("state.json");
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(dir.path()).unwrap(),
+                broadcast::channel(16).0,
+                Some(StateStore::new(state_path.clone())),
+            )
+        };
+        let mut registry = open_registry();
+        let workspace = registry
+            .create_workspace("alias".into(), alias.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let original_snapshot = std::fs::read(&state_path).unwrap();
+        assert_eq!(
+            StateStore::new(state_path.clone())
+                .load()
+                .unwrap()
+                .workspaces[0]
+                .registered_checkout_root,
+            Some(original.canonicalize().unwrap())
+        );
+        let repoint = || {
+            std::fs::remove_file(&alias).unwrap();
+            symlink(&replacement, &alias).unwrap();
+        };
+        if restart {
+            drop(registry);
+            repoint();
+            registry = open_registry();
+            assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+            let workspaces = registry.workspaces.read().await;
+            assert_eq!(
+                workspaces[&workspace.id].canonical_root_dir,
+                replacement.canonicalize().unwrap()
+            );
+            assert_eq!(
+                workspaces[&workspace.id].registered_checkout_root,
+                Some(original.canonicalize().unwrap())
+            );
+        }
+        let pane = registry
+            .spawn_pane(
+                workspace.id,
+                PaneRole::Runner,
+                Some(interactive_shell_command()),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+
+        if !restart {
+            repoint();
+        }
+        let (result, committed) = close_with_removal(&registry, workspace.id).await;
+        assert!(
+            matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("target changed"))
+        );
+        assert!(!committed);
+        assert!(!dir.path().join("removal-record").exists());
+        let active = registry.list_workspaces().await;
+        assert_eq!(active[0].panes[0].id, pane.id);
+        assert!(original.is_dir() && replacement.is_dir());
+
+        registry
+            .close_workspace(workspace.id, false, false, false)
+            .await
+            .unwrap();
+        let stable = registry
+            .create_workspace("stable".into(), alias.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let (result, committed) = close_with_removal(&registry, stable.id).await;
+        result.unwrap();
+        assert!(committed);
+        let recorded = std::fs::read_to_string(dir.path().join("removal-record")).unwrap();
+        assert_eq!(Path::new(&recorded), replacement.canonicalize().unwrap());
+        assert!(original.is_dir() && replacement.is_dir());
+
+        if restart {
+            drop(registry);
+            std::fs::remove_file(dir.path().join("removal-record")).unwrap();
+            let mut legacy: serde_json::Value = serde_json::from_slice(&original_snapshot).unwrap();
+            legacy["workspaces"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("registered_checkout_root");
+            std::fs::write(&state_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+            let legacy_alias = open_registry();
+            assert_eq!(
+                legacy_alias.restore_persisted_workspaces().await.unwrap(),
+                1
+            );
+            let (result, committed) = close_with_removal(&legacy_alias, workspace.id).await;
+            assert!(
+                matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("no recorded checkout target"))
+            );
+            assert!(!committed);
+            assert!(!dir.path().join("removal-record").exists());
+            legacy_alias
+                .close_workspace(workspace.id, false, false, false)
+                .await
+                .unwrap();
+            drop(legacy_alias);
+
+            let canonical_replacement = replacement.canonicalize().unwrap();
+            legacy["workspaces"][0]["root_dir"] =
+                serde_json::to_value(&canonical_replacement).unwrap();
+            std::fs::write(&state_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let legacy_direct = open_registry();
+            assert_eq!(
+                legacy_direct.restore_persisted_workspaces().await.unwrap(),
+                1
+            );
+            assert_eq!(
+                StateStore::new(state_path.clone())
+                    .load()
+                    .unwrap()
+                    .workspaces[0]
+                    .registered_checkout_root,
+                Some(replacement.canonicalize().unwrap())
+            );
+            let (result, committed) = close_with_removal(&legacy_direct, workspace.id).await;
+            result.unwrap();
+            assert!(committed);
+            let recorded = std::fs::read_to_string(dir.path().join("removal-record")).unwrap();
+            assert_eq!(Path::new(&recorded), replacement.canonicalize().unwrap());
+            assert!(original.is_dir() && replacement.is_dir());
+        }
     }
 
     #[tokio::test]
@@ -3376,7 +3636,7 @@ SHARED_KEY = "from_manifest"
             Some(StateStore::new(state_path.clone())),
         ));
         let mut ids = Vec::new();
-        for name in ["blocked", "closing", "unrelated"] {
+        for name in ["closing", "unrelated"] {
             let root = dir.path().join(name);
             std::fs::create_dir(&root).unwrap();
             let has_compose = name == "closing";
@@ -3390,15 +3650,16 @@ SHARED_KEY = "from_manifest"
             assert_eq!(workspace.compose_teardown_available, Some(has_compose));
             ids.push(workspace.id);
         }
-        let [blocked, closing, unrelated] = ids[..] else {
+        let [closing, unrelated] = ids[..] else {
             unreachable!()
         };
         let workbench_dir = dir.path().join("workbench");
         std::fs::create_dir_all(&workbench_dir).unwrap();
-        let fifo = workbench_dir.join(format!("{blocked}.json"));
+        // Eviction coordinates only with readers of the closing workspace.
+        let fifo = workbench_dir.join(format!("{closing}.json"));
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let reader = registry.clone();
-        let read = tokio::spawn(async move { reader.workbench(blocked).await });
+        let read = tokio::spawn(async move { reader.workbench(closing).await });
         let writer = tokio::task::spawn_blocking(move || {
             std::fs::OpenOptions::new().write(true).open(fifo).unwrap()
         })
@@ -3476,6 +3737,49 @@ SHARED_KEY = "from_manifest"
         }
         assert!(eviction_pending);
         observed.expect("unrelated registration should finish while Workbench I/O is blocked");
+    }
+
+    #[tokio::test]
+    async fn persistence_health_is_readable_while_the_writer_gate_is_held() {
+        use daedalus_proto::PersistenceHealth;
+
+        let broken = b"{invalid snapshot";
+        for expected in [
+            PersistenceHealth::NotConfigured,
+            PersistenceHealth::Durable,
+            PersistenceHealth::TemporarySnapshotRejected,
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("state.json");
+            if expected == PersistenceHealth::TemporarySnapshotRejected {
+                std::fs::write(&path, broken).unwrap();
+            }
+            let store = (expected != PersistenceHealth::NotConfigured)
+                .then(|| StateStore::new(path.clone()));
+            let registry = Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(dir.path()).unwrap(),
+                broadcast::channel(8).0,
+                store,
+            );
+            assert_eq!(
+                registry.restore_persisted_workspaces().await.is_err(),
+                expected == PersistenceHealth::TemporarySnapshotRejected,
+            );
+            let gate = registry.persist_lock.lock().await;
+            let health = tokio::time::timeout(std::time::Duration::from_millis(100), async {
+                registry.persistence_health()
+            })
+            .await;
+            drop(gate);
+            assert_eq!(
+                health.expect("health should not wait for the writer gate"),
+                expected
+            );
+            if expected == PersistenceHealth::TemporarySnapshotRejected {
+                assert_eq!(std::fs::read(&path).unwrap(), broken);
+            }
+        }
     }
 
     #[tokio::test]
@@ -3653,6 +3957,7 @@ SHARED_KEY = "from_manifest"
             name: "legacy".into(),
             manual_launch: false,
             root_dir: ".".into(),
+            registered_checkout_root: None,
             slot_index: 0,
             agent_preset: None,
             compose_project_name: None,
