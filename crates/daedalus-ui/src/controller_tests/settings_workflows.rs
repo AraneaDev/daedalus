@@ -2294,6 +2294,7 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             session: Some(SessionInspection {
                 session_id: Uuid::new_v4(),
                 origin: ActionOrigin::HumanAuthenticated,
+                persistence_health: None,
             }),
         })),
     });

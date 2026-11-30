@@ -142,7 +142,11 @@ async fn execute_domain(
                 ProtoError::InvalidRequest("Provide a non-nil UI session_id.".into())
             })?;
             Ok((
-                ActionValue::Session(SessionInspection { session_id, origin }),
+                ActionValue::Session(SessionInspection {
+                    session_id,
+                    origin,
+                    persistence_health: Some(registry.persistence_health().await),
+                }),
                 None,
                 false,
             ))

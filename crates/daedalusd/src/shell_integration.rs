@@ -322,7 +322,26 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const CWD_OSC: &[u8] = b"\x1b]7;";
+
+    #[cfg(unix)]
+    type ShellStep = (&'static [u8], usize, &'static [u8]);
+
+    #[cfg(unix)]
     fn run_bash_with_bashrc(bashrc_contents: &str) -> (Vec<daedalus_vt::SemanticEvent>, String) {
+        run_interactive_shell(
+            "/bin/bash",
+            bashrc_contents,
+            &[(CWD_OSC, 1, b"echo hello_prompt_cmd\n"), (CWD_OSC, 2, b"")],
+        )
+    }
+
+    #[cfg(unix)]
+    fn run_interactive_shell(
+        shell: &str,
+        rc: &str,
+        steps: &[ShellStep],
+    ) -> (Vec<daedalus_vt::SemanticEvent>, String) {
         use crate::supervisor::{IsolationMode, Supervisor};
         use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
         use daedalus_vt::{VtConfig, create_vt_engine};
@@ -333,10 +352,21 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let fake_home = dir.path().join("home");
         fs::create_dir_all(&fake_home).unwrap();
-        fs::write(fake_home.join(".bashrc"), bashrc_contents).unwrap();
+        let is_zsh = shell.ends_with("zsh");
+        fs::write(
+            fake_home.join(if is_zsh { ".zshrc" } else { ".bashrc" }),
+            rc,
+        )
+        .unwrap();
 
         let integration = ShellIntegration::prepare(dir.path()).unwrap();
-        let launch = integration.build_launch_spec(None, Some("/bin/bash"));
+        let mut launch = integration.build_launch_spec(None, Some(shell));
+        if is_zsh {
+            launch.extra_env.insert(
+                "DAEDALUS_ORIG_ZDOTDIR".into(),
+                fake_home.to_string_lossy().into_owned(),
+            );
+        }
         let supervisor = Supervisor::with_mode(IsolationMode::PgidFallback);
 
         let mut env = HashMap::new();
@@ -372,29 +402,26 @@ mod tests {
 
         let mut vt = create_vt_engine(VtConfig::default());
         let mut all_events = Vec::new();
-        let mut cwd_reports = 0;
-        let mut sent_cmd = false;
+        let mut output = Vec::new();
+        let mut next = 0;
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
+        while next < steps.len() && Instant::now() < deadline {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
-                let events = vt.feed(&chunk);
-                for ev in events {
-                    if matches!(ev, daedalus_vt::SemanticEvent::CwdChanged(_)) {
-                        cwd_reports += 1;
+                all_events.extend(vt.feed(&chunk));
+                output.extend_from_slice(&chunk);
+                let (marker, count, input) = steps[next];
+                if output
+                    .windows(marker.len())
+                    .filter(|window| *window == marker)
+                    .count()
+                    >= count
+                {
+                    if !input.is_empty() {
+                        spawned.writer.write_all(input).unwrap();
+                        spawned.writer.flush().unwrap();
                     }
-                    all_events.push(ev);
-                }
-                if cwd_reports > 0 && !sent_cmd {
-                    sent_cmd = true;
-                    spawned
-                        .writer
-                        .write_all(b"echo hello_prompt_cmd\n")
-                        .unwrap();
-                    spawned.writer.flush().unwrap();
-                }
-                if cwd_reports >= 2 {
-                    break;
+                    next += 1;
                 }
             }
         }
@@ -402,8 +429,80 @@ mod tests {
         drop(spawned.writer);
         drop(spawned.master);
         spawned.handle.teardown();
+        assert_eq!(
+            next,
+            steps.len(),
+            "{shell} stopped at step {next}: {:?}",
+            String::from_utf8_lossy(&output)
+        );
         let debug_log = fs::read_to_string(fake_home.join("debug.log")).unwrap_or_default();
         (all_events, debug_log)
+    }
+
+    #[cfg(unix)]
+    fn assert_shell_pairs_command_markers(shell: &str, rc: &str) {
+        use daedalus_vt::SemanticEvent::{self, CommandExecuted, CommandFinished};
+
+        const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+        let (events, _) = run_interactive_shell(
+            shell,
+            rc,
+            &[
+                (PROMPT_END, 1, b"false\n"),
+                (PROMPT_END, 2, b"\n"),
+                (PROMPT_END, 3, b"\x03"),
+                (
+                    PROMPT_END,
+                    4,
+                    b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
+                ),
+                (b"READY\r\n", 1, b"\x03"),
+                (PROMPT_END, 5, b""),
+            ],
+        );
+        let commands: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, CommandExecuted | CommandFinished { .. }))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                &CommandExecuted,
+                &CommandFinished { exit_code: 1 },
+                &CommandExecuted,
+                &CommandFinished { exit_code: 130 },
+            ]
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+                .count(),
+            5
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_finish_markers_require_an_executed_command() {
+        assert_shell_pairs_command_markers("/bin/bash", "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_finish_markers_require_an_executed_command() {
+        match std::process::Command::new("zsh").arg("--version").output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            result => assert!(result.unwrap().status.success()),
+        }
+        assert_shell_pairs_command_markers(
+            "zsh",
+            r#"
+if [[ -n "${DAEDALUS_TEST_ZSH_MODULE_PATH:-}" ]]; then
+    module_path=("$DAEDALUS_TEST_ZSH_MODULE_PATH" "$module_path[@]")
+fi
+"#,
+        );
     }
 
     #[cfg(unix)]

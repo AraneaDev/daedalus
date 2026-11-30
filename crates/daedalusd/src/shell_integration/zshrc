@@ -21,20 +21,20 @@ __daedalus_urlencode() {
     done
 }
 
-__daedalus_first_prompt=1
+__daedalus_command_started=0
 
 __daedalus_precmd() {
     local exit_code=$?
-    if [[ "$__daedalus_first_prompt" -eq 0 ]]; then
+    if [[ "$__daedalus_command_started" -eq 1 ]]; then
+        __daedalus_command_started=0
         printf '\033]133;D;%d\007' "$exit_code"
     fi
-    __daedalus_first_prompt=0
     local encoded_pwd="$(__daedalus_urlencode "$PWD")"
     printf '\033]7;file://%s%s\007' "${HOST:-localhost}" "$encoded_pwd"
 }
 
 __daedalus_preexec() {
-    printf '\033]133;C\007'
+    printf '\033]133;C\007' && __daedalus_command_started=1
 }
 
 if [[ "$PROMPT" != *"133;A"* ]]; then

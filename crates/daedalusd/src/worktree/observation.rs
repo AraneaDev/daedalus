@@ -83,7 +83,7 @@ pub(crate) struct GitObservation {
     pub upstream: bool,
 }
 
-/// Queries `git status --porcelain=v2 --branch` (with a 2s timeout) and returns
+/// Queries Git status without refreshing the index (with a 2s timeout) and returns
 /// `(GitWorkspaceStatus, Option<branch_name>)`, or `None` if `path` is not a git repository.
 pub fn git_workspace_status_and_branch(
     path: &Path,
@@ -106,6 +106,7 @@ pub(crate) fn probe_git_status_and_branch(
 
 fn run_git_status(path: &Path) -> Result<GitOutput, String> {
     let args = [
+        OsStr::new("--no-optional-locks"),
         OsStr::new("status"),
         OsStr::new("--porcelain=v2"),
         OsStr::new("--branch"),
@@ -182,6 +183,40 @@ pub fn git_workspace_status(path: &Path) -> Option<GitWorkspaceStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_observation_does_not_refresh_the_repository_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = super::super::tests::init_temp_repo(temp.path(), "repo");
+        let index = repo.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        // Change only the tracked file's stat data.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join("README.md"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+
+        let (status, branch) = probe_git_status_and_branch(&repo).unwrap();
+        assert!(!status.unwrap().dirty);
+        assert_eq!(branch.as_deref(), Some("main"));
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+
+        let ordinary = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["status", "--porcelain=v2", "--branch"])
+            .env("GIT_OPTIONAL_LOCKS", "1")
+            .output()
+            .unwrap();
+        assert!(ordinary.status.success());
+        assert_ne!(
+            std::fs::read(&index).unwrap(),
+            before,
+            "ordinary status refreshes this fixture's index"
+        );
+    }
 
     #[test]
     fn git_runtime_probe_distinguishes_absence_from_index_error() {

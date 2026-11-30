@@ -353,10 +353,14 @@ fn output(id: &str) -> Value {
         ),
         "session.inspect" => result(
             "session",
-            fields(json!({
-                "session_id": Uuid::shape(),
-                "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background", "local_hook"]}
-            })),
+            object(
+                json!({
+                    "session_id": Uuid::shape(),
+                    "origin": {"enum": ["daemon_rpc", "desktop_declared", "cli_declared", "http", "human_authenticated", "automation_authenticated", "daemon_background", "local_hook"]},
+                    "persistence_health": {"enum": ["Durable", "TemporarySnapshotRejected", "NotConfigured"]}
+                }),
+                vec!["session_id".into(), "origin".into()],
+            ),
         ),
         "workspace.create_and_provision" | "workspace.provision" | "worktree.create" => {
             result("provisioned", provision())

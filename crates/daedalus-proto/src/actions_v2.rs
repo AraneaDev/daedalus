@@ -321,4 +321,19 @@ pub struct BoardSummary {
 pub struct SessionInspection {
     pub session_id: Uuid,
     pub origin: ActionOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_health: Option<crate::PersistenceHealth>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_inspection_accepts_older_responses_without_persistence_health() {
+        let legacy = serde_json::json!({"session_id": Uuid::nil(), "origin": "http"});
+        let decoded: SessionInspection = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(decoded.persistence_health, None);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+    }
 }
