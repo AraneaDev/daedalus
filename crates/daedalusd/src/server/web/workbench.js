@@ -365,10 +365,9 @@ function refreshEvents() {
 const screen = byId("screen");
 const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
-const encoder = new TextEncoder();
 const terminal = {
   generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
-  matches: [], matchIndex: -1, searchRequest: 0, pressedMouse: null, mouseCell: "",
+  matches: [], matchIndex: -1, searchRequest: 0,
 };
 let terminalFlight = false;
 let resizeTimer;
@@ -383,8 +382,9 @@ function setPane(id) {
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
-    matches: [], matchIndex: -1, pressedMouse: null, mouseCell: "",
+    matches: [], matchIndex: -1,
   });
+  terminalInput.resetPointer();
   terminal.historyRequest++;
   terminal.searchRequest++;
   lastResize = null;
@@ -772,235 +772,16 @@ on("take-size", "click", async () => {
   }
 });
 
-let pendingWrites = [];
-let writeTimer;
-let sendingWrites = false;
-
-function sendTerminal(action, field, value, target = paneId) {
-  if (!target || (target === paneId && capture.readOnly)) return;
-  const tail = pendingWrites.at(-1);
-  if (tail?.target === target && tail.action === action && action !== "terminal.paste" && tail.value.length + value.length <= 4096) {
-    tail.value = tail.value.concat(value);
-  } else {
-    pendingWrites.push({ action, field, value, target });
-  }
-  if (!sendingWrites && !writeTimer) writeTimer = setTimeout(() => void flushTerminalWrites(), 24);
-}
-
-async function flushTerminalWrites() {
-  writeTimer = null;
-  sendingWrites = true;
-  try {
-    while (pendingWrites.length) {
-      const write = pendingWrites.shift();
-      const fields = { pane_id: write.target, [write.field]: write.value };
-      if (write.action === "terminal.input") fields.submit = false;
-      try {
-        await execute(write.action, fields);
-        if (write.target === paneId) void pollTerminal();
-      } catch (error) {
-        announce(error.message, true);
-        if (error.unconfirmed) pendingWrites = pendingWrites.filter(({ target }) => target !== write.target);
-      }
-    }
-  } finally {
-    sendingWrites = false;
-  }
-}
-
-const raw = (data) => sendTerminal("terminal.send_bytes", "data", typeof data === "string" ? [...encoder.encode(data)] : data);
-const sendText = (text, target) => sendTerminal("terminal.input", "text", text, target);
-function sendPaste(text) {
-  if (!text) return;
-  if (encoder.encode(text).length > 256 * 1024) {
-    announce("Clipboard text is too large. Paste up to 256 KiB at a time.", true);
-    return;
-  }
-  followLive();
-  sendTerminal("terminal.paste", "text", text);
-}
-
-const escapePrefix = "\x1b";
-const cursorKeys = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", Home: "H", End: "F" };
-const tildeKeys = { Insert: 2, Delete: 3, PageUp: 5, PageDown: 6, F5: 15, F6: 17, F7: 18, F8: 19, F9: 20, F10: 21, F11: 23, F12: 24 };
-const ss3Keys = { F1: "P", F2: "Q", F3: "R", F4: "S" };
-function keySequence(event) {
-  const key = event.key;
-  const altGraph = event.getModifierState("AltGraph");
-  const alt = event.altKey && !altGraph;
-  const ctrl = event.ctrlKey && !altGraph;
-  const modifier = 1 + Number(event.shiftKey) + 2 * Number(alt) + 4 * Number(ctrl);
-  if (cursorKeys[key]) return escapePrefix + "[" + (modifier === 1 ? "" : "1;" + modifier) + cursorKeys[key];
-  if (tildeKeys[key]) return escapePrefix + "[" + tildeKeys[key] + (modifier === 1 ? "" : ";" + modifier) + "~";
-  if (ss3Keys[key]) return escapePrefix + (modifier === 1 ? "O" : "[1;" + modifier) + ss3Keys[key];
-  const controls = { Enter: "\r", Escape: escapePrefix, Backspace: ctrl ? "\x08" : "\x7f", Tab: "\t" };
-  if (Object.hasOwn(controls, key)) return (alt ? escapePrefix : "") + controls[key];
-  if (ctrl && /^[a-z@[\]\\^_ ?]$/i.test(key)) {
-    const code = key === " " ? 0 : key === "?" ? 127 : key.toUpperCase().charCodeAt(0) & 31;
-    return (alt ? escapePrefix : "") + String.fromCharCode(code);
-  }
-  if (alt && Array.from(key).length === 1) return escapePrefix + key;
-  return null;
-}
-
-let composition;
-let finalComposition = null;
-capture.addEventListener("compositionstart", () => {
-  composition = { target: paneId };
-  finalComposition = null;
+const terminalInput = createTerminalInput({
+  screen, viewport, capture,
+  currentPane: () => paneId,
+  currentGrid: () => terminal.grid,
+  historyOffset: () => terminal.historyOffset,
+  execute, announce, pollTerminal, followLive, showHistory, metrics,
+  openSearch: () => toggleSearch(true),
+  focusTerminalCapture, selectedTerminalText,
+  writeClipboard: (text) => localClipboardWrite(text),
 });
-capture.addEventListener("compositionend", (event) => {
-  const target = composition?.target;
-  composition = null;
-  finalComposition = event.data;
-  capture.value = "";
-  if (event.data && target && target === paneId) {
-    followLive();
-    sendText(event.data, target);
-  }
-});
-capture.addEventListener("input", (event) => {
-  if (event.isComposing || composition) return;
-  const text = event.data ?? capture.value;
-  capture.value = "";
-  if (event.inputType === "insertCompositionText" && text === finalComposition) {
-    finalComposition = null;
-    return;
-  }
-  finalComposition = null;
-  if (text) {
-    followLive();
-    if (event.inputType === "insertFromPaste") sendPaste(text);
-    else sendText(text);
-  }
-});
-capture.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.keyCode === 229 || capture.readOnly) return;
-  const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey;
-  const control = event.key.toLowerCase();
-  if (shortcut && control === "k" && event.shiftKey) return;
-  if (shortcut && control === "f") {
-    event.preventDefault();
-    event.stopPropagation();
-    toggleSearch(true);
-    return;
-  }
-  if (shortcut && control === "c" && (event.shiftKey || selectedTerminalText())) {
-    const text = selectedTerminalText();
-    if (text) {
-      event.preventDefault();
-      void copyText(text);
-    }
-    return;
-  }
-  if (event.metaKey || (shortcut && control === "v") || (event.shiftKey && event.key === "Tab")) return;
-  if (event.shiftKey && ["PageUp", "PageDown"].includes(event.key)) {
-    event.preventDefault();
-    void showHistory(terminal.historyOffset + (event.key === "PageUp" ? 1 : -1) * (terminal.grid?.rows ?? 0));
-    return;
-  }
-  const data = keySequence(event);
-  if (data != null) {
-    event.preventDefault();
-    event.stopPropagation();
-    followLive();
-    raw(data);
-  }
-});
-
-function onPaste(event) {
-  const data = event.clipboardData;
-  if (!data) return;
-  event.preventDefault();
-  sendPaste(data.getData("text/plain"));
-}
-capture.addEventListener("paste", onPaste);
-screen.addEventListener("paste", onPaste);
-
-function mouseModes() {
-  const modes = terminal.grid?.terminal_modes;
-  return modes && modes.mouse !== "Off" && terminal.historyOffset === 0 && !capture.readOnly ? modes : null;
-}
-
-function cellAtPointer(event, clamp = false) {
-  const grid = terminal.grid;
-  const rect = screen.getBoundingClientRect();
-  const { cell, line } = metrics();
-  let x = Math.floor((event.clientX - rect.left) / cell) + 1;
-  let y = Math.floor((event.clientY - rect.top) / line) + 1;
-  if (clamp) {
-    x = Math.max(1, Math.min(grid.cols, x));
-    y = Math.max(1, Math.min(grid.rows, y));
-  }
-  return x > 0 && x <= grid.cols && y > 0 && y <= grid.rows ? { x, y } : null;
-}
-
-function mouseReport(event, code, kind, clamp = false) {
-  const modes = mouseModes();
-  const point = modes && cellAtPointer(event, clamp);
-  if (!point) return false;
-  const { x, y } = point;
-  const modifier = modes.mouse === "Press" ? 0 : 8 * Number(event.altKey) + 16 * Number(event.ctrlKey);
-  if (modes.sgr_mouse) raw(escapePrefix + "[<" + (code + modifier) + ";" + x + ";" + y + (kind === "up" ? "m" : "M"));
-  else if (x <= 223 && y <= 223) raw([27, 91, 77, (kind === "up" ? 3 : code) + modifier + 32, x + 32, y + 32]);
-  else return false;
-  return true;
-}
-
-viewport.addEventListener("pointerdown", (event) => {
-  if (event.target.closest("a") && (event.ctrlKey || event.metaKey)) return;
-  if (event.pointerType !== "mouse" || event.shiftKey || ![0, 1, 2].includes(event.button)) return;
-  if (!mouseReport(event, event.button, "down")) return;
-  event.preventDefault();
-  terminal.pressedMouse = { button: event.button, pointer: event.pointerId };
-  viewport.setPointerCapture(event.pointerId);
-  focusTerminalCapture(event);
-});
-viewport.addEventListener("pointermove", (event) => {
-  if (event.pointerType !== "mouse" || event.shiftKey) return;
-  const mouse = mouseModes()?.mouse;
-  if (mouse !== "Any" && !(mouse === "Drag" && terminal.pressedMouse)) return;
-  const point = cellAtPointer(event);
-  if (!point) return;
-  const cell = point.x + "/" + point.y;
-  if (terminal.mouseCell === cell) return;
-  terminal.mouseCell = cell;
-  mouseReport(event, 32 + (terminal.pressedMouse?.button ?? 3), "move");
-});
-function endMouse(event) {
-  const press = terminal.pressedMouse;
-  terminal.mouseCell = "";
-  if (!press || press.pointer !== event.pointerId) return;
-  if (event.type === "pointerup" && event.button !== press.button) return;
-  if (mouseModes()?.mouse !== "Press") mouseReport(event, press.button, "up", true);
-  terminal.pressedMouse = null;
-}
-viewport.addEventListener("pointerup", (event) => {
-  if (terminal.pressedMouse) {
-    endMouse(event);
-  } else if (event.button === 0 && !selectedTerminalText() && !event.target.closest("a")) {
-    focusTerminalCapture(event);
-  }
-});
-viewport.addEventListener("pointercancel", endMouse);
-viewport.addEventListener("lostpointercapture", endMouse);
-viewport.addEventListener("contextmenu", (event) => {
-  if (mouseModes() && !event.shiftKey) event.preventDefault();
-});
-viewport.addEventListener("wheel", (event) => {
-  if (!terminal.grid || event.deltaY === 0 || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-  const modes = mouseModes();
-  if (modes && !event.shiftKey && mouseReport(event, event.deltaY < 0 ? 64 : 65, "wheel")) {
-    event.preventDefault();
-    return;
-  }
-  if ((event.deltaY < 0 && viewport.scrollTop > 0) ||
-      (event.deltaY > 0 && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight)) return;
-  if (!terminal.historyOffset && event.deltaY > 0) return;
-  event.preventDefault();
-  const magnitude = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.ceil(Math.abs(event.deltaY) / metrics().line) : Math.abs(event.deltaY);
-  void showHistory(terminal.historyOffset + Math.min(terminal.grid.rows, Math.max(1, magnitude)) * -Math.sign(event.deltaY));
-}, { passive: false });
 
 function focusTerminalCapture(event) {
   if (paneId) {
@@ -1012,15 +793,6 @@ function focusTerminalCapture(event) {
     capture.focus({ preventScroll: true });
   }
 }
-async function copyText(text) {
-  try {
-    await localClipboardWrite(text);
-    announce("Terminal selection copied.");
-  } catch {
-    announce("Clipboard access was denied. Use your browser’s copy command on the selection.", true);
-  }
-}
-
 const dialogs = [...document.querySelectorAll("dialog")];
 const dialogOrigins = new WeakMap();
 function showDialog(id, origin = document.activeElement) {
@@ -1336,12 +1108,10 @@ function showTerminalMenu() {
 on("terminal-tools", "click", showTerminalMenu);
 on("interrupt", "click", () => {
   byId("terminal-menu").close();
-  if (!menuPane) return;
-  if (menuPane === paneId) followLive();
-  sendTerminal("terminal.send_bytes", "data", [3], menuPane);
+  terminalInput.interrupt(menuPane);
 });
 on("copy-selection", "click", () => {
-  if (menuSelection) void copyText(menuSelection);
+  if (menuSelection) void terminalInput.copy(menuSelection);
   byId("terminal-menu").close();
 });
 on("paste-clipboard", "click", async () => {
@@ -1349,7 +1119,7 @@ on("paste-clipboard", "click", async () => {
   byId("terminal-menu").close();
   try {
     const text = await localClipboardRead();
-    if (target === paneId) sendPaste(text);
+    if (target === paneId) terminalInput.paste(text);
     else announce("The terminal selection changed. Open Terminal actions and paste again.", true);
   } catch {
     announce("Clipboard access was denied. Paste directly into the terminal using your browser’s paste command.", true);
@@ -1358,13 +1128,17 @@ on("paste-clipboard", "click", async () => {
 on("terminal-input-form", "submit", (event) => {
   event.preventDefault();
   const target = menuPane;
+  const generation = terminal.generation;
+  const isCurrent = () => target === paneId && generation === terminal.generation;
   void inDialog("terminal-menu", "terminal-input-status", event.submitter, async () => {
-    if (target !== paneId) throw new Error("The terminal selection changed. Reopen Terminal actions to continue.");
-    await execute("terminal.input", { pane_id: target, text: byId("terminal-input").value, submit: true });
-    byId("terminal-input").value = "";
+    if (!isCurrent()) throw new Error("The terminal selection changed. Reopen Terminal actions to continue.");
+    await terminalInput.submit(byId("terminal-input").value, target, isCurrent);
     byId("terminal-menu").close();
-    followLive();
-    void pollTerminal();
+    if (isCurrent()) {
+      byId("terminal-input").value = "";
+      followLive();
+      void pollTerminal();
+    }
   });
 });
 

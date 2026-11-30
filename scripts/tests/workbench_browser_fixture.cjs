@@ -79,6 +79,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/workbench.js": ["workbench.js", "text/javascript"],
+      "/workbench-terminal-input.js": ["workbench-terminal-input.js", "text/javascript"],
       "/workbench-setup.js": ["workbench-setup.js", "text/javascript"],
       "/workbench-split-layout.js": ["workbench-split-layout.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
@@ -611,6 +612,70 @@ test("a passive browser applies daemon terminal updates and sends ordered PTY in
   assert(!new URL(page.url()).hash);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
+});
+
+test("Send with Enter follows queued interactive terminal input", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  let releaseFirst;
+  const firstReply = new Promise((resolve) => { releaseFirst = resolve; });
+  t.after(releaseFirst);
+  await page.route("**/api/v2/actions/terminal.input", async (route) => {
+    const response = await route.fetch();
+    if (route.request().postDataJSON().request.text === "a") await firstReply;
+    await route.fulfill({ response });
+  });
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await input.press("a");
+  await poll(() => writes().length === 1);
+  await input.press("b");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const dialog = page.getByRole("dialog", { name: "Terminal actions" });
+  await dialog.getByLabel("Terminal input").fill("modal");
+  await dialog.getByRole("button", { name: "Send with Enter" }).click();
+  releaseFirst();
+  await poll(() => writes().length === 3);
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(writes().map(({ text, submit }) => [text, submit]),
+    [["a", false], ["b", false], ["modal", true]]);
+});
+
+test("Send with Enter keeps its draft when earlier terminal input is unconfirmed", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  let releaseFirst;
+  const firstReply = new Promise((resolve) => { releaseFirst = resolve; });
+  t.after(releaseFirst);
+  await page.route("**/api/v2/actions/terminal.input", async (route) => {
+    const response = await route.fetch();
+    if (route.request().postDataJSON().request.text === "a") {
+      await firstReply;
+      await route.abort("failed");
+    } else await route.fulfill({ response });
+  });
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input");
+  await input.press("a");
+  await poll(() => writes().length === 1);
+  await input.press("b");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const dialog = page.getByRole("dialog", { name: "Terminal actions" });
+  const draft = dialog.getByLabel("Terminal input");
+  await draft.fill("modal");
+  const send = dialog.getByRole("button", { name: "Send with Enter" });
+  await send.click();
+  releaseFirst();
+  await dialog.getByText("Earlier terminal input could not be confirmed. Review the terminal before sending again.").waitFor();
+  assert.equal(await draft.inputValue(), "modal");
+  assert.equal(writes().length, 2);
+  assert.deepEqual(writes()[0], writes()[1]);
+  await send.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(writes().length, 3);
+  assert.deepEqual(writes()[2].request, {
+    action: "terminal.input", pane_id: fixture.pane, text: "modal", submit: true,
+  });
 });
 
 test("terminal search moves between history and live rows without sending input", async (t) => {

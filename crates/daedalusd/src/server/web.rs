@@ -131,6 +131,10 @@ impl Routes {
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench.js"),
                 )),
+                "/workbench-terminal-input.js" => Some((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("web/workbench-terminal-input.js"),
+                )),
                 "/workbench-setup.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench-setup.js"),
