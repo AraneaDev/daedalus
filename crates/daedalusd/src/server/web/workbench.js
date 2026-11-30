@@ -469,7 +469,7 @@ function setPane(id, { automatic = false } = {}) {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
     revealCursor: false,
   });
-  terminalInput.resetPointer();
+  terminalInput.resetPane();
   terminal.historyRequest++;
   clearFindResults();
   terminal.navigation++;
@@ -479,7 +479,6 @@ function setPane(id, { automatic = false } = {}) {
   byId("terminal-layout").hidden = !id;
   byId("terminal-input").value = "";
   byId("search").value = "";
-  capture.value = "";
   screen.replaceChildren();
   viewport.scrollTo(0, 0);
   markCurrent(byId("terminals"), id);
@@ -1507,9 +1506,11 @@ on("pane-form", "submit", (event) => {
 
 let menuPane;
 let menuSelection;
+let terminalMenuOpening = 0;
 function showTerminalMenu() {
   const pane = paneSummary();
-  if (!pane) return;
+  if (!pane || byId("terminal-menu").open) return;
+  terminalMenuOpening++;
   menuPane = pane.id;
   const text = selectedTerminalText();
   menuSelection = text === null ? null : { text, isCurrent: captureTerminalNavigation(workspaceId) };
@@ -1534,28 +1535,37 @@ on("copy-selection", "click", () => {
 });
 on("paste-clipboard", "click", async () => {
   const target = menuPane;
+  const stillNavigating = captureTerminalNavigation(workspaceId);
+  const isCurrent = () => target === paneId && stillNavigating();
   byId("terminal-menu").close();
   try {
     const text = await localClipboardRead();
-    if (target === paneId) terminalInput.paste(text);
-    else announce("The terminal selection changed. Open Terminal actions and paste again.", true);
+    if (isCurrent() && !capture.readOnly) terminalInput.paste(text);
+    else announce("The selected terminal changed or is unavailable. Open Terminal actions to paste again.", true);
   } catch {
-    announce("Clipboard access was denied. Paste directly into the terminal using your browser’s paste command.", true);
+    if (isCurrent()) announce("Clipboard access was denied. Paste directly into the terminal using your browser’s paste command.", true);
   }
 });
 on("terminal-input-form", "submit", (event) => {
   event.preventDefault();
   const target = menuPane;
   const generation = terminal.generation;
+  const opening = terminalMenuOpening;
   const isCurrent = () => target === paneId && generation === terminal.generation;
   void inDialog("terminal-menu", "terminal-input-status", event.submitter, async () => {
     if (!isCurrent()) throw new Error("The terminal selection changed. Reopen Terminal actions to continue.");
-    await terminalInput.submit(byId("terminal-input").value, target, isCurrent);
-    byId("terminal-menu").close();
-    if (isCurrent()) {
-      byId("terminal-input").value = "";
-      followLiveForInput();
-      void pollTerminal();
+    const draft = byId("terminal-input");
+    const submitted = draft.value;
+    await terminalInput.submit(submitted, target, isCurrent);
+    if (!isCurrent()) return;
+    followLiveForInput();
+    void pollTerminal();
+    if (opening !== terminalMenuOpening) return;
+    if (draft.value === submitted) {
+      draft.value = "";
+      byId("terminal-menu").close();
+    } else if (byId("terminal-menu").open) {
+      byId("terminal-input-status").textContent = "Text sent. Your newer draft is ready to send.";
     }
   });
 });

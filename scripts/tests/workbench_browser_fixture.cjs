@@ -582,6 +582,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       case "terminal.resize": result = { type: "rpc", value: "Ok" }; break;
       default: send({ error: { code: "invalid_request", message: data.action + " is unsupported in this fixture" } }, 400); return;
     }
+    if (state.beforeActionReply) await state.beforeActionReply(data);
     send({ result, cursor: state.daemonCursor ?? fixture.cursor });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1329,6 +1330,137 @@ test("Send with Enter keeps its draft when earlier terminal input is unconfirmed
   assert.deepEqual(writes()[2].request, {
     action: "terminal.input", pane_id: fixture.pane, text: "modal", submit: true,
   });
+});
+
+test("delayed terminal Paste is scoped to the workspace and pane visit", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.clipboard, "readText", {
+        value: () => new Promise((resolve) => { window.finishPaste = resolve; }),
+      });
+    });
+  });
+  await page.locator("#pane-id").getByText(fixture.pane, { exact: true }).waitFor();
+  const paste = async () => {
+    await page.getByRole("button", { name: "Terminal actions" }).click();
+    await page.getByRole("button", { name: "Paste from clipboard" }).click();
+    await page.waitForFunction(() => typeof window.finishPaste === "function");
+  };
+  await paste();
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.evaluate(() => {
+    window.finishPaste("abandoned clipboard text");
+    delete window.finishPaste;
+  });
+  await paste();
+  await page.evaluate(() => window.finishPaste("clipboard text for this visit"));
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.paste").map(({ request }) => request);
+  await poll(() => writes().some(({ text }) => text === "clipboard text for this visit"));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "clipboard text for this visit"]]);
+});
+
+test("replacing a terminal during trusted Chromium IME preserves ordinary input", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.focus();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  await input.press("b");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().some(({ pane_id, text }) => pane_id === secondPane && text === "b"));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[secondPane, "b"]]);
+});
+
+test("a trusted Chromium IME commit cannot reach a newer visit to the same terminal", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.evaluate((node) => {
+    window.terminalInputEvents = [];
+    for (const type of ["compositionend", "input"]) {
+      node.addEventListener(type, ({ data, inputType, isComposing, isTrusted }) => {
+        window.terminalInputEvents.push({ type, data, inputType, isComposing, isTrusted });
+      });
+    }
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await input.focus();
+  await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[0]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#pane-id").textContent(), fixture.pane);
+  await input.press("b");
+  // Blink still routes the composition commit to the original range after ordinary typing.
+  await cdp.send("Input.insertText", { text: "漢字" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().some(({ text }) => text.includes("b")));
+  const events = await page.evaluate(() => window.terminalInputEvents);
+  assert(events.some(({ type, data, inputType, isComposing, isTrusted }) =>
+    type === "input" && data === "漢字" && inputType === "insertCompositionText" && isComposing && isTrusted),
+    JSON.stringify(events));
+  assert(events.some(({ type, data }) => type === "compositionend" && data === "漢字"), JSON.stringify(events));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "b"]]);
+  await cdp.send("Input.imeSetComposition", { text: "新", selectionStart: 1, selectionEnd: 1 });
+  await cdp.send("Input.insertText", { text: "新規" });
+  await poll(() => writes().some(({ text }) => text.includes("新規")));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "b"], [fixture.pane, "新規"]]);
+});
+
+test("a native deletion after a pane change cannot send old composition text", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.evaluate((node) => {
+    node.addEventListener("input", (event) => {
+      if (event.inputType === "deleteContentBackward") {
+        window.terminalDeletion = { data: event.data, trusted: event.isTrusted, composing: event.isComposing, value: node.value };
+      }
+    }, { capture: true });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await input.focus();
+  await cdp.send("Input.imeSetComposition", { text: "漢字", selectionStart: 2, selectionEnd: 2 });
+  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Unidentified", commands: ["deleteBackward"] });
+  assert.deepEqual(await page.evaluate(() => window.terminalDeletion),
+    { data: null, trusted: true, composing: false, value: "漢" });
+  await input.press("b");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().some(({ text }) => text.includes("b")));
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[secondPane, "b"]]);
+});
+
+test("Send with Enter preserves an edit made while the submitted draft is pending", async (t) => {
+  const { page, state, calls } = await start(t);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.beforeActionReply = ({ action, text }) => action === "terminal.input" && text === "first draft" ? held : undefined;
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const dialog = page.getByRole("dialog", { name: "Terminal actions" });
+  const draft = dialog.getByLabel("Terminal input");
+  const send = dialog.getByRole("button", { name: "Send with Enter" });
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await draft.fill("first draft");
+  await send.click();
+  await poll(() => writes().length === 1);
+  await draft.fill("new draft");
+  release();
+  await page.waitForFunction(() => !document.getElementById("terminal-menu").dataset.busy);
+  assert.equal(await dialog.count(), 1);
+  assert.equal(await draft.inputValue(), "new draft");
+  await send.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(writes().map(({ text, submit }) => [text, submit]), [["first draft", true], ["new draft", true]]);
 });
 
 test("terminal search moves between history and live rows without sending input", async (t) => {
@@ -4603,6 +4735,49 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
   assert.match(sentWidget, /"revision":18446744073709551614[,}]/);
   assert.match(sentWidget, new RegExp('"value":' + signedMin + '[,}]'));
 });
+
+for (const kind of ["new widget", "widget", "template"]) {
+  test(`saving a ${kind} preserves later editor changes and advances its reviewed revision`, async (t) => {
+    const { page, calls, state } = await start(t);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
+    const old = { id: "health", name: "Health", definition };
+    const template = kind === "template";
+    const existing = kind !== "new widget";
+    if (template) state.library.templates = [old];
+    else if (existing) state.settings.document.widgets = [{ ...old, pinned: false }];
+    const firstAction = template ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+    state.beforeActionReply = (data) => {
+      const submitted = template ? data.templates?.[0] : data.widget;
+      return data.action === firstAction && submitted?.name === "Submitted name" ? held : undefined;
+    };
+    const revision = template ? state.library.revision : state.settings.revision;
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: template ? "Templates" : "Widgets", exact: true }).click();
+    const noun = template ? "template" : "widget";
+    await settings.getByRole("button", { name: existing ? "Edit " + noun : "New widget", exact: true }).click();
+    const editor = page.locator("#widget-editor");
+    const name = editor.getByLabel("Widget name");
+    const save = editor.getByRole("button", { name: "Save " + noun });
+    const writes = () => calls.filter(({ request }) => [firstAction, "widget.update"].includes(request.action)).map(({ request }) => request);
+    await name.fill("Submitted name");
+    await save.click();
+    await poll(() => writes().length === 1);
+    await name.fill("Later edit");
+    release();
+    await page.waitForFunction(() => !document.getElementById("widget-editor").dataset.busy);
+    assert.equal(await editor.evaluate((node) => node.open), true);
+    assert.equal(await name.inputValue(), "Later edit");
+    assert.equal(await editor.getByLabel("Widget ID").evaluate((node) => node.readOnly), true);
+    await save.click();
+    await settings.getByText(template ? "Template saved." : "Widget saved.").waitFor();
+    assert.deepEqual(writes().map((request) => [request.action, request.revision, (template ? request.templates[0] : request.widget).name]),
+      [[firstAction, revision, "Submitted name"], [template ? firstAction : "widget.update", revision + 1, "Later edit"]]);
+  });
+}
 
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);

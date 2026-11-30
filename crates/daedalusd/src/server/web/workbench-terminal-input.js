@@ -105,16 +105,13 @@ function createTerminalInput({
     return null;
   }
 
-  let composition;
-  let finalComposition = null;
+  let composition = null;
   capture.addEventListener("compositionstart", () => {
-    composition = { target: currentPane() };
-    finalComposition = null;
+    composition = { target: currentPane(), retired: false };
   });
   capture.addEventListener("compositionend", (event) => {
-    const target = composition?.target;
+    const target = composition?.retired ? null : composition?.target;
     composition = null;
-    finalComposition = event.data;
     capture.value = "";
     if (event.data && target && target === currentPane() && !capture.readOnly) {
       followLiveForInput();
@@ -122,14 +119,14 @@ function createTerminalInput({
     }
   });
   capture.addEventListener("input", (event) => {
-    if (event.isComposing || composition) return;
-    const text = event.data ?? capture.value;
-    capture.value = "";
-    if (event.inputType === "insertCompositionText" && text === finalComposition) {
-      finalComposition = null;
-      return;
-    }
-    finalComposition = null;
+    if (event.isComposing || (composition && !composition.retired)) return;
+    // A retired native range can include old text even after a new edit. Keep
+    // it intact until compositionend so a later commit remains identifiable.
+    const retired = composition?.retired;
+    const text = event.data ?? (retired ? "" : capture.value);
+    if (!retired) capture.value = "";
+    // Composition commits are handled by compositionend, including late events.
+    if (event.inputType === "insertCompositionText" || event.inputType === "insertFromComposition") return;
     if (text && !capture.readOnly) {
       if (event.inputType === "insertFromPaste") sendPaste(text);
       else {
@@ -286,9 +283,12 @@ function createTerminalInput({
     paste: sendPaste,
     copy: copyText,
     submit: submitTerminal,
-    resetPointer() {
+    resetPane() {
       pressedMouse = null;
       mouseCell = "";
+      // Keep the native composition range intact until Blink delivers its final events.
+      if (composition) composition.retired = true;
+      else capture.value = "";
     },
   };
 }

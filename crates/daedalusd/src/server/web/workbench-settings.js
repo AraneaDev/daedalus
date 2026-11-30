@@ -581,10 +581,7 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
     kind, item, existing, originalId: existing ? item.id : null,
     workspace: browserSettings.workspace, revision: baseline?.revision, conflict: null, connection,
   };
-  const title = kind === "template" ? "template" : "widget";
-  byId("widget-editor-heading").textContent = (existing ? "Edit " : "New ") + title;
-  byId("save-widget-editor").textContent = "Save " + title;
-  byId("save-widget-editor").dataset.agentAction = kind === "template" ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+  updateEditorMode();
   byId("widget-pinned-label").hidden = kind === "template";
   byId("preview-widget-editor").disabled = !editorState.workspace;
   byId("preview-widget-editor").title = editorState.workspace ? "" : "Open a workspace to preview a widget.";
@@ -595,12 +592,18 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   if (byId("settings").open) swapDialog("settings", "widget-editor");
   else showDialog("widget-editor");
 }
+function updateEditorMode() {
+  const { kind, existing } = editorState;
+  byId("widget-editor-heading").textContent = (existing ? "Edit " : "New ") + kind;
+  byId("save-widget-editor").textContent = "Save " + kind;
+  byId("save-widget-editor").dataset.agentAction = kind === "template" ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+  byId("widget-id").readOnly = existing;
+}
 function populateEditor(item, defined) {
   const definition = defined ?? emptyDefinition();
   const { display = {}, sources = [], rules = [], actions = [] } = definition;
   const appearance = display.appearance ?? {};
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
-  byId("widget-id").readOnly = editorState.existing;
   setValue("widget-name", item?.name ?? "");
   byId("widget-pinned").checked = Boolean(item?.pinned);
   setValue("widget-style", display.style ?? "badge");
@@ -753,22 +756,33 @@ function returnToSettings() {
 on("back-widget-editor", "click", () => {
   if (!byId("widget-editor").dataset.busy) returnToSettings();
 });
+function editorDraft() {
+  // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
+  return JSON.stringify([...byId("widget-form").querySelectorAll("input, select, textarea")].map((field) =>
+    field.type === "checkbox" ? field.checked : [field.value, field.validity.badInput]));
+}
 on("widget-form", "submit", (event) => {
   event.preventDefault();
   void inDialog("widget-editor", "widget-editor-status", event.submitter, async () => {
     const previous = editorState;
     if (previous.conflict) throw new Error("Load the current definition before saving.");
     if (previous.workspace !== workspaceId) throw new Error("The workspace changed. Reopen Settings.");
+    const generation = workspaceGeneration;
+    const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === workspaceGeneration;
+    const submitted = editorDraft();
     const item = { id: valueOf("widget-id").trim(), name: valueOf("widget-name").trim(), definition: editorDefinition() };
     if (!item.name || !item.id) throw new Error("Enter a name and ID.");
+    let saved;
     if (previous.kind === "template") {
       const { connection } = previous;
       const templates = [...connection.library.templates.filter(({ id }) => id !== item.id), item];
-      const { library, conflict } = await updateLibrary(connection, previous.revision, templates);
+      const { library, conflict, committed } = await updateLibrary(connection, previous.revision, templates);
+      if (!isCurrent()) return;
       if (conflict) {
         markEditorConflict(library);
         return;
       }
+      saved = committed;
     } else {
       const widget = { ...item, pinned: byId("widget-pinned").checked };
       if (previous.item?.template) widget.template = previous.item.template;
@@ -777,14 +791,27 @@ on("widget-form", "submit", (event) => {
       });
       if (result.WorkbenchConflict) {
         recordSettings(previous.workspace, result.WorkbenchConflict);
-        markEditorConflict(result.WorkbenchConflict);
+        if (isCurrent()) markEditorConflict(result.WorkbenchConflict);
         return;
       }
-      browserSettings.baseline = rpc(result, "Workbench");
-      recordSettings(previous.workspace, browserSettings.baseline);
+      saved = rpc(result, "Workbench");
+      recordSettings(previous.workspace, saved);
+      if (!isCurrent()) return;
+      browserSettings.baseline = saved;
+    }
+    const message = previous.kind === "template" ? "Template saved." : "Widget saved.";
+    if (editorDraft() !== submitted) {
+      const entries = previous.kind === "template" ? saved.templates : saved.document.widgets;
+      const current = item.id === valueOf("widget-id").trim() ? entries.find(({ id }) => id === item.id) : undefined;
+      editorState = {
+        ...previous, item: current, existing: Boolean(current), originalId: current?.id ?? null, revision: saved.revision,
+      };
+      updateEditorMode();
+      byId("widget-editor-status").textContent = message + " Your newer edits are still in this draft.";
+      return;
     }
     returnToSettings();
-    settingsStatus(previous.kind === "template" ? "Template saved." : "Widget saved.");
+    settingsStatus(message);
   });
 });
 function markEditorConflict(state) {
@@ -807,8 +834,8 @@ on("widget-editor-reload", "click", () => {
   const entries = editorKind === "template" ? conflict.templates : conflict.document.widgets;
   const item = entries.find(({ id }) => id === editorState.originalId);
   editorState = { ...editorState, item, existing: Boolean(item), revision: conflict.revision, conflict: null };
+  updateEditorMode();
   if (item) populateEditor(item, editorKind === "template" ? item.definition : currentDefinition(conflict.document, item));
-  else byId("widget-id").readOnly = false;
   byId("widget-editor-reload").hidden = true;
   byId("widget-editor-status").textContent = item ? "Current definition loaded." : "The original definition is unavailable. Saving creates a new definition.";
 });
@@ -851,8 +878,9 @@ async function updateLibrary(connection, revision, templates, reconnectMessage =
   }
   if (!libraryConnectionIsCurrent(connection, reply.epoch)) throw new Error(reconnectMessage);
   const conflict = reply.value.WidgetLibraryConflict;
-  const library = recordLibrary(connection, conflict ?? rpc(reply.value, "WidgetLibrary"), reply.epoch);
-  return { library, conflict };
+  const committed = conflict ? null : rpc(reply.value, "WidgetLibrary");
+  const library = recordLibrary(connection, conflict ?? committed, reply.epoch);
+  return { library, conflict, committed };
 }
 async function refreshLibrary() {
   const isCurrent = captureSettingsSection();
