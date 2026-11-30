@@ -597,6 +597,53 @@ test("ANSI backgrounds paint to the boundary of neighboring terminal rows", asyn
   assert.equal(bounds[0].bottom, bounds[1].top);
 });
 
+for (const rejectEveryAttempt of [false, true]) {
+  test(`an owned resize retries unchanged dimensions with a bounded allowance (${rejectEveryAttempt ? "failure" : "recovery"})`, async (t) => {
+    const { page, calls } = await start(t);
+    let attempts = 0;
+    await page.route("**/api/v2/actions/terminal.resize", async (route) => {
+      const response = await route.fetch();
+      if (++attempts === 1 || rejectEveryAttempt) {
+        await route.fulfill({ status: 400, json: { error: { code: "io_error", message: "Resize failed." } } });
+      } else {
+        await route.fulfill({ response });
+      }
+    });
+    await page.getByRole("button", { name: "Take control of size" }).click();
+    const resizes = () => calls.filter(({ request }) => request.action === "terminal.resize").map(({ request }) => request);
+    await poll(() => resizes().length === 2);
+    assert.deepEqual(resizes()[0], resizes()[1]);
+    // Another observer notification for the same geometry cannot restart the retry budget.
+    await page.evaluate(() => scheduleResize());
+    await page.waitForTimeout(400);
+    assert.equal(resizes().length, 2);
+  });
+}
+
+test("losing resize ownership suppresses the pending failure and retry", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls, state } = await start(t);
+  await page.route("**/api/v2/actions/terminal.resize", async (route) => {
+    await route.fetch();
+    await held;
+    await route.fulfill({ status: 400, json: { error: { code: "io_error", message: "Old resize failed." } } });
+  });
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  const resizes = () => calls.filter(({ request }) => request.action === "terminal.resize");
+  await poll(() => resizes().length === 1);
+  state.owner = "77777777-7777-4777-8777-777777777777";
+  await page.getByText(/Size controlled by another session/).waitFor();
+  const failed = page.waitForResponse((response) => response.url().endsWith("/terminal.resize"));
+  release();
+  await afterBrowserReply(page, await failed);
+  assert.equal(await page.locator("#status").textContent(), "");
+  await page.evaluate(() => scheduleResize());
+  await page.waitForTimeout(400);
+  assert.equal(resizes().length, 1);
+});
+
 test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
   const { page, calls, state, errors } = await start(t);
   const screen = page.getByTestId("terminal-output");
@@ -2239,6 +2286,48 @@ test("Cargo pane shortcuts launch and select a runner in the current workspace",
   assert(Number.isInteger(cols) && Number.isInteger(rows));
 });
 
+for (const kind of ["Cargo", "saved"]) {
+  test(`a delayed ${kind} runner launch preserves newer browser navigation and Find`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const keep = kind === "Cargo" ? secondPane : fixture.pane;
+    const launched = kind === "Cargo" ? spawnedPane : secondPane;
+    const action = kind === "Cargo" ? "terminal.spawn" : "setup.launch_runner";
+    const workspace = {
+      ...userWorkspace, project: { ...userWorkspace.project, tools: ["Cargo"] },
+      panes: kind === "Cargo" ? userWorkspace.panes : userWorkspace.panes.slice(0, 1),
+      setup: [{ id: "tests", name: "Unit tests", role: "runner", argv: ["test", "--unit"] }],
+    };
+    const { page, calls } = await start(t, workspace, async (page) => {
+      await page.route("**/api/v2/actions/" + action, async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      });
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (kind === "Cargo") {
+      await page.getByRole("button", { name: "Cargo Check", exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Workspace actions" }).click();
+      await page.getByRole("button", { name: "Run saved tests · Unit tests" }).click();
+    }
+    await poll(() => calls.some(({ request }) => request.action === action));
+    if (kind === "Cargo") await page.getByTestId("terminal-" + keep).click();
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    const find = page.getByLabel("Find terminal text");
+    await find.fill("Preserve my query");
+    const refreshed = page.waitForResponse((response) => response.url().endsWith("/workspace.state"));
+    release();
+    await afterBrowserReply(page, await refreshed);
+    await page.getByTestId("terminal-" + launched).waitFor();
+    assert.equal(await find.inputValue(), "Preserve my query");
+    assert.equal(await page.getByTestId("terminal-" + keep).getAttribute("aria-current"), "true");
+    assert(await find.evaluate((input) => document.activeElement === input));
+  });
+}
+
 test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
@@ -2735,6 +2824,71 @@ test("terminal dialogs reject changed saved choices until the assignment is revi
     if (!replace) assert.equal(writes(action)[0].role, "service");
   }
 });
+
+for (const scenario of ["manual refresh and unrelated results", "new definitions", "a reselected workspace"]) {
+  test(`a stale automatic widget result preserves ${scenario}`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let reads = 0;
+    const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      if (scenario === "a reselected workspace") state.workspaces = [userWorkspace, second];
+      const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
+      state.settings.document.widgets = [
+        { id: "health", name: "Health", pinned: true, definition },
+        { id: "quality", name: "Quality", pinned: true, definition },
+      ];
+      await page.route("**/api/v2/actions/widget.results", async (route) => {
+        const sequence = ++reads;
+        const response = await route.fetch();
+        const body = await response.json();
+        body.result.value.WidgetResults = body.result.value.WidgetResults.map(({ id, result }) => ({
+          id,
+          result: { ...result, label: sequence === 1 ? (id === "health" ? "Old health" : "Cached quality") : "Current automatic result" },
+        }));
+        if (sequence === 1) await held;
+        await route.fulfill({ response, headers: { "x-fixture-read": String(sequence) }, json: body });
+      });
+    });
+    await poll(() => reads === 1 && calls.some(({ request }) => request.action === "widget.results"));
+    if (scenario === "a reselected workspace") {
+      await page.getByTestId("workspace-" + second.id).click();
+      await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+      await page.getByTestId("workspace-" + fixture.workspace).click();
+      await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+    }
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+    const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
+    const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+    const fresh = scenario === "manual refresh and unrelated results" ? "Checks just refreshed" : "Current automatic result";
+    if (scenario === "new definitions") {
+      await health.getByRole("button", { name: "Edit widget" }).click();
+      const editor = page.getByRole("dialog", { name: "Edit widget" });
+      await editor.getByLabel("Widget name").fill("Build health");
+      await editor.getByRole("button", { name: "Save widget" }).click();
+      await settings.getByText("Widget saved.").waitFor();
+      await settings.getByRole("button", { name: "Refresh widget list" }).click();
+    } else if (scenario === "manual refresh and unrelated results") {
+      await health.getByRole("button", { name: "Refresh result" }).click();
+    }
+    await settings.getByText(fresh, { exact: false }).first().waitFor();
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-read"] === "1");
+    release();
+    await afterBrowserReply(page, await delayed);
+    const currentHealth = cards.filter({ has: page.getByRole("heading", { name: scenario === "new definitions" ? "Build health" : "Health", exact: true }) });
+    assert.match(await currentHealth.textContent(), new RegExp(fresh));
+    assert(!await settings.getByText("Old health", { exact: false }).count());
+    const pinned = page.getByRole("region", { name: "Pinned widgets", includeHidden: true });
+    assert.match(await pinned.textContent(), new RegExp(fresh));
+    if (scenario === "manual refresh and unrelated results") {
+      const quality = cards.filter({ has: page.getByRole("heading", { name: "Quality", exact: true }) });
+      assert.match(await quality.textContent(), /Cached quality/);
+    }
+  });
+}
 
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);

@@ -367,13 +367,20 @@ const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
 const terminal = {
   generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
-  matches: [], matchIndex: -1, searchRequest: 0,
+  matches: [], matchIndex: -1, searchRequest: 0, navigation: 0,
 };
 let terminalFlight = false;
 let resizeTimer;
 let resizeFlight = false;
-let lastResize;
+let resizeAttempt;
+const maxResizeAttempts = 2;
 let renderDeferred = false;
+
+function captureTerminalNavigation(workspace) {
+  const { navigation } = terminal;
+  const generation = workspaceGeneration;
+  return () => workspaceId === workspace && workspaceGeneration === generation && terminal.navigation === navigation;
+}
 
 function setPane(id) {
   if (paneId === id) return;
@@ -387,7 +394,8 @@ function setPane(id) {
   terminalInput.resetPointer();
   terminal.historyRequest++;
   terminal.searchRequest++;
-  lastResize = null;
+  terminal.navigation++;
+  resizeAttempt = null;
   renderDeferred = false;
   byId("pane-id").textContent = id ?? "";
   byId("terminal-layout").hidden = !id;
@@ -577,7 +585,7 @@ function resetHistory() {
 function applyTerminalUpdate(update) {
   if (terminal.owner !== update.resize_owner) {
     terminal.owner = update.resize_owner;
-    lastResize = null;
+    resizeAttempt = null;
     if (terminal.owner === sessionId) scheduleResize();
   }
   let grid = terminal.grid;
@@ -676,11 +684,14 @@ on("live-output", "click", () => {
 
 function toggleSearch(open = byId("search-form").hidden) {
   if (!paneId) return;
+  terminal.navigation++;
   byId("search-form").hidden = !open;
   byId("toggle-search").setAttribute("aria-expanded", String(open));
   (open ? byId("search") : byId("toggle-search")).focus();
 }
 on("toggle-search", "click", () => toggleSearch());
+on("search", "input", () => { terminal.navigation++; });
+on("case-sensitive", "change", () => { terminal.navigation++; });
 on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
@@ -706,11 +717,18 @@ async function showMatch(index) {
     if (range.top < view.top || range.bottom > view.bottom) viewport.scrollTop += range.top - view.top - 24;
   }
 }
-on("previous-match", "click", () => void showMatch(terminal.matchIndex - 1));
-on("next-match", "click", () => void showMatch(terminal.matchIndex + 1));
+on("previous-match", "click", () => {
+  terminal.navigation++;
+  void showMatch(terminal.matchIndex - 1);
+});
+on("next-match", "click", () => {
+  terminal.navigation++;
+  void showMatch(terminal.matchIndex + 1);
+});
 on("search-form", "submit", async (event) => {
   event.preventDefault();
   if (!paneId) return;
+  terminal.navigation++;
   const searchRequest = ++terminal.searchRequest;
   byId("search-result").textContent = "Searching…";
   try {
@@ -746,44 +764,54 @@ function terminalSize() {
     rows: Math.max(4, Math.min(120, Math.floor((viewport.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / line))),
   };
 }
-function scheduleResize() {
+function scheduleResize(delay = 90) {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => void resizeOwnedTerminal(), 90);
+  resizeTimer = setTimeout(() => void resizeOwnedTerminal(), delay);
+}
+function sameTerminalSize(left, right) {
+  return left.cols === right.cols && left.rows === right.rows;
 }
 async function resizeOwnedTerminal() {
   if (!paneId || terminal.owner !== sessionId || !terminal.grid || resizeFlight) return;
   const target = paneId;
   const size = terminalSize();
-  const signature = [target, size.cols, size.rows].join("/");
-  if (signature === lastResize) return;
-  if (size.cols === terminal.grid.cols && size.rows === terminal.grid.rows) return;
+  if (resizeAttempt?.target !== target || !sameTerminalSize(resizeAttempt, size)) {
+    resizeAttempt = { target, ...size, count: 0, acknowledged: false };
+  }
+  const attempt = resizeAttempt;
+  if (attempt.acknowledged || attempt.count >= maxResizeAttempts || sameTerminalSize(size, terminal.grid)) return;
+  const isCurrent = () => resizeAttempt === attempt && paneId === target &&
+    terminal.owner === sessionId && sameTerminalSize(size, terminalSize());
   resizeFlight = true;
-  lastResize = signature;
+  attempt.count++;
   try {
-    await execute("terminal.resize", { pane_id: target, ...size });
+    await execute("terminal.resize", { pane_id: target, ...size }, { replayUnconfirmed: false });
+    if (isCurrent()) attempt.acknowledged = true;
   } catch (error) {
-    if (paneId === target) {
-      announce(error.message, true);
+    if (isCurrent()) {
+      if (attempt.count === maxResizeAttempts) announce(error.message, true);
       void pollTerminal();
     }
   } finally {
     resizeFlight = false;
-    if (paneId !== target || JSON.stringify(size) !== JSON.stringify(terminalSize())) scheduleResize();
+    if (!isCurrent()) scheduleResize();
+    else if (!attempt.acknowledged && attempt.count < maxResizeAttempts) scheduleResize(250);
   }
 }
-new ResizeObserver(scheduleResize).observe(viewport);
+new ResizeObserver(() => scheduleResize()).observe(viewport);
 on("take-size", "click", async () => {
   const id = paneId;
+  const generation = terminal.generation;
   const take = byId("take-size");
   take.disabled = true;
   try {
     const result = await execute("terminal.take_resize_ownership", { pane_id: id });
-    if (paneId !== id) return;
+    if (terminal.generation !== generation) return;
     terminal.owner = result.owner;
-    lastResize = null;
+    resizeAttempt = null;
     scheduleResize();
   } catch (error) {
-    announce(error.message, true);
+    if (terminal.generation === generation) announce(error.message, true);
   } finally {
     updateTerminalMeta();
   }
@@ -886,11 +914,12 @@ on("workspace-actions", "click", () => {
   const runners = (activeWorkspace.setup ?? []).filter(({ role }) => role === "runner");
   byId("saved-runners").replaceChildren(...runners.map((assignment) =>
     button("Run saved tests · " + assignment.name, async () => {
+      const canSelect = captureTerminalNavigation(target);
       byId("workspace-menu").close();
       try {
         const pane = rpc(await execute("setup.launch_runner", { workspace_id: target, expected: assignment, ...terminalSize() }), "PaneSpawned");
         await refreshWorkspace(true);
-        if (workspaceId === target && paneSummary(pane.id)) setPane(pane.id);
+        if (canSelect() && paneSummary(pane.id)) setPane(pane.id);
         announce("Saved tests started.");
       } catch (error) { announce(error.message, true); }
     }, "setup.launch_runner")));

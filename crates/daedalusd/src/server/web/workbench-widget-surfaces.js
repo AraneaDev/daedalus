@@ -135,13 +135,15 @@ function createWidgetSurfaces({
   }
 
   async function launchCargo(workspace, command, control) {
+    const canSelect = captureTerminalNavigation(workspace);
     control.disabled = true;
     try {
       const pane = await actionRpc("terminal.spawn", {
         workspace_id: workspace, role: "runner", command: ["cargo", command], shell: null, env: {}, ...terminalSize(),
       }, "PaneSpawned");
       await refreshWorkspace(true);
-      if (workspace === workspaceId && paneSummary(pane.id)) setPane(pane.id);
+      if (canSelect() && paneSummary(pane.id)) setPane(pane.id);
+      if (workspace === workspaceId) announce(command === "check" ? "Cargo Check started." : "Cargo Test started.");
     } catch (error) { announce(error.message, true); }
     finally { control.disabled = false; }
   }

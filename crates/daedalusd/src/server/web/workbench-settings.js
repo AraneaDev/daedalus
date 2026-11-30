@@ -4,10 +4,11 @@ const actionRpc = async (action, fields, key) => rpc(await execute(action, field
 const sharedStates = new Map();
 const browserSettings = { workspace: null, baseline: null, conflict: null, library: null, section: "shared", launch: null };
 const settingsTabs = ["preferences", "shared", "widgets", "templates"];
-let widgetResults = new Map();
+let widgetResultCache;
 let editorState;
 let surfaceRequest = 0;
 let surfaceWorkspace = null;
+let surfaceWorkspaceGeneration = -1;
 let surfaceLastRead = 0;
 
 function valueOf(id) { return byId(id).value; }
@@ -38,9 +39,23 @@ function cachedSettingsState(workspace) {
   return sharedStates.get(workspace);
 }
 function recordSettings(workspace, state) {
-  if ((sharedStates.get(workspace)?.revision ?? -1) > state.revision) return;
+  const previous = sharedStates.get(workspace);
+  if ((previous?.revision ?? -1) > state.revision) return;
   sharedStates.set(workspace, state);
-  if (workspace === workspaceId) renderWorkspaceSurfaces();
+  if (workspace !== workspaceId) return;
+  if (previous && previous.revision !== state.revision) {
+    const { results, orders } = currentWidgetResultCache();
+    const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
+    for (const widget of previous.document.widgets) {
+      const current = widgets.get(widget.id);
+      if (!current || current.name !== widget.name ||
+          JSON.stringify(currentDefinition(previous.document, widget)) !== JSON.stringify(currentDefinition(state.document, current))) {
+        results.delete(widget.id);
+        orders.delete(widget.id);
+      }
+    }
+  }
+  renderWorkspaceSurfaces();
 }
 function settingsStatus(text) { byId("settings-status").textContent = text; }
 
@@ -128,7 +143,8 @@ async function showSettings() {
   try {
     const state = await loadSettingsState(workspace);
     if (!isCurrentSettingsView(view)) return;
-    replaceSettingsDraft(state);
+    recordSettings(workspace, state);
+    replaceSettingsDraft(cachedSettingsState(workspace));
     settingsStatus("");
   } catch (error) {
     if (isCurrentSettingsView(view)) settingsStatus(error.message);
@@ -437,13 +453,16 @@ function renderWidgetSettings() {
     return;
   }
   const widgets = state.document.widgets;
-  const signature = JSON.stringify([state.revision, widgets, [...widgetResults]]);
+  const cache = currentWidgetResultCache();
+  const results = browserSettings.workspace === cache.workspace &&
+    cachedSettingsState(cache.workspace)?.revision === state.revision ? cache.results : null;
+  const signature = JSON.stringify([state.revision, widgets, results ? [...results] : []]);
   stableList(parent, signature, () => widgets.length ? widgets.map((widget, index) => {
     const card = element("article");
     card.dataset.focusGroup = widget.id;
     card.append(element("h3", widget.name));
     card.append(element("p", widget.id + (widget.pinned ? " · Pinned" : "")));
-    card.append(renderWidgetResult(widgetResults.get(widget.id)));
+    card.append(renderWidgetResult(results?.get(widget.id)));
     const controls = element("div");
     controls.className = "controls";
     const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
@@ -460,9 +479,18 @@ function renderWidgetSettings() {
       earlier, later,
       button("Refresh result", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const workspace = currentSettingsWorkspace();
-        const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
-        adoptWidgetResults(workspace, results, false);
-        settingsStatus("Widget result refreshed.");
+        const view = browserSettings.view;
+        const read = beginWidgetResultRead(workspace, browserSettings.baseline, widget.id);
+        if (!read) throw new Error("Widget definitions changed. Refresh the widget list first.");
+        read.cache.manual = read;
+        try {
+          const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
+          if (adoptWidgetResults(read, results, false) && isCurrentSettingsView(view)) settingsStatus("Widget result refreshed.");
+        } catch (error) {
+          if (isCurrentSettingsView(view)) throw error;
+        } finally {
+          if (read.cache.manual === read) read.cache.manual = null;
+        }
       }), "widget.refresh"),
       button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update"),
       button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove"),
@@ -505,16 +533,18 @@ on("new-widget", "click", () => openWidgetEditor("widget"));
 on("load-widget-results", "click", (event) => {
   void inDialog("settings", "settings-status", event.currentTarget, async () => {
     const target = currentSettingsWorkspace();
+    const view = browserSettings.view;
     const state = await loadSettingsState(target);
-    if (state.revision !== browserSettings.baseline.revision) {
-      browserSettings.conflict = state;
-      recordSettings(target, state);
+    if (!isCurrentSettingsView(view)) return;
+    recordSettings(target, state);
+    const reviewed = cachedSettingsState(target);
+    if (reviewed.revision !== browserSettings.baseline.revision) {
+      browserSettings.conflict = reviewed;
       byId("load-settings-current").hidden = false;
       settingsStatus("Workspace settings changed. Load current settings to review the new widgets.");
       return;
     }
-    await readWidgetResults(target);
-    settingsStatus("Widget results loaded.");
+    if (await readWidgetResults(target, reviewed) && isCurrentSettingsView(view)) settingsStatus("Widget results loaded.");
   });
 });
 
@@ -815,24 +845,52 @@ function downloadToml(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function adoptWidgetResults(workspace, results, replace) {
-  if (workspace !== workspaceId) return;
-  if (replace) widgetResults = new Map();
-  for (const { id, result } of results) widgetResults.set(id, result);
-  renderWorkspaceSurfaces();
-  if (byId("settings").open && browserSettings.workspace === workspace && browserSettings.section === "widgets") renderWidgetSettings();
+function currentWidgetResultCache() {
+  if (widgetResultCache?.workspace !== workspaceId || widgetResultCache?.generation !== workspaceGeneration) {
+    widgetResultCache = {
+      workspace: workspaceId, generation: workspaceGeneration, results: new Map(), orders: new Map(),
+      sequence: 0, manual: null,
+    };
+  }
+  return widgetResultCache;
 }
-async function readWidgetResults(workspace) {
+function beginWidgetResultRead(workspace, state, target = null) {
+  const cache = currentWidgetResultCache();
+  if (cache.workspace !== workspace || cachedSettingsState(workspace)?.revision !== state.revision) return null;
+  return { cache, revision: state.revision, ids: state.document.widgets.map(({ id }) => id), order: ++cache.sequence, target };
+}
+function adoptWidgetResults(read, snapshots, replace) {
+  const { cache, revision, ids, order } = read;
+  if (cache !== currentWidgetResultCache() || cachedSettingsState(cache.workspace)?.revision !== revision) return false;
+  const incoming = new Map(snapshots.map(({ id, result }) => [id, result]));
+  for (const id of ids) {
+    const forced = cache.manual === read && read.target === id;
+    if (!forced && cache.manual?.target === id && cache.manual.revision === revision) continue;
+    if (order <= (cache.orders.get(id) ?? 0) || (!replace && !incoming.has(id))) continue;
+    if (incoming.has(id)) cache.results.set(id, incoming.get(id));
+    else cache.results.delete(id);
+    // Reads started while this forced refresh was pending may have sampled
+    // the previous value. A later read may supersede the manual result.
+    cache.orders.set(id, forced ? cache.sequence : order);
+  }
+  renderWorkspaceSurfaces();
+  if (currentWidgetSettingsView()) renderWidgetSettings();
+  return true;
+}
+async function readWidgetResults(workspace, state) {
+  const read = beginWidgetResultRead(workspace, state);
+  if (!read) return false;
   const results = await actionRpc("widget.results", { workspace_id: workspace }, "WidgetResults");
-  adoptWidgetResults(workspace, results, true);
+  return adoptWidgetResults(read, results, true);
 }
 
 async function refreshWorkspaceSurface(workspace, force = false) {
   const now = Date.now();
-  const switched = workspace !== surfaceWorkspace;
+  const selection = workspaceGeneration;
+  const switched = workspace !== surfaceWorkspace || selection !== surfaceWorkspaceGeneration;
   if (switched) {
     surfaceWorkspace = workspace;
-    widgetResults = new Map();
+    surfaceWorkspaceGeneration = selection;
     surfaceLastRead = 0;
     renderWorkspaceSurfaces();
   }
@@ -841,9 +899,10 @@ async function refreshWorkspaceSurface(workspace, force = false) {
   surfaceLastRead = now;
   try {
     const state = await loadSettingsState(workspace);
-    if (generation !== surfaceRequest || workspace !== workspaceId) return;
-    if ((sharedStates.get(workspace)?.revision ?? -1) <= state.revision) recordSettings(workspace, state);
-    if (state.document.widgets.length) await readWidgetResults(workspace);
+    if (generation !== surfaceRequest || workspace !== workspaceId || selection !== workspaceGeneration) return;
+    recordSettings(workspace, state);
+    const reviewed = cachedSettingsState(workspace);
+    if (reviewed.document.widgets.length) await readWidgetResults(workspace, reviewed);
   } catch {
     // The workbench still provides terminal controls while optional panels reconnect.
   }
@@ -854,6 +913,7 @@ document.addEventListener("workbench:workspace", ({ detail }) => {
 document.addEventListener("workbench:events", ({ detail }) => {
   if (detail.gap) {
     sharedStates.clear();
+    widgetResultCache = null;
     clearSplitPaneCache();
   }
   if (workspaceId && (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === workspaceId &&
@@ -869,7 +929,7 @@ document.addEventListener("workbench:grid", renderPaneWidgetSummary);
 
 function renderWorkspaceSurfaces() {
   renderSplitLayout();
-  widgetSurfaces.renderPinnedWidgets(workspaceId, cachedSettingsState(workspaceId), widgetResults);
+  widgetSurfaces.renderPinnedWidgets(workspaceId, cachedSettingsState(workspaceId), currentWidgetResultCache().results);
   renderPaneWidgetSummary();
 }
 
