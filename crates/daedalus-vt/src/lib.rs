@@ -80,6 +80,10 @@ pub trait VtEngine: Send {
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta>;
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String;
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String;
+    /// Reads a captured shell input row and adjacent soft-wrapped continuations.
+    fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
+        self.row_text_from(abs_row, start_col)
+    }
     fn cursor(&self) -> CursorState;
     fn current_abs_row(&self) -> u64;
     fn backend_name(&self) -> &'static str;
@@ -412,6 +416,42 @@ mod tests {
     }
 
     #[test]
+    fn alternate_screen_keeps_primary_history_and_row_allocation_private() {
+        let pane = PaneId::new();
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 24,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        vt.feed(b"primary-marker\r\nsecond\r\nthird\r\nfourth");
+        let primary = vt.snapshot(pane, 1);
+        assert_eq!(vt.search("primary-marker", true)[0].abs_row, 0);
+        assert_eq!(primary.scrollback_len, 1);
+
+        vt.feed(b"\x1b[?1049halternate-marker");
+        let alternate = vt.take_dirty_delta(pane, 2).unwrap();
+        assert!(alternate.history_generation > primary.history_generation);
+        assert_eq!(alternate.scrollback_len, Some(0));
+        assert!(vt.search("primary-marker", true).is_empty());
+        assert_eq!(vt.search("alternate-marker", true)[0].abs_row, 0);
+        let ids: Vec<_> = vt
+            .scrollback_window(0, 10)
+            .into_iter()
+            .map(|row| row.abs_row)
+            .collect();
+        assert_eq!(ids, [0, 1, 2]);
+        vt.feed(b"\r\nother\r\nmore\r\nlast\x1b[3J\x1b[?1049l");
+
+        let restored = vt.take_dirty_delta(pane, 3).unwrap();
+        assert!(restored.history_generation > alternate.history_generation);
+        assert_eq!(restored.scrollback_len, Some(1));
+        assert_eq!(vt.search("primary-marker", true)[0].abs_row, 0);
+        assert!(vt.search("alternate-marker", true).is_empty());
+        vt.feed(b"\r\nnew-primary");
+        assert_eq!(vt.search("new-primary", true)[0].abs_row, 4);
+    }
+
+    #[test]
     fn command_tracker_captures_failure_trace_on_nonzero_exit_only() {
         let pane_id = PaneId::new();
         let mut tracker = CommandTracker::new(pane_id, create_vt_engine(VtConfig::default()));
@@ -440,6 +480,48 @@ mod tests {
         assert_eq!(trace.cwd, Some(PathBuf::from("/tmp/work")));
         assert!(trace.output.contains("assertion failed"));
         assert!(!trace.output.contains("\x1b[31m"));
+    }
+
+    #[test]
+    fn command_tracker_records_soft_wrapped_input_with_the_boundary_space() {
+        fn exercise(engine: Box<dyn VtEngine>) {
+            let mut tracker = CommandTracker::new(PaneId::new(), engine);
+            let outcome = tracker.feed(
+                b"\x1b]133;A\x07$ \x1b]133;B\x07abcde fghijk\x1b]133;C\x07\r\nignored\x1b]133;D;1\x07",
+            );
+            assert_eq!(
+                outcome.command_finished,
+                [(Some("abcde fghijk".to_string()), 1, true)]
+            );
+            assert_eq!(
+                tracker.last_failure_trace().unwrap().command.as_deref(),
+                Some("abcde fghijk")
+            );
+            let outcome = tracker.feed(
+                "\r\n\x1b]133;A\x07$ \x1b]133;B\x07abcde界f\x1b]133;C\x07\x1b]133;D;1\x07"
+                    .as_bytes(),
+            );
+            assert_eq!(
+                outcome.command_finished,
+                [(Some("abcde界f".to_string()), 1, true)]
+            );
+            let outcome = tracker.feed(
+                b"\r\n\x1b]133;A\x07$ \x1b]133;B\x07first\r\nsecond\x1b]133;C\x07\x1b]133;D;1\x07",
+            );
+            assert_eq!(
+                outcome.command_finished,
+                [(Some("first".to_string()), 1, true)]
+            );
+        }
+
+        let config = VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
     }
 
     #[test]

@@ -1,7 +1,30 @@
-use crate::{SemanticEvent, VtEngine};
+use crate::{MAX_TRACE_BYTES, SemanticEvent, VtEngine};
 use daedalus_proto::{FailureTrace, PaneId, PaneStatus};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn soft_wrapped_command_text<C: AsRef<str>, I: IntoIterator<Item = C>>(
+    rows: impl IntoIterator<Item = (bool, I)>,
+    start_col: u16,
+) -> String {
+    let mut text = String::new();
+    let mut skip = usize::from(start_col);
+    'rows: for (wraps, cells) in rows {
+        for cell in cells.into_iter().skip(skip) {
+            text.push_str(cell.as_ref());
+            if text.len() >= MAX_TRACE_BYTES {
+                text.truncate(text.floor_char_boundary(MAX_TRACE_BYTES));
+                break 'rows;
+            }
+        }
+        if !wraps {
+            break;
+        }
+        skip = 0;
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
 
 #[derive(Debug, Default)]
 pub struct TrackedOutcome {
@@ -119,7 +142,7 @@ impl CommandTracker {
                 SemanticEvent::CommandExecuted => {
                     self.start_direct_command();
                     if let Some((row, col)) = self.prompt_input_start.take() {
-                        let cmd = self.engine.row_text_from(row, col);
+                        let cmd = self.engine.command_text_from(row, col);
                         self.active_command = if cmd.is_empty() { None } else { Some(cmd) };
                     }
                     self.command_start_abs_row = Some(self.engine.current_abs_row());

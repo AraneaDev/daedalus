@@ -180,6 +180,17 @@ bool dd_ghostty_cell(DdTerminal *t, uint16_t x, uint32_t y, DdCell *out) {
     return r == GHOSTTY_SUCCESS;
 }
 
+bool dd_ghostty_wrap_padding(DdTerminal *t, uint16_t x, uint32_t y) {
+    GhosttyGridRef ref = {0};
+    GhosttyPoint p = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = x, .y = y}};
+    GhosttyCell cell;
+    GhosttyCellWide wide;
+    return ghostty_terminal_grid_ref(t->vt, p, &ref) == GHOSTTY_SUCCESS &&
+        ghostty_grid_ref_cell(&ref, &cell) == GHOSTTY_SUCCESS &&
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
+        wide == GHOSTTY_CELL_WIDE_SPACER_HEAD;
+}
+
 void dd_ghostty_row_flags(DdTerminal *t, uint32_t y, bool *wrap, bool *links) {
     GhosttyGridRef ref = {0};
     GhosttyRow row;

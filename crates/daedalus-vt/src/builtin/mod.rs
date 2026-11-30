@@ -78,6 +78,10 @@ impl VtEngine for BuiltinVt {
         self.state.grid.row_text_range(abs_row, start_col, None)
     }
 
+    fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
+        self.state.grid.command_text_from(abs_row, start_col)
+    }
+
     fn cursor(&self) -> CursorState {
         self.state.grid.cursor()
     }

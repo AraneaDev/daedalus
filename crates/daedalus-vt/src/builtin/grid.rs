@@ -13,13 +13,15 @@ const MAX_CELL_TEXT_BYTES: usize = 256;
 #[derive(Debug, Clone)]
 struct StoredRow {
     links: Vec<LinkSpan>,
-    wraps: bool,
+    wrap_column: Option<usize>,
     abs_row: u64,
     cells: Vec<Cell>,
 }
 
 struct SavedScreen {
     rows: Vec<StoredRow>,
+    scrollback: VecDeque<StoredRow>,
+    next_abs_row: u64,
     cursor_col: u16,
     cursor_row: u16,
     wrap_pending: bool,
@@ -60,7 +62,7 @@ impl StoredRow {
             self.links.push(tail);
         }
         if end == self.cells.len() {
-            self.wraps = false;
+            self.wrap_column = None;
         }
         if start > 0 && self.cells[start].width == 0 {
             self.cells[start - 1] = Cell::default();
@@ -104,7 +106,7 @@ impl Grid {
         for i in 0..rows {
             viewport.push(StoredRow {
                 links: Vec::new(),
-                wraps: false,
+                wrap_column: None,
                 abs_row: i as u64,
                 cells: vec![Cell::default(); cols as usize],
             });
@@ -213,7 +215,7 @@ impl Grid {
             (ch, width)
         };
         if self.cursor_col as usize + width > self.cols as usize {
-            self.viewport[self.cursor_row as usize].wraps = true;
+            self.viewport[self.cursor_row as usize].wrap_column = Some(self.cursor_col as usize);
             self.dirty[self.cursor_row as usize] = true;
             self.cursor_col = 0;
             self.linefeed();
@@ -294,7 +296,7 @@ impl Grid {
             }
             let new_row = StoredRow {
                 links: Vec::new(),
-                wraps: false,
+                wrap_column: None,
                 abs_row: self.next_abs_row,
                 cells: vec![Cell::default(); self.cols as usize],
             };
@@ -367,7 +369,7 @@ impl Grid {
                 self.erase_in_line(0);
                 for row_idx in (r + 1)..self.viewport.len() {
                     self.viewport[row_idx].links.clear();
-                    self.viewport[row_idx].wraps = false;
+                    self.viewport[row_idx].wrap_column = None;
                     for cell in &mut self.viewport[row_idx].cells {
                         *cell = Cell::default();
                     }
@@ -378,7 +380,7 @@ impl Grid {
                 self.erase_in_line(1);
                 for row_idx in 0..r {
                     self.viewport[row_idx].links.clear();
-                    self.viewport[row_idx].wraps = false;
+                    self.viewport[row_idx].wrap_column = None;
                     for cell in &mut self.viewport[row_idx].cells {
                         *cell = Cell::default();
                     }
@@ -394,7 +396,7 @@ impl Grid {
             2 => {
                 for row_idx in 0..self.viewport.len() {
                     self.viewport[row_idx].links.clear();
-                    self.viewport[row_idx].wraps = false;
+                    self.viewport[row_idx].wrap_column = None;
                     for cell in &mut self.viewport[row_idx].cells {
                         *cell = Cell::default();
                     }
@@ -411,7 +413,7 @@ impl Grid {
             for i in 0..self.rows {
                 alt.push(StoredRow {
                     links: Vec::new(),
-                    wraps: false,
+                    wrap_column: None,
                     abs_row: i as u64,
                     cells: vec![Cell::default(); self.cols as usize],
                 });
@@ -419,10 +421,13 @@ impl Grid {
             let main = std::mem::replace(&mut self.viewport, alt);
             self.saved_main = Some(SavedScreen {
                 rows: main,
+                scrollback: std::mem::take(&mut self.scrollback),
+                next_abs_row: std::mem::replace(&mut self.next_abs_row, u64::from(self.rows)),
                 cursor_col: self.cursor_col,
                 cursor_row: self.cursor_row,
                 wrap_pending: self.cursor_col == self.cols,
             });
+            self.history_generation += 1;
             self.dirty.fill(true);
             self.move_cursor(0, 0);
         }
@@ -430,6 +435,8 @@ impl Grid {
 
     pub fn leave_alt_screen(&mut self) {
         if let Some(mut main) = self.saved_main.take() {
+            self.scrollback = main.scrollback;
+            self.next_abs_row = main.next_abs_row;
             Self::conform_rows(
                 &mut main.rows,
                 self.cols,
@@ -446,6 +453,7 @@ impl Grid {
             } else {
                 main.cursor_col.min(self.cols - 1)
             };
+            self.history_generation += 1;
             self.dirty.fill(true);
         }
     }
@@ -484,7 +492,7 @@ impl Grid {
     ) {
         for row in buf.iter_mut() {
             if row.cells.len() != cols as usize {
-                row.wraps = false;
+                row.wrap_column = None;
             }
             row.links.retain_mut(|span| {
                 span.end = span.end.min(cols);
@@ -500,7 +508,7 @@ impl Grid {
         while buf.len() < rows as usize {
             buf.push(StoredRow {
                 links: Vec::new(),
-                wraps: false,
+                wrap_column: None,
                 abs_row: *next_abs_row,
                 cells: vec![Cell::default(); cols as usize],
             });
@@ -523,7 +531,7 @@ impl Grid {
             .iter()
             .enumerate()
             .map(|(i, row)| GridRow {
-                wraps: row.wraps,
+                wraps: row.wrap_column.is_some(),
                 links: row.links.clone(),
                 row_index: i as u16,
                 abs_row: row.abs_row,
@@ -571,7 +579,7 @@ impl Grid {
             .take(end - start)
         {
             out.push(GridRow {
-                wraps: row.wraps,
+                wraps: row.wrap_column.is_some(),
                 links: row.links.clone(),
                 row_index: (idx - start) as u16,
                 abs_row: row.abs_row,
@@ -587,7 +595,7 @@ impl Grid {
             if *is_dirty {
                 *is_dirty = false;
                 dirty_rows.push(GridRow {
-                    wraps: self.viewport[i].wraps,
+                    wraps: self.viewport[i].wrap_column.is_some(),
                     links: self.viewport[i].links.clone(),
                     row_index: i as u16,
                     abs_row: self.viewport[i].abs_row,
@@ -657,6 +665,25 @@ impl Grid {
             }
         }
         String::new()
+    }
+
+    pub(super) fn command_text_from(&self, start_abs_row: u64, start_col: u16) -> String {
+        let rows = self.scrollback.iter().chain(&self.viewport);
+        let Some(start) = rows.clone().position(|row| row.abs_row == start_abs_row) else {
+            return String::new();
+        };
+        let cursor = self.scrollback.len() + usize::from(self.cursor_row);
+        let command_rows = rows
+            .skip(start)
+            .take(cursor.saturating_sub(start) + 1)
+            .map(|row| {
+                let end = row.wrap_column.unwrap_or(row.cells.len());
+                (
+                    row.wrap_column.is_some(),
+                    row.cells[..end].iter().map(|cell| cell.text.as_str()),
+                )
+            });
+        crate::semantic::soft_wrapped_command_text(command_rows, start_col)
     }
 
     /// Searches scrollback and viewport rows top-to-bottom, returning up to `MAX_SEARCH_MATCHES` matches.

@@ -247,6 +247,26 @@ impl VtEngine for GhosttyVt {
         String::new()
     }
 
+    fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
+        let Some(start) = abs_row.checked_sub(self.base()) else {
+            return String::new();
+        };
+        if !(self.first_visible_history() as u64..self.total() as u64).contains(&start) {
+            return String::new();
+        }
+        let cursor = (self.info.history + usize::from(self.info.y)).max(start as usize);
+        let command_rows = (start as usize..=cursor).map(|y| {
+            let y = y as u32;
+            let (wraps, _) = self.terminal.row_flags(y);
+            let last = self.info.cols.saturating_sub(1);
+            let padding = wraps && self.terminal.is_wrap_padding(last, y);
+            let end = self.info.cols - u16::from(padding);
+            let cells = (0..end).map(move |x| self.terminal.cell(x, y).text);
+            (wraps, cells)
+        });
+        crate::semantic::soft_wrapped_command_text(command_rows, start_col)
+    }
+
     fn cursor(&self) -> CursorState {
         CursorState {
             col: self.info.x,

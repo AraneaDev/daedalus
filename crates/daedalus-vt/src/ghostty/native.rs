@@ -48,6 +48,7 @@ struct NativeCell {
 unsafe extern "C" {
     fn dd_ghostty_new(cols: u16, rows: u16, lines: usize, user: *mut c_void) -> *mut c_void;
     fn dd_ghostty_row_flags(vt: *mut c_void, y: u32, wrap: *mut bool, links: *mut bool);
+    fn dd_ghostty_wrap_padding(vt: *mut c_void, x: u16, y: u32) -> bool;
     fn dd_ghostty_link(vt: *mut c_void, x: u16, y: u32, buf: *mut u8, capacity: usize) -> usize;
     fn dd_ghostty_free(vt: *mut c_void);
     fn dd_ghostty_write(vt: *mut c_void, data: *const u8, len: usize);
@@ -150,10 +151,20 @@ impl Terminal {
         unsafe { dd_ghostty_anchor_row(self.handle.as_ptr(), &mut row) }.then_some(row)
     }
 
-    pub fn row_links(&self, y: u32, cols: u16) -> (bool, Vec<LinkSpan>) {
+    pub fn row_flags(&self, y: u32) -> (bool, bool) {
         let (mut wrap, mut has_links) = (false, false);
         // SAFETY: both output pointers remain valid for this synchronous call.
         unsafe { dd_ghostty_row_flags(self.handle.as_ptr(), y, &mut wrap, &mut has_links) };
+        (wrap, has_links)
+    }
+
+    pub fn is_wrap_padding(&self, x: u16, y: u32) -> bool {
+        // SAFETY: native.c validates the coordinates before inspecting the cell.
+        unsafe { dd_ghostty_wrap_padding(self.handle.as_ptr(), x, y) }
+    }
+
+    pub fn row_links(&self, y: u32, cols: u16) -> (bool, Vec<LinkSpan>) {
+        let (wrap, has_links) = self.row_flags(y);
         let mut spans: Vec<LinkSpan> = Vec::new();
         if has_links {
             let mut buf = [0; LinkSpan::MAX_URI_BYTES];
