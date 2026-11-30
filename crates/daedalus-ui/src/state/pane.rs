@@ -328,6 +328,15 @@ impl PaneViewState {
         Some(generation)
     }
 
+    pub fn fail_scrollback(&mut self, generation: u64) -> bool {
+        if self.pending_scrollback != Some(generation) {
+            return false;
+        }
+        self.pending_scrollback = None;
+        self.requested_scroll_offset = self.scroll_offset;
+        true
+    }
+
     pub fn apply_scrollback(
         &mut self,
         generation: u64,
@@ -550,6 +559,26 @@ mod tests {
         assert_eq!(pane.scroll_offset, 0);
         assert!(pane.scrolled_rows.is_none());
         assert_eq!(row_text(&pane.visible_rows()[0]), "live-0");
+    }
+
+    #[test]
+    fn a_failed_scrollback_read_preserves_display_and_releases_its_retry() {
+        let mut pane =
+            PaneViewState::from_summary(make_pane_summary(WorkspaceId::new(), PaneRole::Agent));
+        pane.set_scroll_offset(5);
+        let first = pane.begin_scrollback_request().unwrap();
+        pane.apply_scrollback(first, 20, vec![make_row(0, 15, "displayed")]);
+        pane.set_scroll_offset(6);
+        let latest = pane.begin_scrollback_request().unwrap();
+
+        assert!(!pane.fail_scrollback(first));
+        assert!(pane.begin_scrollback_request().is_none());
+        assert!(pane.fail_scrollback(latest));
+        assert_eq!((pane.scroll_offset, pane.requested_scroll_offset), (5, 5));
+        assert_eq!(row_text(&pane.visible_rows()[0]), "displayed");
+        pane.set_scroll_offset(6);
+        assert_ne!(pane.begin_scrollback_request().unwrap(), latest);
+        assert_eq!(pane.requested_scroll_offset, 6);
     }
 
     #[test]

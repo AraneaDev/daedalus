@@ -158,7 +158,11 @@ impl DaedalusApp {
                 count: pane.history_page_rows(),
                 live_rows: usize::from(pane.summary.rows).max(1),
             };
-            self.send_command(command);
+            if !self.send_command(command)
+                && let Some(pane) = self.state.panes.get_mut(&pane_id)
+            {
+                pane.fail_scrollback(generation);
+            }
         }
     }
 

@@ -307,6 +307,10 @@ pub struct Workspace<P> {
     pub project: ProjectInfo,
     #[serde(default)]
     pub setup: Option<Vec<crate::project::Assignment>>,
+    /// Whether the daemon can tear down this workspace's managed Compose project.
+    /// Older daemons omit this capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_teardown_available: Option<bool>,
 }
 
 impl<P> Workspace<P> {
@@ -330,6 +334,7 @@ impl<P> Workspace<P> {
             manifest: self.manifest,
             project: self.project,
             setup: self.setup,
+            compose_teardown_available: self.compose_teardown_available,
         }
     }
 

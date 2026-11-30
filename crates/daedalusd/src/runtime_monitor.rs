@@ -16,7 +16,7 @@ use crate::worktree;
 use bollard::Docker;
 use daedalus_proto::{ContainerHealth, GitWorkspaceStatus, PortMapping, WorkspaceId};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -26,6 +26,7 @@ use tracing::debug;
 const RUNTIME_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const DOCKER_POLL_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONCURRENT_DOCKER_POLLS: usize = 4;
+const MAX_CONCURRENT_GIT_POLLS: usize = 4;
 
 /// Snapshot of a workspace's runtime monitoring inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,9 +50,8 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Spawns the 3-second background runtime monitor that discovers local bound ports
-/// (via `spawn_blocking`) and Docker Compose container health, broadcasting changes
-/// through the registry.
+/// Polls local ports, Git status, and Docker Compose health independently and
+/// broadcasts changes through the registry.
 pub fn spawn_runtime_monitor(
     registry: Arc<Registry>,
     shutdown: watch::Receiver<bool>,
@@ -62,6 +62,7 @@ pub fn spawn_runtime_monitor(
         RUNTIME_POLL_INTERVAL,
         connect_docker_client,
         probe_local_targets,
+        worktree::probe_git_status_and_branch,
     )
 }
 
@@ -73,11 +74,13 @@ fn spawn_runtime_monitor_with(
     probe_local: impl Fn(&[ActiveMonitorTarget]) -> JoinHandle<HashMap<WorkspaceId, LocalSample>>
     + Send
     + 'static,
+    probe_git: impl Fn(&Path) -> Result<GitSample, String> + Clone + Send + 'static,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         tokio::join!(
             monitor_local(&registry, shutdown.clone(), poll_interval, probe_local),
-            monitor_docker(&registry, shutdown, poll_interval, connect_docker),
+            monitor_docker(&registry, shutdown.clone(), poll_interval, connect_docker),
+            monitor_git(&registry, shutdown, poll_interval, probe_git),
         );
     })
 }
@@ -112,7 +115,7 @@ async fn monitor_local(
             res = probe(&targets) => match res {
                 Ok(map) => map,
                 Err(e) => {
-                    debug!(error = %e, "local port and git discovery task failed");
+                    debug!(error = %e, "local port discovery task failed");
                     HashMap::new()
                 }
             }
@@ -123,8 +126,7 @@ async fn monitor_local(
                 return;
             }
             let id = target.snapshot.workspace_id;
-            let ((mut ports, status, branch), mut sampled) =
-                local_by_ws.remove(&id).unwrap_or_default();
+            let (mut ports, mut sampled) = local_by_ws.remove(&id).unwrap_or_default();
             if sampled.iter().any(|root| root.live_pid().is_none()) {
                 // A pane can exit before its sample is published. Resample the
                 // surviving processes so their ports stay visible.
@@ -138,9 +140,59 @@ async fn monitor_local(
             if sampled.iter().any(|root| root.live_pid().is_none()) {
                 ports.clear();
             }
-            registry
-                .update_runtime_observations(id, None, ports, status, branch)
-                .await;
+            registry.update_local_ports(id, ports).await;
+        }
+    }
+}
+
+async fn monitor_git(
+    registry: &Registry,
+    mut shutdown: watch::Receiver<bool>,
+    period: Duration,
+    probe: impl Fn(&Path) -> Result<GitSample, String> + Clone + Send + 'static,
+) {
+    let mut interval = poll_interval(period);
+    let mut unavailable = HashSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => return,
+            _ = interval.tick() => {}
+        }
+
+        let targets = registry.git_monitor_targets().await;
+        unavailable.retain(|id| targets.contains_key(id));
+        let mut targets = targets.into_iter();
+        let mut probes = JoinSet::new();
+        loop {
+            while probes.len() < MAX_CONCURRENT_GIT_POLLS {
+                let Some((id, root)) = targets.next() else {
+                    break;
+                };
+                let probe = probe.clone();
+                probes.spawn_blocking(move || {
+                    let sample = probe(&root);
+                    (id, root, sample)
+                });
+            }
+            let finished = tokio::select! {
+                biased;
+                _ = wait_for_shutdown(&mut shutdown) => return,
+                result = probes.join_next() => result,
+            };
+            match finished {
+                Some(Ok((id, root, Ok(sample)))) => {
+                    unavailable.remove(&id);
+                    registry.update_git_observation(id, &root, sample).await;
+                }
+                Some(Ok((id, root, Err(error)))) => {
+                    if unavailable.insert(id) {
+                        debug!(workspace = %id, path = %root.display(), %error, "git unavailable; retaining last successful observation");
+                    }
+                }
+                Some(Err(error)) => debug!(%error, "git poll task failed"),
+                None => break,
+            }
         }
     }
 }
@@ -218,8 +270,8 @@ async fn monitor_docker(
     }
 }
 
-type LocalObservation = (Vec<PortMapping>, Option<GitWorkspaceStatus>, Option<String>);
-type LocalSample = (LocalObservation, Vec<MonitorRoot>);
+type LocalSample = (Vec<PortMapping>, Vec<MonitorRoot>);
+pub(crate) type GitSample = (Option<GitWorkspaceStatus>, Option<String>);
 pub(crate) type ComposeObservation = (Vec<ContainerHealth>, Vec<PortMapping>);
 
 fn probe_local_targets(
@@ -227,25 +279,12 @@ fn probe_local_targets(
 ) -> JoinHandle<HashMap<WorkspaceId, LocalSample>> {
     let targets: Vec<_> = targets
         .iter()
-        .map(|t| {
-            (
-                t.snapshot.workspace_id,
-                t.monitor_roots.clone(),
-                t.snapshot.root_dir.clone(),
-            )
-        })
+        .map(|t| (t.snapshot.workspace_id, t.monitor_roots.clone()))
         .collect();
     tokio::task::spawn_blocking(move || {
         targets
             .into_iter()
-            .map(|(id, roots, dir)| {
-                let (status, branch) = match worktree::git_workspace_status_and_branch(&dir) {
-                    Some((status, branch)) => (Some(status), branch),
-                    None => (None, None),
-                };
-                let (ports, sampled) = sample_ports(roots);
-                (id, ((ports, status, branch), sampled))
-            })
+            .map(|(id, roots)| (id, sample_ports(roots)))
             .collect()
     })
 }
@@ -291,6 +330,166 @@ mod tests {
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::{ActivityKind, PortSource, ServerEvent};
+
+    #[tokio::test]
+    async fn held_git_probe_does_not_block_ports_or_erase_last_success() {
+        use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+        use std::sync::{Mutex, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mode = if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        };
+        let registry = Arc::new(Registry::new(
+            Supervisor::with_mode(mode),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(16).0,
+        ));
+        let id = registry
+            .create_workspace("local".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap()
+            .id;
+
+        let mut events = registry.subscribe_events();
+        let (stop, shutdown) = watch::channel(false);
+        let (release, hold) = mpsc::channel();
+        let hold = Arc::new(Mutex::new(hold));
+        let (probe_started, mut probes) = tokio::sync::mpsc::unbounded_channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port = Arc::new(AtomicU16::new(3000));
+        let removed_git = Arc::new(AtomicBool::new(false));
+        let git_status = GitWorkspaceStatus {
+            is_worktree: true,
+            dirty: true,
+            ahead: 1,
+            behind: 0,
+        };
+        let monitor = spawn_runtime_monitor_with(
+            registry.clone(),
+            shutdown,
+            Duration::from_millis(40),
+            || None,
+            {
+                let port = port.clone();
+                move |targets| {
+                    let samples = targets
+                        .iter()
+                        .map(|target| {
+                            (
+                                target.snapshot.workspace_id,
+                                (
+                                    vec![PortMapping {
+                                        host_port: port.load(Ordering::SeqCst),
+                                        source: PortSource::LocalProcess,
+                                        container_port: None,
+                                        service: None,
+                                    }],
+                                    Vec::new(),
+                                ),
+                            )
+                        })
+                        .collect();
+                    tokio::spawn(async move { samples })
+                }
+            },
+            {
+                let removed_git = removed_git.clone();
+                move |_| {
+                    let call = calls.fetch_add(1, Ordering::SeqCst);
+                    let _ = probe_started.send(call);
+                    match call {
+                        0 => Ok((Some(git_status), Some("dev".into()))),
+                        1 => {
+                            hold.lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5))
+                                .map_err(|error| error.to_string())?;
+                            Err("injected transient Git error".into())
+                        }
+                        _ if removed_git.load(Ordering::SeqCst) => Ok((None, None)),
+                        _ => Err("injected transient Git error".into()),
+                    }
+                }
+            },
+        );
+
+        let wait = Duration::from_secs(2);
+        assert_eq!(
+            tokio::time::timeout(wait, probes.recv()).await.unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            tokio::time::timeout(wait, probes.recv()).await.unwrap(),
+            Some(1)
+        );
+        port.store(3100, Ordering::SeqCst);
+        tokio::time::timeout(wait, async {
+            loop {
+                if let ServerEvent::WorkspaceRuntimeUpdated {
+                    workspace_id,
+                    bound_ports,
+                    git_status: observed,
+                    git_branch,
+                    ..
+                } = events.recv().await.unwrap()
+                    && workspace_id == id
+                    && bound_ports.iter().any(|port| port.host_port == 3100)
+                {
+                    assert_eq!(observed, Some(git_status));
+                    assert_eq!(git_branch.as_deref(), Some("dev"));
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("ports should update while the Git worker is held");
+
+        let cursor = registry.read_activity(id, None).await.unwrap().cursor;
+        release.send(()).unwrap();
+        assert_eq!(
+            tokio::time::timeout(wait, probes.recv()).await.unwrap(),
+            Some(2)
+        );
+        assert!(
+            registry
+                .read_activity(id, Some(cursor))
+                .await
+                .unwrap()
+                .entries
+                .is_empty(),
+            "a failed Git observation must not produce an Activity entry"
+        );
+        let listed = registry.list_workspaces().await;
+        assert_eq!(listed[0].git_status, Some(git_status));
+        assert_eq!(listed[0].git_branch.as_deref(), Some("dev"));
+
+        removed_git.store(true, Ordering::SeqCst);
+        tokio::time::timeout(wait, async {
+            loop {
+                if let ServerEvent::WorkspaceRuntimeUpdated {
+                    workspace_id,
+                    bound_ports,
+                    git_status,
+                    git_branch,
+                    ..
+                } = events.recv().await.unwrap()
+                    && workspace_id == id
+                    && git_status.is_none()
+                    && git_branch.is_none()
+                {
+                    assert!(bound_ports.iter().any(|port| port.host_port == 3100));
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("a confirmed absence should clear the Git fields and retain ports");
+        stop.send(true).unwrap();
+        tokio::time::timeout(wait, monitor).await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn local_samples_keep_publishing_with_a_bounded_number_of_held_docker_requests() {
@@ -358,13 +557,14 @@ mod tests {
                         .map(|target| {
                             (
                                 target.snapshot.workspace_id,
-                                ((vec![local.clone()], None, Some("dev".into())), Vec::new()),
+                                (vec![local.clone()], Vec::new()),
                             )
                         })
                         .collect();
                     tokio::spawn(async move { samples })
                 }
             },
+            |_| Ok((None, Some("dev".into()))),
         );
 
         let wait = Duration::from_millis(1400);

@@ -165,13 +165,6 @@ impl RpcConnection {
         {
             return super::typed_actions::rpc_value(self.action(action).await?);
         }
-        self.call_legacy(payload).await
-    }
-
-    pub(super) async fn call_legacy(
-        &self,
-        payload: ClientMessage,
-    ) -> Result<ResponsePayload, RpcError> {
         let timeout = match &payload {
             ClientMessage::CreateWorktreeWorkspace { .. }
             | ClientMessage::CloseWorkspace { .. }

@@ -873,10 +873,9 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
     use daedalus_proto::actions_v2::ActionRequest;
 
     for (typed, bounded) in [(true, true), (true, false), (false, false)] {
-        let (client, mut peer) = ipc_pair().await;
-        let (tx, mut events) = mpsc::unbounded_channel();
-        let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
-        let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+        let (client, _peer) = ipc_pair().await;
+        let sink = Arc::new(super::test_support::NoopSink);
+        let mut conn = RpcConnection::new(client, sink);
         if typed {
             conn.capabilities
                 .action_v2_ids
@@ -897,58 +896,44 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
                 })
                 .collect(),
         };
-        tokio::time::timeout(WAIT, async {
-            let (result, ()) = tokio::join!(
-                super::terminal::scrollback(&conn, &sink, pane_id, 42, 244, 256, 400),
-                async {
-                    if bounded {
-                        let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
-                        let ClientMessage::ExecuteActionV2(call) = frame.payload else {
-                            panic!("expected typed scrollback");
-                        };
-                        assert_eq!(
-                            call.request,
-                            ActionRequest::TerminalScrollback {
-                                pane_id,
-                                offset_from_bottom: 244,
-                                count: 256,
-                            }
-                        );
-                        super::test_support::action_reply(
-                            &mut peer,
-                            frame.id,
-                            reply(0, 256).into(),
-                        )
-                        .await;
-                    } else {
-                        let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
-                        assert!(matches!(frame.payload, ClientMessage::GetScrollback {
-                            pane_id: id,
-                            offset_from_bottom: 100,
-                            count: 400,
-                        } if id == pane_id));
-                        write_frame(
-                            &mut peer,
-                            &ServerMessage::Response {
-                                id: frame.id,
-                                result: Ok(reply(0, 400)),
-                            },
-                        )
-                        .await
-                        .unwrap();
-                    }
+        let read = super::terminal_reads::Read::prepare(
+            &UiCommand::RequestScrollback {
+                pane_id,
+                generation: 42,
+                offset_from_bottom: 244,
+                count: 256,
+                live_rows: 400,
+            },
+            &conn,
+        )
+        .unwrap();
+        let payload = if bounded {
+            let ClientMessage::ExecuteActionV2(call) = &read.request else {
+                panic!("expected typed scrollback");
+            };
+            assert_eq!(
+                call.request,
+                ActionRequest::TerminalScrollback {
+                    pane_id,
+                    offset_from_bottom: 244,
+                    count: 256,
                 }
             );
-            result.unwrap();
-        })
-        .await
-        .unwrap();
+            reply(0, 256)
+        } else {
+            assert!(matches!(read.request, ClientMessage::GetScrollback {
+                pane_id: id,
+                offset_from_bottom: 100,
+                count: 400,
+            } if id == pane_id));
+            reply(0, 400)
+        };
         let UiEvent::ScrollbackLoaded {
             pane_id: actual,
             generation,
             total_scrollback,
             rows,
-        } = events.try_recv().unwrap()
+        } = read.reply(payload)
         else {
             panic!("expected the bounded page");
         };

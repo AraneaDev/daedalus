@@ -745,6 +745,7 @@ pub(crate) mod tests {
             }],
             port_offset: 0,
             compose_project_name: None,
+            compose_teardown_available: None,
             git_branch: None,
             git_status: None,
             bound_ports: Vec::new(),

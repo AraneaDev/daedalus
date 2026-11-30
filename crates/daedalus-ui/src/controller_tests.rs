@@ -402,6 +402,7 @@ fn workspace(name: &str) -> WorkspaceInfo {
         injected_env: Default::default(),
         port_offset: 0,
         compose_project_name: None,
+        compose_teardown_available: None,
         git_branch: None,
         git_status: None,
         bound_ports: vec![],
@@ -3207,4 +3208,155 @@ fn temporary_persistence_warning_clears_on_healthy_or_legacy_reconnect() {
             health == Some(TemporarySnapshotRejected)
         );
     }
+}
+
+#[test]
+fn accessibility_can_choose_send_and_cancel_failure_recipients() {
+    use accesskit::{Action, ActionRequest, TreeId};
+
+    let mut ws = workspace("Failure recipients");
+    let workspace_id = ws.id;
+    let original_agent = ws.panes[0].id;
+    let runner = ws.panes[2].id;
+    ws.panes[2].has_failure_trace = true;
+    let mut alternate = ws.panes[0].clone();
+    alternate.id = PaneId::new();
+    let chosen = alternate.id;
+    ws.panes.push(alternate);
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Agent, original_agent);
+    w.app.state.session_names.insert(chosen, "Reviewer".into());
+    w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
+    let mut controls = accessibility::TerminalControls::default();
+    let request =
+        |app: &DaedalusApp, controls: &mut accessibility::TerminalControls, label: &str, action| {
+            let tree = accessibility::workbench_tree(&app.state, 960., 640., 1., controls);
+            let (target_node, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) && node.supports_action(action))
+                .expect("actionable recipient control");
+            ActionRequest {
+                target_node: *target_node,
+                target_tree: TreeId::ROOT,
+                action,
+                data: None,
+            }
+        };
+    let old = request(&w.app, &mut controls, "Cancel", Action::Click);
+    let cancel = controls.choice_action(&mut w.app.state, &old).unwrap();
+    w.app.handle_ui_action(cancel);
+    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.idle());
+
+    w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
+    let reviewer = w.app.state.failure_recipient_label(chosen);
+    let focus = request(&w.app, &mut controls, &reviewer, Action::Focus);
+    assert!(controls.choice_action(&mut w.app.state, &old).is_none());
+    let focus = controls.choice_action(&mut w.app.state, &focus).unwrap();
+    w.app.handle_ui_action(focus);
+    assert_eq!(w.app.state.focused_pane_id(), Some(original_agent));
+    assert!(w.idle());
+    let send = request(&w.app, &mut controls, "Send failure", Action::Click);
+    let action = controls.choice_action(&mut w.app.state, &send).unwrap();
+    w.app.handle_ui_action(action);
+    assert!(
+        matches!(w.command(), UiCommand::ForwardRunnerFailureToAgent { runner_pane_id, agent_pane_id }
+        if (runner_pane_id, agent_pane_id) == (runner, chosen))
+    );
+    assert_eq!(w.app.state.focused_pane_id(), Some(chosen));
+}
+
+#[test]
+fn find_reports_a_match_entirely_beyond_the_passive_pane_width() {
+    use daedalus_proto::SearchMatch;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Wide passive pane");
+    ws.panes[0].cols = 120;
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.toggle_search(pane_id);
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let mut layout = w.app.layout_for(metrics);
+    layout
+        .panes
+        .iter_mut()
+        .find(|pane| pane.role == PaneRole::Agent)
+        .unwrap()
+        .cols = 40;
+    let bar = layout.terminal_search_bar(&w.app.state, 1.);
+    let mut controls = accessibility::TerminalControls::default();
+    for (start_col, expected) in [(90, "Off-screen"), (38, "(1/1)")] {
+        let search = w.app.state.search.as_mut().unwrap();
+        search.set_query("needle".into());
+        search.set_results(
+            0,
+            vec![SearchMatch {
+                abs_row: 0,
+                start_col,
+                end_col: start_col + 6,
+            }],
+        );
+        let tree = accessibility::workbench_tree_with_layout(
+            &w.app.state,
+            960.,
+            640.,
+            1.,
+            &mut controls,
+            bar,
+            Some(&layout),
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(expected))
+        );
+    }
+}
+
+#[test]
+fn close_uses_authoritative_compose_availability_on_open_and_submit() {
+    use accesskit::Action;
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("External Compose");
+    let id = ws.id;
+    ws.compose_project_name = Some("external".into());
+    ws.compose_teardown_available = Some(false);
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.open_close_modal_for_workspace(id);
+    assert!(!w.app.state.close_modal.compose_down);
+    w.app.handle_ui_action(UiAction::CloseModalToggleCompose);
+    assert!(!w.app.state.close_modal.compose_down);
+
+    let mut controls = accessibility::TerminalControls::default();
+    let rendered = accessibility::workbench_tree(&w.app.state, 960., 640., 1., &mut controls);
+    let compose = rendered
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Stop Docker Compose"));
+    assert!(
+        compose.is_none_or(|(_, node)| node.is_disabled() && !node.supports_action(Action::Click))
+    );
+
+    w.app.state.close_modal.close();
+    ws.compose_teardown_available = None;
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.open_close_modal_for_workspace(id);
+    assert!(w.app.state.close_modal.compose_down);
+
+    ws.compose_teardown_available = Some(false);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.confirm_close_workspace();
+    assert!(
+        matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
+    );
 }

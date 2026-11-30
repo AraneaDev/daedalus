@@ -2497,3 +2497,118 @@ async fn reconnect_hydrates_surviving_pane_before_ready_and_recents_do_not_delay
     .await
     .expect("bridge stalled during reconnect or recents fetch");
 }
+
+#[tokio::test]
+async fn held_terminal_reads_leave_input_and_primary_connection_available() {
+    use daedalus_proto::PaneId;
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(
+        peer: &mut TcpStream,
+        id: u64,
+        result: Result<ResponsePayload, daedalus_proto::ProtoError>,
+    ) {
+        write_frame(peer, &ServerMessage::Response { id, result })
+            .await
+            .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let auth = ClientMessage::Authenticate {
+        token: "terminal-read-token".into(),
+    };
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            bootstrap_explicit_dir: false,
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("terminal-read-token".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for (expected, response) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(Default::default())),
+            (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            reply(&mut main, request.id, Ok(response)).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let pane_id = PaneId::new();
+        let input_pane = PaneId::new();
+        let search = |query: &str, generation| UiCommand::SearchPane {
+            pane_id, query: query.into(), case_sensitive: false, generation,
+        };
+        for command in [
+            search("first", 7),
+            UiCommand::RequestScrollback { pane_id, generation: 9, offset_from_bottom: 1, count: 2, live_rows: 2 },
+        ] {
+            let is_search = matches!(command, UiCommand::SearchPane { .. });
+            assert!(bridge.send(command));
+            let (mut background, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut main) => {
+                    panic!("terminal read occupied the primary connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut background, request.id, Ok(ResponsePayload::Ok)).await;
+            let read: Request = read_frame(&mut background).await.unwrap().unwrap();
+            if is_search {
+                assert!(matches!(read.payload, ClientMessage::SearchPane { pane_id: pane, ref query, .. } if pane == pane_id && query == "first"));
+            } else {
+                assert!(matches!(read.payload, ClientMessage::GetScrollback { pane_id: pane, count: 2, .. } if pane == pane_id));
+            }
+            let bytes = b"another pane\n".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id: input_pane, data: bytes.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id: input_pane, data: bytes });
+            reply(&mut main, input.id, Ok(ResponsePayload::Ok)).await;
+            if is_search {
+                assert!(bridge.send(search("superseded", 8)));
+                assert!(bridge.send(search("latest", 10)));
+                assert!(bridge.send(UiCommand::SendInput { pane_id: input_pane, data: b"barrier".to_vec() }));
+                let barrier: Request = read_frame(&mut main).await.unwrap().unwrap();
+                reply(&mut main, barrier.id, Ok(ResponsePayload::Ok)).await;
+                reply(&mut background, read.id, Ok(ResponsePayload::SearchMatches { pane_id, total_scrollback: 2, matches: vec![] })).await;
+                let (mut newest, _) = listener.accept().await.unwrap();
+                let request: Request = read_frame(&mut newest).await.unwrap().unwrap();
+                assert_eq!(request.payload, auth);
+                reply(&mut newest, request.id, Ok(ResponsePayload::Ok)).await;
+                let request: Request = read_frame(&mut newest).await.unwrap().unwrap();
+                assert!(matches!(request.payload, ClientMessage::SearchPane { ref query, .. } if query == "latest"));
+                reply(&mut newest, request.id, Err(daedalus_proto::ProtoError::InvalidRequest("search denied in fixture".into()))).await;
+                loop {
+                    match events.recv().await.unwrap() {
+                        UiEvent::SearchFailed { pane_id: pane, generation: 10, message } => {
+                            assert_eq!(pane, pane_id);
+                            assert!(message.contains("search denied in fixture"));
+                            break;
+                        }
+                        UiEvent::SearchResults { generation: 7 | 8, .. } => panic!("superseded search published"),
+                        UiEvent::Disconnected => panic!("the terminal-read failure closed the primary connection"),
+                        _ => {}
+                    }
+                }
+            } else {
+                reply(&mut background, read.id, Ok(ResponsePayload::ScrollbackRows { pane_id, total_scrollback: 2, rows: vec![] })).await;
+                loop {
+                    if let UiEvent::ScrollbackLoaded { pane_id: pane, generation: 9, .. } = events.recv().await.unwrap() {
+                        assert_eq!(pane, pane_id);
+                        break;
+                    }
+                }
+            }
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("a secondary terminal read stalled the fixture");
+}

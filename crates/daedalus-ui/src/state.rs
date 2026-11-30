@@ -112,6 +112,7 @@ pub enum ConnectionState {
 
 #[derive(Debug)]
 pub struct FailureRecipients {
+    pub session: uuid::Uuid,
     pub workspace: WorkspaceId,
     pub runner: PaneId,
     pub agents: Vec<PaneId>,
@@ -897,6 +898,7 @@ impl AppState {
             .position(|id| Some(*id) == current)
             .unwrap_or(0);
         Ok(FailureRecipients {
+            session: uuid::Uuid::new_v4(),
             workspace: ws.id,
             runner,
             agents,

@@ -14,6 +14,7 @@ mod rpc;
 mod session_init;
 mod setup;
 pub(crate) mod terminal;
+mod terminal_reads;
 mod typed_actions;
 mod widget_lane;
 mod workspace;
@@ -467,6 +468,11 @@ pub enum UiEvent {
         total_scrollback: usize,
         rows: Vec<GridRow>,
     },
+    ScrollbackFailed {
+        pane_id: PaneId,
+        generation: u64,
+        message: String,
+    },
     SearchFailed {
         pane_id: PaneId,
         generation: u64,
@@ -718,6 +724,7 @@ async fn session_loop(
     let membership = conn.membership_notifications();
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
+    let mut terminal_reads = terminal_reads::Lane::new(endpoint, auth_token, sink);
     let mut agent_board = JoinSet::new();
     let mut action_feed = JoinSet::new();
     let mut recents = JoinSet::new();
@@ -761,6 +768,7 @@ async fn session_loop(
                 }
             }
             _ = widgets.join_next(), if widgets.has_jobs() => {}
+            _ = terminal_reads.complete_next(), if terminal_reads.has_jobs() => {}
             _ = repo_status.join_next(), if repo_status.has_job() => {}
             Some(Ok(event)) = agent_board.join_next(), if !agent_board.is_empty() => {
                 if let Some(event) = event { sink.emit(event); }
@@ -796,6 +804,10 @@ async fn session_loop(
                 };
                 if matches!(cmd, UiCommand::Shutdown) {
                     return;
+                }
+                if let Some(read) = terminal_reads::Read::prepare(&cmd, conn) {
+                    terminal_reads.enqueue(read);
+                    continue;
                 }
                 if matches!(cmd, UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }) {
                     if let Some(local) = &mut local_client {
@@ -1258,31 +1270,8 @@ async fn handle_command(
         UiCommand::RequestSnapshot { pane_id } => {
             terminal::snapshot(conn, sink, pane_id).await?;
         }
-        UiCommand::RequestScrollback {
-            pane_id,
-            generation,
-            offset_from_bottom,
-            count,
-            live_rows,
-        } => {
-            terminal::scrollback(
-                conn,
-                sink,
-                pane_id,
-                generation,
-                offset_from_bottom,
-                count,
-                live_rows,
-            )
-            .await?;
-        }
-        UiCommand::SearchPane {
-            pane_id,
-            query,
-            case_sensitive,
-            generation,
-        } => {
-            terminal::search(conn, sink, pane_id, query, case_sensitive, generation).await?;
+        UiCommand::RequestScrollback { .. } | UiCommand::SearchPane { .. } => {
+            unreachable!("terminal reads use the read lane");
         }
         UiCommand::EnsureWorkspacePanes {
             workspace_id,

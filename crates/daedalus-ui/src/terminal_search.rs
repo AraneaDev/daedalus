@@ -1,15 +1,8 @@
 use super::DaedalusApp;
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::input::{UiAction, filter_modal_text};
-use daedalus_ui::layout::Rect;
 
 impl DaedalusApp {
-    pub(super) fn search_bar_bounds(&self) -> Option<Rect> {
-        let metrics = self.viewport_metrics()?;
-        self.layout_for(metrics)
-            .terminal_search_bar(&self.state, metrics.scale_factor)
-    }
-
     pub(super) fn run_pane_search(&self) {
         let Some(ref search) = self.state.search else {
             return;

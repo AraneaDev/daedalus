@@ -107,19 +107,20 @@ impl Registry {
         } else {
             Trigger::Timer
         };
-        let workspaces = self
-            .workspaces
-            .read()
-            .await
-            .values()
-            .filter(|workspace| runner.is_none_or(|id| workspace.id == id))
-            .map(|workspace| {
-                (
-                    workspace.to_info(Vec::new()),
-                    workspace.widget_commands.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let workspaces = {
+            let workspaces = self.workspaces.read().await;
+            let reserved = self.retired_compose_projects.read().await;
+            workspaces
+                .values()
+                .filter(|workspace| runner.is_none_or(|id| workspace.id == id))
+                .map(|workspace| {
+                    (
+                        workspace.to_info(Vec::new(), &reserved),
+                        workspace.widget_commands.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         for (workspace, commands) in workspaces {
             let Ok(state) = self
                 .workbench_for_registration(workspace.id, commands.clone())
@@ -160,8 +161,9 @@ impl Registry {
             let workspace = workspaces
                 .get(&id)
                 .ok_or(ProtoError::WorkspaceNotFound(id))?;
+            let reserved = self.retired_compose_projects.read().await;
             (
-                workspace.snapshot_handles(&panes),
+                workspace.snapshot_handles(&panes, &reserved),
                 workspace.widget_commands.clone(),
             )
         };

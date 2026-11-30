@@ -9,6 +9,23 @@ mod elements;
 mod sharing;
 
 impl SettingsDialog {
+    pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
+        let detail_session = self.custom.detail_session();
+        let widget_targets_changed = self.custom.state.as_ref().is_some_and(|previous| {
+            previous
+                .document
+                .widgets
+                .iter()
+                .map(|widget| &widget.id)
+                .ne(snapshot.document.widgets.iter().map(|widget| &widget.id))
+        });
+        self.custom.accept_snapshot(snapshot);
+        if widget_targets_changed || self.custom.detail_session() != detail_session {
+            // The same ordinal Settings control may now refer to a different widget or action.
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub(super) fn appearance_choice_selected(&self, control: Control) -> bool {
         let Some(draft) = &self.custom.draft else {
             return false;

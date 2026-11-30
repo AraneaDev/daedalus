@@ -1,6 +1,7 @@
 use super::git_command::{GIT_PROBE_TIMEOUT, run_git_with_timeout, run_git_with_timeout_for};
 use daedalus_proto::GitWorkspaceStatus;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::Path;
 
 /// Returns the currently checked-out branch name in `dir`, or `None` for detached HEAD or non-git directories.
@@ -88,8 +89,26 @@ pub fn git_workspace_status_and_branch(
 }
 
 pub(crate) fn git_observation(path: &Path) -> Option<GitObservation> {
-    if !path.is_dir() {
-        return None;
+    try_git_observation(path).ok().flatten()
+}
+
+pub(crate) fn probe_git_status_and_branch(
+    path: &Path,
+) -> Result<(Option<GitWorkspaceStatus>, Option<String>), String> {
+    Ok(match try_git_observation(path)? {
+        Some(observation) => (Some(observation.status), observation.branch),
+        None => (None, None),
+    })
+}
+
+fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.to_string()),
     }
 
     let is_worktree = path.join(".git").is_file();
@@ -98,11 +117,30 @@ pub(crate) fn git_observation(path: &Path) -> Option<GitObservation> {
         OsStr::new("--porcelain=v2"),
         OsStr::new("--branch"),
     ];
-    let out = run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT).ok()?;
+    let out = run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT)?;
     if !out.status.success() {
-        return None;
+        let error = out.stderr.trim();
+        if error == "fatal: this operation must be run in a work tree"
+            || (error.starts_with("fatal: not a git repository ") && !has_repository_marker(path)?)
+        {
+            return Ok(None);
+        }
+        return Err(format!("git status failed ({}): {error}", out.status));
     }
-    Some(parse_git_status_v2(&out.stdout, is_worktree))
+    Ok(Some(parse_git_status_v2(&out.stdout, is_worktree)))
+}
+
+fn has_repository_marker(path: &Path) -> Result<bool, String> {
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    // A damaged .git entry can make Git report the same error as a plain directory.
+    for dir in path.ancestors() {
+        match dir.join(".git").symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(false)
 }
 
 /// Queries [`GitWorkspaceStatus`] for `path` with a 2s timeout, returning `None` if not a git repo.
@@ -113,6 +151,31 @@ pub fn git_workspace_status(path: &Path) -> Option<GitWorkspaceStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_runtime_probe_distinguishes_absence_from_index_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let plain = temp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert_eq!(probe_git_status_and_branch(&plain).unwrap(), (None, None));
+
+        let repo = super::super::tests::init_temp_repo(temp.path(), "repo");
+        let (status, branch) = probe_git_status_and_branch(&repo).unwrap();
+        assert!(status.is_some());
+        assert_eq!(branch.as_deref(), Some("main"));
+        std::fs::write(repo.join(".git/index"), "broken").unwrap();
+        assert!(
+            probe_git_status_and_branch(&repo)
+                .unwrap_err()
+                .contains("index file smaller than expected")
+        );
+        let nested = repo.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "broken\n").unwrap();
+        assert!(probe_git_status_and_branch(&nested).is_err());
+        std::fs::rename(repo.join(".git"), repo.join("saved-git")).unwrap();
+        assert_eq!(probe_git_status_and_branch(&nested).unwrap(), (None, None));
+    }
 
     #[test]
     fn parses_git_status_v2_ahead_behind_and_dirty_lines() {

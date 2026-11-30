@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::choice_dialogs::ChoiceControls;
+use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
 use super::{bounds, named, overlay, workspace_controls::WorkspaceControls};
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{PaneId, WorkspaceId};
@@ -36,6 +36,7 @@ pub(crate) struct TerminalControls {
     widgets: HashMap<(WorkspaceId, String), NodeId>,
     widget_cells: HashMap<WidgetCellId, NodeId>,
     choices: ChoiceControls,
+    failure_recipients: FailureRecipientControls,
 }
 
 pub(super) fn next_control_group(serial: &mut u64) -> NodeId {
@@ -52,8 +53,13 @@ impl TerminalControls {
         nodes: &mut Vec<(NodeId, Node)>,
         viewport: (f32, f32, f32),
     ) -> NodeId {
-        self.choices
-            .append(state, id, dialog, nodes, viewport, &mut self.serial)
+        if id == super::FAILURE_RECIPIENTS {
+            self.failure_recipients
+                .append(state, id, dialog, nodes, viewport, &mut self.serial)
+        } else {
+            self.choices
+                .append(state, id, dialog, nodes, viewport, &mut self.serial)
+        }
     }
 
     pub(crate) fn choice_action(
@@ -61,7 +67,11 @@ impl TerminalControls {
         state: &mut AppState,
         request: &ActionRequest,
     ) -> Option<daedalus_ui::input::UiAction> {
-        self.choices.action(state, request)
+        if state.active_overlay() == Some(daedalus_ui::state::ActiveOverlay::FailureRecipients) {
+            self.failure_recipients.action(state, request)
+        } else {
+            self.choices.action(state, request)
+        }
     }
 
     pub(super) fn append_sidebar(

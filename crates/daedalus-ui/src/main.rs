@@ -552,6 +552,16 @@ impl DaedalusApp {
             UiAction::CopySelection => self.copy_focused_selection(),
             UiAction::PasteClipboard => self.paste_clipboard_to_focused(),
             UiAction::ForwardFailureToAgent => self.forward_runner_failure_to_agent(),
+            UiAction::FailureRecipientConfirm => {
+                if let Some(choices) = self.state.failure_recipients.take() {
+                    self.send_failure_to_recipient(choices);
+                }
+                self.request_redraw();
+            }
+            UiAction::FailureRecipientCancel => {
+                self.state.failure_recipients = None;
+                self.request_redraw();
+            }
             UiAction::FontZoomIn => self.apply_font_size_delta(1.0),
             UiAction::FontZoomOut => self.apply_font_size_delta(-1.0),
             UiAction::FontZoomReset => self.set_font_size(self.ui_config.font_size),
@@ -638,11 +648,11 @@ impl DaedalusApp {
             match logical_key {
                 Key::Named(NamedKey::ArrowUp) => choices.advance(-1),
                 Key::Named(NamedKey::ArrowDown) => choices.advance(1),
-                Key::Named(NamedKey::Escape) => self.state.failure_recipients = None,
+                Key::Named(NamedKey::Escape) => {
+                    self.handle_ui_action(UiAction::FailureRecipientCancel)
+                }
                 Key::Named(NamedKey::Enter) if !repeat => {
-                    if let Some(choices) = self.state.failure_recipients.take() {
-                        self.send_failure_to_recipient(choices);
-                    }
+                    self.handle_ui_action(UiAction::FailureRecipientConfirm);
                 }
                 _ => {}
             }

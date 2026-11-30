@@ -35,7 +35,7 @@ use daedalus_proto::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, broadcast};
+use tokio::sync::{Mutex, RwLock, broadcast};
 
 struct WorkspaceRecord {
     id: WorkspaceId,
@@ -76,7 +76,11 @@ impl WorkspaceRecord {
         Ok(())
     }
 
-    fn to_info(&self, panes: Vec<PaneSummary>) -> WorkspaceInfo {
+    fn to_info(
+        &self,
+        panes: Vec<PaneSummary>,
+        reserved_projects: &BTreeSet<String>,
+    ) -> WorkspaceInfo {
         WorkspaceInfo {
             id: self.id,
             name: self.name.clone(),
@@ -97,19 +101,24 @@ impl WorkspaceRecord {
             manifest: self.manifest.clone(),
             project: self.project.clone(),
             setup: None,
+            compose_teardown_available: Some(matches!(
+                self.compose_teardown_project(reserved_projects),
+                Ok(Some(_))
+            )),
         }
     }
 
     fn snapshot_handles(
         &self,
         panes: &HashMap<PaneId, PaneHandle>,
+        reserved_projects: &BTreeSet<String>,
     ) -> (WorkspaceInfo, Vec<PaneHandle>) {
         let handles = self
             .pane_ids
             .iter()
             .filter_map(|id| panes.get(id).cloned())
             .collect();
-        (self.to_info(Vec::new()), handles)
+        (self.to_info(Vec::new(), reserved_projects), handles)
     }
 
     fn to_persisted(&self) -> PersistedWorkspace {
@@ -145,6 +154,27 @@ impl WorkspaceRecord {
             )));
         }
         Ok(self.compose_project_name.clone())
+    }
+}
+
+struct WorkspaceCloseOptions {
+    compose_down: bool,
+    remove_worktree: bool,
+    force_remove_worktree: bool,
+    persist: bool,
+}
+
+struct WorkspaceCleanupCommands {
+    compose_down: fn(&Path, &str) -> Result<(), String>,
+    remove_worktree: fn(&Path, bool) -> Result<(), WorktreeError>,
+}
+
+impl Default for WorkspaceCleanupCommands {
+    fn default() -> Self {
+        Self {
+            compose_down: isolation::run_compose_down,
+            remove_worktree: worktree::remove_worktree,
+        }
     }
 }
 
@@ -600,7 +630,10 @@ impl Registry {
         &self,
         record: WorkspaceRecord,
     ) -> Result<WorkspaceInfo, ProtoError> {
-        let info = record.to_info(Vec::new());
+        let info = {
+            let reserved = self.retired_compose_projects.read().await;
+            record.to_info(Vec::new(), &reserved)
+        };
         self.commit_workspace_change(WorkspaceChange::Register(Box::new(record)))
             .await?;
         Ok(info)
@@ -699,9 +732,10 @@ impl Registry {
         let mut snapshot: Vec<(WorkspaceInfo, Vec<PaneHandle>)> = {
             let ws_map = self.workspaces.read().await;
             let pane_map = self.panes.read().await;
+            let reserved = self.retired_compose_projects.read().await;
             ws_map
                 .values()
-                .map(|ws| ws.snapshot_handles(&pane_map))
+                .map(|ws| ws.snapshot_handles(&pane_map, &reserved))
                 .collect()
         };
 
@@ -731,7 +765,8 @@ impl Registry {
             )?;
             let ws = &workspaces[&id];
             let panes = self.panes.read().await;
-            ws.snapshot_handles(&panes)
+            let reserved = self.retired_compose_projects.read().await;
+            ws.snapshot_handles(&panes, &reserved)
         };
         let mut info = Self::with_pane_summaries(info, handles).await;
         self.attach_project_setup(&mut info).await;
@@ -797,10 +832,13 @@ impl Registry {
         let result = self
             .close_workspace_internal(
                 workspace_id,
-                compose_down,
-                remove_worktree,
-                force_remove_worktree,
-                true,
+                WorkspaceCloseOptions {
+                    compose_down,
+                    remove_worktree,
+                    force_remove_worktree,
+                    persist: true,
+                },
+                WorkspaceCleanupCommands::default(),
                 &mut committed,
             )
             .await;
@@ -810,18 +848,22 @@ impl Registry {
     async fn close_workspace_internal(
         &self,
         workspace_id: WorkspaceId,
-        compose_down: bool,
-        remove_worktree: bool,
-        force_remove_worktree: bool,
-        persist: bool,
+        options: WorkspaceCloseOptions,
+        commands: WorkspaceCleanupCommands,
         committed: &mut bool,
     ) -> Result<(), ProtoError> {
+        let WorkspaceCloseOptions {
+            compose_down,
+            remove_worktree,
+            force_remove_worktree,
+            persist,
+        } = options;
         let create_guard = if remove_worktree || compose_down {
             Some(self.create_lock.clone().lock_owned().await)
         } else {
             None
         };
-        let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let (root_dir, project, remove_worktree) = {
             let workspaces = self.workspaces.read().await;
             let ws = workspaces
@@ -876,35 +918,64 @@ impl Registry {
             self.stop_workspace_pane(&handle).await;
         }
 
-        let compose_removed = project.is_some();
-        if let Err(error) = Self::remove_workspace_resources(
-            root_dir,
-            project,
-            removal,
-            force_remove_worktree,
-            create_guard,
-        )
-        .await
-        {
-            if had_panes {
-                self.notify_membership();
+        let (create_guard, _lifecycle) = if project.is_some() || removal.is_some() {
+            let workspaces = self.workspaces.clone();
+            let (result, cleaned, guards) = tokio::task::spawn_blocking(move || {
+                // Hold both guards if the blocking operation outlives its caller.
+                let mut cleaned = false;
+                let result = (|| {
+                    if let Some(project) = project {
+                        (commands.compose_down)(&root_dir, &project).map_err(|error| {
+                            ProtoError::IoError(format!(
+                                "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
+                            ))
+                        })?;
+                        // Record each completed step before attempting another side effect.
+                        if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
+                            ws.compose_removed = true;
+                        }
+                        cleaned = true;
+                    }
+                    if let Some(checkout) = removal {
+                        (commands.remove_worktree)(&checkout, force_remove_worktree)
+                            .map_err(map_worktree_error)?;
+                        if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
+                            ws.worktree_removed = true;
+                        }
+                        cleaned = true;
+                    }
+                    Ok(())
+                })();
+                (result, cleaned, (create_guard, lifecycle))
+            })
+            .await
+            .map_err(|error| {
+                if *committed {
+                    self.notify_membership();
+                }
+                ProtoError::Internal(format!("workspace cleanup task failed: {error}"))
+            })?;
+            *committed |= cleaned;
+            if let Err(error) = result {
+                if *committed {
+                    self.notify_membership();
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+            guards
+        } else {
+            (create_guard, lifecycle)
+        };
+        // Cleanup has recorded its effects. Other registrations can proceed
+        // while this workspace publishes its close and evicts cached state.
+        drop(create_guard);
 
         if persist {
-            if (compose_removed || remove_worktree)
-                && let Some(workspace) = self.workspaces.write().await.get_mut(&workspace_id)
-            {
-                workspace.compose_removed |= compose_removed;
-                workspace.worktree_removed |= remove_worktree;
-                *committed = true;
-            }
             if let Err(error) = self
                 .commit_workspace_change(WorkspaceChange::Close(workspace_id))
                 .await
             {
-                if had_panes || compose_removed || remove_worktree {
+                if *committed {
                     self.notify_membership();
                     return Err(ProtoError::IoError(format!(
                         "Workspace cleanup completed and the registration was retained for retry. {error}"
@@ -971,54 +1042,23 @@ impl Registry {
         .map_err(|error| ProtoError::Internal(format!("worktree validation task failed: {error}")))?
     }
 
-    async fn remove_workspace_resources(
-        root_dir: PathBuf,
-        compose_project: Option<String>,
-        removal: Option<PathBuf>,
-        force_remove_worktree: bool,
-        create_guard: Option<OwnedMutexGuard<()>>,
-    ) -> Result<(), ProtoError> {
-        let create_guard = if let Some(project) = compose_project {
-            let (cleanup, guard) =
-                tokio::task::spawn_blocking(move || (isolation::run_compose_down(&root_dir, &project), create_guard))
-                    .await
-                    .map_err(|error| {
-                        ProtoError::Internal(format!(
-                            "panes stopped; workspace retained for retry after Compose teardown task failed: {error}"
-                        ))
-                    })?;
-            cleanup.map_err(|error| {
-                ProtoError::IoError(format!(
-                    "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
-                ))
-            })?;
-            guard
-        } else {
-            create_guard
-        };
-
-        if let Some(checkout) = removal {
-            tokio::task::spawn_blocking(move || {
-                // The blocking cleanup can outlive its caller after a disconnect.
-                let _create_guard = create_guard;
-                worktree::remove_worktree(&checkout, force_remove_worktree)
-            })
-            .await
-            .map_err(|error| {
-                ProtoError::Internal(format!("worktree removal task failed: {error}"))
-            })?
-            .map_err(map_worktree_error)?;
-        }
-        Ok(())
-    }
-
     /// Closes all active workspaces and their PTY panes during daemon shutdown
     /// without clearing persisted `state.json`.
     pub async fn close_all(&self) {
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {
             let _ = self
-                .close_workspace_internal(id, false, false, false, false, &mut false)
+                .close_workspace_internal(
+                    id,
+                    WorkspaceCloseOptions {
+                        compose_down: false,
+                        remove_worktree: false,
+                        force_remove_worktree: false,
+                        persist: false,
+                    },
+                    WorkspaceCleanupCommands::default(),
+                    &mut false,
+                )
                 .await;
         }
     }
@@ -1212,6 +1252,55 @@ impl Registry {
                 }
             })
             .collect()
+    }
+
+    pub(crate) async fn git_monitor_targets(&self) -> HashMap<WorkspaceId, PathBuf> {
+        self.workspaces
+            .read()
+            .await
+            .values()
+            .map(|workspace| (workspace.id, workspace.root_dir.clone()))
+            .collect()
+    }
+
+    pub(crate) async fn update_local_ports(
+        &self,
+        workspace_id: WorkspaceId,
+        local_ports: Vec<PortMapping>,
+    ) -> bool {
+        self.apply_runtime_observation(workspace_id, |ws| {
+            let mut bound_ports: Vec<_> = ws
+                .bound_ports
+                .iter()
+                .filter(|port| port.source == PortSource::Docker)
+                .cloned()
+                .collect();
+            bound_ports.extend(local_ports);
+            Some(RuntimeObservation {
+                bound_ports,
+                containers: ws.containers.clone(),
+                git_status: ws.git_status,
+                git_branch: ws.git_branch.clone(),
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn update_git_observation(
+        &self,
+        workspace_id: WorkspaceId,
+        root: &Path,
+        (git_status, git_branch): crate::runtime_monitor::GitSample,
+    ) -> bool {
+        self.apply_runtime_observation(workspace_id, |ws| {
+            (ws.root_dir == root).then(|| RuntimeObservation {
+                bound_ports: ws.bound_ports.clone(),
+                containers: ws.containers.clone(),
+                git_status,
+                git_branch,
+            })
+        })
+        .await
     }
 
     pub(crate) async fn compose_monitor_targets(&self) -> HashMap<WorkspaceId, String> {
@@ -2662,6 +2751,19 @@ SHARED_KEY = "from_manifest"
             .await
             .unwrap();
         assert_eq!(managed.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(managed.compose_teardown_available, Some(true));
+        assert_eq!(external.compose_teardown_available, Some(false));
+        assert_eq!(manifest.compose_teardown_available, Some(false));
+        assert_eq!(
+            registry
+                .list_workspaces()
+                .await
+                .into_iter()
+                .find(|entry| entry.id == managed.id)
+                .unwrap()
+                .compose_teardown_available,
+            Some(false)
+        );
         assert_eq!(external.compose_project_name.as_deref(), Some("managed"));
         assert_eq!(external.injected_env["COMPOSE_PROJECT_NAME"], "managed");
         assert_eq!(external.injected_env["FIXTURE_ENV"], "initial launch only");
@@ -2699,6 +2801,8 @@ SHARED_KEY = "from_manifest"
             .find(|entry| entry.id == external.id)
             .unwrap();
         assert_ne!(managed.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(managed.compose_teardown_available, Some(true));
+        assert_eq!(external.compose_teardown_available, Some(false));
         assert_eq!(external.compose_project_name.as_deref(), Some("managed"));
         assert_eq!(external.injected_env["COMPOSE_PROJECT_NAME"], "managed");
         assert!(!external.injected_env.contains_key("FIXTURE_ENV"));
@@ -3063,6 +3167,120 @@ SHARED_KEY = "from_manifest"
     }
 
     #[tokio::test]
+    async fn close_retry_does_not_repeat_successful_compose_teardown() {
+        fn record_compose_down(checkout: &Path, project: &str) -> Result<(), String> {
+            let marker = checkout.parent().unwrap().join("compose-done");
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(marker)
+                .map_err(|error| error.to_string())?;
+            assert_eq!(project, "cleanup-fixture");
+            Ok(())
+        }
+
+        fn remove_after_first_attempt(checkout: &Path, force: bool) -> Result<(), WorktreeError> {
+            let parent = checkout.parent().unwrap();
+            assert!(parent.join("compose-done").is_file());
+            let marker = parent.join("git-attempted");
+            if !marker.exists() {
+                std::fs::write(marker, "").unwrap();
+                return Err(WorktreeError::GitFailed(
+                    "injected worktree removal error".into(),
+                ));
+            }
+            worktree::remove_worktree(checkout, force)
+        }
+
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("compose.yml"), "services: {}\n").unwrap();
+        git(&["add", "compose.yml"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "-m",
+            "initial",
+        ]);
+        let checkout = dir.path().join("linked");
+        git(&["worktree", "add", "--detach", checkout.to_str().unwrap()]);
+
+        let registry = test_registry(dir.path());
+        let workspace = registry
+            .create_workspace("cleanup-fixture".into(), checkout.clone(), HashMap::new())
+            .await
+            .unwrap();
+        assert!(workspace.panes.is_empty());
+        assert_eq!(workspace.compose_teardown_available, Some(true));
+        let mut events = registry.subscribe_events();
+        let close = || async {
+            let mut committed = false;
+            let result = registry
+                .close_workspace_internal(
+                    workspace.id,
+                    WorkspaceCloseOptions {
+                        compose_down: true,
+                        remove_worktree: true,
+                        force_remove_worktree: true,
+                        persist: true,
+                    },
+                    WorkspaceCleanupCommands {
+                        compose_down: record_compose_down,
+                        remove_worktree: remove_after_first_attempt,
+                    },
+                    &mut committed,
+                )
+                .await;
+            (result, committed)
+        };
+
+        let (result, first_committed) = close().await;
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("injected worktree removal error")
+        );
+        assert!(
+            first_committed,
+            "successful teardown is a committed effect even without panes"
+        );
+        assert!(checkout.is_dir());
+        assert_eq!(
+            events.try_recv().unwrap(),
+            ServerEvent::WorkspaceMembershipChanged
+        );
+        let retained = registry.list_workspaces().await;
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].id, workspace.id);
+        assert_eq!(retained[0].compose_teardown_available, Some(false));
+
+        let (result, retry_committed) = close().await;
+        result.unwrap();
+        assert!(retry_committed);
+        assert!(!checkout.exists());
+        assert!(registry.list_workspaces().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn failed_worktree_snapshot_rolls_back_creation_and_allows_close_retry() {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
@@ -3161,13 +3379,16 @@ SHARED_KEY = "from_manifest"
         for name in ["blocked", "closing", "unrelated"] {
             let root = dir.path().join(name);
             std::fs::create_dir(&root).unwrap();
-            ids.push(
-                registry
-                    .create_workspace(name.into(), root, HashMap::new())
-                    .await
-                    .unwrap()
-                    .id,
-            );
+            let has_compose = name == "closing";
+            if has_compose {
+                std::fs::write(root.join("compose.yml"), "services: {}\n").unwrap();
+            }
+            let workspace = registry
+                .create_workspace(name.into(), root, HashMap::new())
+                .await
+                .unwrap();
+            assert_eq!(workspace.compose_teardown_available, Some(has_compose));
+            ids.push(workspace.id);
         }
         let [blocked, closing, unrelated] = ids[..] else {
             unreachable!()
@@ -3186,8 +3407,29 @@ SHARED_KEY = "from_manifest"
 
         let mut subscription = events.subscribe();
         let closer = registry.clone();
-        let close =
-            tokio::spawn(async move { closer.close_workspace(closing, false, false, false).await });
+        let close = tokio::spawn(async move {
+            let mut committed = false;
+            let result = closer
+                .close_workspace_internal(
+                    closing,
+                    WorkspaceCloseOptions {
+                        compose_down: true,
+                        remove_worktree: false,
+                        force_remove_worktree: false,
+                        persist: true,
+                    },
+                    WorkspaceCleanupCommands {
+                        compose_down: |_, _| Ok(()),
+                        ..WorkspaceCleanupCommands::default()
+                    },
+                    &mut committed,
+                )
+                .await;
+            assert!(committed);
+            result
+        });
+        let store = StateStore::new(state_path);
+        let mut create = None;
         let observed = tokio::time::timeout(Duration::from_secs(3), async {
             assert!(matches!(
                 subscription.recv().await.unwrap(),
@@ -3197,15 +3439,31 @@ SHARED_KEY = "from_manifest"
                 .agent_bus(unrelated, daedalus_proto::agent_bus::Request::List)
                 .await
                 .unwrap();
-            let snapshot = StateStore::new(state_path)
-                .load_snapshot()
-                .unwrap()
-                .unwrap();
+            let snapshot = store.load_snapshot().unwrap().unwrap();
             assert!(
                 !snapshot
                     .workspaces
                     .iter()
                     .any(|workspace| workspace.id == closing)
+            );
+            let root = dir.path().join("new-workspace");
+            std::fs::create_dir(&root).unwrap();
+            let creator = registry.clone();
+            create = Some(tokio::spawn(async move {
+                creator
+                    .create_workspace("new-workspace".into(), root, HashMap::new())
+                    .await
+            }));
+            assert_eq!(
+                subscription.recv().await.unwrap(),
+                ServerEvent::WorkspaceMembershipChanged
+            );
+            let snapshot = store.load_snapshot().unwrap().unwrap();
+            assert!(
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|workspace| workspace.name == "new-workspace")
             );
         })
         .await;
@@ -3213,8 +3471,11 @@ SHARED_KEY = "from_manifest"
         drop(writer);
         assert!(read.await.unwrap().is_err());
         close.await.unwrap().unwrap();
+        if let Some(create) = create {
+            create.await.unwrap().unwrap();
+        }
         assert!(eviction_pending);
-        observed.expect("close should publish while unrelated Workbench I/O is blocked");
+        observed.expect("unrelated registration should finish while Workbench I/O is blocked");
     }
 
     #[tokio::test]

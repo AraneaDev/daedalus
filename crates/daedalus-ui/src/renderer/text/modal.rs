@@ -457,9 +457,12 @@ impl TextRenderer {
         }
 
         let mut push_checkbox_text =
-            |rect: Rect, checked: bool, label: &str, color: theme::Rgba| {
-                let mark = if checked { "[x]" } else { "[ ]" };
-                let line = format!("{mark} {label}");
+            |rect: Rect, checked: Option<bool>, label: &str, color: theme::Rgba| {
+                let line = match checked {
+                    Some(true) => format!("[x] {label}"),
+                    Some(false) => format!("[ ] {label}"),
+                    None => label.to_owned(),
+                };
                 self.push_modal_line(ChromeLineSpec {
                     text: &line,
                     left: rect.x + 10.0 * s,
@@ -469,15 +472,19 @@ impl TextRenderer {
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                     color,
-                    bold: checked,
+                    bold: checked == Some(true),
                 });
             };
 
         let compose_rect = close_modal_compose_rect(modal, cm, dpi);
         push_checkbox_text(
             compose_rect,
-            cm.compose_down,
-            "Stop Docker Compose (c)",
+            (!cm.compose_teardown_unavailable).then_some(cm.compose_down),
+            if !cm.compose_teardown_unavailable {
+                "Stop Docker Compose (c)"
+            } else {
+                "Compose teardown unavailable"
+            },
             if cm.compose_down {
                 theme.text_primary
             } else {
@@ -488,7 +495,7 @@ impl TextRenderer {
         if let Some(wt_rect) = close_modal_worktree_rect(modal, cm, dpi) {
             push_checkbox_text(
                 wt_rect,
-                cm.remove_worktree,
+                Some(cm.remove_worktree),
                 "Remove git worktree (w)",
                 if cm.remove_worktree {
                     theme.status_busy
@@ -501,7 +508,7 @@ impl TextRenderer {
         if let Some(force_rect) = close_modal_force_rect(modal, cm, dpi) {
             push_checkbox_text(
                 force_rect,
-                cm.force_remove_worktree,
+                Some(cm.force_remove_worktree),
                 if metrics.compact {
                     "Force removal (f)"
                 } else {
@@ -705,7 +712,8 @@ impl TextRenderer {
             });
         }
         let bar = crate::layout::overlays::search_query_rect(bar);
-        let counter = search.status_label().unwrap_or_default();
+        let columns = layout.terminal_search_pane(state).map(|pane| pane.cols);
+        let counter = search.status_label(columns).unwrap_or_default();
         let pad = (8.0 * s).min(bar.width * 0.25);
         let content_width = bar.width - 2.0 * pad;
         let counter_w = (counter.chars().count() as f32 * CHROME_SUB_FONT_SIZE_LOGICAL * s * 0.65)

@@ -374,28 +374,31 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 .received(token, Err("Daemon unavailable.".into()));
         }
 
-        let search_bar = if self.accessibility_active
-            && self.state.active_overlay() == Some(ActiveOverlay::Search)
-        {
-            self.search_bar_bounds()
-        } else {
-            None
-        };
-        let layout = if self.accessibility_active && self.state.active_overlay().is_none() {
-            self.compute_current_layout()
-        } else {
-            None
-        };
+        let overlay = self.state.active_overlay();
+        let layout =
+            if self.accessibility_active && matches!(overlay, None | Some(ActiveOverlay::Search)) {
+                self.compute_current_layout()
+            } else {
+                None
+            };
         if self.accessibility_active
             && let Some(adapter) = &mut self.accessibility
             && let Some(window) = &self.window
         {
             let size = window.inner_size();
+            let scale = window.scale_factor() as f32;
+            let search_bar = layout.as_ref().and_then(|layout| {
+                if overlay == Some(ActiveOverlay::Search) {
+                    layout.terminal_search_bar(&self.state, scale)
+                } else {
+                    None
+                }
+            });
             let tree = accessibility::workbench_tree_with_layout(
                 &self.state,
                 size.width as f32,
                 size.height as f32,
-                window.scale_factor() as f32,
+                scale,
                 &mut self.terminal_controls,
                 search_bar,
                 layout.as_ref(),

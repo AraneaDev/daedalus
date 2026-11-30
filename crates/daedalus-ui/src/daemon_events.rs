@@ -392,6 +392,21 @@ impl DaedalusApp {
                     pane.apply_scrollback(generation, total_scrollback, rows);
                 }
             }
+            UiEvent::ScrollbackFailed {
+                pane_id,
+                generation,
+                message,
+            } => {
+                let visible = self.state.panes.get(&pane_id).is_some_and(|pane| {
+                    self.state.pane_id_for_role(pane.summary.role) == Some(pane_id)
+                });
+                if let Some(pane) = self.state.panes.get_mut(&pane_id)
+                    && pane.fail_scrollback(generation)
+                    && visible
+                {
+                    self.show_toast(message, true);
+                }
+            }
             UiEvent::SearchFailed {
                 pane_id,
                 generation,

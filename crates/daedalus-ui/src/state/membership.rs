@@ -38,14 +38,7 @@ impl AppState {
         self.workspaces = workspaces;
         self.spawning_workspaces
             .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
-        if self.close_modal.open
-            && self
-                .close_modal
-                .workspace_id
-                .is_none_or(|id| !self.workspaces.iter().any(|ws| ws.id == id))
-        {
-            self.close_modal.close();
-        }
+        self.refresh_close_compose_availability();
         let active = self
             .active_workspace_id
             .filter(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
@@ -86,6 +79,24 @@ impl AppState {
         if self.active_workspace_id.is_none() {
             self.retire_workspace_navigation();
             self.active_workspace_id = Some(ws_id);
+        }
+        self.refresh_close_compose_availability();
+    }
+
+    fn refresh_close_compose_availability(&mut self) {
+        if !self.close_modal.open {
+            return;
+        }
+        let active = self
+            .close_modal
+            .workspace_id
+            .and_then(|id| self.workspaces.iter().find(|ws| ws.id == id));
+        if let Some(workspace) = active {
+            self.close_modal.update_compose_availability(
+                super::CloseWorkspaceModalState::can_stop_compose(workspace),
+            );
+        } else {
+            self.close_modal.close();
         }
     }
 

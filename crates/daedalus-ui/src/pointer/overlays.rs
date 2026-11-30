@@ -14,7 +14,6 @@ use daedalus_ui::workspace_form::WorkspaceFormAction;
 enum OverlayClick {
     Consumed,
     Redraw,
-    SendFailure,
     Setup(daedalus_ui::setup_review::SetupAction),
     WorkspaceForm(WorkspaceFormAction),
     Settings(SettingsAction),
@@ -54,11 +53,10 @@ fn handle_overlay_click(
         let (modal, visible) =
             action_palette_layout(width, height, scale, choices.agents.len(), choices.selected);
         if !modal.contains(x, y) {
-            state.failure_recipients = None;
-            OverlayClick::Redraw
+            OverlayClick::Action(UiAction::FailureRecipientCancel)
         } else if let Some(index) = clicked_item(modal, visible) {
             choices.selected = index;
-            OverlayClick::SendFailure
+            OverlayClick::Action(UiAction::FailureRecipientConfirm)
         } else {
             OverlayClick::Redraw
         }
@@ -181,7 +179,9 @@ fn close_modal_click(
         UiAction::CloseModalCancel
     } else if close_modal_confirm_rect(modal, scale).contains(x, y) {
         UiAction::CloseModalConfirm
-    } else if close_modal_compose_rect(modal, state, scale).contains(x, y) {
+    } else if !state.compose_teardown_unavailable
+        && close_modal_compose_rect(modal, state, scale).contains(x, y)
+    {
         UiAction::CloseModalToggleCompose
     } else if close_modal_worktree_rect(modal, state, scale).is_some_and(|r| r.contains(x, y)) {
         UiAction::CloseModalToggleWorktree
@@ -206,12 +206,6 @@ impl DaedalusApp {
         ) {
             Some(OverlayClick::Consumed) => {}
             Some(OverlayClick::Redraw) => self.request_redraw(),
-            Some(OverlayClick::SendFailure) => {
-                if let Some(choices) = self.state.failure_recipients.take() {
-                    self.send_failure_to_recipient(choices);
-                }
-                self.request_redraw();
-            }
             Some(OverlayClick::Setup(action)) => self.handle_setup_action(action),
             Some(OverlayClick::WorkspaceForm(action)) => self.handle_workspace_form(action),
             Some(OverlayClick::Settings(action)) => self.handle_settings_action(action),

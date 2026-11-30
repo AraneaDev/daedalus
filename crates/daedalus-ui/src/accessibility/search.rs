@@ -12,6 +12,7 @@ pub(super) fn append(
     search_node: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
     bar: Option<Rect>,
+    rendered_cols: Option<u16>,
     controls: &mut TerminalControls,
 ) -> NodeId {
     let search = state.search.as_ref().expect("active search");
@@ -72,11 +73,16 @@ pub(super) fn append(
         .collect();
     search_node.set_children(children);
     nodes.push((query_id, query));
-    if let Some(label) = search.status_label() {
+    if let Some(label) = search.status_label(rendered_cols) {
         let mut status = named(Role::Status, label);
         status.set_live(Live::Polite);
         if let Some(error) = &search.error {
             status.set_description(error);
+        } else if search.match_is_past_visible_columns(rendered_cols) {
+            let counter = search.result_label().unwrap_or_default();
+            status.set_description(format!(
+                "Match is to the right of the visible terminal columns. {counter}"
+            ));
         }
         let id = NodeId(base.0 + 5);
         search_node.push_child(id);

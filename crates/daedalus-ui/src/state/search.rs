@@ -72,9 +72,17 @@ impl SearchState {
         Some(format!("({current}/{total})"))
     }
 
-    pub fn status_label(&self) -> Option<String> {
+    pub fn match_is_past_visible_columns(&self, rendered_cols: Option<u16>) -> bool {
+        self.active_match()
+            .zip(rendered_cols)
+            .is_some_and(|(found, cols)| found.start_col >= cols)
+    }
+
+    pub fn status_label(&self, rendered_cols: Option<u16>) -> Option<String> {
         if self.error.is_some() {
             Some("Retry · Enter".into())
+        } else if self.match_is_past_visible_columns(rendered_cols) {
+            Some("Off-screen".into())
         } else {
             self.result_label()
                 .or_else(|| (!self.query.is_empty()).then(|| "Searching…".into()))

@@ -509,11 +509,13 @@ impl OverlayQuads<'_> {
         };
 
         let compose_rect = close_modal_compose_rect(modal, &state.close_modal, s);
-        draw_checkbox_row(
-            compose_rect,
-            state.close_modal.compose_down,
-            theme.border_focused,
-        );
+        if !state.close_modal.compose_teardown_unavailable {
+            draw_checkbox_row(
+                compose_rect,
+                state.close_modal.compose_down,
+                theme.border_focused,
+            );
+        }
 
         if let Some(wt_rect) = close_modal_worktree_rect(modal, &state.close_modal, s) {
             draw_checkbox_row(

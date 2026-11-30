@@ -834,3 +834,69 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     assert!(matches!(w.command(), UiCommand::SendInput { pane_id, data }
             if pane_id == runner && data == b"\t"));
 }
+
+#[test]
+fn settings_accessibility_does_not_retarget_a_reordered_widget_action() {
+    let mut w = Workbench::new();
+    let ws = workspace("Settings action identity");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut first = widgets(&[true]);
+    first.document.widgets[0]
+        .definition
+        .as_mut()
+        .unwrap()
+        .actions
+        .push(NamedAction {
+            id: "service".into(),
+            label: "Open service terminal".into(),
+            action: WidgetAction::Terminal {
+                role: PaneRole::Service,
+            },
+        });
+    w.app.state.workbench = Some((id, first.clone()));
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
+    let mut controls = accessibility::TerminalControls::default();
+    let draw = |state: &daedalus_ui::state::AppState,
+                controls: &mut accessibility::TerminalControls| {
+        accessibility::workbench_tree(state, 960., 640., 1., controls)
+    };
+    let find_click = |tree: accesskit::TreeUpdate| {
+        let (target_node, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Open runner terminal"))
+            .expect("visible runner action");
+        ActionRequest {
+            target_node: *target_node,
+            target_tree: TreeId::ROOT,
+            action: Action::Click,
+            data: None,
+        }
+    };
+    let before = find_click(draw(&w.app.state, &mut controls));
+    let mut next = first;
+    next.revision += 1;
+    next.document.widgets[0]
+        .definition
+        .as_mut()
+        .unwrap()
+        .actions
+        .swap(0, 1);
+    w.app.workbench_response(
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(next)),
+    );
+    w.commands.try_iter().for_each(drop);
+
+    assert!(accessibility::settings_action(&mut w.app.state, &before).is_none());
+    let current = find_click(draw(&w.app.state, &mut controls));
+    let action = accessibility::settings_action(&mut w.app.state, &current).unwrap();
+    w.app.handle_settings_action(action);
+    assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+        if matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { action, .. } if action == "terminal")));
+}

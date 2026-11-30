@@ -103,7 +103,13 @@ impl DaedalusApp {
             );
             return;
         }
-        let compose_down = self.state.close_modal.compose_down;
+        let Some(workspace) = self.state.workspaces.iter().find(|ws| ws.id == id) else {
+            self.state.close_modal.close();
+            self.request_redraw();
+            return;
+        };
+        let compose_down = self.state.close_modal.compose_down
+            && daedalus_ui::state::CloseWorkspaceModalState::can_stop_compose(workspace);
         let remove_worktree = self.state.close_modal.remove_worktree;
         let force_remove_worktree = self.state.close_modal.force_remove_worktree;
         self.state.close_modal.submitting = self.send_command(UiCommand::CloseWorkspace {

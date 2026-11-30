@@ -944,6 +944,7 @@ mod tests {
         });
         state.session_names.insert(agent, "Reviewer".into());
         state.failure_recipients = Some(FailureRecipients {
+            session: uuid::Uuid::new_v4(),
             workspace: state.active_workspace_id.unwrap(),
             runner: PaneId::new(),
             agents: vec![agent],

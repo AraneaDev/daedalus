@@ -681,6 +681,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: Some(true),
             default_panes_pending: None,
             id: ws_id,
             name: "feat-auth".to_string(),
@@ -758,6 +759,7 @@ mod tests {
         assert_eq!(decoded_ws.id, ws_id);
         assert_eq!(decoded_ws.port_offset, 0);
         assert_eq!(decoded_ws.compose_project_name, None);
+        assert_eq!(decoded_ws.compose_teardown_available, None);
         assert_eq!(decoded_ws.git_branch, None);
         assert!(decoded_ws.bound_ports.is_empty());
         assert!(decoded_ws.containers.is_empty());
@@ -831,6 +833,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: None,
             default_panes_pending: None,
             id: ws_id,
             name: "manifest-ws".to_string(),
@@ -1112,6 +1115,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: None,
             default_panes_pending: None,
             id: ws_id,
             name: "wt1".to_string(),
@@ -1377,6 +1381,7 @@ mod tests {
         let ws_info = WorkspaceInfo {
             project: Default::default(),
             setup: None,
+            compose_teardown_available: None,
             default_panes_pending: None,
             id: ws_id,
             name: "actions-ws".to_string(),

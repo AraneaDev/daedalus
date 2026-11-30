@@ -4,7 +4,7 @@ mod observation;
 
 pub use failure_context::git_failure_context;
 use git_command::run_git_with_timeout;
-pub(crate) use observation::{GitObservation, git_observation};
+pub(crate) use observation::{GitObservation, git_observation, probe_git_status_and_branch};
 pub use observation::{current_branch, git_workspace_status, git_workspace_status_and_branch};
 
 use daedalus_proto::GitWorktreeInfo;
@@ -132,8 +132,7 @@ fn parse_worktree_porcelain(output: &str) -> Vec<WorktreeEntry> {
         }
     };
 
-    for raw_line in output.lines() {
-        let line = raw_line.trim_end_matches('\r');
+    for line in output.split('\0') {
         if line.is_empty() {
             flush(&mut stanzas, &mut current);
             continue;
@@ -205,6 +204,7 @@ fn list_worktrees(repo_dir: &Path) -> Result<Vec<WorktreeEntry>, String> {
         OsStr::new("worktree"),
         OsStr::new("list"),
         OsStr::new("--porcelain"),
+        OsStr::new("-z"),
     ];
     let out = run_git_with_timeout(repo_dir, &args)?;
     if !out.status.success() {
@@ -666,18 +666,18 @@ mod tests {
     #[test]
     fn parses_git_worktree_porcelain_stanzas() {
         let porcelain = "\
-worktree /repos/app\n\
-HEAD 1111111111111111111111111111111111111111\n\
-branch refs/heads/main\n\
-\n\
-worktree /worktrees/app/feat-auth\n\
-HEAD 2222222222222222222222222222222222222222\n\
-branch refs/heads/feat/auth\n\
-locked manual reason\n\
-\n\
-worktree /worktrees/app/detached dir\r\n\
-HEAD 3333333333333333333333333333333333333333\r\n\
-detached\r\n";
+worktree /repos/app\0\
+HEAD 1111111111111111111111111111111111111111\0\
+branch refs/heads/main\0\
+\0\
+worktree /worktrees/app/feat-auth\0\
+HEAD 2222222222222222222222222222222222222222\0\
+branch refs/heads/feat/auth\0\
+locked manual reason\0\
+\0\
+worktree /worktrees/app/detached dir\0\
+HEAD 3333333333333333333333333333333333333333\0\
+detached\0";
 
         let entries = parse_worktree_porcelain(porcelain);
         assert!(entries[1].locked);
@@ -713,6 +713,29 @@ detached\r\n";
                 is_detached: true,
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovers_linked_worktree_with_newline_and_carriage_return_in_path() {
+        let dir = TempDir::new().unwrap();
+        let repo = init_temp_repo(dir.path(), "repo");
+        let linked = dir.path().join("linked worktree\nwith carriage return\r");
+        let linked_arg = linked.to_str().unwrap();
+        run_git_test(&repo, &["worktree", "add", "--detach", "--", linked_arg]);
+        run_git_test(
+            &repo,
+            &["worktree", "lock", "--reason", "one\ntwo", linked_arg],
+        );
+        let discovered = discover_worktrees(&repo).unwrap();
+        assert_eq!(discovered.len(), 2);
+        assert!(discovered[0].is_primary);
+        assert_eq!(discovered[1].path, canonicalize_path(&linked));
+        assert!(discovered[1].is_detached);
+        assert!(matches!(
+            validate_worktree_removal(&linked, false),
+            Err(WorktreeError::LockedWorktree(_))
+        ));
     }
 
     #[test]

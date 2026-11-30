@@ -291,6 +291,7 @@ mod tests {
             default_panes_pending: None,
             port_offset: 0,
             compose_project_name: None,
+            compose_teardown_available: None,
             git_branch: None,
             git_status: None,
             project: Default::default(),

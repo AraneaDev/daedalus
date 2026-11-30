@@ -58,6 +58,8 @@ pub enum UiAction {
     CopySelection,
     PasteClipboard,
     ForwardFailureToAgent,
+    FailureRecipientConfirm,
+    FailureRecipientCancel,
     OpenFailedRun(WorkspaceId),
     OpenNextFailedRun,
     RunTests,

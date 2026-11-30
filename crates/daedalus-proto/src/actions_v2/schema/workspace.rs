@@ -166,6 +166,8 @@ record!(WorkspaceInfo {
     manifest: Option<WorkspaceManifest>,
     project: ProjectInfo,
     setup: Option<Vec<crate::project::Assignment>>,
+} optional {
+    compose_teardown_available: bool,
 });
 
 record!(FailureTrace {

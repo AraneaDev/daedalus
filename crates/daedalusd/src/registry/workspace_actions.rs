@@ -385,7 +385,8 @@ impl Registry {
                 .get(&workspace_id)
                 .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
             let panes = self.panes.read().await;
-            workspace.snapshot_handles(&panes)
+            let reserved = self.retired_compose_projects.read().await;
+            workspace.snapshot_handles(&panes, &reserved)
         };
         let mut workspace = Self::with_pane_summaries(workspace, handles).await;
         self.attach_project_setup(&mut workspace).await;
