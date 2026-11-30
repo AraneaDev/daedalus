@@ -61,6 +61,7 @@ All successful replies include an event cursor.
 | `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |
 | `terminal.resize` | Write | `cols`, `pane_id`, `rows` | `Ok` |
 | `terminal.scrollback` | Read | `count`, `offset_from_bottom`, `pane_id` | `ScrollbackRows` |
+| `terminal.scrollback_at` | Read | `abs_row`, `count`, `history_generation`, `pane_id` | `ScrollbackAt` |
 | `terminal.search` | Read | `case_sensitive`, `pane_id`, `query` | `SearchMatches` |
 | `terminal.send_bytes` | Write | `data`, `pane_id` | `Ok` |
 | `terminal.snapshot` | Read | `pane_id` | `Snapshot` |

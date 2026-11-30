@@ -17,14 +17,23 @@ function setupInspection(root, executables) {
   return execute("setup.inspect", { root_dir: root, executables }).then((result) => rpc(result, "SetupInspection"));
 }
 
+let recentProjectsOpening = 0;
 async function askWorkspace() {
-  const list = byId("recent-list");
+  const dialog = byId("create-workspace");
+  if (dialog.open) return;
   byId("create-status").textContent = "";
   byId("new-agent").value = storageGet(localStorage, "daedalus.browser.default-agent") || "shell";
-  list.textContent = "Loading recent projects…";
   showDialog("create-workspace");
+  await listRecentProjects();
+}
+async function listRecentProjects() {
+  const opening = ++recentProjectsOpening;
+  const isCurrent = () => byId("create-workspace").open && recentProjectsOpening === opening;
+  const list = byId("recent-list");
+  list.textContent = "Loading recent projects…";
   try {
     const projects = rpc(await execute("workspace.recent"), "RecentProjects");
+    if (!isCurrent()) return;
     const nodes = projects.map(({ name, root_dir: root, has_setup: saved }) => {
       const node = button(name + (saved ? " · Open saved setup" : ""), (event) => {
         if (saved) {
@@ -47,7 +56,7 @@ async function askWorkspace() {
     });
     list.replaceChildren(...(nodes.length ? nodes : [element("p", "No recent projects.")]));
   } catch (error) {
-    list.textContent = error.message;
+    if (isCurrent()) list.textContent = error.message;
   }
 }
 
@@ -322,6 +331,7 @@ on("workspace-form", "submit", (event) => {
 on("review-back", "click", () => {
   if (!byId("setup-review").dataset.busy && review?.from === "create-workspace" && !review.workspace) {
     swapDialog("setup-review", "create-workspace");
+    void listRecentProjects();
   }
 });
 on("add-assignment", "click", () => { addAssignment().focus(); updateSetupTools(); });

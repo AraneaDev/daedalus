@@ -7,6 +7,12 @@ static NEXT_SCROLLBACK_GENERATION: AtomicU64 = AtomicU64::new(1);
 // The daemon caps the typed TerminalScrollback request at 256 rows.
 const MAX_HISTORY_PAGE_ROWS: usize = 256;
 
+#[derive(Debug, Clone, Copy)]
+enum ScrollbackRequest {
+    Offset(u64),
+    Anchor(u64),
+}
+
 /// Client-side cached terminal state for a single daemon pane.
 #[derive(Debug, Clone)]
 pub struct PaneViewState {
@@ -19,7 +25,7 @@ pub struct PaneViewState {
     pub scroll_offset: usize,
     /// Latest scroll target, including requests awaiting a daemon reply.
     pub requested_scroll_offset: usize,
-    pending_scrollback: Option<u64>,
+    pending_scrollback: Option<ScrollbackRequest>,
     rendered_rows: Option<usize>,
     live_view_start: usize,
     pub(crate) history_generation: u64,
@@ -116,14 +122,16 @@ impl PaneViewState {
         }
     }
 
+    pub fn history_generation(&self) -> u64 {
+        self.history_generation
+    }
+
     fn update_history_generation(&mut self, generation: u64) -> bool {
         if generation == self.history_generation {
             return false;
         }
         self.history_generation = generation;
-        if self.scroll_offset > 0 {
-            self.selection = None;
-        }
+        self.selection = None;
         self.requested_scroll_offset = 0;
         self.scroll_offset = 0;
         self.live_view_start = 0;
@@ -152,7 +160,7 @@ impl PaneViewState {
             .requested_scroll_offset
             .min(self.oldest_history_offset());
         self.scroll_offset = 0;
-        self.pending_scrollback = None;
+        self.invalidate_offset_request();
         self.scrolled_rows = None;
         self.mark_all_visible_dirty();
         erased
@@ -219,7 +227,7 @@ impl PaneViewState {
         if resized {
             self.live_view_start = self.live_view_start.min(self.last_live_view_start());
             self.scroll_offset = 0;
-            self.pending_scrollback = None;
+            self.invalidate_offset_request();
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
         }
@@ -313,7 +321,7 @@ impl PaneViewState {
             let distance = self.requested_scroll_offset.saturating_sub(previous_origin);
             self.requested_scroll_offset = origin.saturating_add(distance);
             self.scroll_offset = 0;
-            self.pending_scrollback = None;
+            self.invalidate_offset_request();
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
         }
@@ -325,12 +333,30 @@ impl PaneViewState {
             return None;
         }
         let generation = NEXT_SCROLLBACK_GENERATION.fetch_add(1, Ordering::Relaxed);
-        self.pending_scrollback = Some(generation);
+        self.pending_scrollback = Some(ScrollbackRequest::Offset(generation));
         Some(generation)
     }
 
+    pub fn begin_anchored_scrollback(&mut self) -> u64 {
+        let ticket = NEXT_SCROLLBACK_GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.requested_scroll_offset = self.scroll_offset;
+        self.pending_scrollback = Some(ScrollbackRequest::Anchor(ticket));
+        ticket
+    }
+
+    fn invalidate_offset_request(&mut self) {
+        // An absolute row still identifies the same Find result within this generation.
+        if matches!(self.pending_scrollback, Some(ScrollbackRequest::Offset(_))) {
+            self.pending_scrollback = None;
+        }
+    }
+
     pub fn fail_scrollback(&mut self, generation: u64) -> bool {
-        if self.pending_scrollback != Some(generation) {
+        if !matches!(
+            self.pending_scrollback,
+            Some(ScrollbackRequest::Offset(ticket) | ScrollbackRequest::Anchor(ticket))
+                if ticket == generation
+        ) {
             return false;
         }
         self.pending_scrollback = None;
@@ -344,7 +370,10 @@ impl PaneViewState {
         total_scrollback: usize,
         rows: Vec<GridRow>,
     ) {
-        if self.pending_scrollback != Some(generation) {
+        if !matches!(
+            self.pending_scrollback,
+            Some(ScrollbackRequest::Offset(ticket)) if ticket == generation
+        ) {
             return;
         }
         self.pending_scrollback = None;
@@ -358,6 +387,20 @@ impl PaneViewState {
         } else {
             self.scrolled_rows = Some(rows);
         }
+        self.mark_all_visible_dirty();
+    }
+
+    pub fn show_anchored_history(
+        &mut self,
+        total_scrollback: usize,
+        offset_from_bottom: usize,
+        rows: Vec<GridRow>,
+    ) {
+        self.scrollback_len = total_scrollback;
+        self.requested_scroll_offset = offset_from_bottom;
+        self.scroll_offset = offset_from_bottom;
+        self.live_view_start = 0;
+        self.scrolled_rows = Some(rows);
         self.mark_all_visible_dirty();
     }
 

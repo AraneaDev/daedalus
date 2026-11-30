@@ -1,7 +1,7 @@
 use super::{AppEvent, DaedalusApp, EventLoopProxySink, TOAST_TTL, WheelScroll, accessibility};
 use daedalus_ui::bridge::{DaemonBridge, UiCommand};
 use daedalus_ui::input::{KeyRepeatGuard, UiAction};
-use daedalus_ui::renderer::{GpuRenderer, RenderError};
+use daedalus_ui::renderer::{FrameStatus, GpuRenderer, RenderError};
 use daedalus_ui::state::ActiveOverlay;
 use daedalus_ui::theme::Theme;
 use std::sync::Arc;
@@ -324,19 +324,17 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     return;
                 };
 
-                match renderer.render(&mut self.state, &layout) {
-                    Ok(true) => {
-                        if renderer.recap_visible() {
-                            self.history.presented();
-                        }
-                        self.record_painted_widget_footer(&layout);
-                        self.pointer.painted_agent_board = self
-                            .state
-                            .active_workspace_id
-                            .zip(layout.agent_board.clone());
-                    }
-                    Ok(false) => {}
-                    Err(RenderError::Reconfigure) => {
+                let frame = renderer.render(&mut self.state, &layout);
+                let presented = matches!(
+                    frame,
+                    Ok(FrameStatus::Presented | FrameStatus::PresentedSuboptimal)
+                );
+                if presented && renderer.recap_visible(self.state.active_workspace_id) {
+                    self.history.presented();
+                }
+                match frame {
+                    Ok(FrameStatus::Presented | FrameStatus::Occluded) => {}
+                    Ok(FrameStatus::PresentedSuboptimal) | Err(RenderError::Reconfigure) => {
                         if let Some(window) = self.window.as_ref() {
                             let size = window.inner_size();
                             if size.width > 0 && size.height > 0 {
@@ -355,6 +353,13 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     Err(RenderError::Validation) => {
                         warn!("wgpu surface validation error");
                     }
+                }
+                if presented {
+                    self.record_painted_widget_footer(&layout);
+                    self.pointer.painted_agent_board = self
+                        .state
+                        .active_workspace_id
+                        .zip(layout.agent_board.clone());
                 }
             }
             _ => {}
@@ -400,10 +405,9 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     None
                 }
             });
-            let recap_targets = self
-                .renderer
-                .as_ref()
-                .map_or(&[][..], GpuRenderer::recap_targets);
+            let recap_targets = self.renderer.as_ref().map_or(&[][..], |renderer| {
+                renderer.recap_targets(self.state.active_workspace_id)
+            });
             self.terminal_controls
                 .register_recap(&self.state, recap_targets);
             let tree = accessibility::workbench_tree_with_layout(

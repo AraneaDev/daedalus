@@ -944,3 +944,55 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
         conn.close().await;
     }
 }
+
+#[tokio::test]
+async fn r9_native_anchored_scrollback_preserves_the_absolute_row_and_request_ticket() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let (client, _peer) = ipc_pair().await;
+    let mut conn = RpcConnection::new(client, Arc::new(super::test_support::NoopSink));
+    conn.capabilities
+        .action_v2_ids
+        .push("terminal.scrollback_at".into());
+    let pane_id = PaneId::new();
+    let read = super::terminal_reads::Read::prepare(
+        &UiCommand::RequestScrollbackAt {
+            pane_id,
+            ticket: 73,
+            abs_row: 103,
+            history_generation: 4,
+            count: 40,
+        },
+        &conn,
+    )
+    .unwrap();
+
+    let ClientMessage::ExecuteActionV2(call) = &read.request else {
+        panic!("expected a typed anchored scrollback read");
+    };
+    assert_eq!(call.session_id, Some(conn.session_id));
+    assert!(call.request_id.is_none());
+    assert_eq!(
+        call.request,
+        ActionRequest::TerminalScrollbackAt {
+            pane_id,
+            abs_row: 103,
+            history_generation: 4,
+            count: 40,
+        }
+    );
+    assert!(matches!(
+        read.reply(ResponsePayload::ScrollbackAt {
+            pane_id,
+            history_generation: 4,
+            total_scrollback: 150,
+            offset_from_bottom: Some(87),
+            rows: Vec::new(),
+        }),
+        UiEvent::ScrollbackAt { pane_id: actual, ticket: 73, result: Ok(page) }
+            if actual == pane_id
+                && (page.history_generation, page.total_scrollback, page.offset_from_bottom)
+                    == (4, 150, Some(87))
+    ));
+    conn.close().await;
+}

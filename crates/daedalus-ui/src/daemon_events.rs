@@ -59,6 +59,8 @@ impl DaedalusApp {
         board.refresh_at = None;
         board.plans.disconnected();
         self.state.pending_image_preview = None;
+        self.cancel_find_anchor();
+        self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
         self.seeding_workbench.clear();
         self.watched_workbench = None;
@@ -186,6 +188,9 @@ impl DaedalusApp {
                 self.receive_diagnostics(workspace_id, ticket, *result);
             }
             UiEvent::JournalCapability(supported) => self.history.connection(supported),
+            UiEvent::AnchoredScrollbackCapability(supported) => {
+                self.anchored_scrollback_supported = supported;
+            }
             UiEvent::TerminalResizeOwnershipCapability(supported) => {
                 self.state.terminal_resize_ownership = supported;
             }
@@ -425,6 +430,13 @@ impl DaedalusApp {
                     self.show_toast(message, true);
                 }
             }
+            UiEvent::ScrollbackAt {
+                pane_id,
+                ticket,
+                result,
+            } => {
+                self.complete_find_anchor(pane_id, ticket, result);
+            }
             UiEvent::SearchFailed {
                 pane_id,
                 generation,
@@ -495,6 +507,7 @@ impl DaedalusApp {
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
+        self.pointer.retire_selection_gestures(&self.state);
         self.flush_due_resizes(false);
         self.request_redraw();
     }

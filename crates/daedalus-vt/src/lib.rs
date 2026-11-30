@@ -73,9 +73,12 @@ pub trait VtEngine: Send {
     fn snapshot(&self, pane_id: PaneId, seq: u64) -> GridSnapshot;
     fn terminal_modes(&self) -> TerminalModes;
     fn scrollback_len(&self) -> usize;
+    fn history_generation(&self) -> u64;
     /// Returns up to `count` rows ending at the requested offset, clamped so
     /// a page smaller than the viewport can still reach the oldest history.
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow>;
+    /// Finds the physical page containing a retained absolute row.
+    fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize>;
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch>;
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta>;
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String;
@@ -91,6 +94,14 @@ pub trait VtEngine: Send {
     fn cursor(&self) -> CursorState;
     fn current_abs_row(&self) -> u64;
     fn backend_name(&self) -> &'static str;
+}
+
+fn centered_history_offset(index: usize, total: usize, count: usize) -> Option<usize> {
+    (count > 0 && index < total).then(|| {
+        total
+            .saturating_sub(index.saturating_add(count.div_ceil(2)))
+            .min(total.saturating_sub(count))
+    })
 }
 
 pub fn create_vt_engine(config: VtConfig) -> Box<dyn VtEngine> {
@@ -244,6 +255,49 @@ mod tests {
         vt.feed(b"line0\r\nline1\r\nloading...\rDONE!     \r\nline3\r\nline4");
         let sliced = vt.slice_plain_text(0, vt.current_abs_row());
         assert_eq!(sliced, "line0\nline1\nDONE!\nline3\nline4");
+    }
+
+    #[test]
+    fn anchored_history_uses_physical_order_after_partial_scrolling() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 4,
+            scrollback_limit: 200,
+        });
+        for row in 0..103 {
+            vt.feed(format!("row{row}\r\n").as_bytes());
+        }
+        vt.feed(b"target\x1b[2;3r\x1b[3;1H\n\n\n\n\n\n\n\n\n\n\x1b[r\x1b[4;1H\n\n\n\n");
+        let abs_row = vt.search("target", true)[0].abs_row;
+        assert_eq!(abs_row, 103);
+        let offset = vt.history_offset_at(abs_row, 4).unwrap();
+        assert_eq!(offset, 3);
+        let rows = vt.scrollback_window(offset, 4);
+        assert_eq!(
+            rows.into_iter().map(|row| row.abs_row).collect::<Vec<_>>(),
+            [112, 113, 103, 114],
+        );
+        assert_eq!(vt.history_offset_at(101, 4), None);
+        assert_eq!(vt.history_offset_at(abs_row, 0), None);
+    }
+
+    #[test]
+    fn anchored_history_rejects_evicted_rows_and_can_resolve_the_live_page() {
+        let config = VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 2,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            vt.feed(b"out\r\none\r\ntwo\r\nthree\r\nfour\r\nlive");
+            assert_eq!(vt.history_offset_at(0, 3), None);
+            assert_eq!(vt.history_offset_at(1, 3), Some(2));
+            assert_eq!(vt.history_offset_at(vt.current_abs_row(), 3), Some(0));
+            assert_eq!(vt.history_offset_at(u64::MAX, 3), None);
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
     }
 
     #[test]

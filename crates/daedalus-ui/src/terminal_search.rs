@@ -1,10 +1,123 @@
 use super::DaedalusApp;
-use daedalus_ui::bridge::UiCommand;
+use daedalus_proto::PaneId;
+use daedalus_ui::bridge::{AnchoredScrollback, UiCommand};
 use daedalus_ui::input::{UiAction, filter_modal_text};
-use daedalus_ui::state::ConnectionState;
+use daedalus_ui::state::{ConnectionState, SearchState};
+
+pub(super) struct FindAnchor {
+    pane_id: PaneId,
+    ticket: u64,
+    search_generation: u64,
+    history_generation: u64,
+    abs_row: u64,
+    pane_size: (u16, u16),
+    count: usize,
+}
+
+impl FindAnchor {
+    fn matches_search(&self, search: &SearchState) -> bool {
+        search.pane_id == self.pane_id
+            && search.generation == self.search_generation
+            && search
+                .active_match()
+                .is_some_and(|active| active.abs_row == self.abs_row)
+    }
+}
 
 impl DaedalusApp {
+    pub(super) fn cancel_find_anchor(&mut self) {
+        if let Some(anchor) = self.pending_find_anchor.take()
+            && let Some(pane) = self.state.panes.get_mut(&anchor.pane_id)
+        {
+            pane.fail_scrollback(anchor.ticket);
+        }
+    }
+
+    pub(super) fn cancel_find_anchor_for(&mut self, pane_id: PaneId) {
+        if self
+            .pending_find_anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.pane_id == pane_id)
+        {
+            self.cancel_find_anchor();
+        }
+    }
+
+    pub(super) fn retire_stale_find_anchor(&mut self) {
+        if let Some(anchor) = self.pending_find_anchor.as_ref()
+            && !self
+                .state
+                .search
+                .as_ref()
+                .is_some_and(|search| anchor.matches_search(search))
+        {
+            self.cancel_find_anchor();
+        }
+    }
+
+    pub(super) fn complete_find_anchor(
+        &mut self,
+        pane_id: PaneId,
+        ticket: u64,
+        result: Result<AnchoredScrollback, String>,
+    ) {
+        if !self
+            .pending_find_anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.pane_id == pane_id && anchor.ticket == ticket)
+        {
+            return;
+        }
+        let anchor = self
+            .pending_find_anchor
+            .take()
+            .expect("matching Find anchor");
+        self.configure_history_page(pane_id);
+        let Some(pane) = self.state.panes.get_mut(&pane_id) else {
+            return;
+        };
+        if !pane.fail_scrollback(ticket) || pane.history_generation() != anchor.history_generation {
+            return;
+        }
+        let Some(search) = self
+            .state
+            .search
+            .as_mut()
+            .filter(|search| anchor.matches_search(search))
+        else {
+            return;
+        };
+        match result {
+            Ok(page) if page.history_generation == anchor.history_generation => {
+                if anchor.pane_size != (pane.summary.cols, pane.summary.rows)
+                    || anchor.count != pane.history_page_rows()
+                {
+                    self.scroll_to_active_search_match();
+                    return;
+                }
+                search.total_scrollback = page.total_scrollback;
+                match page.offset_from_bottom {
+                    Some(0) => {
+                        pane.scrollback_len = page.total_scrollback;
+                        if !pane.reveal_live_row(anchor.abs_row) {
+                            pane.reset_scroll();
+                        }
+                    }
+                    Some(offset) => {
+                        pane.show_anchored_history(page.total_scrollback, offset, page.rows)
+                    }
+                    None => {
+                        search.error = Some("This match is no longer available. Retry Find.".into())
+                    }
+                }
+            }
+            Ok(_) => search.error = Some("Terminal history changed. Retry Find.".into()),
+            Err(message) => search.error = Some(message),
+        }
+    }
+
     pub(super) fn run_pane_search(&mut self) {
+        self.cancel_find_anchor();
         let Some(search) = self
             .state
             .search
@@ -30,6 +143,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn scroll_to_active_search_match(&mut self) {
+        self.cancel_find_anchor();
         let Some(ref search) = self.state.search else {
             return;
         };
@@ -60,6 +174,32 @@ impl DaedalusApp {
             {
                 pane.set_scroll_offset(pane.scroll_offset);
             } else if !pane.reveal_live_row(active.abs_row) {
+                if self.anchored_scrollback_supported {
+                    let anchor = FindAnchor {
+                        pane_id,
+                        ticket: pane.begin_anchored_scrollback(),
+                        search_generation: search.generation,
+                        history_generation: pane.history_generation(),
+                        abs_row: active.abs_row,
+                        pane_size: (pane.summary.cols, pane.summary.rows),
+                        count: page_rows,
+                    };
+                    let command = UiCommand::RequestScrollbackAt {
+                        pane_id,
+                        ticket: anchor.ticket,
+                        abs_row: anchor.abs_row,
+                        history_generation: anchor.history_generation,
+                        count: anchor.count,
+                    };
+                    self.pending_find_anchor = Some(anchor);
+                    if !self.send_command(command) {
+                        self.cancel_find_anchor();
+                        if let Some(search) = self.state.search.as_mut() {
+                            search.error = Some("Reconnect to open this Find result.".into());
+                        }
+                    }
+                    return;
+                }
                 let viewport_rows = (pane.summary.rows as usize).max(1);
                 let live_start = pane
                     .viewport_rows
@@ -78,6 +218,7 @@ impl DaedalusApp {
     pub(super) fn handle_search_action(&mut self, action: UiAction) {
         match action {
             UiAction::ToggleSearch => {
+                self.cancel_find_anchor();
                 if let Some(pane_id) = self.state.focused_pane_id() {
                     self.state.toggle_search(pane_id);
                     if let Some(id) = self.state.active_workspace_id
@@ -173,6 +314,7 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::SearchCancel => {
+                self.cancel_find_anchor();
                 if self.state.search.is_some() {
                     self.state.advance_terminal_navigation();
                 }

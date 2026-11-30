@@ -473,16 +473,10 @@ async function applyJournalSelection() {
     announce("The terminal no longer retains that output.", true);
     return;
   }
-  const bottom = grid.rows_data.at(-1)?.abs_row;
-  if (bottom == null || selected.row > bottom || bottom - selected.row >= grid.scrollback_len + grid.rows) {
-    announce("The terminal no longer retains that output.", true);
-    return;
-  }
-  const showing = showTerminalRow(selected.row);
+  const isCurrent = () => selected.isCurrent() && paneId === selected.target && terminal.grid?.history_generation === selected.history;
+  const showing = showTerminalRow(selected.row, isCurrent, true);
   const request = terminal.historyRequest;
-  await showing;
-  if (!selected.isCurrent() || paneId !== selected.target || request !== terminal.historyRequest ||
-      terminal.grid?.history_generation !== selected.history) return;
+  if (!(await showing) || !isCurrent() || request !== terminal.historyRequest) return;
   const row = screen.querySelector('[data-row="' + selected.row + '"]');
   if (row) {
     const bounds = row.getBoundingClientRect();

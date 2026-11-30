@@ -155,6 +155,7 @@ define_actions! {
     TerminalSnapshot { pane_id: PaneId } => "terminal.snapshot", false;
     TerminalUpdates { pane_id: PaneId, after: Option<u64> } => "terminal.updates", false;
     TerminalScrollback { pane_id: PaneId, offset_from_bottom: usize, count: usize } => "terminal.scrollback", false;
+    TerminalScrollbackAt { pane_id: PaneId, abs_row: u64, history_generation: u64, count: usize } => "terminal.scrollback_at", false;
     SearchPane { pane_id: PaneId, query: String, case_sensitive: bool } => "terminal.search", false;
     FailureTrace { pane_id: PaneId } => "terminal.failure_trace", false;
     ForwardFailure { runner_pane_id: PaneId, agent_pane_id: PaneId } => "terminal.forward_failure", true;

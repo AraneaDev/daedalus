@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use daedalus_proto::{
     AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneRole, PaneStatus,
-    PortMapping, StatusLevel,
+    PortMapping, StatusLevel, WorkspaceId,
 };
 use winit::window::Window;
 
@@ -434,12 +434,51 @@ fn emit_cell_run_quad(
 /// Outcome when surface acquisition or presentation requires caller action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderError {
-    /// Surface is lost, outdated, or suboptimal and should be reconfigured.
+    /// Surface is lost or outdated and should be reconfigured.
     Reconfigure,
     /// Acquiring the next surface texture timed out.
     Timeout,
     /// A wgpu surface validation error occurred.
     Validation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameStatus {
+    Presented,
+    PresentedSuboptimal,
+    Occluded,
+}
+
+#[derive(Default)]
+struct PresentedRecap {
+    workspace: Option<WorkspaceId>,
+    targets: Vec<(Rect, crate::recap::RecapEntry)>,
+}
+
+impl PresentedRecap {
+    fn publish(
+        &mut self,
+        workspace: Option<WorkspaceId>,
+        targets: &[(Rect, crate::recap::RecapEntry)],
+    ) {
+        self.workspace = workspace;
+        self.targets.clear();
+        if workspace.is_some() {
+            self.targets.extend_from_slice(targets);
+        }
+    }
+
+    fn visible_for(&self, workspace: Option<WorkspaceId>) -> bool {
+        self.workspace.is_some() && self.workspace == workspace
+    }
+
+    fn targets_for(&self, workspace: Option<WorkspaceId>) -> &[(Rect, crate::recap::RecapEntry)] {
+        if self.visible_for(workspace) {
+            &self.targets
+        } else {
+            &[]
+        }
+    }
 }
 
 /// Two-pass `wgpu` + `glyphon` GPU renderer for `daedalus-ui`.
@@ -452,6 +491,7 @@ pub struct GpuRenderer {
     theme: Theme,
     quad_pipeline: QuadPipeline,
     text_renderer: TextRenderer,
+    presented_recap: PresentedRecap,
 }
 
 impl GpuRenderer {
@@ -554,6 +594,7 @@ impl GpuRenderer {
             theme,
             quad_pipeline,
             text_renderer,
+            presented_recap: PresentedRecap::default(),
         })
     }
 
@@ -585,23 +626,22 @@ impl GpuRenderer {
         self.text_renderer.cell_size()
     }
 
-    pub fn recap_targets(&self) -> &[(Rect, crate::recap::RecapEntry)] {
-        if self.recap_visible() {
-            &self.text_renderer.recap_targets
-        } else {
-            &[]
-        }
+    pub fn recap_targets(
+        &self,
+        workspace: Option<WorkspaceId>,
+    ) -> &[(Rect, crate::recap::RecapEntry)] {
+        self.presented_recap.targets_for(workspace)
     }
 
-    pub fn recap_visible(&self) -> bool {
-        self.text_renderer.recap_drawn && !self.text_renderer.has_modal_text
+    pub fn recap_visible(&self, workspace: Option<WorkspaceId>) -> bool {
+        self.presented_recap.visible_for(workspace)
     }
 
     pub fn render(
         &mut self,
         state: &mut AppState,
         layout: &WorkspaceLayout,
-    ) -> Result<bool, RenderError> {
+    ) -> Result<FrameStatus, RenderError> {
         let screen_w = self.config.width as f32;
         let screen_h = self.config.height as f32;
         let cell_size = self.text_renderer.cell_size();
@@ -642,7 +682,7 @@ impl GpuRenderer {
         let (frame, suboptimal) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Occluded => return Ok(false),
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(FrameStatus::Occluded),
             wgpu::CurrentSurfaceTexture::Timeout => return Err(RenderError::Timeout),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 return Err(RenderError::Reconfigure);
@@ -697,11 +737,17 @@ impl GpuRenderer {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
+        let recap_workspace = state
+            .active_workspace_id
+            .filter(|_| self.text_renderer.recap_drawn && !self.text_renderer.has_modal_text);
+        self.presented_recap
+            .publish(recap_workspace, &self.text_renderer.recap_targets);
         self.text_renderer.trim_atlas();
-        if suboptimal {
-            return Err(RenderError::Reconfigure);
-        }
-        Ok(true)
+        Ok(if suboptimal {
+            FrameStatus::PresentedSuboptimal
+        } else {
+            FrameStatus::Presented
+        })
     }
 }
 
@@ -825,6 +871,28 @@ pub(crate) mod tests {
         });
 
         (state, layout)
+    }
+
+    #[test]
+    fn r9_recap_hit_targets_belong_to_the_last_presented_workspace_and_frame() {
+        let workspace = WorkspaceId::new();
+        let next_workspace = WorkspaceId::new();
+        let mut presented = PresentedRecap::default();
+        let mut pending = vec![(Rect::new(5., 10., 80., 10.), "Old activity".into())];
+        presented.publish(Some(workspace), &pending);
+        let old = pending[0].clone();
+
+        // Preparing the next frame can move or replace rows even if acquisition fails.
+        pending[0] = (Rect::new(5., 60., 80., 10.), "New activity".into());
+        assert_eq!(presented.targets_for(Some(workspace)), [old]);
+        assert!(presented.targets_for(Some(next_workspace)).is_empty());
+        assert!(!presented.visible_for(None));
+
+        presented.publish(Some(workspace), &pending);
+        assert_eq!(presented.targets_for(Some(workspace)), pending);
+        presented.publish(None, &pending);
+        assert!(presented.targets_for(Some(workspace)).is_empty());
+        assert!(!presented.visible_for(Some(workspace)));
     }
 
     #[test]

@@ -310,6 +310,13 @@ pub enum UiCommand {
         count: usize,
         live_rows: usize,
     },
+    RequestScrollbackAt {
+        pane_id: PaneId,
+        ticket: u64,
+        abs_row: u64,
+        history_generation: u64,
+        count: usize,
+    },
     SearchPane {
         pane_id: PaneId,
         query: String,
@@ -343,6 +350,14 @@ pub enum PaneSelection {
     Preserve,
     Select,
     IfCurrent(u64),
+}
+
+#[derive(Debug, Clone)]
+pub struct AnchoredScrollback {
+    pub history_generation: u64,
+    pub total_scrollback: usize,
+    pub offset_from_bottom: Option<usize>,
+    pub rows: Vec<GridRow>,
 }
 
 /// Events emitted by `DaemonBridge` back to the UI thread.
@@ -397,6 +412,7 @@ pub enum UiEvent {
     },
     JournalCapability(bool),
     TerminalResizeOwnershipCapability(bool),
+    AnchoredScrollbackCapability(bool),
     TerminalResizeFinished {
         pane_id: PaneId,
         ticket: u64,
@@ -502,6 +518,11 @@ pub enum UiEvent {
         pane_id: PaneId,
         generation: u64,
         message: String,
+    },
+    ScrollbackAt {
+        pane_id: PaneId,
+        ticket: u64,
+        result: Result<AnchoredScrollback, String>,
     },
     SearchFailed {
         pane_id: PaneId,
@@ -994,7 +1015,9 @@ async fn handle_command(
     cmd: UiCommand,
 ) -> Result<(), RpcError> {
     match cmd {
-        UiCommand::InspectSetup { .. } | UiCommand::InspectDiagnostics { .. } => {
+        UiCommand::InspectSetup { .. }
+        | UiCommand::InspectDiagnostics { .. }
+        | UiCommand::ReadActivity { .. } => {
             unreachable!("inspections use the background lane")
         }
         UiCommand::ApplySetup {
@@ -1063,25 +1086,6 @@ async fn handle_command(
                 ticket,
                 result: Box::new(result),
             });
-        }
-        UiCommand::ReadActivity {
-            workspace_id,
-            cursor,
-            token,
-        } => {
-            match conn
-                .call(ClientMessage::ReadActivity {
-                    workspace_id,
-                    cursor,
-                })
-                .await
-            {
-                Ok(ResponsePayload::Activity(page)) if page.workspace_id == workspace_id => {
-                    sink.emit(UiEvent::ActivityRead { token, page })
-                }
-                Err(err @ (RpcError::Disconnected | RpcError::TimedOut)) => return Err(err),
-                _ => sink.emit(UiEvent::ActivityReadFailed(token)),
-            }
         }
         UiCommand::Workbench {
             workspace_id,
@@ -1309,6 +1313,7 @@ async fn handle_command(
             terminal::snapshot(conn, sink, pane_id).await?;
         }
         UiCommand::RequestScrollback { .. }
+        | UiCommand::RequestScrollbackAt { .. }
         | UiCommand::SearchPane { .. }
         | UiCommand::RetryDeferredSnapshot { .. } => {
             unreachable!("terminal reads use the read lane");

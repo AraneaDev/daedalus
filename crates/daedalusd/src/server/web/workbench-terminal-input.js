@@ -2,7 +2,7 @@
 
 function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
-  execute, announce, pollTerminal, followLive, showHistory, historyPageSize, metrics,
+  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
   openSearch, focusTerminalCapture, selectedTerminalText, writeClipboard,
 }) {
   const encoder = new TextEncoder();
@@ -70,12 +70,12 @@ function createTerminalInput({
   const raw = (data) => sendTerminal("terminal.send_bytes", "data", typeof data === "string" ? [...encoder.encode(data)] : data);
   const sendText = (text, target) => sendTerminal("terminal.input", "text", text, target);
   function sendPaste(text) {
-    if (!text) return;
+    if (!text || !currentPane() || capture.readOnly) return;
     if (encoder.encode(text).length > 256 * 1024) {
       announce("Clipboard text is too large. Paste up to 256 KiB at a time.", true);
       return;
     }
-    followLive();
+    followLiveForInput();
     sendTerminal("terminal.paste", "text", text);
   }
 
@@ -113,8 +113,8 @@ function createTerminalInput({
     composition = null;
     finalComposition = event.data;
     capture.value = "";
-    if (event.data && target && target === currentPane()) {
-      followLive();
+    if (event.data && target && target === currentPane() && !capture.readOnly) {
+      followLiveForInput();
       sendText(event.data, target);
     }
   });
@@ -127,10 +127,12 @@ function createTerminalInput({
       return;
     }
     finalComposition = null;
-    if (text) {
-      followLive();
+    if (text && !capture.readOnly) {
       if (event.inputType === "insertFromPaste") sendPaste(text);
-      else sendText(text);
+      else {
+        followLiveForInput();
+        sendText(text);
+      }
     }
   });
   capture.addEventListener("keydown", (event) => {
@@ -162,7 +164,7 @@ function createTerminalInput({
     if (data != null) {
       event.preventDefault();
       event.stopPropagation();
-      followLive();
+      followLiveForInput();
       raw(data);
     }
   });
@@ -273,7 +275,7 @@ function createTerminalInput({
   return {
     interrupt(target) {
       if (!target) return;
-      if (target === currentPane()) followLive();
+      if (target === currentPane() && !capture.readOnly) followLiveForInput();
       sendTerminal("terminal.send_bytes", "data", [3], target);
     },
     paste: sendPaste,

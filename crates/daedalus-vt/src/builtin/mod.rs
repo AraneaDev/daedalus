@@ -61,8 +61,16 @@ impl VtEngine for BuiltinVt {
         self.state.grid.scrollback_len()
     }
 
+    fn history_generation(&self) -> u64 {
+        self.state.grid.history_generation()
+    }
+
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
         self.state.grid.scrollback_window(offset_from_bottom, count)
+    }
+
+    fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
+        self.state.grid.history_offset_at(abs_row, count)
     }
 
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {

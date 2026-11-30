@@ -1,5 +1,8 @@
-use super::{UiCommand, UiEvent, UiEventSink, background_rpc, rpc::RpcConnection};
+use super::{
+    AnchoredScrollback, UiCommand, UiEvent, UiEventSink, background_rpc, rpc::RpcConnection,
+};
 use daedalus_proto::actions::{ActionRequest, ActionResult, ClientActionSource, VERSION};
+use daedalus_proto::actions_v2::ActionRequest as ActionRequestV2;
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -16,6 +19,7 @@ enum Kind {
     Snapshot,
     Search,
     Scrollback { skip: usize, slice: Option<usize> },
+    ScrollbackAt,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +51,11 @@ impl Scope {
                 pane_id,
                 generation,
                 message,
+            },
+            Kind::ScrollbackAt => UiEvent::ScrollbackAt {
+                pane_id,
+                ticket: generation,
+                result: Err(message),
             },
             Kind::Scrollback { .. } => UiEvent::ScrollbackFailed {
                 pane_id,
@@ -117,8 +126,27 @@ impl Scope {
                     rows,
                 }
             }
+            (
+                Kind::ScrollbackAt,
+                ResponsePayload::ScrollbackAt {
+                    pane_id: source,
+                    history_generation,
+                    total_scrollback,
+                    offset_from_bottom,
+                    rows,
+                },
+            ) if source == pane_id => UiEvent::ScrollbackAt {
+                pane_id,
+                ticket: generation,
+                result: Ok(AnchoredScrollback {
+                    history_generation,
+                    total_scrollback,
+                    offset_from_bottom,
+                    rows,
+                }),
+            },
             (Kind::Search, _) => self.failed("Unexpected reply to terminal search.".into()),
-            (Kind::Scrollback { .. }, _) => {
+            (Kind::Scrollback { .. } | Kind::ScrollbackAt, _) => {
                 self.failed("Unexpected reply to terminal scrollback.".into())
             }
         }
@@ -168,6 +196,23 @@ impl Read {
                     conn.prepare_background(request),
                 )
             }
+            UiCommand::RequestScrollbackAt {
+                pane_id,
+                ticket,
+                abs_row,
+                history_generation,
+                count,
+            } => (
+                pane_id,
+                ticket,
+                Kind::ScrollbackAt,
+                conn.action_message(ActionRequestV2::TerminalScrollbackAt {
+                    pane_id,
+                    abs_row,
+                    history_generation,
+                    count,
+                }),
+            ),
             UiCommand::RequestScrollback {
                 pane_id,
                 generation,

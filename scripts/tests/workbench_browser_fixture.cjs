@@ -118,7 +118,10 @@ async function start(t, workspace = userWorkspace, configurePage) {
       return;
     }
     if (path === "/api/v2/actions") {
-      send({ version: 2, actions: state.checkedDispatch ? [{ id: "agent.dispatch_checked" }] : [] });
+      const actions = [];
+      if (state.checkedDispatch) actions.push({ id: "agent.dispatch_checked" });
+      if (state.anchoredHistory) actions.push({ id: "terminal.scrollback_at" });
+      send({ version: 2, actions });
       return;
     }
     if (path === "/api/v2/events") {
@@ -392,8 +395,12 @@ async function start(t, workspace = userWorkspace, configurePage) {
         });
         break;
       }
-      case "workspace.list": result = rpc("Workspaces", state.workspaces ?? (state.workspace ? [state.workspace] : [])); break;
+      case "workspace.list":
+        result = rpc("Workspaces", state.workspaces ?? (state.workspace ? [state.workspace] : []));
+        if (state.beforeWorkspaceList) await state.beforeWorkspaceList(response);
+        break;
       case "workspace.state":
+        if (state.beforeWorkspaceState) await state.beforeWorkspaceState(response);
         result = rpc("WorkspaceResolved", state.workspaces?.find(({ id }) => id === data.workspace_id) ?? state.workspace);
         break;
       case "session.inspect":
@@ -468,8 +475,12 @@ async function start(t, workspace = userWorkspace, configurePage) {
           const { rows, scrollback } = state.tallTerminal;
           if (data.after == null) value.snapshot = {
             ...snapshot, pane_id: data.pane_id, rows, scrollback_len: scrollback,
+            cursor: { ...snapshot.cursor, row: state.tallTerminal.cursorRow ?? snapshot.cursor.row },
             rows_data: numberedRows(scrollback, scrollback + rows),
           };
+          else if (state.tallTerminal.liveTarget && data.after === snapshot.seq) value.deltas = [{ ...delta,
+            dirty_rows: [row("Fresh live row", rows - 1, state.tallTerminal.liveTarget)],
+          }];
           result = { type: "terminal", value };
           break;
         }
@@ -512,6 +523,11 @@ async function start(t, workspace = userWorkspace, configurePage) {
         ] });
         break;
       case "terminal.scrollback":
+        if (state.anchoredHistory) {
+          result = rpc("ScrollbackRows", { pane_id: data.pane_id, total_scrollback: 114,
+            rows: numberedRows(92, 96) });
+          break;
+        }
         if (state.tallTerminal) {
           const { rows, scrollback } = state.tallTerminal;
           const limit = scrollback + Math.max(0, rows - data.count);
@@ -525,6 +541,19 @@ async function start(t, workspace = userWorkspace, configurePage) {
           rows: [row("Earlier row", 0, 3), row("Older output", 1, 4), row("", 2, 5), row("", 3, 6)],
         });
         break;
+      case "terminal.scrollback_at": {
+        const { target, missing, live, movesToHistory } = state.anchoredHistory;
+        const found = data.abs_row === target && data.history_generation === 0 && !missing;
+        if (found && live) {
+          state.tallTerminal.liveTarget = movesToHistory ? target + 1 : target;
+          if (movesToHistory) state.anchoredHistory.live = false;
+        }
+        result = rpc("ScrollbackAt", { pane_id: data.pane_id, history_generation: 0, total_scrollback: 114,
+          offset_from_bottom: found ? live ? 0 : 3 : null,
+          rows: found ? [row("Row 112", 0, 112), row("Row 113", 1, 113), row("Needle", 2, target), row("Row 114", 3, 114)] : [],
+        });
+        break;
+      }
       case "terminal.failure_trace":
         result = rpc("FailureTrace", {
           pane_id: secondPane, command: "run-check", exit_code: 4, cwd: state.workspace.root_dir,
@@ -755,6 +784,72 @@ test("an older persistence inspection cannot publish after a healthy reconnect",
   release();
   await afterBrowserReply(page, await delayed);
   assert.equal(await page.locator("#persistence-status").textContent(), "");
+});
+
+for (const action of ["workspace.recent", "worktree.list"]) {
+  for (const outcome of ["success", "failure"]) {
+    test(`an older ${action} ${outcome} cannot overwrite a reopened dialog`, async (t) => {
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      t.after(release);
+      const { page } = await start(t);
+      const recent = action === "workspace.recent";
+      const opener = recent ? page.getByRole("button", { name: "New workspace" }) : page.locator("#quick-worktrees");
+      const dialog = page.getByRole("dialog", { name: recent ? "New workspace" : "Worktrees" });
+      let pending = false;
+      await page.route(`**/api/v2/actions/${action}`, async (route) => {
+        pending = true;
+        await held;
+        const headers = { "x-fixture-held": "true" };
+        if (outcome === "failure") {
+          await route.fulfill({ headers, status: 500, json: { error: { code: "io_error", message: "Old directory request failed." } } });
+        } else {
+          const stale = recent ? rpc("RecentProjects", [{ name: "Old project", root_dir: "/fixture/old", has_setup: false }]) :
+            rpc("Worktrees", [{ path: "/fixture/old", branch: "old-branch", head: "abc", is_primary: false, is_detached: false }]);
+          await route.fulfill({ headers, json: { result: stale, cursor: fixture.cursor } });
+        }
+      }, { times: 1 });
+      await opener.click();
+      await poll(() => pending);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await opener.click();
+      const current = dialog.getByRole("button", { name: recent ? userWorkspace.name : /main · Primary checkout/ });
+      await current.waitFor();
+      const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+      release();
+      await afterBrowserReply(page, await late);
+      assert.equal(await current.count(), 1);
+      assert.equal(await dialog.getByText(/Old project|old-branch|Old directory request failed/).count(), 0);
+    });
+  }
+}
+
+test("Use template updates while the workspace baseline loads and when Settings is reopened", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.library = { revision: 2, templates: [{ id: "health", name: "Health", definition: { display: { elements: [] } } }] };
+  });
+  await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  for (let visit = 0; visit < 2; visit++) {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    await page.route("**/api/v2/actions/settings.get", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await settings.getByRole("button", { name: "Templates", exact: true }).click();
+    const use = settings.getByRole("button", { name: "Use template" });
+    await use.waitFor();
+    assert(await use.isDisabled());
+    release();
+    await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
+    assert(await use.isEnabled());
+    await settings.getByRole("button", { name: "Close" }).click();
+  }
 });
 
 test("the terminal fills the desktop work area and fits the PTY it controls", async (t) => {
@@ -1287,6 +1382,47 @@ test("browser history pages and scrolls without gaps in a tall terminal", async 
   await output.getByText("Row 239", { exact: true }).waitFor({ state: "attached" });
 });
 
+for (const transition of ["Live output", "terminal input"]) {
+  test(`${transition} reveals the cursor when returning from a tall terminal's history`, async (t) => {
+    const { page, calls } = await start(t, userWorkspace, (_, state) => {
+      state.tallTerminal = { rows: 100, scrollback: 200, cursorRow: 98 };
+    });
+    await page.setViewportSize({ width: 1200, height: 760 });
+    const output = page.getByTestId("terminal-output");
+    const cursor = output.locator(".terminal-cursor");
+    await cursor.waitFor({ state: "attached" });
+    const viewport = page.locator("#terminal-viewport");
+    await viewport.evaluate((node) => {
+      node.style.flex = "0 0 300px";
+      node.style.overflowAnchor = "none";
+      node.scrollTop = 0;
+    });
+    assert(await cursor.evaluate((node) => node.getBoundingClientRect().top >
+      document.getElementById("terminal-viewport").getBoundingClientRect().bottom));
+    const meta = page.locator("#terminal-meta");
+    await page.getByRole("button", { name: "Older output" }).click();
+    await meta.getByText(/History/).waitFor();
+    await viewport.evaluate((node) => { node.scrollTop = 0; });
+    if (transition === "Live output") await page.getByRole("button", { name: transition }).click();
+    else {
+      await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+      await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
+    }
+    await cursor.waitFor({ state: "attached" });
+    await page.waitForFunction(() => {
+      const node = document.querySelector("#screen .terminal-cursor");
+      if (!node) return false;
+      const view = document.getElementById("terminal-viewport");
+      const top = view.getBoundingClientRect().top + view.clientTop;
+      const cursorBounds = node.getBoundingClientRect();
+      return cursorBounds.top >= top - 1 && cursorBounds.bottom <= top + view.clientHeight + 1;
+    });
+    await viewport.evaluate((node) => { node.scrollTop = 0; });
+    await page.evaluate(() => pollTerminal());
+    assert.equal(await viewport.evaluate((node) => node.scrollTop), 0);
+  });
+}
+
 test("browser history reaches the oldest retained output below a taller live grid", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
     state.tallTerminal = { rows: 300, scrollback: 100 };
@@ -1318,6 +1454,145 @@ test("browser history centers a search match inside the bounded page of a tall t
   const match = page.getByTestId("terminal-output").locator(".terminal-match");
   await match.waitFor({ state: "attached" });
   assert.equal(await match.textContent(), "Needle");
+});
+
+for (const action of ["Find", "Activity", "missing Activity row"]) {
+  test(`${action} resolves reordered physical history through the anchored read`, async (t) => {
+    const target = action === "Find" ? 103 : 150;
+    const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+      state.tallTerminal = { rows: 4, scrollback: 114, match: target };
+      state.anchoredHistory = { target, missing: action === "missing Activity row" };
+    });
+    const output = page.getByTestId("terminal-output");
+    await output.getByText("Row 117", { exact: true }).waitFor();
+    if (action === "Find") {
+      await page.getByRole("button", { name: "Find", exact: true }).click();
+      await page.getByLabel("Find terminal text").fill("Needle");
+      await page.getByRole("button", { name: "Search terminal" }).click();
+    } else {
+      await page.getByRole("button", { name: "Activity", exact: true }).click();
+      const activity = page.getByRole("dialog", { name: "Workspace activity" });
+      await activity.getByText("This workspace has no recorded activity.").waitFor();
+      recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, target));
+      await activity.getByRole("button", { name: "Check for new activity" }).click();
+      await activity.getByRole("button", { name: "View recorded output" }).click();
+    }
+    const anchored = () => calls.find(({ request }) => request.action === "terminal.scrollback_at")?.request;
+    await poll(() => anchored());
+    assert.deepEqual(anchored(), { action: "terminal.scrollback_at", pane_id: fixture.pane, abs_row: target, history_generation: 0, count: 4 });
+    assert.equal(calls.find(({ request }) => request === anchored()).request_id, null);
+    assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+    if (state.anchoredHistory.missing) {
+      await page.getByTestId("workbench-status").getByText("The terminal no longer retains that output.").waitFor();
+      assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
+    } else {
+      await output.getByText("Needle", { exact: true }).waitFor();
+      if (action === "Find") assert.equal(await output.locator(".terminal-match").textContent(), "Needle");
+      assert.equal(await page.evaluate(() => terminal.historyOffset), 3);
+    }
+  });
+}
+
+test("an anchored row reported as live waits for a fresh terminal viewport", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114 };
+    state.anchoredHistory = { target: 118, live: true };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  let pending = false;
+  await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const previous = page.evaluate(() => pollTerminal());
+  await poll(() => pending);
+  const anchored = page.waitForResponse((response) => response.url().endsWith("/terminal.scrollback_at"));
+  const showing = page.evaluate(async () => {
+    const located = await showTerminalRow(118);
+    return { located, row: screen.querySelector('[data-row="118"]')?.textContent, history: terminal.history };
+  });
+  await poll(() => calls.some(({ request }) => request.action === "terminal.scrollback_at"));
+  await afterBrowserReply(page, await anchored);
+  release();
+  await previous;
+  assert.deepEqual(await showing, { located: true, row: "Fresh live row", history: null });
+});
+
+test("a transient capability discovery failure does not substitute legacy history arithmetic", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 103 };
+    state.anchoredHistory = { target: 103 };
+  });
+  await page.route("**/api/v2/actions", (route) => route.fulfill({ status: 503,
+    json: { error: { code: "io_error", message: "Action catalog temporarily unavailable." } },
+  }), { times: 1 });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  const search = page.getByRole("button", { name: "Search terminal" });
+  await search.click();
+  await page.getByTestId("workbench-status").getByText("Action catalog temporarily unavailable.").waitFor();
+  assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
+  assert(!calls.some(({ request }) => request.action.startsWith("terminal.scrollback")));
+  await search.click();
+  await output.getByText("Needle", { exact: true }).waitFor();
+  assert(calls.some(({ request }) => request.action === "terminal.scrollback_at"));
+  assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+});
+
+test("an anchored Find row moving from live into history is re-resolved once", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 118 };
+    state.anchoredHistory = { target: 118, live: true, movesToHistory: true };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await output.locator(".terminal-match").getByText("Needle", { exact: true }).waitFor();
+  const reads = calls.filter(({ request }) => request.action === "terminal.scrollback_at").map(({ request }) => request);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(reads[0], reads[1]);
+  assert.deepEqual(await page.evaluate(() => ({ live: terminal.grid.rows_data.at(-1).abs_row, offset: terminal.historyOffset })),
+    { live: 119, offset: 3 });
+});
+
+test("an anchored Find reply cannot reveal a row after the query changes", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.tallTerminal = { rows: 4, scrollback: 114, match: 103 };
+    state.anchoredHistory = { target: 103 };
+    await page.route("**/api/v2/actions/terminal.scrollback_at", async (route) => {
+      const response = await route.fetch();
+      pending = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const query = page.getByLabel("Find terminal text");
+  await query.fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await poll(() => pending);
+  await query.fill("Replacement query");
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
+  assert.equal(await output.getByText("Needle", { exact: true }).count(), 0);
 });
 
 test("Activity opens the retained row inside a bounded page of a tall terminal", async (t) => {
@@ -1666,6 +1941,107 @@ test("an ambiguous write reconciles workspace state and reuses its mutation ID",
   const after = calls.findLastIndex(({ request }) => request.action === "terminal.input");
   assert.deepEqual(calls[before], calls[after]);
   assert(calls.slice(before + 1, after).some(({ request }) => request.action === "workspace.state"));
+});
+
+test("an older workspace poll cannot undo a successful write recovery or its subsequent terminal choice", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  const older = page.evaluate(() => refreshWorkspace(true));
+  await poll(() => pending);
+  state.workspace = { ...userWorkspace, panes: [...userWorkspace.panes, {
+    ...userWorkspace.panes[0], id: spawnedPane, role: "service",
+  }] };
+  state.failResponse = true;
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+  const choices = page.getByTestId("terminal-" + spawnedPane);
+  await choices.click();
+  await poll(() => calls.filter(({ request }) => request.action === "terminal.input").length === 2);
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  await older;
+  assert.equal(await choices.count(), 1);
+  assert.equal(await choices.getAttribute("aria-current"), "true");
+});
+
+test("an older workspace list cannot undo the recovery sidebar while the newer state read is pending", async (t) => {
+  let releaseList;
+  let releaseState;
+  const holdList = new Promise((resolve) => { releaseList = resolve; });
+  const holdState = new Promise((resolve) => { releaseState = resolve; });
+  t.after(releaseList);
+  t.after(releaseState);
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  let oldListPending = false;
+  let recoveryStatePending = false;
+  state.beforeWorkspaceList = async (response) => {
+    state.beforeWorkspaceList = null;
+    oldListPending = true;
+    await holdList;
+    response.setHeader("x-fixture-held", "list");
+  };
+  const older = page.evaluate(() => refreshWorkspace(true));
+  await poll(() => oldListPending);
+  const other = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Discovered during recovery", panes: [] };
+  state.workspaces = [userWorkspace, other];
+  state.beforeWorkspaceState = async (response) => {
+    state.beforeWorkspaceState = null;
+    recoveryStatePending = true;
+    await holdState;
+    response.setHeader("x-fixture-held", "state");
+  };
+  state.failResponse = true;
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+  const discovered = page.getByTestId("workspace-" + other.id);
+  await discovered.waitFor();
+  await poll(() => recoveryStatePending);
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "list");
+  releaseList();
+  await afterBrowserReply(page, await delayed);
+  await older;
+  const visibleDuringRecovery = await discovered.count();
+  const stateReply = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "state");
+  releaseState();
+  await afterBrowserReply(page, await stateReply);
+  assert.equal(visibleDuringRecovery, 1);
+  await poll(() => calls.filter(({ request }) => request.action === "terminal.input").length === 2);
+  assert.equal(await discovered.count(), 1);
+});
+
+test("write recovery does not replay when its workspace state read fails", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  let recovering = false;
+  let rejected = false;
+  let writes = 0;
+  await page.route("**/api/v2/actions/terminal.input", (route) => {
+    writes++;
+    recovering = true;
+    return route.fulfill({ status: 502, json: { error: { code: "io_error", message: "Write confirmation lost." } } });
+  });
+  await page.route("**/api/v2/actions/workspace.state", (route) => {
+    if (!recovering || rejected) return route.continue();
+    rejected = true;
+    return route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Workspace read failed." } } });
+  });
+  try {
+    await page.getByRole("textbox", { name: "Interactive terminal" }).press("a");
+    await page.getByTestId("workbench-status").getByText("Write confirmation lost.").waitFor();
+    assert(rejected);
+    assert.equal(writes, 1);
+    assert.equal(calls.filter(({ request }) => request.action === "terminal.input").length, 0);
+  } finally { await page.unrouteAll({ behavior: "wait" }); }
 });
 
 test("settings preserve a stale draft and widget preview and create use the reviewed revision", async (t) => {

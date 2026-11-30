@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use daedalus_proto::{PaneId, PaneRole};
+use daedalus_proto::{PaneId, PaneRole, PaneStatus};
 use daedalus_ui::{
     bridge::UiCommand,
     input::UiAction,
@@ -96,7 +96,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn paste_clipboard_to_focused(&mut self) {
-        if self.state.focused_pane_id().is_some()
+        if self.focused_input_pane_id().is_some()
             && let Some(text) = self.clipboard_text()
         {
             self.send_focused_terminal_input(|pane_id| UiCommand::Paste {
@@ -140,6 +140,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn request_scrollback_if_needed(&mut self, pane_id: PaneId) {
+        self.retire_stale_find_anchor();
         let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
@@ -183,6 +184,7 @@ impl DaedalusApp {
         if delta == 0 {
             return;
         }
+        self.cancel_find_anchor_for(pane_id);
         let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
@@ -204,14 +206,24 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    fn focused_input_pane_id(&self) -> Option<PaneId> {
+        self.state.focused_pane_id().filter(|id| {
+            self.state
+                .panes
+                .get(id)
+                .is_some_and(|pane| !matches!(pane.summary.status, PaneStatus::Exited { .. }))
+        })
+    }
+
     pub(super) fn send_focused_terminal_input(
         &mut self,
         command: impl FnOnce(PaneId) -> UiCommand,
     ) {
-        let Some(pane_id) = self.state.focused_pane_id() else {
+        let Some(pane_id) = self.focused_input_pane_id() else {
             return;
         };
         if self.send_command(command(pane_id)) {
+            self.cancel_find_anchor_for(pane_id);
             if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                 pane.reset_scroll();
                 pane.selection = None;
@@ -244,8 +256,11 @@ impl DaedalusApp {
                 self.scroll_pane(pane_id, delta, None);
             }
             UiAction::ScrollToBottom => {
-                if let Some(pane) = self.state.pane_for_role_mut(self.state.focused_role) {
-                    pane.reset_scroll();
+                if let Some(pane_id) = self.state.focused_pane_id() {
+                    self.cancel_find_anchor_for(pane_id);
+                    if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                        pane.reset_scroll();
+                    }
                 }
                 self.request_redraw();
             }

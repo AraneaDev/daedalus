@@ -46,12 +46,19 @@ pub(super) struct PointerState {
     pub(super) splits: PaneSplits,
     hovered_url: Option<String>,
     divider_drag: Option<DividerDrag>,
-    drag_anchor: Option<(PaneRole, PaneId, CellPos)>,
-    last_click: Option<(Instant, PaneId, u16, u16)>,
+    drag_anchor: Option<(SelectionSurface, CellPos)>,
+    last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SelectionSurface {
+    role: PaneRole,
+    pane_id: PaneId,
+    history_generation: u64,
 }
 
 struct PaintedWidgetFooter {
@@ -124,6 +131,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
+        self.pointer.retire_selection_gestures(&self.state);
         if self.dispatch_overlay_click(metrics) {
             return;
         }
@@ -228,7 +236,7 @@ impl DaedalusApp {
             .renderer
             .as_ref()
             .into_iter()
-            .flat_map(|r| r.recap_targets())
+            .flat_map(|r| r.recap_targets(self.state.active_workspace_id))
             .find_map(|(rect, row)| rect.contains(x, y).then(|| row.clone()))
             && self.activate_recap(row)
         {
@@ -328,6 +336,7 @@ impl DaedalusApp {
 
     pub(super) fn move_pointer(&mut self, x: f32, y: f32, metrics: Option<ViewportMetrics>) {
         self.pointer.position = (x, y);
+        self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
             return;
         }

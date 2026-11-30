@@ -3101,3 +3101,102 @@ async fn exercise_held_inspections(diagnostics: bool) {
         tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
     }).await.expect("inspection delayed primary input");
 }
+
+#[tokio::test]
+async fn r9_held_activity_does_not_delay_input_or_publish_a_retired_visit() {
+    use daedalus_proto::{ActivityCursor, ActivityPage, PaneId, PongInfo, WorkspaceId};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn respond(peer: &mut TcpStream, request: Request, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let auth = ClientMessage::Authenticate {
+        token: "activity fixture".into(),
+    };
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("activity fixture".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for (expected, payload) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(PongInfo {
+                journal_supported: true,
+                ..Default::default()
+            })),
+            (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(Vec::new())),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            respond(&mut main, request, payload).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let cursor = ActivityCursor { epoch: WorkspaceId::new(), seq: 42 };
+        let first = WorkspaceId::new();
+        assert!(bridge.send(UiCommand::ReadActivity { workspace_id: first, cursor: Some(cursor), token: 1 }));
+        let (mut held, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("an activity read occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let request: Request = read_frame(&mut held).await.unwrap().unwrap();
+        assert_eq!(request.payload, auth);
+        respond(&mut held, request, ResponsePayload::Ok).await;
+        let request: Request = read_frame(&mut held).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::ReadActivity { workspace_id: first, cursor: Some(cursor) });
+
+        let pane_id = PaneId::new();
+        for data in [b"a".to_vec(), b"b".to_vec()] {
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+            respond(&mut main, input, ResponsePayload::Ok).await;
+        }
+
+        let next = WorkspaceId::new();
+        assert!(bridge.send(UiCommand::ReadActivity { workspace_id: next, cursor: None, token: 2 }));
+        let (mut current, _) = listener.accept().await.unwrap();
+        assert!(read_frame::<_, Request>(&mut held).await.unwrap().is_none());
+        let request: Request = read_frame(&mut current).await.unwrap().unwrap();
+        assert_eq!(request.payload, auth);
+        respond(&mut current, request, ResponsePayload::Ok).await;
+        let request: Request = read_frame(&mut current).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::ReadActivity { workspace_id: next, cursor: None });
+        let page = ActivityPage { workspace_id: next, cursor, entries: Vec::new(), gap: false };
+        respond(&mut current, request, ResponsePayload::Activity(page.clone())).await;
+        loop {
+            match events.recv().await.unwrap() {
+                UiEvent::ActivityRead { token, page: actual } => {
+                    assert_eq!(token, 2);
+                    assert_eq!(actual, page);
+                    break;
+                }
+                UiEvent::ActivityReadFailed(1) => panic!("retiring a visit should discard its result"),
+                _ => {}
+            }
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("activity read delayed primary input");
+}

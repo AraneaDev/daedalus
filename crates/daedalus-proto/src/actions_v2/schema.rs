@@ -235,6 +235,7 @@ fn description(id: &str) -> &str {
         "terminal.snapshot" => "Read the current terminal grid",
         "terminal.updates" => "Resume grid deltas or recover a fresh snapshot",
         "terminal.scrollback" => "Read a page of terminal history",
+        "terminal.scrollback_at" => "Read terminal history around a retained row",
         "terminal.search" => "Find text in viewport and scrollback",
         "terminal.failure_trace" => "Read a saved runner failure trace",
         "terminal.forward_failure" => "Paste a runner failure into the selected Agent terminal",
@@ -392,6 +393,14 @@ fn output(id: &str) -> Value {
             "ScrollbackRows",
             fields(json!({
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": Vec::<GridRow>::shape()
+            })),
+        ),
+        "terminal.scrollback_at" => rpc(
+            "ScrollbackAt",
+            fields(json!({
+                "pane_id": PaneId::shape(), "history_generation": u64::shape(),
+                "total_scrollback": usize::shape(), "offset_from_bottom": Option::<usize>::shape(),
+                "rows": Vec::<GridRow>::shape()
             })),
         ),
         "terminal.search" => rpc(

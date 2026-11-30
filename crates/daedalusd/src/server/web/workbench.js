@@ -37,6 +37,8 @@ let activeWorkspace = null;
 let paneId = null;
 let workspaceGeneration = 0;
 let stateFlight;
+let workspaceReadSequence = 0;
+let workspacePublishedSequence = 0;
 let eventCursor = null;
 let daemonEpoch = null;
 let actionEvents = [];
@@ -47,7 +49,7 @@ const errorLabels = { spawn_failed: "Spawn failed", invalid_request: "Invalid re
 const knownReads = new Set([
   "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "worktree.list", "setup.inspect",
-  "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.search",
+  "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
   "terminal.failure_trace", "terminal.preview_image",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
@@ -162,8 +164,7 @@ async function execute(action, fields = {}, { replayUnconfirmed = true, includeE
     try {
       const page = await refreshEvents();
       if (page.cursor.epoch !== epoch) throw error;
-      await loadWorkspace();
-      if (daemonEpoch !== epoch) throw error;
+      if (!await loadWorkspace(beginWorkspaceRead(), epoch)) throw error;
     } catch {
       throw error;
     }
@@ -322,23 +323,38 @@ function renderWorkspace(workspace) {
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
-async function loadWorkspace() {
-  const generation = workspaceGeneration;
-  const entries = rpc(await execute("workspace.list"), "Workspaces");
-  if (generation !== workspaceGeneration) return;
+function beginWorkspaceRead() {
+  return { sequence: ++workspaceReadSequence, generation: workspaceGeneration };
+}
+function workspaceReadIsCurrent(read) {
+  return read.generation === workspaceGeneration && read.sequence >= workspacePublishedSequence;
+}
+async function loadWorkspace(read, recoveryEpoch) {
+  const list = await execute("workspace.list", {}, { includeEpoch: true });
+  if (!workspaceReadIsCurrent(read) || (recoveryEpoch && list.epoch !== recoveryEpoch)) return false;
+  const entries = rpc(list.value, "Workspaces");
   const next = entries.some(({ id }) => id === workspaceId) ? workspaceId : entries[0]?.id ?? null;
+  workspacePublishedSequence = read.sequence;
+  renderNavigation("workspaces", entries.map(({ id, name, git_branch: branch }) => [id, name, branch]), workspaceId, chooseWorkspace);
+  const state = next ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
+  if (!workspaceReadIsCurrent(read)) return false;
+  if (recoveryEpoch && (eventCursor?.epoch !== recoveryEpoch || (state && state.epoch !== recoveryEpoch))) return false;
+  if (list.epoch && state?.epoch && state.epoch !== list.epoch) {
+    throw new Error("The daemon connection changed while reading the workspace. Refresh to try again.");
+  }
+  const workspace = state ? rpc(state.value, "WorkspaceResolved") : null;
+  daemonEpoch = state?.epoch ?? list.epoch ?? daemonEpoch;
   if (workspaceId !== next) {
     workspaceId = next;
     setPane(null);
     updateUrl();
   }
-  renderNavigation("workspaces", entries.map(({ id, name, git_branch: branch }) => [id, name, branch]), workspaceId, chooseWorkspace);
-  const workspace = workspaceId ? rpc(await execute("workspace.state", { workspace_id: workspaceId }), "WorkspaceResolved") : null;
-  if (generation !== workspaceGeneration) return;
+  markCurrent(byId("workspaces"), workspaceId);
   updateConnectionNotice("workspace-connection-status", "");
   activeWorkspace = workspace;
   renderWorkspace(workspace);
   renderActivity();
+  return true;
 }
 
 function refreshWorkspace(force = false) {
@@ -346,10 +362,10 @@ function refreshWorkspace(force = false) {
     const needsReload = force || workspaceGeneration !== stateFlightGeneration;
     return stateFlight.then(() => needsReload ? refreshWorkspace() : undefined);
   }
-  const generation = workspaceGeneration;
-  stateFlightGeneration = generation;
-  stateFlight = loadWorkspace().catch((error) => {
-    if (generation === workspaceGeneration && error.code !== "workspace_not_found") {
+  const read = beginWorkspaceRead();
+  stateFlightGeneration = read.generation;
+  stateFlight = loadWorkspace(read).catch((error) => {
+    if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
       if (!activeWorkspace) byId("empty-state").textContent = "Workspaces are unavailable.";
     }
@@ -423,9 +439,9 @@ const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
 const terminal = {
   generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
-  matches: [], matchIndex: -1, searchRequest: 0, navigation: 0, paneSelection: 0,
+  matches: [], matchIndex: -1, searchRequest: 0, navigation: 0, paneSelection: 0, revealCursor: false,
 };
-let terminalFlightGeneration;
+let terminalFlight;
 let resizeTimer;
 const resizeFlights = new Set();
 let resizeAttempt;
@@ -451,6 +467,7 @@ function setPane(id, { automatic = false } = {}) {
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
+    revealCursor: false,
   });
   terminalInput.resetPointer();
   terminal.historyRequest++;
@@ -572,6 +589,31 @@ function drawTerminal() {
   renderDeferred = false;
   const rows = terminal.history ?? grid.rows_data;
   reconcileTerminalRows(screen, rows, capture, terminal.history ? null : grid.cursor, terminal.matches[terminal.matchIndex]);
+  if (terminal.revealCursor && !terminal.history) {
+    const request = terminal.historyRequest;
+    // Text entry can scroll the hidden input into view after its event handler.
+    requestAnimationFrame(() => {
+      if (terminal.revealCursor && !terminal.history && request === terminal.historyRequest) {
+        terminal.revealCursor = false;
+        revealCurrentCursor();
+      }
+    });
+  }
+}
+
+function revealCurrentCursor() {
+  const cursor = screen.querySelector(".terminal-cursor");
+  if (!cursor) return;
+  const cell = cursor.getBoundingClientRect();
+  const bounds = viewport.getBoundingClientRect();
+  const left = bounds.left + viewport.clientLeft;
+  const top = bounds.top + viewport.clientTop;
+  const right = left + viewport.clientWidth;
+  const bottom = top + viewport.clientHeight;
+  if (cell.left < left) viewport.scrollLeft += cell.left - left;
+  else if (cell.right > right) viewport.scrollLeft += cell.right - right;
+  if (cell.top < top) viewport.scrollTop += cell.top - top;
+  else if (cell.bottom > bottom) viewport.scrollTop += cell.bottom - bottom;
 }
 
 function reconcileTerminalRows(output, rows, focusFallback, cursor, match) {
@@ -629,13 +671,20 @@ function updateTerminalMeta() {
     : paneId ? "Loading terminal…" : "";
 }
 
-function followLive() {
-  terminal.historyRequest++;
+function renderLiveOutput(revealCursor = false) {
   terminal.historyOffset = 0;
   terminal.history = null;
+  terminal.revealCursor = revealCursor;
   updateTerminalMeta();
   drawTerminal();
 }
+
+function followLive(revealCursor = false) {
+  terminal.historyRequest++;
+  renderLiveOutput(revealCursor);
+}
+
+function followLiveForInput() { followLive(terminal.revealCursor || Boolean(terminal.history)); }
 
 function resetHistory() {
   clearFindResults();
@@ -669,11 +718,20 @@ function applyTerminalUpdate(update) {
   }
 }
 
-async function pollTerminal() {
+function pollTerminal() {
   const target = paneId;
   const generation = terminal.generation;
-  if (!target || terminalFlightGeneration === generation || document.hidden) return;
-  terminalFlightGeneration = generation;
+  if (!target || document.hidden) return;
+  if (terminalFlight?.generation === generation) return terminalFlight.result;
+  const flight = { generation };
+  terminalFlight = flight;
+  flight.result = readTerminalUpdate(target, generation).finally(() => {
+    if (terminalFlight === flight) terminalFlight = null;
+  });
+  return flight.result;
+}
+
+async function readTerminalUpdate(target, generation) {
   try {
     const first = !terminal.grid;
     const args = { pane_id: target, after: terminal.grid?.seq ?? null };
@@ -689,8 +747,6 @@ async function pollTerminal() {
       if (error.code === "pane_not_found") void refreshWorkspace();
       else if (!terminal.grid) byId("terminal-meta").textContent = error.message;
     }
-  } finally {
-    if (terminalFlightGeneration === generation) terminalFlightGeneration = undefined;
   }
 }
 
@@ -702,25 +758,33 @@ function oldestHistoryOffset(grid, scrollback = grid.scrollback_len) {
   return scrollback > 0 ? scrollback + grid.rows - historyPageSize(grid) : 0;
 }
 
-async function showHistory(offset, stillNavigating) {
+function showHistory(offset, stillNavigating) {
   const grid = terminal.grid;
   if (!paneId || !grid || stillNavigating?.() === false) return false;
-  const clamped = Math.max(0, Math.min(oldestHistoryOffset(grid), offset));
-  if (!clamped) { followLive(); return true; }
   const historyRequest = ++terminal.historyRequest;
   const isCurrent = () => historyRequest === terminal.historyRequest && stillNavigating?.() !== false;
-  const target = paneId;
+  return showOffsetHistory(grid, paneId, offset, isCurrent);
+}
+
+function renderHistory(rows, offset) {
+  terminal.history = rows;
+  terminal.historyOffset = offset;
+  terminal.revealCursor = false;
+  updateTerminalMeta();
+  drawTerminal();
+}
+
+async function showOffsetHistory(grid, target, offset, isCurrent) {
+  const clamped = Math.max(0, Math.min(oldestHistoryOffset(grid), offset));
+  if (!clamped) { renderLiveOutput(); return true; }
   try {
     const result = rpc(await execute("terminal.scrollback", {
       pane_id: target, offset_from_bottom: clamped, count: historyPageSize(grid),
     }), "ScrollbackRows");
     if (!isCurrent()) return false;
     const displayedOffset = Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
-    if (!displayedOffset) { followLive(); return true; }
-    terminal.history = result.rows;
-    terminal.historyOffset = displayedOffset;
-    updateTerminalMeta();
-    drawTerminal();
+    if (!displayedOffset) renderLiveOutput();
+    else renderHistory(result.rows, displayedOffset);
     return true;
   } catch (error) {
     if (isCurrent()) announce(error.message, true);
@@ -728,20 +792,93 @@ async function showHistory(offset, stillNavigating) {
   }
 }
 
-function showTerminalRow(row, stillNavigating) {
-  if (stillNavigating?.() === false) return false;
+let anchoredHistoryCapability;
+function supportsAnchoredHistory() {
+  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  if (!anchoredHistoryCapability || anchoredHistoryCapability.epoch !== epoch) {
+    const lookup = { epoch };
+    lookup.result = request("/api/v2/actions")
+      .then(({ actions }) => {
+        if (!Array.isArray(actions)) throw new Error("The daemon action catalog could not be read. Try locating the output again.");
+        return actions.some((action) => action?.id === "terminal.scrollback_at");
+      })
+      .catch((error) => {
+        if (anchoredHistoryCapability === lookup) anchoredHistoryCapability = null;
+        throw error;
+      });
+    anchoredHistoryCapability = lookup;
+  }
+  return anchoredHistoryCapability.result;
+}
+
+function hasLiveRow(row) {
+  return terminal.grid?.rows_data.some(({ abs_row }) => abs_row === row) ?? false;
+}
+
+async function refreshLiveRow(row, isCurrent) {
+  if (hasLiveRow(row)) return true;
+  const alreadyReading = terminalFlight?.generation === terminal.generation;
+  await pollTerminal();
+  if (alreadyReading && isCurrent() && !hasLiveRow(row)) await pollTerminal();
+  return isCurrent() && hasLiveRow(row);
+}
+
+async function showTerminalRow(row, stillNavigating, requireRetained = false) {
   const grid = terminal.grid;
-  const bottom = grid?.rows_data.at(-1)?.abs_row;
-  if (bottom == null || grid.rows_data.some(({ abs_row }) => abs_row === row)) {
+  const target = paneId;
+  if (!target || !grid || stillNavigating?.() === false) return false;
+  if (hasLiveRow(row)) {
     followLive();
     return true;
   }
-  return showHistory(bottom - row - Math.floor(historyPageSize(grid) / 2), stillNavigating);
+  const historyRequest = ++terminal.historyRequest;
+  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  const isCurrent = () => historyRequest === terminal.historyRequest && paneId === target &&
+    terminal.grid?.history_generation === grid.history_generation && (eventCursor?.epoch ?? daemonEpoch) === epoch &&
+    stillNavigating?.() !== false;
+  const noLongerRetained = () => {
+    announce("The terminal no longer retains that output.", true);
+    return false;
+  };
+  try {
+    const anchored = await supportsAnchoredHistory();
+    if (!isCurrent()) return false;
+    if (!anchored) {
+      const bottom = grid.rows_data.at(-1)?.abs_row;
+      if (bottom == null || (requireRetained && (row > bottom || bottom - row >= grid.scrollback_len + grid.rows))) {
+        return noLongerRetained();
+      }
+      return showOffsetHistory(grid, target, bottom - row - Math.floor(historyPageSize(grid) / 2), isCurrent);
+    }
+    const address = {
+      pane_id: target, abs_row: row, history_generation: grid.history_generation, count: historyPageSize(grid),
+    };
+    // Output may scroll a row into history between resolving it and reading the live grid.
+    for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+      const reply = await execute("terminal.scrollback_at", address, { includeEpoch: true });
+      if (!isCurrent() || (reply.epoch && epoch && reply.epoch !== epoch)) return false;
+      const result = rpc(reply.value, "ScrollbackAt");
+      if (result.pane_id !== target) return false;
+      if (result.history_generation !== grid.history_generation || result.offset_from_bottom == null) return noLongerRetained();
+      if (result.offset_from_bottom > 0) {
+        renderHistory(result.rows, result.offset_from_bottom);
+        return true;
+      }
+      if (await refreshLiveRow(row, isCurrent) && isCurrent()) {
+        renderLiveOutput();
+        return true;
+      }
+    }
+    return false;
+  } catch (error) {
+    if (isCurrent()) announce(error.message, true);
+    return false;
+  }
 }
 
 on("older-output", "click", () => void showHistory(terminal.historyOffset + historyPageSize()));
 on("live-output", "click", () => {
-  followLive();
+  followLive(true);
   capture.focus({ preventScroll: true });
 });
 
@@ -911,7 +1048,7 @@ const terminalInput = createTerminalInput({
   currentPane: () => paneId,
   currentGrid: () => terminal.grid,
   historyOffset: () => terminal.historyOffset,
-  execute, announce, pollTerminal, followLive, showHistory, historyPageSize, metrics,
+  execute, announce, pollTerminal, followLiveForInput, showHistory, historyPageSize, metrics,
   openSearch: () => toggleSearch(true),
   focusTerminalCapture, selectedTerminalText,
   writeClipboard: (text) => localClipboardWrite(text),
@@ -1114,28 +1251,35 @@ async function showDiagnostics() {
 }
 on("workspace-diagnostics", "click", () => void showDiagnostics());
 
-let worktreeRoot;
+let worktreeView;
 function showWorktrees(event) {
-  worktreeRoot = activeWorkspace?.project?.repository;
-  if (!worktreeRoot) return;
+  const repo = activeWorkspace?.project?.repository;
+  if (!repo || byId("worktrees").open) return;
+  const view = { repo, workspace: workspaceId, generation: workspaceGeneration };
+  worktreeView = view;
   byId("worktree-form").reset();
-  byId("worktree-root").textContent = worktreeRoot;
+  byId("worktree-root").textContent = repo;
   byId("worktree-status").textContent = "";
   byId("worktree-list").textContent = "Discovering worktrees…";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
-  void listWorktrees(worktreeRoot);
+  void listWorktrees(view);
 }
 on("open-worktrees", "click", showWorktrees);
 on("quick-worktrees", "click", showWorktrees);
-async function listWorktrees(repoDir) {
+function isCurrentWorktrees(view) {
+  return view === worktreeView && byId("worktrees").open && view.workspace === workspaceId &&
+    view.generation === workspaceGeneration && activeWorkspace?.project?.repository === view.repo;
+}
+async function listWorktrees(view) {
   const target = byId("worktree-list");
   try {
-    const result = rpc(await execute("worktree.list", { repo_dir: repoDir }), "Worktrees");
-    if (repoDir !== worktreeRoot || !byId("worktrees").open) return;
+    const result = rpc(await execute("worktree.list", { repo_dir: view.repo }), "Worktrees");
+    if (!isCurrentWorktrees(view)) return;
     const controls = result.map(({ branch, path, is_primary: primary, head }) => button(
       (branch ?? head.slice(0, 8)) + (primary ? " · Primary checkout" : "") + " · " + path,
       (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
+        if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
@@ -1143,15 +1287,17 @@ async function listWorktrees(repoDir) {
       }), "workspace.create_manual"));
     target.replaceChildren(...(controls.length ? controls : [element("p", "No worktrees found.")]));
   } catch (error) {
-    target.textContent = error.message;
+    if (isCurrentWorktrees(view)) target.textContent = error.message;
   }
 }
 on("worktree-form", "submit", (event) => {
   event.preventDefault();
   const branch = byId("branch").value.trim();
   const intent = new FormData(event.currentTarget).get("branch-intent");
+  const view = worktreeView;
   void inDialog("worktrees", "worktree-status", event.submitter, async () => {
-    const result = await execute("worktree.create", { repo_dir: worktreeRoot, branch, intent, options: provisionOptions() });
+    if (!view || !isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
+    const result = await execute("worktree.create", { repo_dir: view.repo, branch, intent, options: provisionOptions() });
     byId("worktrees").close();
     await chooseWorkspace(result.workspace_id);
     reportProvision(result, "Worktree opened.");
@@ -1368,7 +1514,7 @@ on("terminal-input-form", "submit", (event) => {
     byId("terminal-menu").close();
     if (isCurrent()) {
       byId("terminal-input").value = "";
-      followLive();
+      followLiveForInput();
       void pollTerminal();
     }
   });

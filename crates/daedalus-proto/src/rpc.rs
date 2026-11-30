@@ -415,6 +415,13 @@ pub enum ResponsePayload {
         total_scrollback: usize,
         rows: Vec<GridRow>,
     },
+    ScrollbackAt {
+        pane_id: PaneId,
+        history_generation: u64,
+        total_scrollback: usize,
+        offset_from_bottom: Option<usize>,
+        rows: Vec<GridRow>,
+    },
     SearchMatches {
         pane_id: PaneId,
         total_scrollback: usize,

@@ -112,7 +112,10 @@ function showSettingsSection(section) {
   }
   byId("load-settings-current").hidden = !browserSettings.conflict || !["shared", "widgets"].includes(section);
   if (section === "widgets") renderWidgetSettings();
-  if (section === "templates") void refreshLibrary();
+  if (section === "templates") {
+    renderLibrary();
+    void refreshLibrary();
+  }
 }
 for (const control of byId("settings-sections").querySelectorAll("button")) {
   control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
@@ -180,6 +183,7 @@ function replaceSettingsDraft(state) {
   (doc.assignments ?? []).forEach((assignment) => addSettingsAssignment(assignment));
   populatePaneWidgetSettings(doc.pane_widgets);
   renderWidgetSettings();
+  if (browserSettings.section === "templates") renderLibrary();
 }
 on("load-settings-current", "click", () => {
   if (!browserSettings.conflict) return;
@@ -866,7 +870,8 @@ function renderLibrary() {
   const parent = byId("template-settings-list");
   const connection = currentLibraryConnection();
   const templates = connection.library?.templates ?? [];
-  const signature = stringifyWorkbenchJson([connection.epoch, connection.library?.revision, templates, browserSettings.workspace]);
+  const canInstantiate = Boolean(browserSettings.workspace && browserSettings.baseline);
+  const signature = stringifyWorkbenchJson([connection.epoch, connection.library?.revision, templates, browserSettings.workspace, canInstantiate]);
   stableList(parent, signature, () => templates.length ? templates.map((template) => {
     const card = element("article");
     card.append(element("h3", template.name), element("p", template.id));
@@ -875,7 +880,7 @@ function renderLibrary() {
     const instantiate = button("Use template", (event) => widgetOperation("widget.create", {
       widget: { id: crypto.randomUUID(), name: template.name, pinned: false, template: template.id },
     }, event.currentTarget, "Template added to the workspace."), "widget.create");
-    instantiate.disabled = !browserSettings.workspace || !browserSettings.baseline;
+    instantiate.disabled = !canInstantiate;
     controls.append(
       instantiate,
       button("Edit template", () => openWidgetEditor("template", template), "widget.template.update"),

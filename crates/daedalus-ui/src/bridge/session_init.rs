@@ -28,6 +28,9 @@ pub(super) async fn initialize_session(
     sink.emit(UiEvent::TerminalResizeOwnershipCapability(
         conn.supports("terminal.take_resize_ownership"),
     ));
+    sink.emit(UiEvent::AnchoredScrollbackCapability(
+        conn.supports("terminal.scrollback_at"),
+    ));
     sink.emit(UiEvent::WorktreeDiscoveryCapability(
         conn.supports("worktree.list"),
     ));

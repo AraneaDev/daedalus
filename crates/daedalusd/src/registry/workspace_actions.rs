@@ -312,6 +312,29 @@ impl Registry {
                     false,
                 )
             }
+            TerminalScrollbackAt {
+                pane_id,
+                abs_row,
+                history_generation,
+                count,
+            } => {
+                let pane = self.get_pane(pane_id).await?;
+                let page = pane
+                    .scrollback_at(abs_row, history_generation, count.min(MAX_SCROLLBACK_ROWS))
+                    .await?;
+                (
+                    Reply::ScrollbackAt {
+                        pane_id,
+                        history_generation: page.history_generation,
+                        total_scrollback: page.total_scrollback,
+                        offset_from_bottom: page.offset_from_bottom,
+                        rows: page.rows,
+                    }
+                    .into(),
+                    Some(pane.workspace_id()),
+                    false,
+                )
+            }
             SearchPane {
                 pane_id,
                 query,

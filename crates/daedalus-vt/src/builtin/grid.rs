@@ -599,6 +599,19 @@ impl Grid {
     /// Returns up to `count` rows ordered top-to-bottom from the combined
     /// `[scrollback..., viewport...]` history ending `offset_from_bottom` rows
     /// above the bottom of the live viewport.
+    pub(super) fn history_generation(&self) -> u64 {
+        self.history_generation
+    }
+
+    pub(super) fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
+        let index = self
+            .scrollback
+            .iter()
+            .chain(&self.viewport)
+            .position(|row| row.abs_row == abs_row)?;
+        crate::centered_history_offset(index, self.scrollback.len() + self.viewport.len(), count)
+    }
+
     pub fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
         if count == 0 {
             return Vec::new();

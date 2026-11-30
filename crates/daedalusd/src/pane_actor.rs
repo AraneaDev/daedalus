@@ -21,6 +21,14 @@ const MAX_UPDATE_CELLS: usize = 64 * 1024;
 const MAX_TERMINAL_GRID_CELLS: u32 = 256 * 1024;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
 
+#[derive(Debug)]
+pub(crate) struct ScrollbackAt {
+    pub history_generation: u64,
+    pub total_scrollback: usize,
+    pub offset_from_bottom: Option<usize>,
+    pub rows: Vec<GridRow>,
+}
+
 pub(crate) fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16), ProtoError> {
     let cols = cols.max(1);
     let rows = rows.max(1);
@@ -68,6 +76,12 @@ enum PaneCmd {
         offset_from_bottom: usize,
         count: usize,
         reply: oneshot::Sender<(usize, Vec<GridRow>)>,
+    },
+    GetScrollbackAt {
+        abs_row: u64,
+        history_generation: u64,
+        count: usize,
+        reply: oneshot::Sender<ScrollbackAt>,
     },
     Search {
         query: String,
@@ -415,6 +429,25 @@ impl PaneHandle {
         self.cmd_tx
             .send(PaneCmd::GetScrollback {
                 offset_from_bottom,
+                count,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+    }
+
+    pub(crate) async fn scrollback_at(
+        &self,
+        abs_row: u64,
+        history_generation: u64,
+        count: usize,
+    ) -> Result<ScrollbackAt, ProtoError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::GetScrollbackAt {
+                abs_row,
+                history_generation,
                 count,
                 reply: tx,
             })
@@ -907,6 +940,28 @@ impl PaneCommands {
                     engine.scrollback_len(),
                     engine.scrollback_window(offset_from_bottom, count),
                 ));
+            }
+            PaneCmd::GetScrollbackAt {
+                abs_row,
+                history_generation,
+                count,
+                reply,
+            } => {
+                let engine = output.tracker.engine();
+                let current_generation = engine.history_generation();
+                let offset_from_bottom = if history_generation == current_generation {
+                    engine.history_offset_at(abs_row, count)
+                } else {
+                    None
+                };
+                let _ = reply.send(ScrollbackAt {
+                    history_generation: current_generation,
+                    total_scrollback: engine.scrollback_len(),
+                    offset_from_bottom,
+                    rows: offset_from_bottom
+                        .map(|offset| engine.scrollback_window(offset, count))
+                        .unwrap_or_default(),
+                });
             }
             PaneCmd::Search {
                 query,

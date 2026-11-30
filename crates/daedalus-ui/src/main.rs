@@ -173,6 +173,8 @@ struct DaedalusApp {
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
     bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     deferred_snapshot_needed: std::collections::HashSet<PaneId>,
+    anchored_scrollback_supported: bool,
+    pending_find_anchor: Option<terminal_search::FindAnchor>,
     state: AppState,
     modifiers: ModifiersState,
     key_repeats: KeyRepeatGuard,
@@ -261,6 +263,8 @@ impl DaedalusApp {
             bridge: None,
             bridge_active_workspace: Default::default(),
             deferred_snapshot_needed: Default::default(),
+            anchored_scrollback_supported: false,
+            pending_find_anchor: None,
             state,
             modifiers: ModifiersState::empty(),
             key_repeats: KeyRepeatGuard::default(),
@@ -431,6 +435,7 @@ impl DaedalusApp {
             return;
         }
         self.state.select_workspace(id);
+        self.pointer.retire_selection_gestures(&self.state);
         self.resume_setup_installer_review(id);
         self.sync_bridge_workspace();
         self.prepare_active_workbench_layout();
@@ -654,6 +659,7 @@ impl DaedalusApp {
             | UiAction::SendBytes(_) => self.handle_terminal_action(action),
             UiAction::Ignore => {}
         }
+        self.pointer.retire_selection_gestures(&self.state);
     }
 
     fn key_pressed(
@@ -836,7 +842,7 @@ impl DaedalusApp {
             && (self.state.recap_row_target(row).is_none()
                 || !self.renderer.as_ref().is_some_and(|renderer| {
                     renderer
-                        .recap_targets()
+                        .recap_targets(self.state.active_workspace_id)
                         .iter()
                         .any(|(_, painted)| painted == row)
                 }))
@@ -872,7 +878,7 @@ impl DaedalusApp {
             .renderer
             .as_ref()
             .into_iter()
-            .flat_map(GpuRenderer::recap_targets)
+            .flat_map(|renderer| renderer.recap_targets(self.state.active_workspace_id))
             .map(|(_, row)| row)
             .filter(|row| self.state.recap_row_target(row).is_some())
             .collect();
@@ -951,6 +957,7 @@ impl DaedalusApp {
                 if let Some(pane) = self.state.panes.get(&id) {
                     self.state
                         .select_session(pane.summary.workspace_id, pane.summary.role, id);
+                    self.pointer.retire_selection_gestures(&self.state);
                     self.claim_focused_terminal_size();
                     self.schedule_resize_flush();
                     self.request_redraw();
