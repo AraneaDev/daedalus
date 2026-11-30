@@ -1,0 +1,281 @@
+use super::*;
+use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::agent_bus::{Reply as BusReply, Request};
+use daedalus_proto::agent_plan::{Claim, Command, Reply, TaskAccess, TaskSpec, TaskStatus};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct PaneProbe {
+    exited: AtomicBool,
+    stopped: AtomicBool,
+    summaries: AtomicUsize,
+    stop_checks: AtomicUsize,
+}
+
+struct AvailabilityFixture {
+    registry: Registry,
+    workspace: WorkspaceId,
+    _dir: TempDir,
+}
+
+impl AvailabilityFixture {
+    async fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let registry = test_registry(dir.path());
+        let workspace = registry
+            .create_workspace("Availability".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap()
+            .id;
+        Self {
+            registry,
+            workspace,
+            _dir: dir,
+        }
+    }
+
+    async fn pane(&self, exited: bool) -> (PaneId, Arc<PaneProbe>) {
+        let pane = PaneId::new();
+        let probe = Arc::new(PaneProbe {
+            exited: AtomicBool::new(exited),
+            ..PaneProbe::default()
+        });
+        let read = probe.clone();
+        let verify = probe.clone();
+        let handle = PaneHandle::availability_fixture(
+            PaneSummary {
+                id: pane,
+                workspace_id: self.workspace,
+                role: PaneRole::Agent,
+                status: PaneStatus::Idle,
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                last_exit_code: None,
+                has_failure_trace: false,
+                agent_state: None,
+                launch_preset: None,
+                default_shell_fallback: None,
+            },
+            move || {
+                read.summaries.fetch_add(1, Relaxed);
+                if read.exited.load(Relaxed) {
+                    PaneStatus::Exited { code: Some(0) }
+                } else {
+                    PaneStatus::Idle
+                }
+            },
+            move || {
+                verify.stop_checks.fetch_add(1, Relaxed);
+                verify.stopped.load(Relaxed)
+            },
+        );
+        self.registry.panes.write().await.insert(pane, handle);
+        self.registry
+            .workspaces
+            .write()
+            .await
+            .get_mut(&self.workspace)
+            .unwrap()
+            .pane_ids
+            .push(pane);
+        (pane, probe)
+    }
+
+    async fn bus(&self, request: Request) -> Result<BusReply, ProtoError> {
+        self.registry.agent_bus(self.workspace, request).await
+    }
+
+    async fn plan(&self, command: Option<Command>) -> Result<Reply, ProtoError> {
+        self.registry
+            .agent_plan(
+                self.workspace,
+                command.map(|command| (command, ActionOrigin::DaemonRpc)),
+            )
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    async fn start_writer(&self, pane: PaneId) -> (Uuid, Claim) {
+        self.bus(Request::Join {
+            name: "lead".into(),
+            pane,
+        })
+        .await
+        .unwrap();
+        let plan_id = Uuid::new_v4();
+        for command in [
+            Command::Create {
+                plan_id,
+                goal: "Update the checkout".into(),
+                lead: "lead".into(),
+                team: vec![],
+            },
+            Command::Propose {
+                plan_id,
+                base_revision: 0,
+                lead: "lead".into(),
+                tasks: vec![TaskSpec {
+                    id: "write".into(),
+                    assignee: "lead".into(),
+                    goal: "Update the checkout".into(),
+                    done_when: "Tests pass".into(),
+                    dependencies: vec![],
+                    access: TaskAccess::Write,
+                    expected_outputs: vec![],
+                }],
+            },
+            Command::Approve {
+                plan_id,
+                revision: 1,
+            },
+        ] {
+            self.plan(Some(command)).await.unwrap();
+        }
+        let claim = self
+            .plan(Some(Command::Claim {
+                plan_id,
+                assignee: "lead".into(),
+            }))
+            .await
+            .unwrap()
+            .claim
+            .unwrap();
+        (plan_id, claim)
+    }
+}
+
+#[tokio::test]
+async fn inbox_and_timeline_do_not_query_pane_summaries() {
+    let fixture = AvailabilityFixture::new().await;
+    let (pane, probe) = fixture.pane(false).await;
+    fixture
+        .bus(Request::Join {
+            name: "reader".into(),
+            pane,
+        })
+        .await
+        .unwrap();
+    probe.summaries.store(0, Relaxed);
+
+    assert!(matches!(
+        fixture
+            .bus(Request::Inbox {
+                name: "reader".into(),
+                after: 0
+            })
+            .await
+            .unwrap(),
+        BusReply::Inbox { .. }
+    ));
+    assert!(matches!(
+        fixture.bus(Request::Timeline { after: 0 }).await.unwrap(),
+        BusReply::Timeline { .. }
+    ));
+    assert_eq!(probe.summaries.load(Relaxed), 0);
+}
+
+#[tokio::test]
+async fn timeline_rechecks_workspace_after_waiting_for_close() {
+    let fixture = AvailabilityFixture::new().await;
+    let guard = fixture
+        .registry
+        .lock_workspace_lifecycle(fixture.workspace)
+        .await
+        .unwrap();
+    let close = fixture
+        .registry
+        .close_workspace(fixture.workspace, false, false, false);
+    let timeline = fixture.bus(Request::Timeline { after: 0 });
+    tokio::pin!(close, timeline);
+    std::future::poll_fn(|cx| {
+        assert!(close.as_mut().poll(cx).is_pending());
+        assert!(timeline.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(guard);
+
+    close.await.unwrap();
+    assert!(matches!(
+        timeline.await,
+        Err(ProtoError::WorkspaceNotFound(id)) if id == fixture.workspace
+    ));
+}
+
+#[tokio::test]
+async fn plan_probes_only_tracked_exited_writers() {
+    let fixture = AvailabilityFixture::new().await;
+    let (pane, writer) = fixture.pane(false).await;
+    let (_, unrelated) = fixture.pane(true).await;
+    assert!(fixture.plan(None).await.unwrap().board.active.is_none());
+    let (plan_id, claim) = fixture.start_writer(pane).await;
+    assert_eq!(writer.stop_checks.load(Relaxed), 0);
+
+    writer.exited.store(true, Relaxed);
+    let board = fixture.plan(None).await.unwrap().board;
+    assert_eq!(
+        board.active.unwrap().tasks[0].status,
+        TaskStatus::Interrupted
+    );
+    assert_eq!(board.write_holds[0].pane, pane);
+    assert!(!board.write_holds[0].can_confirm);
+    assert_eq!(writer.stop_checks.load(Relaxed), 1);
+
+    let recover = Command::Recover {
+        plan_id,
+        task_id: "write".into(),
+        attempt_id: claim.attempt_id,
+        assignee: None,
+        confirm_stopped: true,
+    };
+    assert!(fixture.plan(Some(recover)).await.is_err());
+    writer.stopped.store(true, Relaxed);
+    let confirmed = fixture
+        .plan(Some(Command::Recover {
+            plan_id,
+            task_id: "write".into(),
+            attempt_id: claim.attempt_id,
+            assignee: None,
+            confirm_stopped: false,
+        }))
+        .await
+        .unwrap()
+        .board;
+    assert!(confirmed.write_holds.is_empty());
+    assert_eq!(writer.stop_checks.load(Relaxed), 3);
+    assert_eq!(unrelated.stop_checks.load(Relaxed), 0);
+}
+
+#[tokio::test]
+async fn plan_keeps_probing_retained_cancelled_writer_without_an_active_plan() {
+    let fixture = AvailabilityFixture::new().await;
+    let (pane, writer) = fixture.pane(false).await;
+    let (plan_id, _) = fixture.start_writer(pane).await;
+    fixture
+        .plan(Some(Command::Cancel {
+            plan_id,
+            revision: 1,
+            reason: "Review the work".into(),
+        }))
+        .await
+        .unwrap();
+
+    writer.exited.store(true, Relaxed);
+    let board = fixture.plan(None).await.unwrap().board;
+    assert!(board.active.is_none());
+    assert_eq!(board.write_holds[0].pane, pane);
+    assert!(!board.write_holds[0].can_confirm);
+    writer.stopped.store(true, Relaxed);
+    assert!(
+        fixture
+            .plan(None)
+            .await
+            .unwrap()
+            .board
+            .write_holds
+            .is_empty()
+    );
+    assert_eq!(writer.stop_checks.load(Relaxed), 2);
+}

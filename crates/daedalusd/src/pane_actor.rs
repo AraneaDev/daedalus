@@ -116,6 +116,38 @@ pub struct PaneHandle {
 }
 
 impl PaneHandle {
+    #[cfg(test)]
+    pub(crate) fn availability_fixture(
+        mut summary: PaneSummary,
+        status: impl Fn() -> daedalus_proto::PaneStatus + Send + 'static,
+        verify_stopped: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
+        let handle = Self {
+            id: summary.id,
+            workspace_id: summary.workspace_id,
+            role: summary.role,
+            monitor_root: None,
+            assignment: None,
+            cmd_tx,
+        };
+        tokio::spawn(async move {
+            while let Some(cmd) = cmd_rx.recv().await {
+                match cmd {
+                    PaneCmd::GetSummary { reply } => {
+                        summary.status = status();
+                        let _ = reply.send(summary.clone());
+                    }
+                    PaneCmd::VerifyStopped { reply } => {
+                        let _ = reply.send(verify_stopped());
+                    }
+                    _ => panic!("Unexpected command sent to availability fixture: {cmd:?}"),
+                }
+            }
+        });
+        handle
+    }
+
     pub fn spawn(
         workspace_id: WorkspaceId,
         pane_id: PaneId,

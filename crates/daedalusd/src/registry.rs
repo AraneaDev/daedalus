@@ -1167,6 +1167,8 @@ fn find_longest_prefix_workspace(
 
 #[cfg(test)]
 mod tests {
+    mod agent_availability;
+
     use super::*;
     use daedalus_proto::PortSource;
     use daedalus_proto::StatusLevel;

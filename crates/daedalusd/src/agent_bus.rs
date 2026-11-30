@@ -111,6 +111,23 @@ impl Store {
         })
     }
 
+    pub(crate) async fn tracked_writer_panes(
+        &self,
+        id: WorkspaceId,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(HashSet<PaneId>, OwnedMutexGuard<()>), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // Keep workspace retirement behind this cache load even if the RPC is cancelled.
+            let (panes, _) = store.transact(id, |state| {
+                Ok((state.tracked_writer_panes().collect(), None))
+            })?;
+            Ok((panes, lifecycle))
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
     pub(crate) async fn plan(
         &self,
         id: WorkspaceId,
