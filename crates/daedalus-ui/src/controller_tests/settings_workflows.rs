@@ -2593,3 +2593,57 @@ fn r10_retired_status_draft_does_not_transfer_to_the_replacement_agent() {
             if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == replacement)
     ));
 }
+
+#[test]
+fn r11_visible_diagnostics_discards_the_retired_report_and_refreshes_on_reconnect() {
+    use daedalus_proto::{actions::ActionOrigin, actions_v2::SessionInspection};
+    use daedalus_ui::bridge::DiagnosticReport;
+
+    let workspace = workspace("Diagnostic connection");
+    let workspace_id = workspace.id;
+    let mut w = modern_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    let UiCommand::InspectDiagnostics { ticket: old, .. } = w.command() else {
+        panic!("expected a diagnostic inspection");
+    };
+    let session_id = uuid::Uuid::new_v4();
+    let event = |ticket, daemon: &str| UiEvent::Diagnostics {
+        workspace_id,
+        ticket,
+        result: Box::new(Ok(DiagnosticReport {
+            daemon: daemon.to_owned(),
+            terminal: "fixture".into(),
+            isolation: "local".into(),
+            workspace: None,
+            session: Some(SessionInspection {
+                session_id,
+                origin: ActionOrigin::HumanAuthenticated,
+                persistence_health: None,
+            }),
+        })),
+    };
+    let lines = |w: &Workbench| w.app.state.settings.diagnostics.lines.join("\n");
+    w.app.handle_daemon_event(event(old, "retired daemon"));
+    assert!(lines(&w).contains("retired daemon"));
+    let focus = w.app.state.settings.focus;
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(!lines(&w).contains("retired daemon"));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let UiCommand::InspectDiagnostics {
+        workspace_id: current,
+        ticket,
+    } = w.command()
+    else {
+        panic!("visible Diagnostics should refresh after readiness");
+    };
+    assert_eq!(current, workspace_id);
+    assert_ne!(ticket, old);
+    assert_eq!(w.app.state.settings.focus, focus);
+    assert!(w.app.state.settings.open && w.app.state.settings.is_diagnostics_page());
+    w.app.handle_daemon_event(event(old, "retired daemon"));
+    assert!(!lines(&w).contains("retired daemon"));
+    w.app.handle_daemon_event(event(ticket, "current daemon"));
+    assert!(lines(&w).contains("current daemon"));
+    assert!(lines(&w).contains(&session_id.to_string()));
+}

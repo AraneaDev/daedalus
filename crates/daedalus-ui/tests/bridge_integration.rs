@@ -3291,3 +3291,192 @@ async fn r10_held_runner_failure_details_leave_primary_input_available() {
         }).await.expect("Runner failure details delayed terminal input");
     }
 }
+
+#[tokio::test]
+async fn r11_held_live_snapshot_recovery_does_not_delay_primary_input() {
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, EventCursor, TerminalUpdate,
+    };
+    use daedalus_proto::{GridSnapshot, PaneId, PongInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, request: Request, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let secret = "live snapshot fixture";
+        let auth = ClientMessage::Authenticate {
+            token: secret.into(),
+        };
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: false,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(secret.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let (mut primary, _) = listener.accept().await.unwrap();
+            let action_v2_ids = if typed {
+                vec!["terminal.updates".into()]
+            } else {
+                Vec::new()
+            };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(PongInfo {
+                        action_v2_ids,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe {
+                        pane_ids: None,
+                        project_setup_events: false,
+                    },
+                    ResponsePayload::Ok,
+                ),
+                (
+                    ClientMessage::ListWorkspaces,
+                    ResponsePayload::Workspaces(Vec::new()),
+                ),
+            ] {
+                let request: Request = read_frame(&mut primary).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut primary, request, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+            let pane_id = PaneId::new();
+            let input_pane = PaneId::new();
+            assert!(bridge.send(UiCommand::RecoverSnapshot { pane_id }));
+            let (mut secondary, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut primary) => {
+                    panic!("live snapshot used the primary connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut secondary, request, ResponsePayload::Ok).await;
+            let read: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            let owner = if typed {
+                let ClientMessage::ExecuteActionV2(call) = &read.payload else {
+                    panic!("expected typed terminal updates");
+                };
+                assert_eq!(
+                    call.request,
+                    ActionRequest::TerminalUpdates {
+                        pane_id,
+                        after: None
+                    }
+                );
+                assert!(call.session_id.is_some());
+                call.session_id
+            } else {
+                assert_eq!(read.payload, ClientMessage::GetSnapshot { pane_id });
+                None
+            };
+            // Both requests supersede the held recovery and coalesce to one follow-up.
+            for _ in 0..2 {
+                assert!(bridge.send(UiCommand::RecoverSnapshot { pane_id }));
+            }
+            for data in [b"a".to_vec(), b"b".to_vec()] {
+                assert!(bridge.send(UiCommand::SendInput {
+                    pane_id: input_pane,
+                    data: data.clone()
+                }));
+                let input: Request = read_frame(&mut primary).await.unwrap().unwrap();
+                assert_eq!(
+                    input.payload,
+                    ClientMessage::SendInput {
+                        pane_id: input_pane,
+                        data
+                    }
+                );
+                reply(&mut primary, input, ResponsePayload::Ok).await;
+            }
+            let snapshot = GridSnapshot {
+                pane_id,
+                seq: 10,
+                cols: 80,
+                rows: 24,
+                cursor: Default::default(),
+                rows_data: Vec::new(),
+                scrollback_len: 0,
+                history_generation: 0,
+                terminal_modes: Default::default(),
+                activity: None,
+                insight: None,
+            };
+            let response = |snapshot| {
+                if typed {
+                    ResponsePayload::ActionV2(Box::new(ActionReply {
+                        result: ActionValue::Terminal(TerminalUpdate {
+                            snapshot: Some(snapshot),
+                            deltas: Vec::new(),
+                            resize_owner: owner,
+                        }),
+                        cursor: EventCursor {
+                            epoch: uuid::Uuid::nil(),
+                            sequence: 0,
+                        },
+                    }))
+                } else {
+                    ResponsePayload::Snapshot(snapshot)
+                }
+            };
+            let superseded = GridSnapshot {
+                seq: 9,
+                ..snapshot.clone()
+            };
+            let payload = read.payload.clone();
+            reply(&mut secondary, read, response(superseded)).await;
+            let (mut latest, _) = listener.accept().await.unwrap();
+            let request: Request = read_frame(&mut latest).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut latest, request, ResponsePayload::Ok).await;
+            let next: Request = read_frame(&mut latest).await.unwrap().unwrap();
+            assert_eq!(next.payload, payload);
+            reply(&mut latest, next, response(snapshot.clone())).await;
+            loop {
+                if let UiEvent::RecoveredSnapshot {
+                    pane_id: target,
+                    snapshot: Some(actual),
+                } = events.recv().await.unwrap()
+                {
+                    assert_eq!(target, pane_id);
+                    assert_eq!(actual, snapshot);
+                    break;
+                }
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), listener.accept())
+                    .await
+                    .is_err()
+            );
+            tokio::task::spawn_blocking(move || bridge.shutdown())
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("a held live snapshot blocked primary input");
+    }
+}

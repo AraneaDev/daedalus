@@ -429,6 +429,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         let now = Instant::now();
         self.expire_toast_if_due(now);
         self.flush_due_resizes(false);
+        self.retry_due_snapshots(now);
 
         let toast_deadline = self
             .state
@@ -449,6 +450,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .chain(self.action_feed.deadline())
             .chain(self.widget_refresh_at)
             .chain(self.agent_board_deadline())
+            .chain(self.snapshot_retry_deadline())
             .min()
         {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));

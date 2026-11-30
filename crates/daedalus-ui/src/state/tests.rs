@@ -1238,7 +1238,7 @@ fn runner_overrides_and_failure_details_leave_agent_selected() {
 }
 
 #[test]
-fn cargo_widgets_select_metrics_by_command() {
+fn r11_cargo_widget_fallback_recognizes_the_toolchain_selector() {
     let (mut ws, _, _, runner) = make_workspace_with_three_panes();
     ws.manifest = Some(daedalus_proto::WorkspaceManifest {
         runner_command: Some(vec!["cargo".into(), "test".into()]),
@@ -1268,6 +1268,18 @@ fn cargo_widgets_select_metrics_by_command() {
         .runner_command
         .as_mut()
         .unwrap()[1] = "check".into();
+    assert_eq!(
+        state.widget_label(PaneRole::Runner).unwrap(),
+        "Compiler · Testing · 3 passed · 1 failed · 2 warnings · 7s"
+    );
+    state.workspaces[0]
+        .manifest
+        .as_mut()
+        .unwrap()
+        .runner_command
+        .as_mut()
+        .unwrap()
+        .insert(1, "+stable".into());
     assert_eq!(
         state.widget_label(PaneRole::Runner).unwrap(),
         "Compiler · Testing · 3 passed · 1 failed · 2 warnings · 7s"

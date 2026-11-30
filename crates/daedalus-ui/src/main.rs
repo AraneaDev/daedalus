@@ -175,6 +175,7 @@ struct DaedalusApp {
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
     bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     deferred_snapshot_needed: std::collections::HashSet<PaneId>,
+    live_snapshot_retries: std::collections::HashMap<PaneId, daemon_events::LiveSnapshotRetry>,
     anchored_scrollback_supported: bool,
     pending_find_anchor: Option<terminal_search::FindAnchor>,
     state: AppState,
@@ -265,6 +266,7 @@ impl DaedalusApp {
             bridge: None,
             bridge_active_workspace: Default::default(),
             deferred_snapshot_needed: Default::default(),
+            live_snapshot_retries: Default::default(),
             anchored_scrollback_supported: false,
             pending_find_anchor: None,
             state,
@@ -291,6 +293,7 @@ impl DaedalusApp {
             }
             *hint = active;
         }
+        self.retire_inactive_snapshot_retries();
         if let Some(workspace_id) = active {
             self.retry_deferred_snapshots(workspace_id);
         }

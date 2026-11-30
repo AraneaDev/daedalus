@@ -92,7 +92,13 @@ fn is_link_click_modifier(mods: ModifiersState) -> bool {
 }
 
 impl DaedalusApp {
-    pub(super) fn handle_terminal_press(&mut self, role: PaneRole, col: u16, row: u16) {
+    pub(super) fn handle_terminal_press(
+        &mut self,
+        role: PaneRole,
+        col: u16,
+        row: u16,
+        rendered_rows: u16,
+    ) {
         self.state.focus_clicked_pane(role);
         self.claim_focused_terminal_size();
         if is_link_click_modifier(self.modifiers) {
@@ -119,7 +125,8 @@ impl DaedalusApp {
                     });
                 }
             } else {
-                self.pointer.select_at(pane, col, row, Instant::now());
+                self.pointer
+                    .select_at(pane, col, row, rendered_rows, Instant::now());
             }
         }
         self.request_redraw();

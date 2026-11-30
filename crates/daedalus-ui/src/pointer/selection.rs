@@ -1,5 +1,5 @@
 use super::{DaedalusApp, PointerState, SelectionSurface, ViewportMetrics};
-use daedalus_ui::selection::{CellPos, Selection, select_word_at};
+use daedalus_ui::selection::{CellPos, Selection, select_displayed_word_at};
 use daedalus_ui::state::{ActiveOverlay, AppState, PaneViewState};
 use std::time::{Duration, Instant};
 
@@ -44,9 +44,17 @@ impl PointerState {
         }
     }
 
-    pub(super) fn select_at(&mut self, pane: &mut PaneViewState, col: u16, row: u16, now: Instant) {
+    pub(super) fn select_at(
+        &mut self,
+        pane: &mut PaneViewState,
+        col: u16,
+        row: u16,
+        rendered_rows: u16,
+        now: Instant,
+    ) {
         let surface = SelectionSurface::of(pane);
-        let grid_row = pane.visible_rows().get(row as usize);
+        let rows = pane.displayed_rows();
+        let rows = &rows[..rows.len().min(usize::from(rendered_rows))];
         if self
             .last_click
             .is_some_and(|(ts, prev_surface, prev_col, prev_row)| {
@@ -55,11 +63,12 @@ impl PointerState {
             })
         {
             self.cancel_gestures();
-            pane.selection = grid_row.and_then(|grid_row| select_word_at(grid_row, col));
+            pane.selection = select_displayed_word_at(rows, usize::from(row), col);
         } else {
             self.last_click = Some((now, surface, col, row));
-            self.drag_anchor =
-                grid_row.map(|grid_row| (surface, CellPos::new(col, grid_row.abs_row)));
+            self.drag_anchor = rows
+                .get(usize::from(row))
+                .map(|grid_row| (surface, CellPos::new(col, grid_row.abs_row)));
             pane.selection = None;
         }
     }
@@ -151,7 +160,7 @@ mod tests {
         });
         let mut pointer = PointerState::default();
         let first = Instant::now();
-        pointer.select_at(&mut pane, 3, 0, first);
+        pointer.select_at(&mut pane, 3, 0, 1, first);
         assert_eq!(
             pointer.drag_anchor,
             Some((SelectionSurface::of(&pane), CellPos::new(3, 42)))
@@ -164,13 +173,13 @@ mod tests {
             Some(Selection::new(anchor, CellPos::new(4, 42)))
         );
         pointer.end_drag();
-        pointer.select_at(&mut pane, 3, 0, first + DOUBLE_CLICK_WINDOW);
+        pointer.select_at(&mut pane, 3, 0, 1, first + DOUBLE_CLICK_WINDOW);
         assert_eq!(pointer.drag_anchor, None);
         assert_eq!(
             pane.selection,
             Some(Selection::new(CellPos::new(2, 42), CellPos::new(4, 42)))
         );
-        pointer.select_at(&mut pane, 3, 0, first + Duration::from_secs(2));
+        pointer.select_at(&mut pane, 3, 0, 1, first + Duration::from_secs(2));
         assert!(pane.selection.is_none());
         assert!(pointer.drag_anchor.is_some());
 
@@ -181,6 +190,7 @@ mod tests {
             &mut sibling,
             3,
             0,
+            1,
             first + Duration::from_secs(2) + DOUBLE_CLICK_WINDOW,
         );
         assert!(sibling.selection.is_none());

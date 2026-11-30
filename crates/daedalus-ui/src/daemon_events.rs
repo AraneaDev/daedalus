@@ -1,9 +1,12 @@
 use super::{DaedalusApp, play_notification_ping};
-use daedalus_proto::{GridSnapshot, PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
+use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
     bridge::{PaneSelection, UiCommand, UiEvent},
     state::ConnectionState,
 };
+
+mod snapshot_recovery;
+pub(crate) use snapshot_recovery::LiveSnapshotRetry;
 
 impl DaedalusApp {
     fn on_daemon_connected(&mut self) {
@@ -14,6 +17,12 @@ impl DaedalusApp {
         self.state.connection = ConnectionState::Connected;
         if previous != ConnectionState::Connected {
             self.run_pane_search();
+            if self.state.active_overlay() == Some(daedalus_ui::state::ActiveOverlay::Settings)
+                && self.state.settings.is_diagnostics_page()
+                && self.state.settings.widget_workspace == self.state.active_workspace_id
+            {
+                self.refresh_diagnostics();
+            }
         }
         if self.state.workspace_list_loaded {
             self.refresh_inactive_layout_saves();
@@ -24,6 +33,7 @@ impl DaedalusApp {
 
     fn on_daemon_disconnected(&mut self) {
         self.deferred_snapshot_needed.clear();
+        self.live_snapshot_retries.clear();
         self.state.local_prompt = None;
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
@@ -75,6 +85,7 @@ impl DaedalusApp {
         self.history.connection(false);
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;
+        self.diagnostic_report = None;
         self.runner_failure_ticket = None;
         self.state.connection = ConnectionState::Reconnecting;
         self.update_diagnostics_rows();
@@ -387,6 +398,7 @@ impl DaedalusApp {
             UiEvent::PaneClosed { pane_id } => {
                 self.resize_requests.remove(&pane_id);
                 self.deferred_snapshot_needed.remove(&pane_id);
+                self.live_snapshot_retries.remove(&pane_id);
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);
                 self.schedule_resize_flush();
@@ -394,11 +406,14 @@ impl DaedalusApp {
             UiEvent::Snapshot(snapshot) => {
                 let pane_id = snapshot.pane_id;
                 if let Some(pane_id) = self.state.apply_grid_snapshot(snapshot) {
-                    self.send_command(UiCommand::RequestSnapshot { pane_id });
+                    self.request_recovery_snapshot(pane_id);
                 } else {
                     self.deferred_snapshot_needed.remove(&pane_id);
                     self.request_scrollback_if_needed(pane_id);
                 }
+            }
+            UiEvent::RecoveredSnapshot { pane_id, snapshot } => {
+                self.apply_recovered_snapshot(pane_id, snapshot);
             }
             UiEvent::DeferredSnapshot {
                 pane_id,
@@ -515,55 +530,6 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
-    fn apply_deferred_snapshot(
-        &mut self,
-        pane_id: PaneId,
-        snapshot: Option<GridSnapshot>,
-        retry_on_visible: bool,
-    ) {
-        if self.state.connection != ConnectionState::Connected {
-            return;
-        }
-        let Some(pane) = self.state.panes.get(&pane_id) else {
-            return;
-        };
-        let active = self.state.active_workspace_id == Some(pane.summary.workspace_id);
-        if snapshot.is_some_and(|snapshot| self.state.apply_grid_snapshot(snapshot).is_none()) {
-            self.deferred_snapshot_needed.remove(&pane_id);
-            self.request_scrollback_if_needed(pane_id);
-        } else {
-            self.deferred_snapshot_needed.insert(pane_id);
-            if retry_on_visible && active {
-                self.retry_deferred_snapshot(pane_id);
-            }
-        }
-    }
-
-    pub(super) fn retry_deferred_snapshots(&mut self, workspace_id: WorkspaceId) {
-        let panes = self
-            .deferred_snapshot_needed
-            .iter()
-            .copied()
-            .filter(|pane_id| {
-                self.state
-                    .panes
-                    .get(pane_id)
-                    .is_some_and(|pane| pane.summary.workspace_id == workspace_id)
-            })
-            .collect::<Vec<_>>();
-        for pane_id in panes {
-            self.retry_deferred_snapshot(pane_id);
-        }
-    }
-
-    fn retry_deferred_snapshot(&mut self, pane_id: PaneId) {
-        if self.state.connection == ConnectionState::Connected
-            && self.send_command(UiCommand::RetryDeferredSnapshot { pane_id })
-        {
-            self.deferred_snapshot_needed.remove(&pane_id);
-        }
-    }
-
     fn apply_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, initialize: bool) {
         let previously_active = self.state.active_workspace_id;
         let new_panes = if initialize {
@@ -585,6 +551,7 @@ impl DaedalusApp {
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));
         self.deferred_snapshot_needed
             .retain(|pane_id| self.state.panes.contains_key(pane_id));
+        self.retire_inactive_snapshot_retries();
         self.prune_layout_saves();
         self.reconcile_setup_installer();
         if initialize {
@@ -595,7 +562,7 @@ impl DaedalusApp {
             self.ensure_active_workspace_panes();
         }
         for pane_id in new_panes {
-            self.send_command(UiCommand::RequestSnapshot { pane_id });
+            self.request_recovery_snapshot(pane_id);
         }
         self.schedule_resize_flush();
     }
@@ -659,9 +626,7 @@ impl DaedalusApp {
             _ => None,
         };
         if let Some(resync_pane_id) = self.state.apply_server_event(server_event) {
-            self.send_command(UiCommand::RequestSnapshot {
-                pane_id: resync_pane_id,
-            });
+            self.request_recovery_snapshot(resync_pane_id);
         }
         self.sync_history_visit();
         if let Some(id) = watch_attention

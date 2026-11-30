@@ -108,9 +108,7 @@ pub fn displayed_selection<'a>(
         if pos < first.0 || pos > last.0 {
             return None;
         }
-        let row_end = row.wrap_column.map_or(row.cells.len(), |column| {
-            usize::from(column).min(row.cells.len())
-        });
+        let row_end = content_end(row);
         let end = if pos == last.0 {
             row_end.min(usize::from(last.1) + 1)
         } else {
@@ -128,6 +126,16 @@ pub fn displayed_selection<'a>(
     })
 }
 
+fn content_end(row: &GridRow) -> usize {
+    row.wrap_column.map_or(row.cells.len(), |column| {
+        usize::from(column).min(row.cells.len())
+    })
+}
+
+fn continues_on(row: &GridRow, next: &GridRow) -> bool {
+    row.wraps && row.row_index.checked_add(1) == Some(next.row_index)
+}
+
 /// Extracts plain text covered by the displayed selection, preserving logical wraps.
 pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String {
     let mut selected = displayed_selection(rows, selection).peekable();
@@ -142,9 +150,7 @@ pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String 
             }
         }
         let next = selected.peek();
-        if row.wraps
-            && next.is_some_and(|(_, next, _)| row.row_index.checked_add(1) == Some(next.row_index))
-        {
+        if next.is_some_and(|(_, next, _)| continues_on(row, next)) {
             // Older peers omit the wrap boundary, so preserve any possible typed spaces.
             continue;
         }
@@ -164,7 +170,7 @@ fn is_whitespace_cell(cell: &Cell) -> bool {
 /// Selects the contiguous non-whitespace word containing `col` on `row`.
 /// Returns `None` if `col` is out of bounds or points to whitespace.
 pub fn select_word_at(row: &GridRow, col: u16) -> Option<Selection> {
-    let len = row.cells.len();
+    let len = content_end(row);
     let mut idx = col as usize;
     if idx >= len {
         return None;
@@ -212,6 +218,44 @@ pub fn select_word_at(row: &GridRow, col: u16) -> Option<Selection> {
     ))
 }
 
+/// Finds a word in the displayed rows, joining only contiguous soft-wrapped fragments.
+pub fn select_displayed_word_at(rows: &[GridRow], index: usize, col: u16) -> Option<Selection> {
+    let Selection {
+        mut anchor,
+        mut head,
+    } = select_word_at(rows.get(index)?, col)?;
+
+    let mut first = index;
+    while anchor.col == 0 && first > 0 {
+        let previous = &rows[first - 1];
+        if !continues_on(previous, &rows[first]) {
+            break;
+        }
+        let Some(edge) = content_end(previous).checked_sub(1) else {
+            break;
+        };
+        let Some(fragment) = u16::try_from(edge)
+            .ok()
+            .and_then(|col| select_word_at(previous, col))
+        else {
+            break;
+        };
+        anchor = fragment.anchor;
+        first -= 1;
+    }
+
+    let mut last = index;
+    while usize::from(head.col) + 1 == content_end(&rows[last])
+        && let Some(next) = rows.get(last + 1)
+        && continues_on(&rows[last], next)
+        && let Some(fragment) = select_word_at(next, 0)
+    {
+        head = fragment.head;
+        last += 1;
+    }
+    Some(Selection::new(anchor, head))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +283,35 @@ mod tests {
             abs_row,
             cells,
         }
+    }
+
+    #[test]
+    fn r11_wrapped_word_spans_wide_cells_but_keeps_typed_spaces_and_visible_bounds() {
+        let mut first = make_row(0, 10, "ab界", 5);
+        first.cells[2].width = 2;
+        first.cells[3].width = 0;
+        first.wraps = true;
+        first.wrap_column = Some(4);
+        let second = make_row(1, 14, "cd rest", 7);
+        let mut rows = [first, second];
+
+        for (index, col) in [(0, 3), (1, 0)] {
+            let word = select_displayed_word_at(&rows, index, col).unwrap();
+            assert_eq!(extract_selected_text(&rows, &word), "ab界cd");
+        }
+        let word = select_displayed_word_at(&rows[..1], 0, 3).unwrap();
+        assert_eq!(extract_selected_text(&rows[..1], &word), "ab界");
+        assert!(select_displayed_word_at(&rows, 0, 4).is_none());
+
+        rows[0].cells[4].text = " ".into();
+        rows[0].wrap_column = Some(5);
+        let word = select_displayed_word_at(&rows, 1, 0).unwrap();
+        assert_eq!(extract_selected_text(&rows, &word), "cd");
+
+        rows[0].wrap_column = Some(4);
+        rows[1].row_index = 3;
+        let word = select_displayed_word_at(&rows, 1, 0).unwrap();
+        assert_eq!(extract_selected_text(&rows, &word), "cd");
     }
 
     #[test]

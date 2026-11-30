@@ -1887,7 +1887,7 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
         .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::ResyncRequired {
             pane_id: agent,
         }));
-    assert!(matches!(w.command(), UiCommand::RequestSnapshot { pane_id} if pane_id == agent));
+    assert!(matches!(w.command(), UiCommand::RecoverSnapshot { pane_id} if pane_id == agent));
     w.app
         .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::CommandFinished {
             pane_id: runner,
@@ -4435,4 +4435,62 @@ fn r10_cursor_mode_changes_plain_navigation_at_the_focused_pane_only() {
     assert!(
         matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == service && data == b"\x1b[A")
     );
+}
+
+#[test]
+fn r11_double_click_selects_the_wrapped_png_path_through_unused_padding() {
+    use daedalus_proto::{Cell, GridRow};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Wrapped word");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index, abs_row, text: &str, wrap_column: Option<u16>| GridRow {
+        row_index: index,
+        abs_row,
+        wraps: wrap_column.is_some(),
+        wrap_column,
+        links: vec![],
+        cells: text
+            .chars()
+            .map(|ch| Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    w.app.state.panes.get_mut(&pane_id).unwrap().viewport_rows = vec![
+        row(0, 31, "reports/ima ", Some(11)),
+        row(1, 35, "ge.png next", None),
+        row(2, 36, "unrelated.png", None),
+    ];
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let area = layout.pane(PaneRole::Agent).unwrap().viewport;
+    w.app.pointer.position = (area.x + 1., area.y + 17.);
+    for _ in 0..2 {
+        w.app.click_at(metrics);
+        w.app.handle_left_mouse_up();
+    }
+    assert_eq!(
+        w.app.state.selected_png_path().as_deref(),
+        Some("reports/image.png")
+    );
+    w.app.handle_ui_action(UiAction::PreviewImage);
+    assert!(
+        matches!(w.command(), UiCommand::PreviewImage { pane_id: id, path, .. } if id == pane_id && path == "reports/image.png")
+    );
+
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.viewport_rows[0].wrap_column = None;
+    pane.viewport_rows[0].wraps = false;
+    for _ in 0..2 {
+        w.app.click_at(metrics);
+        w.app.handle_left_mouse_up();
+    }
+    assert_eq!(w.app.state.selected_png_path().as_deref(), Some("ge.png"));
 }

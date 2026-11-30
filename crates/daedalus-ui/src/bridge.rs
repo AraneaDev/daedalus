@@ -300,6 +300,9 @@ pub enum UiCommand {
     RequestSnapshot {
         pane_id: PaneId,
     },
+    RecoverSnapshot {
+        pane_id: PaneId,
+    },
     RetryDeferredSnapshot {
         pane_id: PaneId,
     },
@@ -503,6 +506,10 @@ pub enum UiEvent {
         pane_id: PaneId,
     },
     Snapshot(GridSnapshot),
+    RecoveredSnapshot {
+        pane_id: PaneId,
+        snapshot: Option<GridSnapshot>,
+    },
     DeferredSnapshot {
         pane_id: PaneId,
         snapshot: Option<GridSnapshot>,
@@ -636,7 +643,7 @@ async fn run_bridge(
 ) {
     let mut bootstrapped = false;
     let session_id = uuid::Uuid::new_v4();
-    let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut backoff = INITIAL_BACKOFF;
     let mut spawn_attempted = false;
 
@@ -751,7 +758,7 @@ async fn reconcile_membership(
         conn.resize_claims
             .lock()
             .expect("resize claims lock")
-            .retain(|pane_id| {
+            .retain(|pane_id, _| {
                 workspaces
                     .iter()
                     .any(|workspace| workspace.panes.iter().any(|pane| pane.id == *pane_id))
@@ -781,7 +788,7 @@ async fn session_loop(
     let membership = conn.membership_notifications();
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
-    let mut terminal_reads = terminal_reads::Lane::new(endpoint, auth_token, sink);
+    let mut terminal_reads = terminal_reads::Lane::new(endpoint, auth_token, sink, conn);
     let mut inspections = inspection::Lane::default();
     let mut agent_board = JoinSet::new();
     let mut action_feed = JoinSet::new();
@@ -1303,7 +1310,8 @@ async fn handle_command(
         UiCommand::RequestScrollback { .. }
         | UiCommand::RequestScrollbackAt { .. }
         | UiCommand::SearchPane { .. }
-        | UiCommand::RetryDeferredSnapshot { .. } => {
+        | UiCommand::RetryDeferredSnapshot { .. }
+        | UiCommand::RecoverSnapshot { .. } => {
             unreachable!("terminal reads use the read lane");
         }
         UiCommand::EnsureWorkspacePanes {

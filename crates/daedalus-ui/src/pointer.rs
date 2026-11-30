@@ -303,7 +303,9 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             HitTarget::PaneViewport { role, col, row } => {
-                self.handle_terminal_press(role, col, row);
+                if let Some(rect) = layout.pane(role) {
+                    self.handle_terminal_press(role, col, row, rect.rows);
+                }
             }
             HitTarget::None => {}
         }

@@ -16,7 +16,7 @@ pub(super) async fn claim_resize(conn: &RpcConnection, pane_id: PaneId) -> Resul
                 conn.resize_claims
                     .lock()
                     .expect("resize claims lock")
-                    .insert(pane_id);
+                    .insert(pane_id, uuid::Uuid::new_v4());
             }
             _ => {
                 return Err(super::typed_actions::unexpected(
@@ -40,7 +40,7 @@ pub(super) async fn resize(
             .resize_claims
             .lock()
             .expect("resize claims lock")
-            .contains(&pane_id)
+            .contains_key(&pane_id)
     {
         return Ok(false);
     }
