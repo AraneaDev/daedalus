@@ -22,12 +22,17 @@ impl DaedalusApp {
         request: ClientMessage,
     ) -> bool {
         if let WorkbenchOperation::WidgetAction { navigation, .. }
-        | WorkbenchOperation::WidgetButton { navigation, .. } = &mut operation
+        | WorkbenchOperation::WidgetButton { navigation, .. }
+        | WorkbenchOperation::ImportCreation { navigation, .. } = &mut operation
         {
             *navigation = self.state.advance_terminal_navigation();
         }
         let widget_test = match operation {
             WorkbenchOperation::WidgetPreview(token) => Some(token),
+            _ => None,
+        };
+        let creation = match operation {
+            WorkbenchOperation::ImportCreation { token, .. } => Some(token),
             _ => None,
         };
         let queued = self.send_command(UiCommand::Workbench {
@@ -38,6 +43,9 @@ impl DaedalusApp {
         if !queued && self.state.settings.widget_workspace == Some(id) {
             if let Some(token) = widget_test {
                 self.state.settings.custom.finish_widget_test(token);
+            }
+            if let Some(token) = creation {
+                self.state.settings.custom.finish_import_review(token);
             }
             self.state.settings.error =
                 Some("Reconnect to the daemon to configure widgets.".into());
@@ -147,17 +155,31 @@ impl DaedalusApp {
             WorkbenchOperation::ImportPreview(token) => {
                 settings && self.state.settings.custom.finish_import_review(token)
             }
+            WorkbenchOperation::ImportCreation { token, navigation } => {
+                let review_matched =
+                    settings && self.state.settings.custom.finish_import_review(token);
+                review_matched
+                    && self.state.active_overlay()
+                        == Some(daedalus_ui::state::ActiveOverlay::Settings)
+                    && self.state.settings.is_custom_page()
+                    && self.state.launch_selection_is_current(id, navigation)
+            }
             _ => true,
         };
         if !applies {
-            if matches!(
-                operation,
-                WorkbenchOperation::WidgetAction { .. } | WorkbenchOperation::WidgetButton { .. }
-            ) && let Ok(ResponsePayload::WidgetAction(
-                daedalus_proto::workbench::WidgetActionResult::RunnerStarted(pane),
-            )) = response
-            {
-                self.register_widget_runner(pane);
+            match (operation, response) {
+                (
+                    WorkbenchOperation::WidgetAction { .. }
+                    | WorkbenchOperation::WidgetButton { .. },
+                    Ok(ResponsePayload::WidgetAction(
+                        daedalus_proto::workbench::WidgetActionResult::RunnerStarted(pane),
+                    )),
+                ) => self.register_widget_runner(pane),
+                (
+                    WorkbenchOperation::ImportCreation { .. },
+                    Ok(ResponsePayload::WorkbenchCreated(workspace)),
+                ) => self.register_imported_workspace(workspace, false),
+                _ => {}
             }
             return;
         }

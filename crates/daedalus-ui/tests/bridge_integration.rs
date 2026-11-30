@@ -2915,3 +2915,189 @@ async fn held_inactive_snapshot_does_not_delay_active_terminal_readiness() {
         assert!(read_frame::<_, Request>(&mut background).await.unwrap().is_none());
     }).await.expect("inactive hydration delayed terminal readiness");
 }
+
+#[tokio::test]
+async fn r8_held_setup_inspection_leaves_primary_input_available() {
+    exercise_held_inspections(false).await;
+}
+
+#[tokio::test]
+async fn r8_held_diagnostics_preserve_the_primary_session_and_input() {
+    exercise_held_inspections(true).await;
+}
+
+async fn exercise_held_inspections(diagnostics: bool) {
+    use daedalus_proto::actions::ActionOrigin;
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, BoardSummary, EventCursor, SessionInspection,
+        WorkspaceInspection,
+    };
+    use daedalus_proto::{PaneId, PongInfo, ProtoError, WorkspaceId, WorkspaceInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, id: u64, result: Result<ResponsePayload, ProtoError>) {
+        write_frame(peer, &ServerMessage::Response { id, result })
+            .await
+            .unwrap();
+    }
+
+    fn typed(result: ActionValue) -> ResponsePayload {
+        ResponsePayload::ActionV2(Box::new(ActionReply {
+            result,
+            cursor: EventCursor {
+                epoch: uuid::Uuid::nil(),
+                sequence: 0,
+            },
+        }))
+    }
+
+    async fn send_input(bridge: &DaemonBridge, main: &mut TcpStream, pane_id: PaneId) {
+        let data = b"input during inspection".to_vec();
+        assert!(bridge.send(UiCommand::SendInput {
+            pane_id,
+            data: data.clone()
+        }));
+        let request: Request = read_frame(main).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::SendInput { pane_id, data });
+        reply(main, request.id, Ok(ResponsePayload::Ok)).await;
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let auth = ClientMessage::Authenticate {
+        token: "desktop fixture".into(),
+    };
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("desktop fixture".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for (expected, response) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(PongInfo {
+                version: "fixture".into(),
+                inspect_setup_supported: true,
+                action_v2_ids: vec![
+                    "terminal.take_resize_ownership".into(),
+                    "workspace.inspect".into(),
+                    "session.inspect".into(),
+                ],
+                ..Default::default()
+            })),
+            (ClientMessage::Subscribe {
+                pane_ids: None,
+                project_setup_events: false,
+            }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            reply(&mut main, request.id, Ok(response)).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let pane_id = PaneId::new();
+        assert!(bridge.send(UiCommand::ClaimTerminalSize(pane_id)));
+        let claim: Request = read_frame(&mut main).await.unwrap().unwrap();
+        let ClientMessage::ExecuteActionV2(call) = claim.payload else {
+            panic!("expected primary session identity");
+        };
+        assert_eq!(call.request, ActionRequest::TakeResizeOwnership { pane_id });
+        let session_id = call.session_id.unwrap();
+        reply(&mut main, claim.id, Ok(typed(ActionValue::ResizeOwner {
+            owner: Some(session_id),
+        }))).await;
+
+        let workspace_id = WorkspaceId::new();
+        let ticket = uuid::Uuid::new_v4();
+        let root_dir = std::path::PathBuf::from("/test/project");
+        let executables = vec!["fixture-tool".into()];
+        assert!(bridge.send(if diagnostics {
+            UiCommand::InspectDiagnostics { workspace_id, ticket }
+        } else {
+            UiCommand::InspectSetup {
+                session: 17,
+                root_dir: root_dir.clone(),
+                executables: executables.clone(),
+            }
+        }));
+        let (mut background, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("inspection occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let authenticate: Request = read_frame(&mut background).await.unwrap().unwrap();
+        assert_eq!(authenticate.payload, auth);
+        reply(&mut background, authenticate.id, Ok(ResponsePayload::Ok)).await;
+        let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+
+        send_input(&bridge, &mut main, pane_id).await;
+        if diagnostics {
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected typed workspace inspection");
+            };
+            assert_eq!(call.request, ActionRequest::InspectWorkspace { workspace_id });
+            assert_eq!(call.session_id, Some(session_id));
+            let workspace: WorkspaceInfo = toml::from_str(&format!(
+                "id = '{workspace_id}'\nname = 'Fixture'\nroot_dir = '.'\nslot_index = 0\ninjected_env = {{}}\npanes = []",
+            )).unwrap();
+            reply(&mut background, request.id, Ok(typed(ActionValue::Workspace(Box::new(
+                WorkspaceInspection {
+                    workspace,
+                    workbench_revision: 42,
+                    board: BoardSummary {
+                        participants: 4,
+                        proposals: 3,
+                        tasks: 2,
+                        orchestrator: None,
+                        approval_mode: Default::default(),
+                    },
+                },
+            ))))).await;
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = request.payload else {
+                panic!("expected typed session inspection");
+            };
+            assert_eq!(call.request, ActionRequest::InspectSession {});
+            assert_eq!(call.session_id, Some(session_id));
+            send_input(&bridge, &mut main, pane_id).await;
+            reply(&mut background, request.id, Ok(typed(ActionValue::Session(
+                SessionInspection {
+                    session_id,
+                    origin: ActionOrigin::HumanAuthenticated,
+                    persistence_health: None,
+                },
+            )))).await;
+            loop {
+                if let UiEvent::Diagnostics { workspace_id: id, ticket: received, result } =
+                    events.recv().await.unwrap()
+                {
+                    assert_eq!((id, received), (workspace_id, ticket));
+                    let result = result.unwrap();
+                    assert_eq!(result.daemon, "fixture");
+                    assert_eq!(result.workspace.unwrap().workbench_revision, 42);
+                    assert_eq!(result.session.unwrap().session_id, session_id);
+                    break;
+                }
+            }
+        } else {
+            assert_eq!(request.payload, ClientMessage::InspectSetup { root_dir, executables });
+            reply(&mut background, request.id, Err(ProtoError::InvalidRequest(
+                "fixture unavailable".into(),
+            ))).await;
+            while !matches!(events.recv().await.unwrap(), UiEvent::SetupInspected {
+                session: 17, result: Err(error),
+            } if error.contains("fixture unavailable")) {}
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("inspection delayed primary input");
+}

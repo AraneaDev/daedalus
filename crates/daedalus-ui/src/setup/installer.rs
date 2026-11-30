@@ -1,11 +1,12 @@
 use super::DaedalusApp;
 use daedalus_proto::{PaneId, PaneStatus, WorkspaceId};
-use daedalus_ui::setup_review::SetupAction;
 
 #[derive(Default)]
 pub(super) struct SetupInstaller {
     pane: Option<PaneId>,
     awaiting_snapshot: bool,
+    navigation: Option<u64>,
+    pub(super) review_available: bool,
     pub(super) feedback: Option<String>,
 }
 
@@ -56,25 +57,40 @@ impl SetupInstaller {
 }
 
 impl DaedalusApp {
+    pub(crate) fn resume_setup_installer_review(&mut self, id: WorkspaceId) {
+        if self.setup.workspace_id() == Some(id)
+            && !self.state.setup_review.busy
+            && self.state.active_overlay().is_none()
+            && !daedalus_ui::agent_board::is_visible(&self.state)
+            && std::mem::take(&mut self.setup.installer.review_available)
+        {
+            self.state.setup_review.open = true;
+            self.request_redraw();
+        }
+    }
+
     pub(crate) fn setup_installer_is_running(&self) -> bool {
         self.setup.installer.is_running()
     }
 
     pub(crate) fn setup_installer_started(&mut self, id: WorkspaceId, pane: PaneId) {
-        if self.setup.workspace_id() != Some(id) {
+        let Some(current) = self.finish_setup_mutation(id) else {
             return;
-        }
-        self.setup.awaiting_mutation = false;
+        };
         self.setup.installer.pane = Some(pane);
         self.state.setup_review.open = false;
-        self.state.select_workspace(id);
         if let Some(p) = self.state.panes.get(&pane) {
             let role = p.summary.role;
             let status = p.summary.status;
             self.state
                 .session_names
                 .insert(pane, "Setup installer".into());
-            self.state.select_session(id, role, pane);
+            self.setup.installer.navigation = if current {
+                self.state.select_session(id, role, pane);
+                Some(self.state.terminal_navigation())
+            } else {
+                None
+            };
             if let PaneStatus::Exited { code } = status {
                 self.setup_installer_finished(pane, code);
             }
@@ -95,8 +111,10 @@ impl DaedalusApp {
                     .map(|p| p.summary.status)
             });
         match recovery {
-            Some(InstallerRecovery::Resume(workspace, pane)) => {
-                self.setup_installer_started(workspace, pane)
+            Some(InstallerRecovery::Resume(_, pane)) => {
+                self.state
+                    .session_names
+                    .insert(pane, "Setup installer".into());
             }
             Some(InstallerRecovery::Finished(pane, code)) => {
                 self.setup_installer_finished(pane, code)
@@ -109,9 +127,37 @@ impl DaedalusApp {
         if !self.setup.installer.finish(pane, code) {
             return;
         }
-        self.state.setup_review.open = true;
-        self.state.setup_review.busy = false;
-        self.handle_setup_action(SetupAction::Check);
+        let workspace = self.setup.workspace_id();
+        let current = workspace
+            .zip(self.setup.installer.navigation.take())
+            .is_some_and(|(id, navigation)| self.state.launch_selection_is_current(id, navigation))
+            && self.state.active_overlay().is_none()
+            && !daedalus_ui::agent_board::is_visible(&self.state);
+        self.state.setup_review.open = current;
+        self.setup.installer.review_available = !current && workspace.is_some();
+        self.check_setup_review();
+        if self.setup.review_check.is_none()
+            && let Some(status) = &self.setup.installer.feedback
+        {
+            self.state.setup_review.feedback =
+                format!("{status} {}", self.state.setup_review.feedback);
+        }
+        if !current
+            && let Some(workspace) = self
+                .state
+                .workspaces
+                .iter()
+                .find(|ws| Some(ws.id) == workspace)
+        {
+            self.show_toast(
+                format!(
+                    "Select {} to review the setup installer result.",
+                    workspace.name
+                ),
+                false,
+            );
+        }
+        self.request_redraw();
     }
 }
 

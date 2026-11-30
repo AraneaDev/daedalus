@@ -105,6 +105,7 @@ impl DaedalusApp {
                 self.state.close_search();
                 self.state.action_palette.close();
                 self.state.picker.close();
+                self.diagnostic_ticket = None;
                 self.state.settings.begin(entries);
                 self.state.settings.widget_workspace = Some(id);
                 self.state.settings.diagnostics.theme = self.ui_config.theme;

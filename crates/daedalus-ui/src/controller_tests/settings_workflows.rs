@@ -1316,6 +1316,61 @@ fn modern_folder_updates_reload_authoritative_setups_for_each_workspace() {
 }
 
 #[test]
+fn r8_late_import_creation_registers_without_closing_newer_settings() {
+    use daedalus_proto::workbench::WorkspaceCreationPreview;
+
+    let origin = workspace("Origin");
+    let origin_id = origin.id;
+    let other = workspace("Other");
+    let other_id = other.id;
+    let mut w = modern_client(origin.clone());
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![origin, other]));
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomSharing);
+    w.commands.try_iter().for_each(drop);
+    w.app.state.settings.custom.creation = Some(WorkspaceCreationPreview {
+        root_dir: w.root.path().join("imported"),
+        incoming: workbench_snapshot(0).document,
+        linked: false,
+    });
+    apply_control(&mut w, Control::CustomApplyImport);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected reviewed import creation");
+    };
+    assert!(matches!(
+        *request,
+        ClientMessage::ApplyWorkspaceCreation { .. }
+    ));
+    w.app.handle_settings_action(SettingsAction::Cancel);
+    w.app.activate_workspace(other_id);
+    w.app.open_workspace_settings();
+    assert!(w.app.state.settings.open);
+
+    let created = workspace("Imported");
+    let created_id = created.id;
+    daemon_workbench_reply(
+        &mut w,
+        origin_id,
+        operation,
+        Ok(ResponsePayload::WorkbenchCreated(created)),
+    );
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == created_id)
+    );
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert_eq!(w.app.state.settings.widget_workspace, Some(other_id));
+    assert!(w.app.state.settings.open);
+}
+
+#[test]
 fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
     use daedalus_proto::workbench::{WorkspaceCreationPreview, WorkspaceImportSource};
 
@@ -1419,9 +1474,18 @@ fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
         Ok(ResponsePayload::WorkspaceCreationPreview(preview.clone())),
     );
     apply_control(&mut w, Control::CustomApplyImport);
+    let UiCommand::Workbench {
+        operation, request, ..
+    } = w.command()
+    else {
+        panic!("expected reviewed creation");
+    };
+    assert!(matches!(
+        operation,
+        WorkbenchOperation::ImportCreation { .. }
+    ));
     assert!(
-        matches!(w.command(), UiCommand::Workbench { operation: WorkbenchOperation::Import, request, .. }
-        if matches!(request.as_ref(), ClientMessage::ApplyWorkspaceCreation { preview: sent } if sent == &preview))
+        matches!(request.as_ref(), ClientMessage::ApplyWorkspaceCreation { preview: sent } if sent == &preview)
     );
 
     let mut created = workspace("Shared workspace");
@@ -1430,7 +1494,7 @@ fn workspace_creation_preview_stays_separate_from_existing_workspace_import() {
     daemon_workbench_reply(
         &mut w,
         id,
-        WorkbenchOperation::Import,
+        operation,
         Ok(ResponsePayload::WorkbenchCreated(created)),
     );
     assert_eq!(w.app.state.active_workspace_id, Some(created_id));
@@ -2227,6 +2291,33 @@ fn selected_workspace_reads_repository_status_and_cached_widget_results() {
             .0
             .contains("Shared workspace setup available")
     );
+}
+
+#[test]
+fn r8_diagnostics_error_stays_in_the_originating_settings_visit() {
+    for reopen in [false, true] {
+        let ws = workspace("Diagnostics");
+        let workspace_id = ws.id;
+        let mut w = modern_client(ws);
+        w.commands.try_iter().for_each(drop);
+        apply_control(&mut w, Control::DiagnosticsPage);
+        let UiCommand::InspectDiagnostics { ticket, .. } = w.command() else {
+            panic!("expected diagnostics request");
+        };
+        if reopen {
+            w.app.handle_settings_action(SettingsAction::Cancel);
+            w.app.open_workspace_settings();
+        } else {
+            apply_control(&mut w, Control::AssignmentsPage);
+        }
+        assert!(w.app.state.settings.open);
+        w.app.handle_daemon_event(UiEvent::Diagnostics {
+            workspace_id,
+            ticket,
+            result: Box::new(Err("Late diagnostic error".into())),
+        });
+        assert!(w.app.state.settings.error.is_none());
+    }
 }
 
 #[test]

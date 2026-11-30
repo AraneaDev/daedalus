@@ -847,6 +847,10 @@ impl AppState {
         self.terminal_navigation
     }
 
+    pub fn terminal_navigation(&self) -> u64 {
+        self.terminal_navigation
+    }
+
     pub fn launch_selection_is_current(&self, workspace: WorkspaceId, navigation: u64) -> bool {
         self.active_workspace_id == Some(workspace) && self.terminal_navigation == navigation
     }

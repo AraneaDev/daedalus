@@ -36,6 +36,8 @@ impl DaedalusApp {
             .take_if(|pending| *pending == (workspace, ticket))
             .is_none()
             || self.state.settings.widget_workspace != Some(workspace)
+            || !self.state.settings.open
+            || !self.state.settings.is_diagnostics_page()
         {
             return;
         }

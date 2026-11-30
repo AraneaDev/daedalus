@@ -1,6 +1,6 @@
 use super::{DaedalusApp, import_review};
 use daedalus_proto::workbench::WidgetActionResult;
-use daedalus_proto::{ClientMessage, PaneSummary, ResponsePayload, WorkspaceId};
+use daedalus_proto::{ClientMessage, PaneSummary, ResponsePayload, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 
 impl DaedalusApp {
@@ -135,14 +135,10 @@ impl DaedalusApp {
                 editor.show_import_review(result);
                 editor.creation = Some(preview);
             }
-            ResponsePayload::WorkbenchCreated(workspace) => {
-                let new_id = workspace.id;
-                self.project_setups.absorb(std::slice::from_ref(&workspace));
-                self.state.upsert_workspace(workspace);
-                self.state.select_workspace(new_id);
-                self.state.settings.open = false;
-                self.ensure_active_workspace_panes();
-                self.schedule_resize_flush();
+            ResponsePayload::WorkbenchCreated(workspace)
+                if matches!(operation, WorkbenchOperation::ImportCreation { .. }) =>
+            {
+                self.register_imported_workspace(workspace, true);
             }
             ResponsePayload::WorkbenchToml(text) => {
                 if let WorkbenchOperation::Export(path) = operation {
@@ -157,6 +153,19 @@ impl DaedalusApp {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn register_imported_workspace(&mut self, workspace: WorkspaceInfo, select: bool) {
+        let id = workspace.id;
+        self.project_setups.absorb(std::slice::from_ref(&workspace));
+        self.state.upsert_workspace(workspace);
+        if select {
+            self.state.select_workspace(id);
+            self.state.settings.open = false;
+            self.ensure_active_workspace_panes();
+        }
+        self.schedule_resize_flush();
+        self.request_redraw();
     }
 
     pub(super) fn register_widget_runner(&mut self, pane: PaneSummary) {

@@ -2,6 +2,7 @@ mod agent_board;
 pub use agent_board::AgentBoardCheck;
 mod background_rpc;
 mod image_requests;
+mod inspection;
 mod launch;
 mod local_client;
 #[cfg(test)]
@@ -120,6 +121,10 @@ pub enum WorkbenchOperation {
     },
     ImportPreview(uuid::Uuid),
     Import,
+    ImportCreation {
+        token: uuid::Uuid,
+        navigation: u64,
+    },
     Export(PathBuf),
 }
 
@@ -756,6 +761,7 @@ async fn session_loop(
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
     let mut terminal_reads = terminal_reads::Lane::new(endpoint, auth_token, sink);
+    let mut inspections = inspection::Lane::default();
     let mut agent_board = JoinSet::new();
     let mut action_feed = JoinSet::new();
     let mut recents = JoinSet::new();
@@ -795,6 +801,11 @@ async fn session_loop(
             _ = hydration.join_next(), if !hydration.is_empty() => {}
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = terminal_reads.complete_next(), if terminal_reads.has_jobs() => {}
+            result = inspections.complete(), if inspections.has_jobs() => {
+                if let Some(event) = result {
+                    sink.emit(event);
+                }
+            }
             _ = repo_status.join_next(), if repo_status.has_job() => {}
             Some(Ok(event)) = agent_board.join_next(), if !agent_board.is_empty() => {
                 if let Some(event) = event { sink.emit(event); }
@@ -833,6 +844,9 @@ async fn session_loop(
                 }
                 if let Some(read) = terminal_reads::Read::prepare(&cmd, conn) {
                     terminal_reads.enqueue(read);
+                    continue;
+                }
+                if inspections.dispatch(&cmd, conn, endpoint, auth_token) {
                     continue;
                 }
                 if matches!(cmd, UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }) {
@@ -980,12 +994,8 @@ async fn handle_command(
     cmd: UiCommand,
 ) -> Result<(), RpcError> {
     match cmd {
-        UiCommand::InspectSetup {
-            session,
-            root_dir,
-            executables,
-        } => {
-            setup::inspect(conn, sink, session, root_dir, executables).await?;
+        UiCommand::InspectSetup { .. } | UiCommand::InspectDiagnostics { .. } => {
+            unreachable!("inspections use the background lane")
         }
         UiCommand::ApplySetup {
             workspace_id,
@@ -1050,21 +1060,6 @@ async fn handle_command(
             };
             sink.emit(UiEvent::RunnerFailureTrace {
                 pane_id,
-                ticket,
-                result: Box::new(result),
-            });
-        }
-        UiCommand::InspectDiagnostics {
-            workspace_id,
-            ticket,
-        } => {
-            let result = match diagnostics(conn, workspace_id).await {
-                Ok(report) => Ok(report),
-                Err(RpcError::Proto(error)) => Err(error.to_string()),
-                Err(error) => return Err(error),
-            };
-            sink.emit(UiEvent::Diagnostics {
-                workspace_id,
                 ticket,
                 result: Box::new(result),
             });
@@ -1346,41 +1341,6 @@ async fn handle_command(
     }
 
     Ok(())
-}
-
-async fn diagnostics(
-    conn: &RpcConnection,
-    workspace_id: WorkspaceId,
-) -> Result<DiagnosticReport, RpcError> {
-    use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
-    let workspace = if conn.supports("workspace.inspect") {
-        match conn
-            .action(ActionRequest::InspectWorkspace { workspace_id })
-            .await?
-        {
-            ActionValue::Workspace(inspection) if inspection.workspace.id == workspace_id => {
-                Some(inspection)
-            }
-            _ => return Err(typed_actions::unexpected("workspace.inspect")),
-        }
-    } else {
-        None
-    };
-    let session = if conn.supports("session.inspect") {
-        match conn.action(ActionRequest::InspectSession {}).await? {
-            ActionValue::Session(inspection) => Some(inspection),
-            _ => return Err(typed_actions::unexpected("session.inspect")),
-        }
-    } else {
-        None
-    };
-    Ok(DiagnosticReport {
-        daemon: conn.capabilities.version.clone(),
-        terminal: conn.capabilities.vt_backend.clone(),
-        isolation: conn.capabilities.isolation_mode.clone(),
-        workspace,
-        session,
-    })
 }
 
 #[cfg(test)]

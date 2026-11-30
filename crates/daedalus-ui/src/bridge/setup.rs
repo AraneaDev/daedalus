@@ -11,35 +11,7 @@ use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, PaneSummary, ProjectSetupBaseline, ProtoError,
     ResponsePayload, WorkspaceId,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
-
-pub(super) async fn inspect(
-    conn: &RpcConnection,
-    sink: &Arc<dyn UiEventSink>,
-    session: u64,
-    root_dir: PathBuf,
-    executables: Vec<String>,
-) -> Result<(), RpcError> {
-    let result = if !conn.capabilities.inspect_setup_supported && !conn.supports("setup.inspect") {
-        Err("Update the daemon on the workspace host to use guided setup.".into())
-    } else {
-        match conn
-            .call(ClientMessage::InspectSetup {
-                root_dir,
-                executables,
-            })
-            .await
-        {
-            Ok(ResponsePayload::SetupInspection(report)) => Ok(report),
-            Err(RpcError::Proto(err)) => Err(err.to_string()),
-            Err(err) => return Err(err),
-            Ok(_) => Err("Unexpected reply to project inspection.".into()),
-        }
-    };
-    sink.emit(UiEvent::SetupInspected { session, result });
-    Ok(())
-}
 
 async fn spawn(
     conn: &RpcConnection,

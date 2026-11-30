@@ -288,6 +288,12 @@ impl SettingsDialog {
                             },
                         )
                     }
+                    ClientMessage::ApplyWorkspaceCreation { .. } => {
+                        WorkbenchOperation::ImportCreation {
+                            token: self.custom.start_import_review(),
+                            navigation: 0,
+                        }
+                    }
                     _ if control == CustomApplyImport => WorkbenchOperation::Import,
                     _ if matches!(control, CustomExport | CustomExportTemplate) => {
                         WorkbenchOperation::Export(std::path::PathBuf::from(

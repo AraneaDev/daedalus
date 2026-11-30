@@ -418,16 +418,20 @@ impl DaedalusApp {
 
     fn activate_workspace(&mut self, id: WorkspaceId) {
         self.state.focused_divider = None;
-        if self.state.active_workspace_id == Some(id)
-            || !self
-                .state
-                .workspaces
-                .iter()
-                .any(|workspace| workspace.id == id)
+        if self.state.active_workspace_id == Some(id) {
+            self.resume_setup_installer_review(id);
+            return;
+        }
+        if !self
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == id)
         {
             return;
         }
         self.state.select_workspace(id);
+        self.resume_setup_installer_review(id);
         self.sync_bridge_workspace();
         self.prepare_active_workbench_layout();
         self.state.close_search();

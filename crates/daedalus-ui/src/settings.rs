@@ -360,6 +360,10 @@ impl SettingsDialog {
         self.page == Page::PaneWidgets
     }
 
+    pub fn is_diagnostics_page(&self) -> bool {
+        self.page == Page::Diagnostics
+    }
+
     pub fn is_custom_page(&self) -> bool {
         self.page == Page::CustomWidgets
     }

@@ -413,6 +413,84 @@ fn workspace(name: &str) -> WorkspaceInfo {
 }
 
 #[test]
+fn r8_installer_resume_and_finish_preserve_the_current_workspace_and_settings() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    w.begin_review();
+    w.app
+        .handle_setup_action(SetupAction::Install(vec!["installer".into()]));
+    let UiCommand::CreateManualWorkspace { session, .. } = w.command() else {
+        panic!("expected setup creation");
+    };
+    let install_workspace = workspace("Installer workspace");
+    let workspace_id = install_workspace.id;
+    let pane_id = install_workspace.panes[2].id;
+    w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
+        session,
+        workspace: install_workspace.clone(),
+    });
+    assert!(matches!(w.command(), UiCommand::InstallSetupTool { .. }));
+    w.app.handle_daemon_event(UiEvent::SetupInstallerStarted {
+        workspace_id,
+        pane_id,
+    });
+    assert!(w.app.setup_installer_is_running());
+
+    let other = workspace("Other");
+    let other_id = other.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![
+            install_workspace.clone(),
+            other.clone(),
+        ]));
+    w.app.activate_workspace(other_id);
+    w.app.open_workspace_settings();
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![install_workspace, other]));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert!(w.app.setup_installer_is_running());
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert!(w.app.state.settings.open);
+
+    w.commands.try_iter().for_each(drop);
+    w.app
+        .handle_daemon_event(UiEvent::SetupInstallerFinished(pane_id, Some(7)));
+    let UiCommand::InspectSetup { session, .. } = w.command() else {
+        panic!("expected a background setup check");
+    };
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    w.app.activate_workspace(workspace_id);
+    assert_eq!(w.app.state.active_workspace_id, Some(workspace_id));
+    assert!(
+        !w.app.state.setup_review.open,
+        "a pending background check must leave the terminal usable"
+    );
+    let focused_pane = w.app.state.focused_pane_id().unwrap();
+    w.app.commit_text("stay in the terminal".into());
+    assert!(
+        matches!(w.command(), UiCommand::SendTerminalText { pane_id, text }
+            if pane_id == focused_pane && text == "stay in the terminal")
+    );
+
+    w.app.open_workspace_settings();
+    w.app.handle_daemon_event(UiEvent::SetupInspected {
+        session,
+        result: Ok(inspection()),
+    });
+    assert_eq!(w.app.state.active_workspace_id, Some(workspace_id));
+    assert!(w.app.state.settings.open);
+    assert!(!w.app.state.setup_review.open);
+    assert!(w.app.state.setup_review.feedback.contains("exited 7"));
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    w.app.activate_workspace(workspace_id);
+    assert!(w.app.state.setup_review.open);
+    assert!(w.app.state.setup_review.feedback.contains("exited 7"));
+}
+
+#[test]
 fn first_workspace_installs_a_tool_then_applies_review_to_same_workspace() {
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
@@ -2523,6 +2601,71 @@ fn reopen_with_setup_creates_and_launches_agents_only() {
 }
 
 #[test]
+fn r8_dismissed_recent_reopen_registers_the_workspace_without_launching_or_selecting_it() {
+    for setup in [Some(stored_setup()), None] {
+        use daedalus_ui::workspace_form::Control;
+        let mut w = Workbench::new();
+        start_screen_with_recent(&mut w, true);
+        let current = workspace("Current");
+        let current_id = current.id;
+        w.app
+            .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![current]));
+        w.commands.try_iter().for_each(drop);
+        w.app.state.workspace_form.set_focus(Control::Recent(0));
+        w.app.workspace_form_key(&Key::Named(NamedKey::Enter));
+        let UiCommand::CreateManualWorkspace { session, .. } = w.command() else {
+            panic!("expected workspace creation");
+        };
+        w.app.workspace_form_key(&Key::Named(NamedKey::Escape));
+        w.app.open_workspace_settings();
+        assert!(w.app.state.settings.open);
+        w.commands.try_iter().for_each(drop);
+
+        let mut created = workspace("Project");
+        let new_id = created.id;
+        created.setup = setup;
+        w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
+            session,
+            workspace: created,
+        });
+        assert!(
+            w.app
+                .state
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.id == new_id)
+        );
+        assert_eq!(w.app.state.active_workspace_id, Some(current_id));
+        assert!(w.app.state.settings.open);
+        assert!(w.idle());
+    }
+}
+
+#[test]
+fn r8_recent_setup_reply_preserves_navigation_after_a_current_reopen() {
+    let mut w = Workbench::new();
+    start_screen_with_recent(&mut w, true);
+    let reopened = reopen_first(&mut w, Some(stored_setup()));
+    let UiCommand::LaunchStoredSetup { workspace_id, .. } = w.command() else {
+        panic!("expected reviewed launch");
+    };
+    assert_eq!(workspace_id, reopened.id);
+    let other = workspace("Other");
+    let other_id = other.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![reopened, other]));
+    w.app.activate_workspace(other_id);
+    w.app.open_workspace_settings();
+    assert!(w.app.state.settings.open);
+    w.app.handle_daemon_event(UiEvent::SetupApplied {
+        workspace_id,
+        error: None,
+    });
+    assert_eq!(w.app.state.active_workspace_id, Some(other_id));
+    assert!(w.app.state.settings.open);
+}
+
+#[test]
 fn reopen_whose_created_workspace_has_no_setup_reviews_that_workspace() {
     let mut w = Workbench::new();
     start_screen_with_recent(&mut w, true);
@@ -2643,6 +2786,10 @@ fn reopen_dismissed_then_form_reopened(
     w.app.handle_workspace_form(WorkspaceFormAction::Cancel);
     w.app.handle_ui_action(UiAction::NewWorkspace);
     assert!(w.app.state.workspace_form.open);
+    w.app
+        .state
+        .workspace_form
+        .set_value(Control::Folder, "/newer");
     let mut ws = workspace("Project");
     ws.setup = setup;
     w.app.handle_daemon_event(UiEvent::ManualWorkspaceCreated {
@@ -2653,37 +2800,47 @@ fn reopen_dismissed_then_form_reopened(
 }
 
 #[test]
-fn dismissed_reopen_still_applies_the_stored_setup() {
+fn dismissed_reopen_with_setup_leaves_the_newer_form_and_skips_launch() {
+    use daedalus_ui::workspace_form::Control;
     let mut w = Workbench::new();
     start_screen_with_recent(&mut w, true);
     let ws = reopen_dismissed_then_form_reopened(&mut w, Some(stored_setup()));
-    let applied = std::iter::from_fn(|| w.commands.try_recv().ok())
-        .find(|command| matches!(command, UiCommand::LaunchStoredSetup { .. }));
-    let Some(UiCommand::LaunchStoredSetup { workspace_id, .. }) = applied else {
-        panic!("the created workspace must get its setup")
-    };
-    assert_eq!(workspace_id, ws.id);
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == ws.id)
+    );
+    assert!(w.app.state.workspace_form.open);
+    assert_eq!(
+        w.app.state.workspace_form.value(Control::Folder),
+        Some("/newer")
+    );
+    assert!(w.idle());
 }
 
 #[test]
-fn dismissed_reopen_without_setup_still_reviews_the_workspace() {
+fn dismissed_reopen_without_setup_does_not_reuse_the_newer_form() {
+    use daedalus_ui::workspace_form::Control;
     let mut w = Workbench::new();
     start_screen_with_recent(&mut w, true);
     let ws = reopen_dismissed_then_form_reopened(&mut w, None);
-    let inspect = std::iter::from_fn(|| w.commands.try_recv().ok())
-        .find(|command| matches!(command, UiCommand::InspectSetup { .. }));
-    let Some(UiCommand::InspectSetup {
-        session, root_dir, ..
-    }) = inspect
-    else {
-        panic!("the created workspace must be reviewed, not left empty")
-    };
-    assert_eq!(root_dir, ws.root_dir);
-    w.app.handle_daemon_event(UiEvent::SetupInspected {
-        session,
-        result: Ok(inspection()),
-    });
-    assert!(w.app.state.setup_review.open);
+    assert!(
+        w.app
+            .state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == ws.id)
+    );
+    assert!(w.app.state.workspace_form.open);
+    assert!(!w.app.state.workspace_form.submitting());
+    assert_eq!(
+        w.app.state.workspace_form.value(Control::Folder),
+        Some("/newer")
+    );
+    assert!(!w.app.state.setup_review.open);
+    assert!(w.idle());
 }
 
 #[test]
