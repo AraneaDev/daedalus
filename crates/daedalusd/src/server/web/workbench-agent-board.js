@@ -48,6 +48,7 @@ function showAgentBoard(focus = true) {
   }
   fillSelect(byId("inbox-participant"), []);
   fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
+  resetAgentPicker("join-agent-pane");
   fillSelect(byId("join-agent-pane"), []);
   setValue("join-agent-name", "");
   byId("join-agent-hint").textContent = "";
@@ -553,6 +554,15 @@ function availableAgentPanes(view, workspace = activeWorkspace) {
   const bound = new Set(boardParticipants(view).map(({ pane }) => pane));
   return eligibleAgentPanes(workspace).filter(({ id }) => !bound.has(id));
 }
+function renderJoinPicker(view, workspace = activeWorkspace) {
+  const available = availableAgentPanes(view, workspace);
+  byId("join-agent").disabled = !updateAgentPicker("join-agent-pane", available);
+  byId("join-agent-hint").textContent = available.length ? "Choose an open Agent terminal." :
+    "Start an Agent terminal in the workspace to register another participant.";
+}
+on("join-agent-pane", "change", () => {
+  if (boardView && isCurrentBoard(boardView)) renderJoinPicker(boardView);
+});
 function renderMembers(view) {
   const { participants, mode } = view.state;
   if (!view.modeChanged) setValue("board-approval-mode", mode);
@@ -589,11 +599,7 @@ function renderMembers(view) {
       card.append(controls);
       return card;
     }) : [element("p", "No participants are registered.")]);
-  const available = availableAgentPanes(view);
-  fillSelect(byId("join-agent-pane"), paneOptions(available));
-  byId("join-agent").disabled = !available.length;
-  byId("join-agent-hint").textContent = available.length ? "Choose an open Agent terminal." :
-    "Start an Agent terminal in the workspace to register another participant.";
+  renderJoinPicker(view);
   const oldSelection = valueOf("inbox-participant");
   fillSelect(byId("inbox-participant"), participantOptions(participants), view.inboxSelection);
   view.inboxSelection = valueOf("inbox-participant");
@@ -617,14 +623,15 @@ on("save-approval-mode", "click", () => {
     return "Approval mode updated.";
   });
 });
-async function requireAvailablePane(view, pane) {
+async function requireAvailablePane(view, pane, updatePicker) {
   const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
+  if (isCurrentBoard(view)) updatePicker?.(workspace);
   requireBoard(availableAgentPanes(view, workspace).some(({ id }) => id === pane), "Choose an open, unbound Agent terminal.");
 }
-async function registrationFields(view, name, pane) {
+async function registrationFields(view, name, pane, updatePicker) {
   requireBoard(/^[A-Za-z0-9._-]{1,64}$/.test(name), "Use 1–64 letters, digits, dots, underscores, or hyphens.");
   requireBoard(!member(view, name), "This name is registered. Use Reconnect participant if it is offline.");
-  await requireAvailablePane(view, pane);
+  await requireAvailablePane(view, pane, updatePicker);
   return { name, pane };
 }
 on("agent-join-form", "submit", (event) => {
@@ -632,8 +639,14 @@ on("agent-join-form", "submit", (event) => {
   const view = boardView;
   const name = valueOf("join-agent-name").trim();
   const pane = valueOf("join-agent-pane");
-  void writeBoard(view, "agent.join", () => registrationFields(view, name, pane), (_, selected) => {
-    if (selected && valueOf("join-agent-name").trim() === name) setValue("join-agent-name", "");
+  void writeBoard(view, "agent.join", () => registrationFields(view, name, pane, (workspace) => {
+    renderJoinPicker(view, workspace);
+    requireBoard(valueOf("join-agent-pane") === pane, "Choose an open, unbound Agent terminal.");
+  }), (_, selected) => {
+    if (selected && valueOf("join-agent-name").trim() === name) {
+      setValue("join-agent-name", "");
+      if (valueOf("join-agent-pane") === pane) resetAgentPicker("join-agent-pane");
+    }
     return "Participant registered.";
   });
 });

@@ -38,11 +38,11 @@ function localClipboardWrite(text) {
   return navigator.clipboard.writeText(text);
 }
 
-async function localReadToml(file, limit = localTextLimit, strict = true) {
+async function localReadToml(file, limit = localTextLimit, preserveBOM = true) {
   if (file.size > limit) throw new LocalFailure("too_large", "The selected TOML file exceeds the size limit.");
   const bytes = await file.arrayBuffer();
   try {
-    return new TextDecoder("utf-8", { fatal: strict, ignoreBOM: strict }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: preserveBOM }).decode(bytes);
   } catch {
     throw new LocalFailure("invalid_text", "The selected file is not UTF-8.");
   }

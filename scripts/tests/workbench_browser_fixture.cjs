@@ -20,6 +20,14 @@ const row = (text, num, abs = num) => ({
   row_index: num, abs_row: abs, wraps: false,
   cells: Array.from(text, (text) => ({ text, fg: "Default", bg: "Default", flags: "", width: 1 })),
 });
+function recordFixtureActivity(state, workspace, kind) {
+  const entries = state.activity.get(workspace) ?? [];
+  entries.push({ seq: entries.length + 1, at_ms: entries.length + 1, kind });
+  state.activity.set(workspace, entries);
+}
+function fixtureAgentOutput(pane = fixture.pane, row = 12) {
+  return { AgentOutput: { pane_id: pane, abs_row: row, pane_seq: 1, history_generation: 0 } };
+}
 const coloredRow = (index) => {
   const line = row("Claude-style background", index, index + 12);
   for (const cell of line.cells) cell.bg = { Rgb: [39, 51, 68] };
@@ -64,7 +72,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
     settings: { revision: 3, document }, settingsConflict: false, sharingConflict: false,
     library: { revision: 2, templates: [] }, board: emptyAgentBoard(), agentBoards: new Map(),
     plans: { lead: null, active: null, history: [], write_holds: [] },
-    workspace, appliedCreation: null, statusChanges: 0, owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
+    workspace, appliedCreation: null, activity: new Map(), owner: null, sendDelta: false, replace: false, launches: 0, failResponse: false, treeAttempts: 0 };
   const paneOutput = new Map([
     [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
   ]);
@@ -294,27 +302,29 @@ async function start(t, workspace = userWorkspace, configurePage) {
           ...state.workspace.external_statuses,
           { source: data.source, label: data.label, level: data.level, detail: data.detail, updated_at_ms: 1 },
         ] };
-        state.statusChanges++;
+        recordFixtureActivity(state, data.workspace_id, { External: { level: data.level } });
         result = { type: "rpc", value: "Ok" };
         break;
       case "status.clear":
         state.workspace = { ...state.workspace, external_statuses: state.workspace.external_statuses.filter(({ source }) => data.source && data.source !== source) };
-        state.statusChanges++;
+        recordFixtureActivity(state, data.workspace_id, "ExternalCleared");
         result = { type: "rpc", value: "Ok" };
         break;
       case "status.set_agent":
         state.workspace = { ...state.workspace, panes: state.workspace.panes.map((pane) => pane.id === data.pane_id ? { ...pane, agent_state: data.state } : pane) };
-        state.statusChanges++;
+        recordFixtureActivity(state, state.workspace.id, { Agent: { pane_id: data.pane_id, state: data.state } });
         result = { type: "rpc", value: "Ok" };
         break;
-      case "workspace.activity":
+      case "workspace.activity": {
+        const entries = state.activity.get(data.workspace_id) ?? [];
+        const cursor = { epoch: fixture.workspace, seq: entries.at(-1)?.seq ?? 0 };
+        const gap = Boolean(data.after && (data.after.epoch !== cursor.epoch || data.after.seq > cursor.seq));
         result = rpc("Activity", {
-          workspace_id: state.workspace.id, cursor: { epoch: fixture.workspace, seq: state.statusChanges }, gap: false,
-          entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: {
-            pane_id: fixture.pane, abs_row: state.tallTerminal?.recorded ?? 12, pane_seq: 1, history_generation: 0,
-          } } }],
+          workspace_id: data.workspace_id, cursor, gap,
+          entries: data.after ? entries.filter((entry) => gap || entry.seq > data.after.seq) : [],
         });
         break;
+      }
       case "agent.plan.get":
         if (state.planReadError) {
           send({ error: { code: "io_error", message: state.planReadError } }, 500);
@@ -861,14 +871,17 @@ test("browser history centers a search match inside the bounded page of a tall t
 });
 
 test("Activity opens the retained row inside a bounded page of a tall terminal", async (t) => {
-  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
     state.tallTerminal = { rows: 400, scrollback: 400, recorded: 399 };
   });
   const output = page.getByTestId("terminal-output");
   await output.getByText("Row 799", { exact: true }).waitFor({ state: "attached" });
   await page.getByRole("button", { name: "Activity", exact: true }).click();
-  await page.getByRole("dialog", { name: "Workspace activity" })
-    .getByRole("button", { name: "View recorded output" }).click();
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await activity.getByText("This workspace has no recorded activity.").waitFor();
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 399));
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await activity.getByRole("button", { name: "View recorded output" }).click();
   const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
   await poll(() => Boolean(history()));
   assert.deepEqual([history().offset_from_bottom, history().count], [300, 200]);
@@ -878,6 +891,190 @@ test("Activity opens the retained row inside a bounded page of a tall terminal",
     const row = document.querySelector('#screen [data-row="399"]').getBoundingClientRect();
     return row.top >= viewport.top && row.bottom <= viewport.bottom;
   });
+});
+
+test("Activity replays only new entries when each workspace is reopened", async (t) => {
+  const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    state.workspaces = [userWorkspace, second];
+    recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
+  });
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  const close = activity.getByRole("button", { name: "Close", exact: true });
+  const empty = activity.getByText("This workspace has no recorded activity.");
+  await poll(() => calls.some(({ request }) => request.action === "workspace.activity" && request.after === null));
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 4 } });
+  await open.click();
+  await activity.getByText(/Bound ports · 4/).waitFor();
+  assert.equal(await activity.getByText(/Bound ports · 1/).count(), 0);
+  await close.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+
+  await page.getByTestId("workspace-" + second.id).click();
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  await open.click();
+  await empty.waitFor();
+  await close.click();
+  recordFixtureActivity(state, second.id, { Ports: { bound: 3 } });
+
+  await page.getByTestId("workspace-" + fixture.workspace).click();
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await open.click();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  assert.equal(await activity.getByText(/Bound ports · [13]/).count(), 0);
+  await close.click();
+  await open.click();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  assert.equal(await activity.getByRole("listitem").count(), 2);
+  await close.click();
+  await page.getByTestId("workspace-" + second.id).click();
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  await open.click();
+  await activity.getByText(/Bound ports · 3/).waitFor();
+  const reads = calls.filter(({ request }) => request.action === "workspace.activity").map(({ request }) => request);
+  assert.deepEqual(reads.map(({ workspace_id, after }) => [workspace_id, after?.seq ?? null]),
+    [[fixture.workspace, null], [fixture.workspace, 1], [second.id, null], [second.id, 0],
+      [fixture.workspace, 2], [fixture.workspace, 3], [second.id, 0]]);
+});
+
+test("a delayed Activity page cannot replace the replay from a reopened dialog", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let delayed = false;
+  const { page, calls, state } = await start(t);
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  const close = activity.getByRole("button", { name: "Close", exact: true });
+  await open.click();
+  await activity.getByText("This workspace has no recorded activity.").waitFor();
+  await close.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
+  await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+    const hold = !delayed;
+    const response = await route.fetch();
+    if (hold) {
+      delayed = true;
+      await held;
+      await route.fulfill({ response, headers: { "x-fixture-held": "true" } });
+    } else await route.fulfill({ response });
+  });
+  await open.click();
+  await poll(() => delayed);
+  await close.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+  await open.click();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 5);
+  assert.equal(calls.findLast(({ request }) => request.action === "workspace.activity").request.after.seq, 2);
+  assert.equal(await activity.getByRole("listitem").count(), 2);
+});
+
+for (const failure of ["request failure", "wrong workspace"]) {
+  test(`Activity retries the observation watermark after a ${failure}`, async (t) => {
+    let completed = 0;
+    const { page, calls, state } = await start(t, userWorkspace, async (page, state) => {
+      recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 1 } });
+      await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+        const response = await route.fetch();
+        if (completed === 0 && failure === "request failure") {
+          await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Activity unavailable." } } });
+        } else if (completed === 0) {
+          const body = await response.json();
+          body.result.value.Activity.workspace_id = "77777777-7777-4777-8777-777777777777";
+          await route.fulfill({ response, json: body });
+        } else await route.fulfill({ response });
+        completed++;
+      });
+    });
+    await poll(() => completed === 1);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.evaluate(() => refreshWorkspace(true));
+    await poll(() => completed === 2);
+    recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    const activity = page.getByRole("dialog", { name: "Workspace activity" });
+    await activity.getByText(/Bound ports · 2/).waitFor();
+    assert.equal(await activity.getByText(/Bound ports · 1/).count(), 0);
+    const reads = calls.filter(({ request }) => request.action === "workspace.activity");
+    assert.deepEqual(reads.map(({ request }) => request.after?.seq ?? null), [null, null, 1]);
+  });
+}
+
+test("an Activity baseline is shared with overlapping workspace observations and dialog opens", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let attempted = 0;
+  let rejected = false;
+  const { page, calls, state } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/workspace.activity", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      if (request.after === null) {
+        if (++attempted === 1) {
+          await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Activity unavailable." } } });
+          rejected = true;
+          return;
+        }
+        if (attempted === 2) await held;
+      }
+      await route.fulfill({ response });
+    });
+  });
+  await poll(() => rejected);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const open = page.getByRole("button", { name: "Activity", exact: true });
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await open.click();
+  await poll(() => attempted === 2);
+  await page.evaluate(() => refreshWorkspace(true));
+  await activity.getByRole("button", { name: "Close", exact: true }).click();
+  await open.click();
+  recordFixtureActivity(state, fixture.workspace, { Ports: { bound: 2 } });
+  release();
+  await activity.getByText(/Bound ports · 2/).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "workspace.activity")
+    .map(({ request }) => request.after?.seq ?? null), [null, null, 0]);
+});
+
+test("a deferred Activity jump cannot apply on a later terminal visit", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  const { page, calls, state } = await start(t);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  await page.getByTestId("terminal-" + secondPane).click();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = page.getByRole("dialog", { name: "Workspace activity" });
+  await activity.getByText("This workspace has no recorded activity.").waitFor();
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput(fixture.pane, 3));
+  await activity.getByRole("button", { name: "Check for new activity" }).click();
+  await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+    const request = route.request().postDataJSON().request;
+    const response = await route.fetch();
+    if (!pending && request.pane_id === fixture.pane && request.after === null) {
+      pending = true;
+      await held;
+    }
+    await route.fulfill({ response });
+  });
+  await activity.getByRole("button", { name: "View recorded output" }).click();
+  await poll(() => pending);
+  await page.getByTestId("terminal-" + secondPane).click();
+  const switched = page.waitForResponse((response) => response.url().endsWith("/terminal.updates") &&
+    response.request().postDataJSON()?.request.pane_id === secondPane);
+  release();
+  await switched;
+  await page.getByTestId("terminal-" + fixture.pane).click();
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
 });
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
@@ -960,6 +1157,27 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   assert(data.compose_down && data.remove_worktree && data.force_remove_worktree);
 });
 
+for (const initiallyAvailable of [false, true]) {
+  test(`an unavailable Compose teardown leaves ordinary close available (${initiallyAvailable ? "after refresh" : "at open"})`, async (t) => {
+    const workspace = { ...userWorkspace, compose_project_name: "external-demo", compose_teardown_available: initiallyAvailable };
+    const { page, calls, state } = await start(t, workspace);
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Close workspace" }).click();
+    const close = page.getByRole("dialog", { name: "Close workspace?" });
+    const teardown = close.getByLabel("Stop Compose services");
+    if (initiallyAvailable) {
+      await teardown.check();
+      state.workspace = { ...workspace, compose_teardown_available: false };
+      await page.evaluate(() => refreshWorkspace(true));
+    }
+    assert.equal(await teardown.isVisible(), false);
+    assert.equal(await teardown.isChecked(), false);
+    await close.getByRole("button", { name: "Close workspace" }).click();
+    await page.getByText("No open workspaces.", { exact: false }).waitFor();
+    assert.equal(calls.find(({ request }) => request.action === "workspace.close").request.compose_down, false);
+  });
+}
+
 test("runner traces are forwarded to the chosen agent and diagnostics show authenticated origin", async (t) => {
   const { page, calls } = await start(t);
   await page.getByRole("button", { name: "Runner" }).click();
@@ -1033,7 +1251,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
     { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';
   await sharing.getByLabel("Workspace TOML file").setInputFiles({
-    name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from(contents),
+    name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + contents),
   });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
@@ -1051,6 +1269,23 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await sharing.getByRole("button", { name: "Export workspace TOML" }).click();
   assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
 });
+
+for (const template of [false, true]) {
+  test(`malformed UTF-8 stops a ${template ? "template" : "workspace"} TOML import before the daemon request`, async (t) => {
+    const { page, calls } = await start(t);
+    const file = {
+      name: "bad.toml", mimeType: "application/toml",
+      buffer: Buffer.concat([Buffer.from('version = 1\nname = "Bad '), Buffer.from([0xff]), Buffer.from('"\n')]),
+    };
+    await page.getByRole("button", { name: template ? "Settings" : "Sharing", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: template ? "Settings" : "Sharing" });
+    if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
+    await dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file").setInputFiles(file);
+    await dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" }).click();
+    await dialog.getByText("The selected file is not UTF-8.", { exact: true }).waitFor();
+    assert(!calls.some(({ request }) => request.action === (template ? "widget.template.decode" : "sharing.preview_import")));
+  });
+}
 
 test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
@@ -1841,6 +2076,7 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByLabel("Level").selectOption("ok");
   await status.getByLabel("Label", { exact: true }).fill("Verified");
   await status.getByLabel("Detail").fill("Checks passed");
+  await status.getByLabel("Agent terminal").selectOption(fixture.pane);
   await status.getByRole("button", { name: "Publish status" }).click();
   await status.getByText("Status published.").waitFor();
   await status.getByLabel("Agent state").selectOption("thinking");
@@ -1851,16 +2087,120 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const activity = page.getByRole("dialog", { name: "Workspace activity" });
-  await activity.getByRole("button", { name: "View recorded output", exact: true }).waitFor();
+  await activity.getByText(/External status cleared/).waitFor();
+  recordFixtureActivity(state, fixture.workspace, fixtureAgentOutput());
   await activity.getByRole("button", { name: "Check for new activity" }).click();
-  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 2);
+  await activity.getByRole("button", { name: "View recorded output", exact: true }).waitFor();
+  await poll(() => calls.filter(({ request }) => request.action === "workspace.activity").length === 3);
   const history = calls.filter(({ request }) => request.action === "workspace.activity");
-  assert.deepEqual(history[1].request.after, { epoch: fixture.workspace, seq: 3 });
+  assert.deepEqual(history[2].request.after, { epoch: fixture.workspace, seq: 3 });
   const writes = calls.filter(({ request }) => request.action.startsWith("status.")).map(({ request }) => request);
   assert.deepEqual(writes.map(({ action }) => action), ["status.publish", "status.set_agent", "status.clear"]);
   assert.equal(writes[0].detail, "Checks passed");
   assert.equal(writes[1].pane_id, fixture.pane);
   assert.equal(writes[2].source, "ci");
+});
+
+test("a delayed Agent preflight cannot publish into a reopened status form", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let delayed = false;
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls } = await start(t, workspace);
+  const open = async () => {
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Manage status" }).click();
+  };
+  await open();
+  const status = page.getByRole("dialog", { name: "Manage status" });
+  const picker = status.getByLabel("Agent terminal");
+  const submit = status.getByRole("button", { name: "Set agent state" });
+  await picker.selectOption(secondPane);
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    const response = await route.fetch();
+    if (!delayed) {
+      delayed = true;
+      await held;
+      await route.fulfill({ response, headers: { "x-fixture-held": "true" } });
+    } else await route.fulfill({ response });
+  });
+  await submit.click();
+  await poll(() => delayed);
+  // Simulate dialog retirement while a preflight is pending.
+  await status.evaluate((dialog) => dialog.close());
+  await open();
+  await picker.selectOption(fixture.pane);
+  assert(await submit.isDisabled());
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  await page.waitForFunction(() => !document.querySelector("#submit-agent-state").disabled);
+  assert.equal(await picker.inputValue(), fixture.pane);
+  assert(!calls.some(({ request }) => request.action === "status.set_agent"));
+  await submit.click();
+  await status.getByText("Agent state updated.").waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "status.set_agent")
+    .map(({ request }) => request.pane_id), [fixture.pane]);
+});
+
+for (const refreshBeforeSubmit of [false, true]) {
+  test(`Manage status requires a new Agent choice after the selected terminal exits (${refreshBeforeSubmit ? "refresh" : "submit"})`, async (t) => {
+    const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+    const { page, calls, state } = await start(t, workspace);
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Manage status" }).click();
+    const status = page.getByRole("dialog", { name: "Manage status" });
+    const picker = status.getByLabel("Agent terminal");
+    const submit = status.getByRole("button", { name: "Set agent state" });
+    await picker.selectOption(secondPane);
+    await status.getByLabel("Agent state").selectOption("thinking");
+    state.workspace = { ...workspace, panes: workspace.panes.map((pane) =>
+      pane.id === secondPane ? { ...pane, status: { Exited: { exit_code: 0 } } } : pane) };
+    if (refreshBeforeSubmit) await page.evaluate(() => refreshWorkspace(true));
+    else {
+      await submit.click();
+      await status.getByText("Select an available agent terminal.", { exact: true }).waitFor();
+    }
+    assert(await submit.isDisabled());
+    assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+    assert(!calls.some(({ request }) => request.action === "status.set_agent"));
+    state.workspace = workspace;
+    await page.evaluate(() => refreshWorkspace(true));
+    assert(await submit.isDisabled());
+    assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+    await picker.selectOption(fixture.pane);
+    await submit.click();
+    await status.getByText("Agent state updated.").waitFor();
+    assert.deepEqual(calls.filter(({ request }) => request.action === "status.set_agent")
+      .map(({ request }) => request.pane_id), [fixture.pane]);
+  });
+}
+
+test("participant registration keeps an Agent unavailable after another participant binds it", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const picker = board.getByLabel("Agent terminal");
+  const submit = board.getByRole("button", { name: "Register participant" });
+  await board.getByLabel("Participant name").fill("reviewed-worker");
+  await picker.selectOption(secondPane);
+  state.board.participants = [{ name: "other", pane: secondPane, online: true }];
+  await board.getByRole("button", { name: "Refresh board" }).click();
+  await board.getByRole("heading", { name: "other", exact: true }).waitFor();
+  assert(await submit.isDisabled());
+  assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+  // Exercise preflight even if a synthetic submission bypasses the required select.
+  await submit.evaluate((control) => control.form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true })));
+  await board.getByText("Choose an open, unbound Agent terminal.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.join"));
+  await picker.selectOption(fixture.pane);
+  await submit.click();
+  await board.getByRole("heading", { name: "reviewed-worker", exact: true }).waitFor();
+  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.join")
+    .map(({ request }) => request.pane), [fixture.pane]);
 });
 
 test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
@@ -2063,6 +2403,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByLabel("Participant name").fill("custom-lead");
+  await board.getByLabel("Agent terminal").selectOption(fixture.pane);
   await board.getByRole("button", { name: "Register participant" }).click();
   await board.getByRole("heading", { name: "custom-lead" }).waitFor();
   await board.getByLabel("Participant name").fill("reviewer");
@@ -2954,7 +3295,7 @@ test("template controls decode a local file, commit the reviewed definition and 
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   await settings.getByLabel("Template TOML file").setInputFiles({
-    name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from(templateToml),
+    name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + templateToml),
   });
   await settings.getByRole("button", { name: "Review template file" }).click();
   const editor = page.getByRole("dialog", { name: "New template" });
