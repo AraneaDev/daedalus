@@ -715,7 +715,8 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   await page.getByRole("dialog", { name: "New workspace" }).getByRole("button", { name: "Fixture project" }).click();
   await page.getByRole("button", { name: "Review setup" }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
-  await review.getByLabel("Development server arguments").inputValue().then((value) => assert.equal(value, "--address\none two"));
+  assert.equal(await review.getByLabel("Development server argument 1", { exact: true }).inputValue(), "--address");
+  assert.equal(await review.getByLabel("Development server argument 2", { exact: true }).inputValue(), "one two");
   await review.getByLabel("Start tests").check();
   await review.getByRole("button", { name: "Save and launch" }).click();
   await review.getByText(/changed since you reviewed/).waitFor();
@@ -1673,6 +1674,36 @@ test("repository creation uses its reviewed payload and status actions keep jour
   assert.equal(writes[0].detail, "Checks passed");
   assert.equal(writes[1].pane_id, fixture.pane);
   assert.equal(writes[2].source, "ci");
+});
+
+test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
+  const assignments = [
+    { id: "empty", name: "Empty argument", role: "runner", argv: ["cargo", ""] },
+    { id: "multiline", name: "Multiline argument", role: "service", argv: ["node", "one\ntwo", "raw\r\nline"] },
+  ];
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+  state.settings.document.assignments = assignments;
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("New workspace name");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await settings.getByText("Shared settings saved.").waitFor();
+  assert.deepEqual(state.settings.document.assignments, assignments);
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Review saved setup" }).click();
+  const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.getByRole("button", { name: "Save and launch" }).click();
+  await poll(() => state.launches === 1);
+  assert.deepEqual(calls.find(({ request }) => request.action === "setup.save_and_launch").request.assignments, assignments);
+  await review.getByRole("button", { name: "Load current setup" }).click();
+  await review.getByLabel("Development server argument 1", { exact: true }).fill("new\nvalue");
+  await review.getByRole("group", { name: "Development server" }).getByRole("button", { name: "Add argument" }).click();
+  await review.getByRole("button", { name: "Save and launch" }).click();
+  await poll(() => state.launches === 2);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "setup.save_and_launch").at(-1).request.assignments[1].argv,
+    ["node", "new\nvalue", "raw\r\nline", ""]);
 });
 
 test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {

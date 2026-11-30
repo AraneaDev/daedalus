@@ -83,6 +83,56 @@ function populateReview(assignments) {
   updateSetupTools();
 }
 
+function assignmentFieldValue(input, saved = "", edited = (value) => value) {
+  input.value = saved;
+  const displayed = input.value;
+  // HTML form controls can normalize line breaks when displaying a saved value.
+  return () => input.value === displayed ? saved : edited(input.value);
+}
+
+function assignmentArguments(parent, id, label, values = [], onChange) {
+  const list = element("div");
+  list.className = "assignment-arguments";
+  const rows = [];
+  let sequence = 0;
+  const add = button("Add argument", () => {
+    append("").focus();
+    updateLabels();
+    onChange?.();
+  });
+  function updateLabels() {
+    rows.forEach((row, index) => {
+      row.label.textContent = label() + (index + 1);
+      row.remove.setAttribute("aria-label", "Remove " + row.label.textContent.toLowerCase());
+    });
+  }
+  function append(value) {
+    const row = element("div");
+    row.className = "assignment-argument";
+    const input = element("textarea");
+    input.rows = 1;
+    const read = assignmentFieldValue(input, value);
+    if (onChange) input.addEventListener("input", onChange);
+    const [rowLabel] = labeledInput(row, "", id + "-argument-" + ++sequence, input);
+    const remove = button("Remove", () => {
+      const index = rows.findIndex((entry) => entry.input === input);
+      rows.splice(index, 1);
+      row.remove();
+      (rows[index]?.input ?? rows.at(-1)?.input ?? add).focus();
+      updateLabels();
+      onChange?.();
+    });
+    row.append(remove);
+    list.append(row);
+    rows.push({ input, label: rowLabel, remove, read });
+    return input;
+  }
+  values.forEach(append);
+  updateLabels();
+  parent.append(list, add);
+  return { updateLabels, read: () => rows.map(({ read }) => read()) };
+}
+
 function addAssignment(assignment = {}, launch = false) {
   const fieldId = "assignment-" + ++review.fieldSequence;
   const field = element("fieldset");
@@ -98,10 +148,7 @@ function addAssignment(assignment = {}, launch = false) {
   title.value = assignment.name ?? "New assignment";
   const executable = element("input");
   executable.required = true;
-  executable.value = assignment.argv?.[0] ?? "";
-  const args = element("textarea");
-  args.rows = 2;
-  args.value = assignment.argv?.slice(1).join("\n") ?? "";
+  const readExecutable = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   const start = element("input");
   start.type = "checkbox";
   start.checked = launch;
@@ -110,10 +157,8 @@ function addAssignment(assignment = {}, launch = false) {
   const [roleLabel] = labeledInput(field, "Role", fieldId + "-role", role);
   const [titleLabel] = labeledInput(field, "Assignment name", fieldId + "-name", title);
   const [exeLabel] = labeledInput(field, "", fieldId + "-exe", executable);
-  const [argsLabel] = labeledInput(field, "", fieldId + "-args", args);
-  args.setAttribute("aria-describedby", fieldId + "-help");
-  const help = element("small", "Enter one argument per line. A blank line adds an empty argument.");
-  help.id = fieldId + "-help";
+  const args = assignmentArguments(field, fieldId, () => reviewLabels[role.value] + " argument ",
+    assignment.argv?.slice(1), updateSetupTools);
   const footer = element("div");
   footer.className = "assignment-footer";
   const check = element("label");
@@ -127,19 +172,22 @@ function addAssignment(assignment = {}, launch = false) {
     byId("add-assignment").focus();
     updateSetupTools();
   }));
-  field.append(help, footer);
+  field.append(footer);
   function updateRole() {
     const label = reviewLabels[role.value];
     legend.textContent = label;
     roleLabel.textContent = label + " role";
     titleLabel.textContent = label + " assignment name";
     exeLabel.textContent = label + " executable";
-    argsLabel.textContent = label + " arguments";
+    args.updateLabels();
     checkText.textContent = "Start " + label.toLowerCase();
   }
-  role.addEventListener("change", updateRole);
+  role.addEventListener("change", () => {
+    updateRole();
+    updateSetupTools();
+  });
   executable.addEventListener("input", updateSetupTools);
-  field.inputs = { title, role, executable, args, start, availability };
+  field.inputs = { title, role, readExecutable, args, start, availability };
   updateRole();
   byId("review-fields").append(field);
   return title;
@@ -147,9 +195,9 @@ function addAssignment(assignment = {}, launch = false) {
 
 function readAssignments() {
   return [...byId("review-fields").children].map((field) => {
-    const { title, role, executable, args, start } = field.inputs;
+    const { title, role, readExecutable, args, start } = field.inputs;
     return {
-      assignment: { id: field.dataset.id, name: title.value.trim(), role: role.value, argv: [executable.value.trim(), ...argumentLines(args.value)] },
+      assignment: { id: field.dataset.id, name: title.value.trim(), role: role.value, argv: [readExecutable(), ...args.read()] },
       launch: start.checked,
     };
   });
@@ -182,9 +230,9 @@ function updateSetupTools() {
   const missing = new Set();
   const checked = new Set(review.checked ?? [...setupTools, ...review.inspection.commands.map(([, argv]) => argv[0])]);
   for (const field of byId("review-fields").children) {
-    const { executable, availability } = field.inputs;
-    const name = executable.value.trim();
-    const defaultShell = name === "shell" && /^manifest-agent-*$/.test(field.dataset.id) && field.inputs.role.value === "agent" && !field.inputs.args.value;
+    const { readExecutable, availability } = field.inputs;
+    const name = readExecutable();
+    const defaultShell = name === "shell" && /^manifest-agent-*$/.test(field.dataset.id) && field.inputs.role.value === "agent" && !field.inputs.args.read().length;
     availability.textContent = !name ? "Enter executable" : defaultShell ? "Default shell" : available.has(name) ? "Available on daemon host" : checked.has(name) ? "Missing on daemon host" : "Availability not checked";
     if (name && !defaultShell && checked.has(name) && !available.has(name)) missing.add(name);
   }

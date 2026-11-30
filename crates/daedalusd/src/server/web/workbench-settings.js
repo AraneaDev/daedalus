@@ -161,14 +161,14 @@ function addSettingsAssignment(assignment = {}) {
   labeledInput(field, "Role", identity + "-role", role);
   const executable = textInput();
   executable.required = true;
-  executable.value = assignment.argv?.[0] ?? "";
+  const readExecutable = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   labeledInput(field, "Executable", identity + "-executable", executable);
   const preset = selectOptions([["", "Custom executable"], ["codex", "Codex"], ["claude", "Claude"], ["agy", "Antigravity"], ["cargo", "Cargo"]], "");
   preset.addEventListener("change", () => {
     if (preset.value) executable.value = preset.value;
   });
   labeledInput(field, "Executable preset", identity + "-preset", preset);
-  const args = labeledArea(field, identity + "-arguments", "Arguments, one per line", assignment.argv?.slice(1).join("\n"));
+  const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1));
   const launch = element("input");
   launch.type = "checkbox";
   const label = element("label");
@@ -181,7 +181,7 @@ function addSettingsAssignment(assignment = {}) {
     byId("new-settings-assignment").focus();
   }));
   field.append(controls);
-  field.inputs = { name, role, executable, args, launch };
+  field.inputs = { name, role, readExecutable, args, launch };
   container.append(field);
   return name;
 }
@@ -238,10 +238,10 @@ function buildSettingsDraft() {
     value && (typeof value !== "object" || Object.values(value).some((item) => item !== null)))) document.pane_widgets = paneWidgets;
   const launch = [];
   document.assignments = [...byId("assignment-settings").children].map((field) => {
-    const { name, role, executable, args, launch: selected } = field.inputs;
+    const { name, role, readExecutable, args, launch: selected } = field.inputs;
     const id = field.dataset.id;
     if (selected.checked) launch.push(id);
-    return { id, name: name.value.trim(), role: role.value, argv: [executable.value.trim(), ...argumentLines(args.value)] };
+    return { id, name: name.value.trim(), role: role.value, argv: [readExecutable(), ...args.read()] };
   });
   return { document, launch };
 }
