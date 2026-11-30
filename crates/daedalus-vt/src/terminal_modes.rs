@@ -39,15 +39,8 @@ pub(crate) fn apply_dec_mode(
     }
 }
 
-pub(crate) fn reset_on_ris(
-    modes: &mut TerminalModes,
-    intermediates: &[u8],
-    ignore: bool,
-    byte: u8,
-) {
-    if !ignore && intermediates.is_empty() && byte == b'c' {
-        *modes = TerminalModes::default();
-    }
+pub(crate) fn is_full_reset(intermediates: &[u8], ignore: bool, byte: u8) -> bool {
+    !ignore && intermediates.is_empty() && byte == b'c'
 }
 
 // Ghostty exposes whether tracking is active but keeps the effective mouse
@@ -83,7 +76,9 @@ impl ModeObserver {
             }
 
             fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-                reset_on_ris(self.0, intermediates, ignore, byte);
+                if is_full_reset(intermediates, ignore, byte) {
+                    *self.0 = TerminalModes::default();
+                }
             }
         }
 

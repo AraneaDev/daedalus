@@ -285,6 +285,98 @@ mod tests {
     }
 
     #[test]
+    fn osc7_keeps_the_windows_unc_share_in_the_path() {
+        let uri = "file://prompt-host//server/share%20name/literal%2520%3B%C3%A9";
+        let path = PathBuf::from("//server/share name/literal%20;é");
+        assert_eq!(builtin::parse_osc7_file_uri(uri), Some(path.clone()));
+        let sequence = format!("\x1b]7;{uri}\x07");
+        let check = |vt: &mut dyn VtEngine| {
+            assert_eq!(
+                vt.feed(sequence.as_bytes()),
+                vec![SemanticEvent::CwdChanged(path.clone())],
+            );
+        };
+        check(&mut BuiltinVt::new(VtConfig::default()));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(VtConfig::default()));
+    }
+
+    #[test]
+    fn full_reset_restores_the_visible_grid_cursor_and_input_modes() {
+        let config = VtConfig {
+            cols: 12,
+            rows: 3,
+            scrollback_limit: 2,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            vt.feed(b"one\r\ntwo\r\nthree\r\nfour");
+            vt.feed(b"\x1b[2;3r\x1b[2;3H\x1b[?25l\x1b[?1002;1006;2004h");
+            vt.feed(b"\x1b[31;44;1m\x1b]8;;https://host/old\x07OLD");
+            assert_eq!(vt.scrollback_len(), 1);
+            assert!(vt.terminal_modes().bracketed_paste);
+            assert!(!vt.cursor().visible);
+            vt.take_dirty_delta(pane, 1);
+
+            vt.feed(b"\x1b");
+            vt.feed(b"c\x1b[3bN");
+            let grid = vt.snapshot(pane, 2);
+            assert_eq!((grid.cols, grid.rows), (12, 3));
+            assert_eq!(vt.scrollback_len(), 0);
+            assert_eq!(grid.terminal_modes, Default::default());
+            assert_eq!((grid.cursor.row, grid.cursor.col), (0, 1));
+            assert!(grid.cursor.visible);
+            assert_eq!(grid.rows_data[0].cells[0].text, "N");
+            assert_eq!(grid.rows_data[0].cells[0].fg, Color::Default);
+            assert_eq!(grid.rows_data[0].cells[0].bg, Color::Default);
+            assert!(grid.rows_data[0].cells[0].flags.is_empty());
+            assert!(grid.rows_data[0].links.is_empty());
+            assert!(vt.search("OLD", true).is_empty());
+            assert!(vt.search("one", true).is_empty());
+
+            // The next scroll uses the full grid and the configured history limit.
+            vt.feed(b"\r\nA\r\nB\r\nC\r\nD\r\nE");
+            assert_eq!(vt.scrollback_len(), 2);
+            assert!(vt.search("N", true).is_empty());
+            assert_eq!(vt.search("B", true).len(), 1);
+        };
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+        check(&mut BuiltinVt::new(config));
+    }
+
+    #[test]
+    fn builtin_full_reset_retires_prior_history_and_saved_screen() {
+        let pane = PaneId::new();
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 12,
+            rows: 3,
+            scrollback_limit: 2,
+        });
+        vt.feed(b"one\r\ntwo\r\nthree\r\nfour");
+        let primary = vt.snapshot(pane, 0);
+        let retired_row = primary.rows_data.last().unwrap().abs_row;
+        vt.feed(b"\x1b[?1049hALT");
+        let before_reset = vt.take_dirty_delta(pane, 1).unwrap();
+        vt.feed(b"\x1bc\x1b[?1049lFRESH");
+
+        let after_reset = vt.take_dirty_delta(pane, 2).unwrap();
+        assert_eq!(after_reset.dirty_rows.len(), 3);
+        assert_eq!(
+            after_reset.history_generation,
+            before_reset.history_generation + 1,
+        );
+        assert_eq!(after_reset.scrollback_len, Some(0));
+        assert!(vt.current_abs_row() > retired_row);
+        assert!(vt.row_text_from(retired_row, 0).is_empty());
+        assert_eq!(
+            vt.row_text_from(vt.current_abs_row(), 0).trim_end(),
+            "FRESH"
+        );
+        assert!(vt.take_dirty_delta(pane, 3).is_none());
+    }
+
+    #[test]
     fn truncates_plain_text_slice_to_64kib_tail() {
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 100,

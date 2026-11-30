@@ -146,6 +146,20 @@ impl Grid {
         }
     }
 
+    pub(super) fn reset(&mut self) {
+        // Even a stale row anchor must never resolve to a line on the new screen.
+        let first_abs_row = self.saved_main.as_ref().map_or(self.next_abs_row, |main| {
+            self.next_abs_row.max(main.next_abs_row)
+        });
+        let mut reset = Self::new(self.cols, self.rows, self.scrollback_limit);
+        for row in &mut reset.viewport {
+            row.abs_row += first_abs_row;
+        }
+        reset.next_abs_row += first_abs_row;
+        reset.history_generation = self.history_generation.wrapping_add(1);
+        *self = reset;
+    }
+
     pub fn cols(&self) -> u16 {
         self.cols
     }

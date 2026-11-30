@@ -222,12 +222,10 @@ impl Perform for PerformerState {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-        crate::terminal_modes::reset_on_ris(
-            &mut self.grid.terminal_modes,
-            intermediates,
-            ignore,
-            byte,
-        );
+        if crate::terminal_modes::is_full_reset(intermediates, ignore, byte) {
+            self.grid.reset();
+            self.last_graphic = None;
+        }
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
