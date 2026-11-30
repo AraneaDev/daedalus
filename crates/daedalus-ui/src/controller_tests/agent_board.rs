@@ -423,6 +423,90 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
+fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+
+    for (before, after) in [
+        (ApprovalMode::RequireApproval, ApprovalMode::AutoStart),
+        (ApprovalMode::AutoStart, ApprovalMode::RequireApproval),
+    ] {
+        let mut w = Workbench::new();
+        let ws = workspace("Reviewed dispatch policy");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        let mut board = Board {
+            mode: before,
+            orchestrator: Some("lead".into()),
+            participants: vec![Participant {
+                name: "lead".into(),
+                pane: daedalus_proto::PaneId::new(),
+                online: true,
+            }],
+            ..Default::default()
+        };
+        show_board(&mut w, id, board.clone());
+        w.app
+            .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+        let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+        for (field, value) in [
+            (Field::To, "lead"),
+            (Field::Goal, "Review the change"),
+            (Field::DoneWhen, "Record the decision"),
+            (Field::Artifacts, "review.md"),
+        ] {
+            w.app
+                .activate_agent_board(Action::SetField(field, session, value.into()));
+        }
+        w.app.activate_agent_board(Action::Submit);
+        let UiCommand::AgentBoard {
+            ticket,
+            request,
+            check,
+            ..
+        } = w.command()
+        else {
+            panic!("expected the reviewed dispatch");
+        };
+        assert!(matches!(request, Request::Dispatch { .. }));
+        assert_eq!(check.mode, Some(before));
+
+        board_reply(
+            &mut w,
+            id,
+            ticket,
+            Err("The approval policy changed. Review the draft and submit again.".into()),
+        );
+        assert!(w.app.state.agent_board.needs_review);
+        w.app.activate_agent_board(Action::Submit);
+        assert!(w.idle());
+
+        w.app.activate_agent_board(Action::CheckBoard);
+        let refresh = board_request(&w, id, Request::Board);
+        board.mode = after;
+        board_reply(&mut w, id, refresh, Ok(board));
+        let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+        assert_eq!(editor.session, session);
+        assert_eq!(editor.mode, after);
+        assert_eq!(editor.request().unwrap(), request);
+        assert!(w.idle());
+
+        w.app.activate_agent_board(Action::Submit);
+        let UiCommand::AgentBoard {
+            request: retry,
+            check,
+            ..
+        } = w.command()
+        else {
+            panic!("expected a new reviewed dispatch");
+        };
+        assert_eq!(retry, request);
+        assert_eq!(check.mode, Some(after));
+        assert!(w.idle());
+    }
+}
+
+#[test]
 fn standalone_claim_control_explains_managed_work_until_it_is_released() {
     use daedalus_proto::agent_bus::{Participant, Reply};
 
