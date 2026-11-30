@@ -277,42 +277,44 @@ impl SshTunnel {
             target,
         };
 
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if let Some(status) = tunnel.child.try_wait()? {
+        let readiness = async {
+            loop {
+                if let Ok(probe) = tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await
+                    && confirms_listener(&probe)?
+                {
+                    return Ok::<(), std::io::Error>(());
+                }
+                tokio::time::sleep(TUNNEL_POLL_INTERVAL).await;
+            }
+        };
+
+        tokio::select! {
+            biased;
+            // A refused loopback connection can remain pending on Windows.
+            status = tunnel.child.wait() => {
+                let status = status?;
                 let detail = tunnel.startup_diagnostic().await;
-                return Err(std::io::Error::other(format!(
+                Err(std::io::Error::other(format!(
                     "ssh tunnel to {} exited early ({status}){detail}",
                     tunnel.target.display_label()
-                )));
+                )))
             }
-            match tokio::time::timeout_at(
-                deadline,
-                tokio::net::TcpStream::connect(("127.0.0.1", local_port)),
-            )
-            .await
-            {
-                Ok(Ok(probe)) if confirms_listener(&probe)? => return Ok(tunnel),
-                Err(_) => break,
-                Ok(_) if tokio::time::Instant::now() >= deadline => break,
-                Ok(_) => {
-                    tokio::time::sleep_until(
-                        (tokio::time::Instant::now() + TUNNEL_POLL_INTERVAL).min(deadline),
-                    )
-                    .await;
+            result = tokio::time::timeout(timeout, readiness) => {
+                if let Ok(result) = result {
+                    result?;
+                    return Ok(tunnel);
                 }
+                let _ = tunnel.child.start_kill();
+                let detail = tunnel.startup_diagnostic().await;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "timed out waiting for ssh tunnel to {}{detail}",
+                        tunnel.target.display_label()
+                    ),
+                ))
             }
         }
-
-        let _ = tunnel.child.start_kill();
-        let detail = tunnel.startup_diagnostic().await;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out waiting for ssh tunnel to {}{detail}",
-                tunnel.target.display_label()
-            ),
-        ))
     }
 
     async fn startup_diagnostic(&mut self) -> String {
@@ -521,7 +523,10 @@ mod tests {
         .err()
         .expect("the fixture exits with an error");
         let message = error.to_string();
-        assert!(message.contains("exited early") && message.contains("fixture startup failure"));
+        assert!(
+            message.contains("exited early") && message.contains("fixture startup failure"),
+            "{message}"
+        );
         assert!(!message.contains("obsolete diagnostic"));
         assert!(message.len() <= 20 * 1024);
     }
@@ -537,10 +542,11 @@ mod tests {
         .await
         .err()
         .expect("the fixture exits with an error");
+        let message = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains("fixture failure with inherited stderr")
+            message.contains("exited early")
+                && message.contains("fixture failure with inherited stderr"),
+            "{message}"
         );
         assert!(
             start.elapsed() < Duration::from_secs(1),
