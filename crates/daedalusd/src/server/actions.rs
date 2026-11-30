@@ -1,8 +1,8 @@
 use crate::registry::Registry;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::{
-    ActionCall, ActionReply, ActionRequest, ActionValue, BoardSummary, SessionInspection,
-    WorkspaceInspection,
+    ActionCall, ActionKind, ActionReply, ActionRequest, ActionValue, BoardSummary,
+    SessionInspection, WorkspaceInspection,
 };
 use daedalus_proto::agent_plan::{Command, TaskStatus};
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
@@ -17,9 +17,12 @@ pub(super) async fn execute(
             "The UI session_id must be non-nil.".into(),
         ));
     }
-    let id = call.request.id();
-    if daedalus_proto::actions_v2::client_local::is_operation(id)
-        || matches!(id, "client.sessions.list" | "client.request.status")
+    let kind = call.request.kind();
+    if kind.is_client_local()
+        || matches!(
+            kind,
+            ActionKind::ListClientSessions | ActionKind::ClientRequestStatus
+        )
     {
         let cursor = registry.action_cursor().await;
         let result = registry.client_local.execute(call, origin)?;
@@ -58,7 +61,7 @@ pub(super) async fn execute(
             let (result, workspace, committed) =
                 execute_domain(registry, call.request.clone(), call.session_id, origin).await?;
             let cursor = if committed {
-                registry.record_action(workspace, id, origin).await
+                registry.record_action(workspace, kind, origin).await
             } else if mutates {
                 registry.action_cursor().await
             } else {
@@ -118,7 +121,7 @@ pub(super) async fn close_workspace(
         .await;
     let cursor = if committed {
         registry
-            .record_action(Some(workspace_id), "workspace.close", origin)
+            .record_action(Some(workspace_id), ActionKind::CloseWorkspace, origin)
             .await
     } else {
         registry.action_cursor().await

@@ -1,6 +1,6 @@
 //! Wire types shared by the daemon and the client which owns a local action.
 
-use super::ActionRequest;
+use super::{ActionKind, ActionRequest};
 use crate::actions::ActionOrigin;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -8,15 +8,7 @@ use uuid::Uuid;
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 
 pub fn is_operation(id: &str) -> bool {
-    matches!(
-        id,
-        "clipboard.read_text"
-            | "clipboard.write_text"
-            | "file.pick_open"
-            | "file.pick_save"
-            | "app.open_url"
-            | "app.open_editor"
-    )
+    ActionKind::from_id(id).is_some_and(ActionKind::is_client_local)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

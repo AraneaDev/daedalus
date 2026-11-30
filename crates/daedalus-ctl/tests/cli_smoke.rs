@@ -1744,6 +1744,85 @@ async fn temporary_persistence_warns_on_stderr() {
 
 const TEMPORARY_PERSISTENCE_WARNING: &str =
     "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.";
+
+#[tokio::test]
+async fn worktree_create_warns_when_persistence_is_temporary() {
+    check_worktree_create_persistence(Some(b"{ invalid JSON")).await;
+}
+
+#[tokio::test]
+async fn worktree_create_is_quiet_when_persistence_is_durable() {
+    check_worktree_create_persistence(None).await;
+}
+
+async fn check_worktree_create_persistence(rejected_snapshot: Option<&[u8]>) {
+    let dir = TempDir::new().unwrap();
+    let sock = dir.path().join("test.sock");
+    let state = dir.path().join("state.json");
+    if let Some(bytes) = rejected_snapshot {
+        std::fs::write(&state, bytes).unwrap();
+    }
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    run_git(&repo, &["init"]).await;
+    run_git(&repo, &["config", "user.name", "Smoke Test"]).await;
+    run_git(&repo, &["config", "user.email", "smoke@example.com"]).await;
+    run_git(&repo, &["commit", "--allow-empty", "-m", "initial"]).await;
+
+    let server = DaemonServer::bind_with_options(
+        sock.clone(),
+        dir.path().join("runtime"),
+        None,
+        Some(state.clone()),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    server.set_worktrees_dir(dir.path().join("worktrees"));
+    let (shutdown, done) = oneshot::channel();
+    let task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"));
+        cmd.kill_on_drop(true).arg("--socket").arg(&sock);
+        cmd
+    };
+    let created = cli()
+        .args(["worktree", "create", "feature/persistence", "--dir"])
+        .arg(&repo)
+        .output()
+        .await
+        .unwrap();
+    let listed = cli()
+        .args(["workspace", "list", "--json"])
+        .output()
+        .await
+        .unwrap();
+    shutdown.send(()).unwrap();
+    task.await.unwrap().unwrap();
+
+    assert_eq!(created.status.code(), Some(0), "{created:?}");
+    let stdout = std::str::from_utf8(&created.stdout).unwrap();
+    let id = uuid::Uuid::parse_str(stdout.trim_end()).unwrap();
+    assert_eq!(stdout, format!("{id}\n"));
+    assert!(listed.status.success(), "{listed:?}");
+    let workspaces: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(workspaces[0]["id"], id.to_string());
+    let snapshot = std::fs::read(state).unwrap();
+    if let Some(bytes) = rejected_snapshot {
+        assert_eq!(snapshot, bytes);
+        assert_eq!(
+            String::from_utf8_lossy(&created.stderr).trim_end(),
+            TEMPORARY_PERSISTENCE_WARNING
+        );
+    } else {
+        let persisted: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(persisted["workspaces"][0]["id"], id.to_string());
+        assert!(created.stderr.is_empty(), "{created:?}");
+    }
+}
+
 const PORTABLE_WORKSPACE: &str = "version = 1\nname = 'Portable fixture'\n";
 
 #[tokio::test]

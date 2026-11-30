@@ -426,7 +426,7 @@ impl Registry {
             let mut log = self.action_log.lock().await;
             let (reply, event) = self.client_local.command(owner, browser, command)?;
             if let Some((action, origin)) = event {
-                log.record_v2(None, action, origin);
+                log.record(None, action, origin);
             }
             return Ok(reply);
         }
@@ -438,13 +438,13 @@ impl Registry {
     pub(crate) async fn record_action(
         &self,
         workspace: Option<WorkspaceId>,
-        action: &'static str,
+        action: daedalus_proto::actions_v2::ActionKind,
         origin: daedalus_proto::actions::ActionOrigin,
     ) -> daedalus_proto::actions_v2::EventCursor {
         self.action_log
             .lock()
             .await
-            .record_v2(workspace, action, origin)
+            .record(workspace, action, origin)
     }
 
     pub(crate) async fn action_cursor(&self) -> daedalus_proto::actions_v2::EventCursor {
@@ -1524,11 +1524,7 @@ impl Registry {
         ws.containers = containers.clone();
         ws.git_status = git_status;
         ws.git_branch = git_branch.clone();
-        action_log.record_v2(
-            Some(workspace_id),
-            "workspace.runtime_updated",
-            daedalus_proto::actions::ActionOrigin::DaemonBackground,
-        );
+        action_log.record_runtime_update(workspace_id);
         let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
             workspace_id,
             bound_ports,

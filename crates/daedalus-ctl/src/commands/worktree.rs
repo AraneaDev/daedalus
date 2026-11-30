@@ -1,3 +1,4 @@
+use super::workspace::{persistence_warning, print_persistence_warning};
 use crate::client::DaemonClient;
 use crate::{WorktreeAction, parse_env_pairs, resolve_dir, unexpected_response};
 use daedalus_proto::ClientMessage;
@@ -33,6 +34,7 @@ pub(crate) async fn execute(
         } => {
             let repo_dir = resolve_dir(dir)?;
             let env_map = parse_env_pairs(&env)?;
+            let warning = persistence_warning(client).await?;
             match client
                 .request(ClientMessage::CreateWorktreeWorkspace {
                     repo_dir,
@@ -42,7 +44,10 @@ pub(crate) async fn execute(
                 })
                 .await?
             {
-                ResponsePayload::WorkspaceCreated(ws) => println!("{}", ws.id),
+                ResponsePayload::WorkspaceCreated(ws) => {
+                    println!("{}", ws.id);
+                    print_persistence_warning(warning);
+                }
                 other => return Err(unexpected_response(other)),
             }
         }

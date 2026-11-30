@@ -1,11 +1,12 @@
 //! Attribution for unversioned product RPCs. Shared services do the state changes.
 
 use crate::registry::Registry;
+use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::agent_bus::Request as BusRequest;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 
 pub(super) struct LegacyMutation {
-    action: &'static str,
+    action: ActionKind,
     workspace: Option<WorkspaceId>,
     expected_revision: Option<u64>,
 }
@@ -14,23 +15,25 @@ impl LegacyMutation {
     pub(super) async fn identify(registry: &Registry, msg: &ClientMessage) -> Option<Self> {
         use ClientMessage::*;
         let (action, workspace) = match msg {
-            CreateManualWorkspace { .. } => ("workspace.create_manual", None),
-            CreateWorkspace { .. } => ("workspace.create", None),
-            CreateWorktreeWorkspace { .. } => ("worktree.create", None),
-            SpawnPane { workspace_id, .. } => ("terminal.spawn", Some(*workspace_id)),
-            EnsureDefaultPane { workspace_id, .. } => ("workspace.provision", Some(*workspace_id)),
+            CreateManualWorkspace { .. } => (ActionKind::CreateManualWorkspace, None),
+            CreateWorkspace { .. } => (ActionKind::CreateWorkspaceOnly, None),
+            CreateWorktreeWorkspace { .. } => (ActionKind::CreateWorktree, None),
+            SpawnPane { workspace_id, .. } => (ActionKind::SpawnPane, Some(*workspace_id)),
+            EnsureDefaultPane { workspace_id, .. } => {
+                (ActionKind::ProvisionWorkspace, Some(*workspace_id))
+            }
             ReplaceAgentPane { workspace_id, .. } => {
-                ("terminal.replace_agent", Some(*workspace_id))
+                (ActionKind::ReplaceAgent, Some(*workspace_id))
             }
             LaunchRunnerAssignment { workspace_id, .. } => {
-                ("setup.launch_runner", Some(*workspace_id))
+                (ActionKind::LaunchRunner, Some(*workspace_id))
             }
             SendInput { data, .. } | Paste { data, .. } if data.is_empty() => return None,
             ClosePane { pane_id } | SendInput { pane_id, .. } | Paste { pane_id, .. } => {
                 let action = match msg {
-                    ClosePane { .. } => "terminal.close",
-                    SendInput { .. } => "terminal.send_bytes",
-                    Paste { .. } => "terminal.paste",
+                    ClosePane { .. } => ActionKind::ClosePane,
+                    SendInput { .. } => ActionKind::TerminalBytes,
+                    Paste { .. } => ActionKind::TerminalPaste,
                     _ => unreachable!("matched terminal mutations"),
                 };
                 (
@@ -39,16 +42,16 @@ impl LegacyMutation {
                 )
             }
             RunWorkspaceAction { workspace_id, .. } => {
-                ("workspace.run_manifest_action", Some(*workspace_id))
+                (ActionKind::RunWorkspaceAction, Some(*workspace_id))
             }
             UpdateWorkbench { workspace_id, .. } | SeedLegacyWorkbench { workspace_id, .. } => {
-                ("settings.update", Some(*workspace_id))
+                (ActionKind::UpdateSettings, Some(*workspace_id))
             }
-            UpdateWidgetTemplates { .. } => ("widget.template.update", None),
+            UpdateWidgetTemplates { .. } => (ActionKind::UpdateTemplates, None),
             ApplyWorkspaceImport { workspace_id, .. } => {
-                ("sharing.apply_import", Some(*workspace_id))
+                (ActionKind::ApplyImport, Some(*workspace_id))
             }
-            ApplyWorkspaceCreation { .. } => ("sharing.apply_creation", None),
+            ApplyWorkspaceCreation { .. } => (ActionKind::ApplyCreation, None),
             _ => return None,
         };
         let expected_revision = match msg {
@@ -85,19 +88,20 @@ impl LegacyMutation {
     }
 }
 
-pub(super) fn bus_mutation_id(request: &BusRequest) -> Option<&'static str> {
-    Some(match request {
-        BusRequest::Join { .. } => "agent.join",
-        BusRequest::Leave { .. } => "agent.leave",
-        BusRequest::SelectOrchestrator { .. } => "agent.select_orchestrator",
-        BusRequest::SetApprovalMode { .. } => "agent.set_approval_mode",
-        BusRequest::Dispatch { .. } => "agent.dispatch",
-        BusRequest::Approve { .. } => "agent.approve",
-        BusRequest::Reject { .. } => "agent.reject",
-        BusRequest::Claim { .. } => "agent.claim",
-        BusRequest::Finish { .. } => "agent.finish",
-        BusRequest::Cancel { .. } => "agent.cancel",
-        BusRequest::Send { .. } => "agent.send",
+pub(super) fn bus_mutation_kind(request: &BusRequest) -> Option<ActionKind> {
+    let action = match request {
+        BusRequest::Join { .. } => ActionKind::AgentJoin,
+        BusRequest::Leave { .. } => ActionKind::AgentLeave,
+        BusRequest::SelectOrchestrator { .. } => ActionKind::AgentSelectOrchestrator,
+        BusRequest::SetApprovalMode { .. } => ActionKind::AgentSetApprovalMode,
+        BusRequest::Dispatch { .. } => ActionKind::AgentDispatch,
+        BusRequest::Approve { .. } => ActionKind::AgentApprove,
+        BusRequest::Reject { .. } => ActionKind::AgentReject,
+        BusRequest::Claim { .. } => ActionKind::AgentClaim,
+        BusRequest::Finish { .. } => ActionKind::AgentFinish,
+        BusRequest::Cancel { .. } => ActionKind::AgentCancel,
+        BusRequest::Send { .. } => ActionKind::AgentSend,
         _ => return None,
-    })
+    };
+    Some(action)
 }

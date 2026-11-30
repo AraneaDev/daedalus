@@ -38,6 +38,9 @@ set labels, and control runner duration and warnings. **Save widgets** saves the
 the daemon for this workspace. Older daemons use local settings. Default values and blank
 labels inherit the project configuration.
 Removing a widget leaves its terminal running.
+When the desktop app connects to an older daemon without custom widget support,
+**Hide Cargo Test** and **Hide Cargo Check** control the built-in shortcuts for eligible
+Cargo workspaces. Use the corresponding **Show** control to restore a hidden shortcut.
 When an agent asks for input, its workspace is highlighted in amber with a **Needs reply** badge.
 
 ## Create custom widgets

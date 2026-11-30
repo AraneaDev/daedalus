@@ -111,10 +111,13 @@ impl Registry {
                 workspace.widget_commands.clone(),
             )
         };
+        let setup = self.project_setups.read().await.workspace(id).cloned();
+        let registration = commands.clone();
         let state = self
-            .workbench_for_registration(id, commands.clone())
+            .workbench_store
+            .scheduled_workspace(id, setup, move || registration.is_open())
             .await
-            .ok()?;
+            .ok()??;
         (state.revision > 0).then(|| WidgetSchedule::new(workspace, commands, state))
     }
 
@@ -247,6 +250,38 @@ mod tests {
             ShellIntegration::prepare(path).unwrap(),
             events,
         )
+    }
+
+    #[tokio::test]
+    async fn widget_schedule_reuses_a_missing_workbench_until_first_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = test_registry(dir.path());
+        registry.workbench_store =
+            crate::workbench::store::WorkbenchStore::new(Some(dir.path().join("workbench")));
+        let workspace = registry
+            .create_workspace("Unsaved".into(), dir.path().into(), Default::default())
+            .await
+            .unwrap();
+
+        let before = registry.workbench_store.cold_workspace_reads();
+        for _ in 0..3 {
+            assert!(registry.load_widget_schedule(workspace.id).await.is_none());
+        }
+        assert_eq!(registry.workbench_store.cold_workspace_reads() - before, 1);
+
+        let result = registry
+            .update_workbench(
+                workspace.id,
+                Some(0),
+                WorkspaceDocument::new("First save".into()),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            crate::workbench::store::Change::Applied(state) if state.revision == 1
+        ));
+        assert!(registry.load_widget_schedule(workspace.id).await.is_some());
     }
 
     #[tokio::test]

@@ -205,23 +205,14 @@ async fn v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_on
 #[tokio::test]
 async fn v2_http_and_legacy_ipc_apply_the_same_settings_transition() {
     use daedalus_proto::actions_v2::ActionValue;
+    use daedalus_proto::workbench::{PaneWidgets, WidgetDefinition, WidgetTemplate};
     use daedalus_proto::{ClientMessage, ResponsePayload};
-    let directory = TempDir::new().unwrap();
-    let (events, _) = tokio::sync::broadcast::channel(8);
-    let registry = Arc::new(Registry::new_with_state_store(
-        Supervisor::with_mode(if cfg!(windows) {
-            IsolationMode::WindowsProcessTree
-        } else {
-            IsolationMode::PgidFallback
-        }),
-        ShellIntegration::prepare(directory.path()).unwrap(),
-        events,
-        None,
-    ));
+    let workbench = LiveWorkbench::start().await;
+    let registry = &workbench.routes.registry;
     let http_workspace = registry
         .create_workspace(
             "Fixture".into(),
-            directory.path().into(),
+            workbench.directory.path().into(),
             Default::default(),
         )
         .await
@@ -230,54 +221,37 @@ async fn v2_http_and_legacy_ipc_apply_the_same_settings_transition() {
     let ipc_workspace = registry
         .create_workspace(
             "Fixture".into(),
-            directory.path().into(),
+            workbench.directory.path().into(),
             Default::default(),
         )
         .await
         .unwrap()
         .id;
-    let router = Routes {
-        registry,
-        host: "127.0.0.1:44000".into(),
-        origin: "http://127.0.0.1:44000".into(),
-        token: "workbench-token".into(),
-        credentials: Arc::new(Credentials::default()),
-        actions: Arc::new(Semaphore::new(MAX_ACTIONS as usize)),
-    };
-    let cursor = router.registry.action_cursor().await;
-    let mut document = router
-        .registry
-        .workbench(http_workspace)
-        .await
-        .unwrap()
-        .document;
+    let cursor = registry.action_cursor().await;
+    let mut document = registry.workbench(http_workspace).await.unwrap().document;
     document.name = "Reviewed settings".into();
     document.layout.split_view = true;
+    document.pane_widgets = Some(PaneWidgets::default());
+    document.templates.push(WidgetTemplate {
+        id: "fixture".into(),
+        name: "Fixture widget".into(),
+        definition: WidgetDefinition::default(),
+    });
     let request = V2Request::UpdateSettings {
         workspace_id: http_workspace,
         revision: 0,
         document: document.clone(),
         scope: None,
     };
-    let post = || {
-        let call = ActionCall {
-            request_id: Some(Uuid::new_v4()),
-            session_id: None,
-            request: request.clone(),
-        };
-        Request::post("/api/v2/actions/settings.update")
-            .header(header::HOST, &router.host)
-            .header(header::AUTHORIZATION, "Bearer workbench-token")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from(serde_json::to_vec(&call).unwrap())))
-            .unwrap()
+    let call = || ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request: request.clone(),
     };
-    let response = router.handle(post()).await;
-    assert_eq!(response.status(), StatusCode::OK);
     let first: daedalus_proto::actions_v2::ActionReply =
-        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        json_ok(workbench.call(&call(), &workbench.bearer).await);
     let legacy = super::super::dispatch_request(
-        &router.registry,
+        registry,
         &super::super::Subscription::default(),
         ClientMessage::UpdateWorkbench {
             workspace_id: ipc_workspace,
@@ -292,21 +266,20 @@ async fn v2_http_and_legacy_ipc_apply_the_same_settings_transition() {
     .unwrap();
     assert_eq!(first.result, ActionValue::from(legacy));
     assert_eq!(
-        router.registry.workbench(ipc_workspace).await.unwrap(),
-        router.registry.workbench(http_workspace).await.unwrap()
+        registry.workbench(ipc_workspace).await.unwrap(),
+        registry.workbench(http_workspace).await.unwrap()
     );
 
-    let stale = router.handle(post()).await;
-    assert_eq!(stale.status(), StatusCode::OK);
     let stale: daedalus_proto::actions_v2::ActionReply =
-        serde_json::from_slice(&stale.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        json_ok(workbench.call(&call(), &workbench.bearer).await);
     assert!(matches!(stale.result, ActionValue::Rpc(reply)
         if matches!(reply.as_ref(), ResponsePayload::WorkbenchConflict(state) if state.revision == 1)));
-    let events = router.registry.action_events_v2(Some(cursor)).await.events;
+    let events = registry.action_events_v2(Some(cursor)).await.events;
     assert_eq!(events.len(), 2);
     assert!(events.iter().all(|event| event.action == "settings.update"));
     assert_eq!(events[0].workspace_id, Some(http_workspace));
     assert_eq!(events[1].workspace_id, Some(ipc_workspace));
+    workbench.stop().await;
 }
 
 struct LiveWorkbench {
@@ -314,6 +287,7 @@ struct LiveWorkbench {
     routes: Arc<Routes>,
     address: std::net::SocketAddr,
     bearer: String,
+    output_schemas: std::collections::HashMap<String, Value>,
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
@@ -353,14 +327,23 @@ impl LiveWorkbench {
         let routes = Arc::clone(&listener.routes);
         let (shutdown, done) = watch::channel(false);
         let task = tokio::spawn(listener.serve(done));
-        Self {
+        let mut workbench = Self {
             directory,
             routes,
             address,
             bearer,
+            output_schemas: Default::default(),
             shutdown,
             task,
-        }
+        };
+        let catalog: Value = json_ok(workbench.get("/api/v2/actions").await);
+        let entries: Vec<daedalus_proto::actions::ActionDefinition> =
+            serde_json::from_value(catalog["actions"].clone()).unwrap();
+        workbench.output_schemas = entries
+            .into_iter()
+            .map(|entry| (entry.id, entry.output_schema))
+            .collect();
+        workbench
     }
 
     async fn stop(self) {
@@ -430,16 +413,26 @@ impl LiveWorkbench {
     }
 
     async fn call(&self, call: &ActionCall, bearer: &str) -> Response<String> {
-        self.request(
-            "POST",
-            &format!("/api/v2/actions/{}", call.request.id()),
-            &[
-                ("Authorization", bearer),
-                ("Content-Type", "application/json"),
-            ],
-            &serde_json::to_string(call).unwrap(),
-        )
-        .await
+        let id = call.request.id();
+        let reply = self
+            .request(
+                "POST",
+                &format!("/api/v2/actions/{id}"),
+                &[
+                    ("Authorization", bearer),
+                    ("Content-Type", "application/json"),
+                ],
+                &serde_json::to_string(call).unwrap(),
+            )
+            .await;
+        if reply.status() == StatusCode::OK {
+            let value = serde_json::from_str(reply.body()).unwrap();
+            assert!(
+                daedalus_proto::actions_v2::reply_matches_schema(&self.output_schemas[id], &value),
+                "{id} returned a successful reply outside its published schema: {value}"
+            );
+        }
+        reply
     }
 }
 
@@ -460,6 +453,85 @@ fn assert_http_error(reply: Response<String>, status: StatusCode, code: &str) {
             .is_some_and(|message| !message.is_empty())
     );
     assert!(body.get("result").is_none());
+}
+
+#[tokio::test]
+async fn published_catalog_describes_live_workbench_replies() {
+    let web = LiveWorkbench::start().await;
+    let root_dir = web.directory.path().to_path_buf();
+    let workspace_id = web
+        .routes
+        .registry
+        .create_workspace(
+            "Schema fixture".into(),
+            root_dir.clone(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let session_id = Some(Uuid::new_v4());
+    for request in [
+        V2Request::WorkspaceList {},
+        V2Request::WorkspaceState { workspace_id },
+        V2Request::InspectWorkspace { workspace_id },
+        V2Request::InspectSession {},
+        V2Request::GetSettings { workspace_id },
+        V2Request::WidgetPreview {
+            workspace_id,
+            name: "Widget preview".into(),
+            definition: Default::default(),
+        },
+        V2Request::AgentBoard { workspace_id },
+        V2Request::AgentPlanGet { workspace_id },
+        V2Request::ReadActivity {
+            workspace_id,
+            after: None,
+        },
+        V2Request::InspectSetup {
+            root_dir,
+            executables: vec![],
+        },
+    ] {
+        let call = ActionCall {
+            session_id,
+            request_id: None,
+            request,
+        };
+        let result = web.call(&call, &web.bearer).await;
+        assert_eq!(
+            result.status(),
+            StatusCode::OK,
+            "{}: {}",
+            call.request.id(),
+            result.body()
+        );
+    }
+    #[cfg(unix)]
+    {
+        image::RgbaImage::new(200, 100)
+            .save(web.directory.path().join("preview.png"))
+            .unwrap();
+        let call = ActionCall {
+            session_id,
+            request_id: None,
+            request: V2Request::PreviewImage {
+                workspace_id,
+                path: "preview.png".into(),
+            },
+        };
+        let reply: daedalus_proto::actions_v2::ActionReply =
+            json_ok(web.call(&call, &web.bearer).await);
+        let daedalus_proto::actions_v2::ActionValue::Rpc(payload) = reply.result else {
+            panic!("expected image preview reply");
+        };
+        let daedalus_proto::ResponsePayload::ImagePreview(image) = *payload else {
+            panic!("expected image preview payload");
+        };
+        assert!(image.valid());
+        assert_eq!((image.width, image.height), (192, 96));
+    }
+    web.stop().await;
 }
 
 #[tokio::test]
@@ -899,6 +971,18 @@ async fn live_http_catalog_explains_workspace_pane_and_session_eligibility() {
             "invalid_request",
         );
     }
+    let session_id = Some(Uuid::new_v4());
+    let claim = ActionCall {
+        session_id,
+        request_id: Some(Uuid::new_v4()),
+        request: V2Request::TakeResizeOwnership { pane_id: pane.id },
+    };
+    let reply: daedalus_proto::actions_v2::ActionReply =
+        json_ok(web.call(&claim, &web.bearer).await);
+    assert_eq!(
+        reply.result,
+        daedalus_proto::actions_v2::ActionValue::ResizeOwner { owner: session_id }
+    );
     registry.close_pane(pane.id).await.unwrap();
     let scoped: Value = json_ok(
         web.get(&format!(
@@ -1044,7 +1128,7 @@ async fn live_http_rejects_mismatched_and_oversized_action_bodies_before_mutatin
 #[tokio::test]
 async fn client_local_http_registration_receipts_and_journal_are_isolated() {
     use daedalus_proto::actions_v2::client_local::{
-        ClientCommand, ClientReply, Completion, Output, Receipt, Status,
+        ClientCommand, ClientReply, ClientType, Completion, Output, Receipt, Status,
     };
     use daedalus_proto::actions_v2::{ActionReply, ActionValue, EventPage};
     let web = LiveWorkbench::start().await;
@@ -1090,14 +1174,40 @@ async fn client_local_http_registration_receipts_and_journal_are_isolated() {
         StatusCode::FORBIDDEN
     );
     let tab: Value = json_ok(post(register, &web.bearer, registration.to_string()).await);
+    let second_session = Uuid::new_v4();
     let second_tab: Value = json_ok(
         post(
             register,
             &web.bearer,
-            json!({"session_id": Uuid::new_v4(), "clipboard": true}).to_string(),
+            json!({"session_id": second_session, "clipboard": true}).to_string(),
         )
         .await,
     );
+    let listing = ActionCall {
+        session_id: None,
+        request_id: None,
+        request: V2Request::ListClientSessions {},
+    };
+    let ActionReply {
+        result: ActionValue::ClientSessions(sessions),
+        ..
+    } = json_ok(web.call(&listing, "Bearer automation-key").await)
+    else {
+        panic!("client session list")
+    };
+    let mut expected_sessions = [session, second_session];
+    expected_sessions.sort_unstable();
+    assert_eq!(sessions.len(), expected_sessions.len());
+    for (entry, expected) in sessions.iter().zip(expected_sessions) {
+        assert_eq!(entry.session_id, expected);
+        assert_eq!(entry.client_type, ClientType::Browser);
+        assert!(
+            entry
+                .capabilities
+                .iter()
+                .any(|id| id == "clipboard.write_text")
+        );
+    }
     let owner = format!("Bearer {}", tab["credential"].as_str().unwrap());
     let wrong_owner = format!("Bearer {}", second_tab["credential"].as_str().unwrap());
     let initial: EventPage = json_ok(web.get("/api/v2/events").await);
@@ -1171,18 +1281,30 @@ async fn client_local_http_registration_receipts_and_journal_are_isolated() {
         result.result,
         ActionValue::ClientStatus(Status::Completed(Output::Done))
     );
+    let browser_catalog: Value = json_ok(
+        web.get(&format!("/api/v2/actions?session_id={session}"))
+            .await,
+    );
+    assert_unavailable(
+        &browser_catalog,
+        "app.open_editor",
+        "The selected client does not support this operation.",
+    );
+    let editor_file = web.directory.path().join("file.toml");
+    std::fs::write(&editor_file, "version = 1\n").unwrap();
     let rejected_editor = ActionCall {
         request_id: Some(Uuid::new_v4()),
         request: V2Request::OpenEditor {
-            path: std::env::current_dir().unwrap().join("file.toml"),
+            path: editor_file,
             line: Some(1),
             column: None,
         },
         ..call
     };
-    assert_eq!(
-        web.call(&rejected_editor, &web.bearer).await.status(),
-        StatusCode::BAD_REQUEST
+    assert_http_error(
+        web.call(&rejected_editor, &web.bearer).await,
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
     );
     let response = web
         .get(&format!(

@@ -132,3 +132,33 @@ commit and verdict.
 Commands run inside a Daedalus pane use its workspace automatically. Add
 `--workspace WORKSPACE_ID` when calling from another shell. Every plan needs approval, even
 when standalone tasks use Auto-start.
+
+### Recover an interrupted writer
+
+A plan allows one active `write` attempt per workspace. Tasks with `read` access can
+run alongside it when their dependencies are ready. These access settings govern plan
+scheduling. Agents still need to follow them in their own terminals.
+
+If a writer goes offline or the daemon restarts, the plan can retain a write hold.
+Cancelling the plan closes its coordination record and can leave that hold in place.
+If **Needs you** shows a write hold and the old writer's pane still exists, open that
+terminal and close it. Check the board again. The daemon can clear a hold when it verifies
+the stop. If it still asks for confirmation, verify that the writer and any remaining
+child processes have stopped before confirming.
+
+For an active task in the desktop app, open **Review recovery**, choose the same assignee
+or a teammate, and select **Retry task** or **Reassign task**. For a cancelled plan with a
+remaining hold, open **Review stop confirmation** and select **Resume write scheduling**
+after verifying the stop.
+
+On the CLI, use the current attempt ID to recover a task in an active plan. Add
+`--confirm-stopped` only if the daemon needs confirmation and you have verified the stop.
+Use the old pane ID to clear a cancelled writer's hold if it remains after you verify the stop.
+
+```sh
+daedalus-ctl agent plan recover PLAN_ID TASK_ID ATTEMPT_ID
+daedalus-ctl agent plan confirm-stopped PANE_ID
+```
+
+For the persistence rules, see
+[managed plan write holds](../reference/runtime.md#managed-plan-write-holds).

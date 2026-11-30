@@ -1,8 +1,10 @@
 use crate::client::{ClientError, DaemonClient};
 use clap::Subcommand;
-use daedalus_proto::actions::{ActionRequest, ClientActionSource, VERSION, catalog, error_code};
-use daedalus_proto::actions_v2::{self, ActionCall, EventCursor};
-use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
+use daedalus_proto::actions::{
+    ActionRequest, ActionResult, ClientActionSource, VERSION, catalog, error_code,
+};
+use daedalus_proto::actions_v2::{self, ActionCall, ActionRequest as V2Request, EventCursor};
+use daedalus_proto::{ClientMessage, PersistenceHealth, PongInfo, ProtoError, ResponsePayload};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -73,7 +75,7 @@ pub(crate) async fn events(
             _ => Err("Unexpected v2 action events reply from the daemon.".into()),
         };
     }
-    if !supported(client).await? {
+    if v1_capabilities(client).await?.is_none() {
         return Err("The daemon does not support this action API version.".into());
     }
     match client
@@ -88,11 +90,11 @@ pub(crate) async fn events(
     }
 }
 
-async fn supported(client: &mut DaemonClient) -> Result<bool, ClientError> {
-    Ok(
-        matches!(client.request(ClientMessage::Ping).await?, ResponsePayload::Pong(info)
-        if info.action_api_version == Some(VERSION)),
-    )
+async fn v1_capabilities(client: &mut DaemonClient) -> Result<Option<PongInfo>, ClientError> {
+    Ok(match client.request(ClientMessage::Ping).await? {
+        ResponsePayload::Pong(info) if info.action_api_version == Some(VERSION) => Some(info),
+        _ => None,
+    })
 }
 
 pub(crate) async fn run(client: &mut DaemonClient, file: PathBuf) -> Result<bool, ClientError> {
@@ -122,20 +124,31 @@ pub(super) async fn supports_v2(
     client: &mut DaemonClient,
     action: Option<&str>,
 ) -> Result<bool, ClientError> {
-    Ok(
-        matches!(client.request(ClientMessage::Ping).await?, ResponsePayload::Pong(info)
-        if !info.action_v2_ids.is_empty()
-            && action.is_none_or(|id| info.action_v2_ids.iter().any(|entry| entry == id))),
-    )
+    Ok(v2_capabilities(client, action).await?.is_some())
+}
+
+async fn v2_capabilities(
+    client: &mut DaemonClient,
+    action: Option<&str>,
+) -> Result<Option<PongInfo>, ClientError> {
+    Ok(match client.request(ClientMessage::Ping).await? {
+        ResponsePayload::Pong(info)
+            if !info.action_v2_ids.is_empty()
+                && action.is_none_or(|id| info.action_v2_ids.iter().any(|entry| entry == id)) =>
+        {
+            Some(info)
+        }
+        _ => None,
+    })
 }
 
 async fn execute_v2(client: &mut DaemonClient, call: ActionCall) -> Result<Value, ClientError> {
-    if !supports_v2(client, Some(call.request.id())).await? {
+    let Some(info) = v2_capabilities(client, Some(call.request.id())).await? else {
         return Ok(error(
             "unsupported",
             "The daemon does not advertise this v2 action.",
         ));
-    }
+    };
     let request_id = call.request_id.filter(|id| !id.is_nil());
     let mutates = call.request.mutates();
     if mutates && request_id.is_none() {
@@ -144,11 +157,27 @@ async fn execute_v2(client: &mut DaemonClient, call: ActionCall) -> Result<Value
             "Mutations require a non-nil request_id.",
         ));
     }
+    let changes_workspace_registration = matches!(
+        call.request,
+        V2Request::CreateWorkspaceOnly { .. }
+            | V2Request::CreateWorkspace { .. }
+            | V2Request::CreateManualWorkspace { .. }
+            | V2Request::CreateWorktree { .. }
+            | V2Request::ApplyCreation { .. }
+            | V2Request::CloseWorkspace { .. }
+    );
     match client
         .request(ClientMessage::ExecuteActionV2(Box::new(call)))
         .await
     {
-        Ok(ResponsePayload::ActionV2(reply)) => Ok(serde_json::to_value(reply)?),
+        Ok(ResponsePayload::ActionV2(reply)) => {
+            if changes_workspace_registration {
+                super::workspace::print_persistence_warning(
+                    info.persistence_health.and_then(PersistenceHealth::warning),
+                );
+            }
+            Ok(serde_json::to_value(reply)?)
+        }
         Ok(_) => Ok(error(
             "protocol_error",
             "Unexpected action reply from the daemon.",
@@ -172,12 +201,12 @@ async fn execute_v2(client: &mut DaemonClient, call: ActionCall) -> Result<Value
 }
 
 async fn execute(client: &mut DaemonClient, request: ActionRequest) -> Result<Value, ClientError> {
-    if !supported(client).await? {
+    let Some(info) = v1_capabilities(client).await? else {
         return Ok(error(
             "unsupported",
             "The daemon does not support this action API version.",
         ));
-    }
+    };
 
     match client
         .request(ClientMessage::ExecuteActionFrom {
@@ -186,7 +215,14 @@ async fn execute(client: &mut DaemonClient, request: ActionRequest) -> Result<Va
         })
         .await
     {
-        Ok(ResponsePayload::Action(result)) => Ok(json!({"result": result})),
+        Ok(ResponsePayload::Action(result)) => {
+            if matches!(result, ActionResult::WorkspaceCreated { .. }) {
+                super::workspace::print_persistence_warning(
+                    info.persistence_health.and_then(PersistenceHealth::warning),
+                );
+            }
+            Ok(json!({"result": result}))
+        }
         Ok(_) => Ok(error(
             "protocol_error",
             "Unexpected action reply from the daemon.",

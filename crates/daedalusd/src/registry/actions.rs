@@ -1,9 +1,11 @@
 use super::{DefaultPanes, Registry};
 use crate::pane_actor::PaneHandle;
 use daedalus_proto::actions::{
-    ActionEventPage, ActionOrigin, ActionRequest, ActionResult, PaneProvisionOptions,
-    PaneProvisionOutcome, ProvisionState,
+    ActionEventPage, ActionOrigin, ActionRequest, ActionResult, MAX_TERMINAL_COLS,
+    MAX_TERMINAL_ROWS, MIN_TERMINAL_DIMENSION, PaneProvisionOptions, PaneProvisionOutcome,
+    ProvisionState,
 };
+use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
 
 impl Registry {
@@ -50,7 +52,15 @@ impl Registry {
             ActionRequest::ProvisionWorkspace { workspace_id, .. } => Some(*workspace_id),
             _ => None,
         };
-        let action = request.id();
+        let action = match &request {
+            ActionRequest::WorkspaceState { .. } => ActionKind::WorkspaceState,
+            ActionRequest::CreateWorkspace { .. } => ActionKind::CreateWorkspace,
+            ActionRequest::ProvisionWorkspace { .. } => ActionKind::ProvisionWorkspace,
+            ActionRequest::ClosePane { .. } => ActionKind::ClosePane,
+            ActionRequest::TerminalSnapshot { .. } => ActionKind::TerminalSnapshot,
+            ActionRequest::TerminalInput { .. } => ActionKind::TerminalInput,
+            ActionRequest::SearchPane { .. } => ActionKind::SearchPane,
+        };
         let result = self.execute_action(request).await?;
         let workspace = match &result {
             ActionResult::WorkspaceCreated { workspace_id, .. } => Some(*workspace_id),
@@ -67,7 +77,10 @@ impl Registry {
             _ => workspace,
         };
         if let Some(id) = workspace {
-            self.action_log.lock().await.record(id, action, origin);
+            self.action_log
+                .lock()
+                .await
+                .record(Some(id), action, origin);
         }
         Ok(result)
     }
@@ -227,12 +240,15 @@ impl Registry {
 }
 
 pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), ProtoError> {
-    if (1..=320).contains(&cols) && (1..=120).contains(&rows) {
+    if (MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_COLS).contains(&cols)
+        && (MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_ROWS).contains(&rows)
+    {
         Ok(())
     } else {
-        Err(ProtoError::InvalidRequest(
-            "Terminal dimensions must be within 1–320 columns and 1–120 rows.".into(),
-        ))
+        Err(ProtoError::InvalidRequest(format!(
+            "Terminal dimensions must be within {MIN_TERMINAL_DIMENSION}–{MAX_TERMINAL_COLS} \
+             columns and {MIN_TERMINAL_DIMENSION}–{MAX_TERMINAL_ROWS} rows."
+        )))
     }
 }
 

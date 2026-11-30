@@ -243,7 +243,8 @@ impl SshTunnel {
         drop(listener);
 
         let mut cmd = tokio::process::Command::from(command(&target, local_port));
-        cmd.stdin(Stdio::null())
+        cmd.env_remove("DAEDALUS_AUTH_TOKEN")
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .kill_on_drop(true);
 
@@ -432,6 +433,7 @@ mod tests {
         let mut stderr = std::io::stderr().lock();
         match mode.as_str() {
             "forward" => {
+                assert!(std::env::var_os("DAEDALUS_AUTH_TOKEN").is_none());
                 let port: u16 = std::env::var(FIXTURE_PORT).unwrap().parse().unwrap();
                 let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
                 drop(listener.accept().unwrap());
@@ -482,7 +484,8 @@ mod tests {
             Duration::from_secs(3),
             |_, port| {
                 let mut cmd = fake_ssh("forward");
-                cmd.env(FIXTURE_PORT, port.to_string());
+                cmd.env(FIXTURE_PORT, port.to_string())
+                    .env("DAEDALUS_AUTH_TOKEN", "fixture-auth");
                 cmd
             },
         )

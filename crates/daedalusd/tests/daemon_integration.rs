@@ -13,6 +13,19 @@ use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+fn record_framed_action(scenario: &str, action: &str) {
+    let Some(directory) = std::env::var_os("DAEDALUS_TYPED_PARITY_DIR") else {
+        return;
+    };
+    let file = Path::new(&directory).join(format!("{}.tsv", scenario.replace("::", "-")));
+    let mut trace = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(file)
+        .unwrap();
+    std::io::Write::write_all(&mut trace, format!("{scenario}\t{action}\n").as_bytes()).unwrap();
+}
+
 fn test_supervisor() -> Supervisor {
     #[cfg(windows)]
     {
@@ -4750,6 +4763,7 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     let mut id = 0;
     let mut call = async |action: Action| {
         id += 1;
+        let action_id = action.id();
         let request_id = action.mutates().then(Uuid::new_v4);
         let reply = send_rpc(
             &mut client,
@@ -4762,7 +4776,13 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
         )
         .await;
         match reply {
-            ResponsePayload::ActionV2(reply) => reply.result,
+            ResponsePayload::ActionV2(reply) => {
+                record_framed_action(
+                    "v2_workspace_and_terminal_actions_observe_the_same_pty",
+                    action_id,
+                );
+                reply.result
+            }
             other => panic!("unexpected reply: {other:?}"),
         }
     };
@@ -4828,6 +4848,25 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
         matches!(call(Action::TakeResizeOwnership { pane_id }).await,
         ActionValue::ResizeOwner { owner: Some(owner) } if owner == session_id)
     );
+    let resize = Action::TerminalResize {
+        pane_id,
+        cols: 101,
+        rows: 31,
+    };
+    let mut observer = IpcStream::connect(&socket).await.unwrap();
+    assert!(matches!(
+        send_rpc_result(
+            &mut observer,
+            1,
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                session_id: Some(Uuid::new_v4()),
+                request: resize.clone(),
+            })),
+        )
+        .await,
+        Err(ProtoError::InvalidRequest(message)) if message.contains("resize ownership")
+    ));
     let ActionValue::Terminal(initial) = call(Action::TerminalUpdates {
         pane_id,
         after: None,
@@ -4836,7 +4875,10 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     else {
         panic!("expected initial terminal grid")
     };
-    let earlier = initial.snapshot.unwrap().seq;
+    let initial = initial.snapshot.unwrap();
+    assert_eq!((initial.cols, initial.rows), (80, 24));
+    let earlier = initial.seq;
+    assert_eq!(call(resize).await, ActionValue::from(ResponsePayload::Ok));
     assert_eq!(
         call(Action::TerminalInput {
             pane_id,
@@ -4870,6 +4912,7 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     })
     .await
     .expect("the same PTY should execute the input");
+    assert_eq!((snapshot.cols, snapshot.rows), (101, 31));
     assert!(snapshot.seq > earlier);
     assert!(
         matches!(call(Action::TerminalUpdates { pane_id, after: Some(earlier) }).await,
@@ -4916,8 +4959,15 @@ async fn client_local_ipc_routes_privately_and_reconciles_disconnect() {
     use uuid::Uuid;
 
     async fn execute(stream: &mut IpcStream, call: ActionCall) -> Result<ActionValue, ProtoError> {
+        let action_id = call.request.id();
         match send_rpc_result(stream, 7, ClientMessage::ExecuteActionV2(Box::new(call))).await? {
-            ResponsePayload::ActionV2(reply) => Ok(reply.result),
+            ResponsePayload::ActionV2(reply) => {
+                record_framed_action(
+                    "client_local_ipc_routes_privately_and_reconciles_disconnect",
+                    action_id,
+                );
+                Ok(reply.result)
+            }
             reply => panic!("Unexpected reply: {reply:?}"),
         }
     }
@@ -5090,6 +5140,62 @@ async fn client_local_ipc_routes_privately_and_reconciles_disconnect() {
         ResponsePayload::LocalClient(ClientReply::Prompt(None))
     );
     assert!(send_rpc_result(&mut replacement, 3, finish).await.is_err());
+
+    let editor_path = dir.path().join("preview.txt");
+    std::fs::write(&editor_path, "first line\nsecond line\n").unwrap();
+    for request in [
+        ActionRequest::PickSave {
+            kind: DocumentKind::Workspace,
+            basename: "workspace.toml".into(),
+            text: "version = 1\nname = 'Saved workspace'\n".into(),
+        },
+        ActionRequest::OpenEditor {
+            path: editor_path,
+            line: Some(2),
+            column: Some(3),
+        },
+    ] {
+        let call = ActionCall {
+            request_id: Some(Uuid::new_v4()),
+            session_id: Some(session_id),
+            request: request.clone(),
+        };
+        let ActionValue::ClientReceipt(receipt) = execute(&mut requester, call).await.unwrap()
+        else {
+            panic!("expected a receipt for {}", request.id());
+        };
+        let poll = ClientMessage::LocalClient(ClientCommand::Poll);
+        assert_eq!(
+            send_rpc(&mut other, 5, poll.clone()).await,
+            ResponsePayload::LocalClient(ClientReply::Prompt(None))
+        );
+        let ResponsePayload::LocalClient(ClientReply::Prompt(Some(prompt))) =
+            send_rpc(&mut replacement, 5, poll).await
+        else {
+            panic!("expected a desktop prompt for {}", request.id());
+        };
+        assert_eq!(prompt.request, request);
+        let approval_id = prompt.approval_id;
+        send_rpc(
+            &mut replacement,
+            6,
+            ClientMessage::LocalClient(ClientCommand::Begin { approval_id }),
+        )
+        .await;
+        send_rpc(
+            &mut replacement,
+            7,
+            ClientMessage::LocalClient(ClientCommand::Finish {
+                approval_id,
+                outcome: Completion::Completed(Output::Done),
+            }),
+        )
+        .await;
+        assert_eq!(
+            execute(&mut requester, status(receipt)).await.unwrap(),
+            ActionValue::ClientStatus(Status::Completed(Output::Done))
+        );
+    }
     shutdown.send(()).unwrap();
     task.await.unwrap().unwrap();
 }

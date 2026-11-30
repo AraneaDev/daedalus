@@ -1,5 +1,6 @@
 use super::subscription::Subscription;
 use crate::registry::Registry;
+use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
 use daedalus_proto::{actions::ActionOrigin, actions_v2::SettingsScope, workbench::WorkbenchEdit};
 
@@ -161,7 +162,7 @@ pub(super) async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(workspace_id), "widget.refresh", origin)
+                    .record_action(Some(workspace_id), ActionKind::WidgetRefresh, origin)
                     .await;
             }
             Ok(ResponsePayload::WidgetResults(results))
@@ -176,7 +177,7 @@ pub(super) async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(workspace_id), "widget.invoke", origin)
+                    .record_action(Some(workspace_id), ActionKind::WidgetInvoke, origin)
                     .await;
             }
             Ok(ResponsePayload::WidgetAction(result))
@@ -200,7 +201,7 @@ pub(super) async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(workspace_id), "widget.activate", origin)
+                    .record_action(Some(workspace_id), ActionKind::WidgetActivate, origin)
                     .await;
             }
             Ok(ResponsePayload::WidgetAction(result))

@@ -111,10 +111,18 @@ fn assignment(name: &str) -> Assignment {
     }
 }
 
+#[derive(serde::Serialize)]
+enum PongFrame<'a, P> {
+    Response {
+        id: u64,
+        result: Result<&'a P, daedalus_proto::ProtoError>,
+    },
+}
+
 /// Answers requests like a daemon would and reports each request it received.
-fn fake_daemon(
+fn fake_daemon<P: serde::Serialize + Send + Sync + 'static>(
     mut stream: IpcStream,
-    pong: ResponsePayload,
+    pong: P,
 ) -> (
     tokio::task::JoinHandle<()>,
     mpsc::UnboundedReceiver<ClientMessage>,
@@ -127,8 +135,15 @@ fn fake_daemon(
             tokio::select! {
                 request = read_frame::<_, Request>(&mut stream) => {
                     let Ok(Some(request)) = request else { return };
+                    if request.payload == ClientMessage::Ping {
+                        let _ = seen_tx.send(request.payload);
+                        let reply = PongFrame::Response { id: request.id, result: Ok(&pong) };
+                        if write_frame(&mut stream, &reply).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     let result = match &request.payload {
-                        ClientMessage::Ping => pong.clone(),
                         ClientMessage::PreviewImage {path, ..} if path == "sample.png" => ResponsePayload::ImagePreview(daedalus_proto::rpc::ImagePreview{width:1,height:1,rgba:vec![0,0,0,255]}),
                         ClientMessage::ListWorkspaces => ResponsePayload::Workspaces(vec![]),
                         ClientMessage::ListRecentProjects => {
@@ -164,8 +179,8 @@ fn config() -> BridgeConfig {
     }
 }
 
-async fn handshake(
-    supported: bool,
+async fn handshake<P: serde::Serialize + Send + Sync + 'static>(
+    pong: P,
 ) -> (
     RpcConnection,
     mpsc::UnboundedReceiver<UiEvent>,
@@ -175,7 +190,7 @@ async fn handshake(
     mpsc::UnboundedSender<ServerEvent>,
 ) {
     let (client, server) = ipc_pair().await;
-    let (task, seen, events) = fake_daemon(server, pong(supported));
+    let (task, seen, events) = fake_daemon(server, pong);
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
     let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
     let mut conn = RpcConnection::new(client, Arc::clone(&sink));
@@ -214,13 +229,27 @@ fn drain(seen: &mut mpsc::UnboundedReceiver<ClientMessage>) -> Vec<ClientMessage
 #[tokio::test]
 async fn resolving_import_conflicts_requires_the_negotiated_daemon_capability() {
     for supported in [false, true] {
-        let (client, server) = ipc_pair().await;
-        let (task, mut seen, _) = fake_daemon(server, pong(false));
+        let mut legacy_pong = serde_json::json!({
+            "Pong": {
+                "version": "legacy",
+                "vt_backend": "vt",
+                "isolation_mode": "none",
+                "workbench_supported": true
+            }
+        });
+        if supported {
+            legacy_pong["Pong"]["resolved_import_preview_supported"] = serde_json::json!(true);
+        }
+        let (conn, _, emitted, task, mut seen, _) = handshake(legacy_pong).await;
+        assert!(
+            emitted
+                .iter()
+                .any(|event| matches!(event, UiEvent::WorkbenchCapability(true)))
+        );
+        assert!(drain(&mut seen).contains(&ClientMessage::Ping));
+
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
         let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
-        let mut conn = RpcConnection::new(client, Arc::clone(&sink));
-        conn.capabilities.workbench_supported = true;
-        conn.capabilities.resolved_import_preview_supported = supported;
         let workspace_id = WorkspaceId::new();
         let operation = super::WorkbenchOperation::ImportPreview(uuid::Uuid::new_v4());
         let request = ClientMessage::ResolveWorkspaceImport {
@@ -261,13 +290,14 @@ async fn resolving_import_conflicts_requires_the_negotiated_daemon_capability() 
             assert!(matches!(*response, Err(message) if message.contains("Upgrade the daemon")));
             assert!(seen.try_recv().is_err());
         }
+        conn.close().await;
         task.abort();
     }
 }
 
 #[tokio::test]
 async fn old_daemon_gets_no_new_requests() {
-    let (conn, _ui, emitted, task, mut seen, _events) = handshake(false).await;
+    let (conn, _ui, emitted, task, mut seen, _events) = handshake(pong(false)).await;
     assert!(!conn.capabilities.default_pane_fallback_supported);
 
     assert!(emitted.iter().any(|event| matches!(
@@ -346,7 +376,7 @@ async fn old_daemon_gets_no_new_requests() {
 
 #[tokio::test]
 async fn handshake_publishes_capabilities_before_terminal_readiness() {
-    let (conn, _ui, emitted, task, mut seen, _events) = handshake(true).await;
+    let (conn, _ui, emitted, task, mut seen, _events) = handshake(pong(true)).await;
     assert!(conn.capabilities.default_pane_fallback_supported);
     let order: Vec<&str> = emitted
         .iter()
@@ -390,7 +420,7 @@ async fn handshake_publishes_capabilities_before_terminal_readiness() {
 
 #[tokio::test]
 async fn apply_stores_setup_on_daemon_when_supported() {
-    let (conn, _ui, _emitted, task, mut seen, _events) = handshake(true).await;
+    let (conn, _ui, _emitted, task, mut seen, _events) = handshake(pong(true)).await;
     drain(&mut seen);
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
     let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
@@ -429,7 +459,7 @@ async fn apply_stores_setup_on_daemon_when_supported() {
 
 #[tokio::test]
 async fn project_setup_change_event_is_forwarded() {
-    let (conn, mut ui, _emitted, task, _seen, events) = handshake(true).await;
+    let (conn, mut ui, _emitted, task, _seen, events) = handshake(pong(true)).await;
     events
         .send(ServerEvent::ProjectSetupChanged {
             root_dir: PathBuf::from("/work/demo"),
@@ -456,7 +486,7 @@ async fn project_setup_change_event_is_forwarded() {
 
 #[tokio::test]
 async fn invalid_setup_on_new_daemon_is_rejected_locally() {
-    let (conn, _ui, _emitted, task, mut seen, _events) = handshake(true).await;
+    let (conn, _ui, _emitted, task, mut seen, _events) = handshake(pong(true)).await;
     drain(&mut seen);
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
     let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
@@ -519,7 +549,7 @@ async fn image_preview_keeps_terminal_input_moving_and_checks_capability_and_rep
     use tokio::net::TcpListener;
     for supported in [false, true] {
         tokio::time::timeout(WAIT, async {
-            let (mut conn, _, _, daemon, mut seen, _events) = handshake(supported).await;
+            let (mut conn, _, _, daemon, mut seen, _events) = handshake(pong(supported)).await;
             conn.capabilities.recent_projects_supported = false;
             conn.capabilities.workbench_supported = false;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,6 +1,6 @@
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions::{ActionEvent, ActionEventPage, ActionOrigin};
-use daedalus_proto::actions_v2::{self, EventCursor, EventPage};
+use daedalus_proto::actions_v2::{self, ActionKind, EventCursor, EventPage};
 use std::collections::VecDeque;
 use uuid::Uuid;
 
@@ -26,14 +26,22 @@ impl Default for ActionLog {
 impl ActionLog {
     pub(super) fn record(
         &mut self,
-        workspace_id: WorkspaceId,
-        action: &'static str,
+        workspace_id: Option<WorkspaceId>,
+        action: ActionKind,
         origin: ActionOrigin,
-    ) {
-        self.record_v2(Some(workspace_id), action, origin);
+    ) -> EventCursor {
+        self.append(workspace_id, action.id(), origin)
     }
 
-    pub(super) fn record_v2(
+    pub(super) fn record_runtime_update(&mut self, workspace_id: WorkspaceId) {
+        self.append(
+            Some(workspace_id),
+            "workspace.runtime_updated",
+            ActionOrigin::DaemonBackground,
+        );
+    }
+
+    fn append(
         &mut self,
         workspace_id: Option<WorkspaceId>,
         action: &'static str,
@@ -116,8 +124,8 @@ fn action_log_reports_a_gap_and_recovers_from_a_future_cursor() {
     let mut log = ActionLog::default();
     for _ in 0..=RETAINED_EVENTS {
         log.record(
-            WorkspaceId::new(),
-            "terminal.close",
+            Some(WorkspaceId::new()),
+            ActionKind::ClosePane,
             ActionOrigin::DesktopDeclared,
         );
     }
@@ -138,8 +146,8 @@ fn v2_feed_uses_the_daemon_epoch_for_recovery() {
     assert!(!start.gap);
     assert_eq!(start.cursor.sequence, 0);
     first.record(
-        WorkspaceId::new(),
-        "workspace.close",
+        Some(WorkspaceId::new()),
+        ActionKind::CloseWorkspace,
         ActionOrigin::DaemonRpc,
     );
     let latest = first.page_v2(Some(start.cursor));

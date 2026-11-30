@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub const VERSION: u32 = 1;
+pub const MIN_TERMINAL_DIMENSION: u16 = 1;
+pub const MAX_TERMINAL_COLS: u16 = 320;
+pub const MAX_TERMINAL_ROWS: u16 = 120;
 const WORKSPACE_STATE: &str = "workspace.state";
 const PROVISION_WORKSPACE: &str = "workspace.provision";
 const CREATE_WORKSPACE: &str = "workspace.create_and_provision";

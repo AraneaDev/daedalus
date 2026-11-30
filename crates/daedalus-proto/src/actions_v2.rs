@@ -27,6 +27,11 @@ use uuid::Uuid;
 
 pub const VERSION: u32 = 2;
 
+/// Checks a JSON reply against the output shape advertised by the v2 catalog.
+pub fn reply_matches_schema(schema: &serde_json::Value, reply: &serde_json::Value) -> bool {
+    schema["type"] == "object" && schema::accepts_reply(schema, reply)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionCall {
@@ -44,7 +49,7 @@ impl ActionCall {
             .iter()
             .find(|entry| entry.id == call.request.id());
         if definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value))
-            && (!client_local::is_operation(call.request.id())
+            && (!call.request.kind().is_client_local()
                 || (call.session_id.is_some_and(|id| !id.is_nil())
                     && call.request_id.is_some_and(|id| !id.is_nil())))
         {
@@ -59,16 +64,24 @@ impl ActionCall {
 
 /// Keep the serialized discriminant, advertised ID and mutation classification together.
 macro_rules! define_actions {
-    ($( $variant:ident $({ $( $field:ident : $field_type:ty ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
+    (@shape $field_type:ty) => { <$field_type>::shape() };
+    (@shape $field_type:ty => $field_shape:path) => { $field_shape() };
+    ($( $variant:ident $({ $( $field:ident : $field_type:ty $(=> $field_shape:path)? ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
         #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(tag = "action", deny_unknown_fields)]
         pub enum ActionRequest {
             $(#[serde(rename = $id)] $variant $({ $( $field : $field_type ),* })?,)*
         }
 
+        /// Identity of a v2 action independent of its request fields.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ActionKind {
+            $($variant,)*
+        }
+
         impl std::fmt::Debug for ActionRequest {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                if client_local::is_operation(self.id()) || matches!(self.id(), "client.request.status" | "agent.plan.apply") {
+                if self.kind().is_client_local() || matches!(self.kind(), ActionKind::ClientRequestStatus | ActionKind::AgentPlanApply) {
                     return formatter.debug_struct("ActionRequest").field("action", &self.id()).finish_non_exhaustive();
                 }
                 match self {
@@ -97,21 +110,44 @@ macro_rules! define_actions {
                     Some("action".into()),
                     $($((!<$field_type>::OPTIONAL).then(|| stringify!($field).into()),)*)?
                 ].into_iter().flatten().collect();
-                $($(properties.insert(stringify!($field).into(), <$field_type>::shape());)*)?
-                schema::definition($id, $mutates, schema::object(properties.into(), required))
+                $($(properties.insert(stringify!($field).into(), define_actions!(@shape $field_type $(=> $field_shape)?));)*)?
+                schema::definition(ActionKind::$variant, schema::object(properties.into(), required))
             }),*])
         }
 
         impl ActionRequest {
-            pub const fn id(&self) -> &'static str {
+            pub const fn kind(&self) -> ActionKind {
                 match self {
-                    $(Self::$variant $({ $( $field: _, )* })? => $id,)*
+                    $(Self::$variant $({ $( $field: _, )* })? => ActionKind::$variant,)*
                 }
             }
 
+            pub const fn id(&self) -> &'static str {
+                self.kind().id()
+            }
+
             pub const fn mutates(&self) -> bool {
+                self.kind().mutates()
+            }
+        }
+
+        impl ActionKind {
+            pub fn from_id(id: &str) -> Option<Self> {
+                match id {
+                    $($id => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+
+            pub const fn id(self) -> &'static str {
                 match self {
-                    $(Self::$variant $({ $( $field: _, )* })? => $mutates,)*
+                    $(Self::$variant => $id,)*
+                }
+            }
+
+            pub const fn mutates(self) -> bool {
+                match self {
+                    $(Self::$variant => $mutates,)*
                 }
             }
         }
@@ -140,17 +176,17 @@ define_actions! {
     DiscoverWorktrees { repo_dir: PathBuf } => "worktree.list", false;
     CreateWorktree { repo_dir: PathBuf, branch: String, intent: BranchIntent, options: PaneProvisionOptions } => "worktree.create", true;
     InspectSetup { root_dir: PathBuf, executables: Vec<String> } => "setup.inspect", false;
-    SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16, rows: u16 } => "setup.save_and_launch", true;
-    LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16, rows: u16 } => "setup.launch_reviewed", true;
+    SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.save_and_launch", true;
+    LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.launch_reviewed", true;
     LaunchRunner { workspace_id: WorkspaceId, expected: Assignment, cols: u16, rows: u16 } => "setup.launch_runner", true;
-    Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16, rows: u16 } => "setup.install", true;
-    SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16, rows: u16, env: HashMap<String,String> } => "terminal.spawn", true;
-    ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16, rows: u16 } => "terminal.replace_agent", true;
+    Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.install", true;
+    SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows, env: HashMap<String,String> } => "terminal.spawn", true;
+    ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.replace_agent", true;
     ClosePane { pane_id: PaneId } => "terminal.close", true;
     TerminalInput { pane_id: PaneId, text: String, submit: bool } => "terminal.input", true;
     TerminalBytes { pane_id: PaneId, data: Vec<u8> } => "terminal.send_bytes", true;
     TerminalPaste { pane_id: PaneId, text: String } => "terminal.paste", true;
-    TerminalResize { pane_id: PaneId, cols: u16, rows: u16 } => "terminal.resize", true;
+    TerminalResize { pane_id: PaneId, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.resize", true;
     TakeResizeOwnership { pane_id: PaneId } => "terminal.take_resize_ownership", true;
     TerminalSnapshot { pane_id: PaneId } => "terminal.snapshot", false;
     TerminalUpdates { pane_id: PaneId, after: Option<u64> } => "terminal.updates", false;
@@ -173,7 +209,7 @@ define_actions! {
     WidgetResults { workspace_id: WorkspaceId } => "widget.results", false;
     WidgetRefresh { workspace_id: WorkspaceId, widget: String } => "widget.refresh", true;
     WidgetInvoke { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: String } => "widget.invoke", true;
-    WidgetActivate { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: Option<String>, cols: u16, rows: u16 } => "widget.activate", true;
+    WidgetActivate { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "widget.activate", true;
     ListTemplates {} => "widget.template.list", false;
     UpdateTemplates { revision: u64, templates: Vec<WidgetTemplate> } => "widget.template.update", true;
     DecodeTemplate { text: String } => "widget.template.decode", false;
@@ -207,6 +243,20 @@ define_actions! {
     ClearStatus { workspace_id: WorkspaceId, source: Option<String> } => "status.clear", true;
     SetAgentStatus { pane_id: PaneId, state: AgentState } => "status.set_agent", true;
     ReadActivity { workspace_id: WorkspaceId, after: Option<ActivityCursor> } => "workspace.activity", false;
+}
+
+impl ActionKind {
+    pub const fn is_client_local(self) -> bool {
+        matches!(
+            self,
+            Self::ClipboardReadText
+                | Self::ClipboardWriteText
+                | Self::PickOpen
+                | Self::PickSave
+                | Self::OpenUrl
+                | Self::OpenEditor
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +379,180 @@ pub struct SessionInspection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reply_schema(id: &str) -> &serde_json::Value {
+        &definitions()
+            .iter()
+            .find(|action| action.id == id)
+            .unwrap()
+            .output_schema
+    }
+
+    fn wire_reply(result: ActionValue) -> serde_json::Value {
+        serde_json::to_value(ActionReply {
+            result,
+            cursor: EventCursor {
+                epoch: Uuid::new_v4(),
+                sequence: 1,
+            },
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn resize_claim_and_preview_schemas_preserve_success_invariants() {
+        let schema = reply_schema("terminal.take_resize_ownership");
+        let mut reply = wire_reply(ActionValue::ResizeOwner {
+            owner: Some(Uuid::new_v4()),
+        });
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["owner"] = json!(null);
+        assert!(!schema::accepts(schema, &reply));
+
+        let schema = reply_schema("terminal.preview_image");
+        let mut reply = wire_reply(
+            ResponsePayload::ImagePreview(crate::rpc::ImagePreview {
+                width: 1,
+                height: 1,
+                rgba: vec![0, 0, 0, 255],
+            })
+            .into(),
+        );
+        assert!(schema::accepts(schema, &reply));
+        for width in [0, crate::rpc::ImagePreview::MAX_EDGE + 1] {
+            reply["result"]["value"]["ImagePreview"]["width"] = json!(width);
+            assert!(!schema::accepts(schema, &reply));
+        }
+    }
+
+    #[test]
+    fn workbench_replies_describe_fields_emitted_even_when_defaulted() {
+        use crate::workbench::{
+            CommandOutput, NamedSource, PaneWidgets, WidgetDefinition, WidgetResult, WidgetSource,
+            WidgetTemplate, WorkbenchState, WorkspaceCommand,
+        };
+
+        let mut document = WorkspaceDocument::new("Fixture".into());
+        document.pane_widgets = Some(PaneWidgets::default());
+        document.templates.push(WidgetTemplate {
+            id: "fixture".into(),
+            name: "Fixture widget".into(),
+            definition: WidgetDefinition {
+                sources: vec![NamedSource {
+                    id: "fixture".into(),
+                    source: WidgetSource::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["printf".into(), "ready".into()],
+                            env: vec![],
+                            timeout_seconds: None,
+                        },
+                        refresh: Default::default(),
+                        output: CommandOutput::Text { contains: None },
+                    },
+                }],
+                ..WidgetDefinition::default()
+            },
+        });
+        let state = WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        };
+        let schema = reply_schema("settings.update");
+        for reply in [
+            ResponsePayload::Workbench(state.clone()),
+            ResponsePayload::WorkbenchConflict(state),
+        ] {
+            let value = wire_reply(reply.into());
+            assert!(reply_matches_schema(schema, &value));
+            for (path, field) in [
+                ("/document", "assignments"),
+                ("/document/pane_widgets", "service"),
+                ("/document/pane_widgets/service", "preset"),
+                ("/document/templates/0/definition", "sources"),
+                ("/document/templates/0/definition/display", "summary"),
+                ("/document/templates/0/definition/sources/0", "refresh"),
+                ("/document/templates/0/definition/sources/0/command", "env"),
+                (
+                    "/document/templates/0/definition/sources/0/output",
+                    "contains",
+                ),
+            ] {
+                let mut malformed = value.clone();
+                let reply = malformed["result"]["value"]
+                    .as_object_mut()
+                    .unwrap()
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                assert!(
+                    reply
+                        .pointer_mut(path)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(field)
+                        .is_some()
+                );
+                assert!(!reply_matches_schema(schema, &malformed), "{path}/{field}");
+            }
+        }
+
+        let schema = reply_schema("widget.preview");
+        let mut value = wire_reply(
+            ResponsePayload::WidgetResult(WidgetResult {
+                label: "Fixture".into(),
+                level: crate::StatusLevel::Info,
+                details: vec![],
+                element_values: Default::default(),
+            })
+            .into(),
+        );
+        assert!(schema::accepts(schema, &value));
+        value["result"]["value"]["WidgetResult"]
+            .as_object_mut()
+            .unwrap()
+            .remove("details");
+        assert!(!schema::accepts(schema, &value));
+
+        let request = json!({
+            "request_id": Uuid::new_v4(),
+            "request": {
+                "action": "settings.update", "workspace_id": WorkspaceId::new(),
+                "revision": 1, "document": {
+                    "version": 1, "name": "Fixture", "pane_widgets": {},
+                    "templates": [{"id": "fixture", "name": "Fixture widget", "definition": {}}]
+                }
+            }
+        });
+        assert!(ActionCall::from_json(request.to_string().as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn reply_validation_rejects_invalid_cursors_and_truncated_detail_pairs() {
+        use crate::workbench::WidgetResult;
+
+        let schema = reply_schema("widget.preview");
+        let actual = wire_reply(
+            ResponsePayload::WidgetResult(WidgetResult {
+                label: "Fixture".into(),
+                level: crate::StatusLevel::Info,
+                details: vec![("Status".into(), "Ready".into())],
+                element_values: Default::default(),
+            })
+            .into(),
+        );
+        assert!(reply_matches_schema(schema, &actual));
+        assert!(!reply_matches_schema(&json!({}), &actual));
+
+        let mut malformed_cursor = actual.clone();
+        malformed_cursor["cursor"]["epoch"] = json!("not-a-uuid");
+        assert!(!reply_matches_schema(schema, &malformed_cursor));
+
+        let mut short_tuple = actual;
+        short_tuple["result"]["value"]["WidgetResult"]["details"][0] = json!(["Status"]);
+        assert!(!reply_matches_schema(schema, &short_tuple));
+    }
 
     #[test]
     fn session_inspection_accepts_older_responses_without_persistence_health() {

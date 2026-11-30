@@ -6,7 +6,7 @@ record!(WorkbenchState {
     revision: u64,
     document: WorkspaceDocument,
 } optional {
-    repo_baseline: Option<WorkspaceDocument>,
+    repo_baseline: WorkspaceDocument,
 });
 
 record!(WidgetLibrary {
@@ -16,7 +16,7 @@ record!(WidgetLibrary {
 
 record!(MergeConflict {
     path: String,
-} optional {
+} defaulted {
     base: Option<String>,
     local: Option<String>,
     incoming: Option<String>,
@@ -41,17 +41,16 @@ record!(WorkspaceCreationPreview {
 record!(WorkspaceDocument {
     version: u32,
     name: String,
-} optional {
+} defaulted {
     assignments: Vec<Assignment>,
     layout: WorkbenchLayout,
-    pane_widgets: Option<PaneWidgets>,
     templates: Vec<WidgetTemplate>,
     widgets: Vec<WidgetInstance>,
+} optional {
+    pane_widgets: Option<PaneWidgets>,
 });
 
-record!(PaneWidgets {
-
-} optional {
+record!(PaneWidgets {} defaulted {
     service: WidgetConfig,
     runner: WidgetConfig,
     service_enabled: Option<bool>,
@@ -60,9 +59,7 @@ record!(PaneWidgets {
     hide_cargo_check: bool,
 });
 
-record!(WorkbenchLayout {
-
-} optional {
+record!(WorkbenchLayout {} defaulted {
     split_view: bool,
     splits: BTreeMap<String, u16>,
 });
@@ -82,9 +79,7 @@ record!(WidgetInstance {
     definition: Option<WidgetDefinition>,
 });
 
-record!(WidgetDefinition {
-
-} optional {
+record!(WidgetDefinition {} defaulted {
     sources: Vec<NamedSource>,
     display: WidgetDisplay,
     rules: Vec<WidgetRule>,
@@ -93,38 +88,35 @@ record!(WidgetDefinition {
 
 record!(WorkspaceCommand {
     argv: Vec<String>,
-} optional {
+} defaulted {
     env: Vec<String>,
+} optional {
     timeout_seconds: Option<u32>,
 });
 
-record!(RefreshPolicy {
-
-} optional {
+record!(RefreshPolicy {} defaulted {
     interval_seconds: Option<u32>,
     on_runner_completion: bool,
 });
 
-record!(WidgetDisplay {
-
-} optional {
+record!(WidgetDisplay {} defaulted {
     icon: Option<String>,
-    style: WidgetStyle,
-    primary_action: Option<String>,
     summary: Vec<WidgetField>,
     details: Vec<WidgetField>,
+} optional {
+    style: WidgetStyle,
+    primary_action: Option<String>,
     elements: Vec<WidgetElement>,
     appearance: WidgetAppearance,
 });
 
-record!(WidgetAppearance {
-
-} optional {
-    accent: Option<String>,
-    width: Option<u16>,
+record!(WidgetAppearance {} defaulted {
     density: WidgetDensity,
     surface: WidgetSurface,
     status: WidgetStatusPresentation,
+} optional {
+    accent: Option<String>,
+    width: Option<u16>,
 });
 
 record!(WidgetField {
@@ -143,8 +135,8 @@ record!(WidgetRule {
 record!(WidgetResult {
     label: String,
     level: StatusLevel,
-} optional {
     details: Vec<(String, String)>,
+} optional {
     element_values: BTreeMap<String, BTreeMap<String, String>>,
 });
 
@@ -175,13 +167,18 @@ shape!(
 );
 shape!(
     WidgetActionResult,
+    widget_action_result(WidgetResult::shape()),
+    reply widget_action_result(WidgetResult::reply_shape())
+);
+
+fn widget_action_result(output: serde_json::Value) -> serde_json::Value {
     json!({"anyOf": [
         fields(json!({"Pane": PaneId::shape()})),
         fields(json!({"OpenUrl": String::shape()})),
-        fields(json!({"Output": WidgetResult::shape()})),
+        fields(json!({"Output": output})),
         fields(json!({"RunnerStarted": PaneSummary::shape()}))
     ]})
-);
+}
 
 fn kind(id: &str, required: serde_json::Value, optional: serde_json::Value) -> serde_json::Value {
     let mut properties = required.as_object().unwrap().clone();
@@ -193,13 +190,19 @@ fn kind(id: &str, required: serde_json::Value, optional: serde_json::Value) -> s
 
 shape!(
     CommandOutput,
+    command_output(false),
+    reply command_output(true)
+);
+
+fn command_output(reply: bool) -> serde_json::Value {
+    let text = json!({"contains": Option::<String>::shape()});
     json!({"anyOf": [
         kind("exit_status", json!({}), json!({})),
-        kind("text", json!({}), json!({"contains": Option::<String>::shape()})),
+        if reply { kind("text", text, json!({})) } else { kind("text", json!({}), text) },
         kind("json", json!({}), json!({})),
         kind("widget_result", json!({}), json!({}))
     ]})
-);
+}
 shape!(
     WidgetCondition,
     json!({"anyOf": [
@@ -219,28 +222,63 @@ shape!(
         kind("button", json!({"action": String::shape()}), json!({}))
     ]})
 );
-shape!(NamedSource, {
+shape!(NamedSource, named_source(false), reply named_source(true));
+
+fn named_source(reply: bool) -> serde_json::Value {
     let id = || json!({"id": String::shape()});
+    let with_defaults = |variant, mut required: serde_json::Value, defaults: serde_json::Value| {
+        if reply {
+            required
+                .as_object_mut()
+                .unwrap()
+                .extend(defaults.as_object().unwrap().clone());
+            kind(variant, required, json!({}))
+        } else {
+            kind(variant, required, defaults)
+        }
+    };
+    let (command, refresh, output, config) = if reply {
+        (
+            WorkspaceCommand::reply_shape(),
+            RefreshPolicy::reply_shape(),
+            CommandOutput::reply_shape(),
+            WidgetConfig::reply_shape(),
+        )
+    } else {
+        (
+            WorkspaceCommand::shape(),
+            RefreshPolicy::shape(),
+            CommandOutput::shape(),
+            WidgetConfig::shape(),
+        )
+    };
     json!({"anyOf": [
         kind("git", id(), json!({})),
-        kind("port", id(), json!({"port": Option::<u16>::shape(), "service": Option::<String>::shape()})),
-        kind("container", id(), json!({"name": Option::<String>::shape()})),
-        kind("runner", id(), json!({"assignment": Option::<String>::shape()})),
+        with_defaults("port", id(), json!({"port": Option::<u16>::shape(), "service": Option::<String>::shape()})),
+        with_defaults("container", id(), json!({"name": Option::<String>::shape()})),
+        with_defaults("runner", id(), json!({"assignment": Option::<String>::shape()})),
         kind("published", json!({"id": String::shape(), "key": String::shape()}), json!({})),
-        kind("command", json!({"id": String::shape(), "command": WorkspaceCommand::shape()}), json!({
-            "refresh": RefreshPolicy::shape(), "output": CommandOutput::shape()
+        with_defaults("command", json!({"id": String::shape(), "command": command}), json!({
+            "refresh": refresh, "output": output
         })),
-        kind("pane", json!({"id": String::shape(), "role": PaneRole::shape(), "config": WidgetConfig::shape()}), json!({}))
+        kind("pane", json!({"id": String::shape(), "role": PaneRole::shape(), "config": config}), json!({}))
     ]})
-});
-shape!(NamedAction, {
+}
+
+shape!(
+    NamedAction,
+    named_action(WorkspaceCommand::shape()),
+    reply named_action(WorkspaceCommand::reply_shape())
+);
+
+fn named_action(command_shape: serde_json::Value) -> serde_json::Value {
     let common = || json!({"id": String::shape(), "label": String::shape()});
     let mut role = common();
     role["role"] = PaneRole::shape();
     let mut url = common();
     url["url"] = String::shape();
     let mut command = common();
-    command["command"] = WorkspaceCommand::shape();
+    command["command"] = command_shape;
     json!({"anyOf": [
         kind("diff", common(), json!({})),
         kind("terminal", role.clone(), json!({})),
@@ -248,4 +286,4 @@ shape!(NamedAction, {
         kind("open_url", url, json!({})),
         kind("command", command, json!({"run_in_runner": bool::shape()}))
     ]})
-});
+}

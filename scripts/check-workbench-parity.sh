@@ -18,7 +18,9 @@ CARGO_TARGET_DIR=$(cd -- "$target" && pwd -P)
 export CARGO_TARGET_DIR
 export DAEDALUS_TEST_BIN_DIR="$CARGO_TARGET_DIR/debug"
 
-cargo test --workspace --exclude daedalus-ui --locked -- --format pretty | tee "$scratch/typed.log"
+mkdir -- "$scratch/typed-actions"
+DAEDALUS_TYPED_PARITY_DIR="$scratch/typed-actions" \
+    cargo test --workspace --exclude daedalus-ui --locked -- --format pretty | tee "$scratch/typed.log"
 cargo test --locked -p daedalus-ui -- --format pretty | tee "$scratch/native.log"
 cargo test --locked -p daedalus-ui --test linux_desktop -- --ignored --format pretty | tee "$scratch/desktop.log"
 cargo build --locked -p daedalusd -p daedalus-ctl
@@ -27,5 +29,6 @@ node --test --test-reporter=tap scripts/tests/workbench_browser*.cjs | tee "$scr
 "$DAEDALUS_TEST_BIN_DIR/daedalus-ctl" rpc list --version 2 > "$scratch/actions.json"
 python3 scripts/generate_action_reference.py --check docs/reference/actions.md < "$scratch/actions.json"
 python3 scripts/check_workbench_parity.py "$scratch/actions.json" scripts/data/workbench-action-inventory.tsv \
+    --typed-evidence "$scratch/typed-actions" \
     --native "$scratch/native.log" "$scratch/desktop.log" \
     --browser "$scratch/browser.log" --typed "$scratch/typed.log"

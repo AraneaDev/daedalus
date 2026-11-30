@@ -59,26 +59,29 @@ pub(super) fn edit_text(text: &str) -> Result<EditedDocument, ClientError> {
 fn editor_command(configured: &OsStr) -> Result<Command, ClientError> {
     // An existing literal executable path need not be quoted, even if it
     // contains spaces. Also preserve native paths that are not valid UTF-8.
-    let Some(text) = configured
+    let mut command = match configured
         .to_str()
         .filter(|_| !Path::new(configured).is_file())
-    else {
-        return Ok(Command::new(configured));
+    {
+        None => Command::new(configured),
+        Some(text) => {
+            #[cfg(windows)]
+            let words = split_windows_arguments(text);
+            #[cfg(not(windows))]
+            let words = shell_words::split(text).map_err(|_| ());
+            let mut words = words
+                .map_err(|_| "Could not parse editor command arguments. Check the quotes.")?
+                .into_iter();
+            let executable = words
+                .next()
+                .filter(|program| !program.is_empty())
+                .ok_or("The editor command does not specify an executable.")?;
+            let mut command = Command::new(executable);
+            command.args(words);
+            command
+        }
     };
-
-    #[cfg(windows)]
-    let words = split_windows_arguments(text);
-    #[cfg(not(windows))]
-    let words = shell_words::split(text).map_err(|_| ());
-    let mut words = words
-        .map_err(|_| "Could not parse editor command arguments. Check the quotes.")?
-        .into_iter();
-    let executable = words
-        .next()
-        .filter(|program| !program.is_empty())
-        .ok_or("The editor command does not specify an executable.")?;
-    let mut command = Command::new(executable);
-    command.args(words);
+    command.env_remove("DAEDALUS_AUTH_TOKEN");
     Ok(command)
 }
 
@@ -134,6 +137,20 @@ pub(super) fn write_output(path: Option<&Path>, text: &str) -> Result<(), Client
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_commands_exclude_the_daemon_token() {
+        let executable = std::env::current_exe().unwrap();
+        for editor in [executable.as_os_str(), OsStr::new("editor --wait")] {
+            let command = editor_command(editor).unwrap();
+            assert_eq!(
+                command
+                    .get_envs()
+                    .find(|(key, _)| *key == "DAEDALUS_AUTH_TOKEN"),
+                Some((OsStr::new("DAEDALUS_AUTH_TOKEN"), None))
+            );
+        }
+    }
 
     #[test]
     fn windows_editor_arguments_preserve_paths_quotes_and_empty_arguments() {

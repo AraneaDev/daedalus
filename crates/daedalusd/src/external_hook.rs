@@ -1,5 +1,6 @@
 use crate::registry::Registry;
 use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
 use daedalus_proto::{AgentState, PaneId, StatusLevel, WorkspaceId};
 use serde::Deserialize;
@@ -213,7 +214,7 @@ async fn process_line(raw: &[u8], registry: &Registry) {
                 return;
             };
             (
-                "status.publish",
+                ActionKind::PublishStatus,
                 registry
                     .publish_external_status_tracked(
                         ingest.workspace_id,
@@ -233,7 +234,7 @@ async fn process_line(raw: &[u8], registry: &Registry) {
                 return;
             };
             (
-                "status.clear",
+                ActionKind::ClearStatus,
                 registry
                     .clear_external_status_tracked(
                         ingest.workspace_id,
@@ -253,7 +254,7 @@ async fn process_line(raw: &[u8], registry: &Registry) {
                 return;
             };
             (
-                "status.set_agent",
+                ActionKind::SetAgentStatus,
                 registry
                     .set_agent_state_tracked(
                         ingest.pane_id,

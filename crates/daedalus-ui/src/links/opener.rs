@@ -229,6 +229,7 @@ pub fn open_link(link: &DetectedLink, editor: Option<&str>) -> std::io::Result<(
 
     Command::new(&program)
         .args(&args)
+        .env_remove("DAEDALUS_AUTH_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

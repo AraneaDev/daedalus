@@ -26,6 +26,61 @@ fn v2_calls_round_trip_over_named_messagepack() {
 }
 
 #[test]
+fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
+    let catalog = daedalus_proto::actions_v2::catalog();
+    let properties = |id: &str| {
+        &catalog
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap()
+            .input_schema["properties"]["request"]["properties"]
+    };
+    for action in [
+        "setup.save_and_launch",
+        "setup.launch_reviewed",
+        "setup.install",
+        "terminal.spawn",
+        "terminal.replace_agent",
+        "terminal.resize",
+        "widget.activate",
+    ] {
+        for (field, maximum) in [("cols", 320), ("rows", 120)] {
+            assert_eq!(properties(action)[field]["minimum"], 1, "{action}.{field}");
+            assert_eq!(
+                properties(action)[field]["maximum"],
+                maximum,
+                "{action}.{field}"
+            );
+        }
+    }
+    assert_eq!(
+        properties("setup.launch_runner")["cols"]["maximum"],
+        u16::MAX
+    );
+
+    let mut call = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {"action": "terminal.resize", "pane_id": Uuid::new_v4(), "cols": 1, "rows": 1}
+    });
+    for (cols, rows, valid) in [
+        (1, 1, true),
+        (320, 120, true),
+        (0, 120, false),
+        (320, 0, false),
+        (321, 120, false),
+        (320, 121, false),
+    ] {
+        call["request"]["cols"] = json!(cols);
+        call["request"]["rows"] = json!(rows);
+        assert_eq!(
+            ActionCall::from_json(call.to_string().as_bytes()).is_ok(),
+            valid,
+            "{cols} × {rows}"
+        );
+    }
+}
+
+#[test]
 fn v2_does_not_remove_v1_actions_and_rejects_unknown_fields() {
     let ids = action_ids();
     for entry in daedalus_proto::actions::catalog() {

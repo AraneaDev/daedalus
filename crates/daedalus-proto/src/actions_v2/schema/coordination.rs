@@ -67,17 +67,28 @@ shape!(
     ]})
 );
 
-pub(super) fn reply(id: &str) -> Value {
-    let updated = || tagged("updated", json!({"sequence": u64::shape()}));
+pub(super) enum ReplyShape {
+    Members,
+    Board,
+    DispatchDecision,
+    Dispatched,
+    Claimed,
+    Inbox,
+    Timeline,
+    Updated,
+}
+
+pub(super) fn reply(kind: ReplyShape) -> Value {
+    use ReplyShape::*;
     let dispatched = || tagged("dispatched", json!({"task": Task::shape()}));
-    match id {
-        "agent.list" => tagged(
+    match kind {
+        Members => tagged(
             "members",
             json!({
                 "orchestrator": Option::<String>::shape(), "participants": Vec::<Participant>::shape()
             }),
         ),
-        "agent.board" => {
+        Board => {
             let mut schema = tagged(
                 "board",
                 json!({
@@ -89,18 +100,18 @@ pub(super) fn reply(id: &str) -> Value {
             schema["properties"]["managed_busy"] = Vec::<String>::shape();
             schema
         }
-        "agent.dispatch" | "agent.dispatch_checked" => json!({"anyOf": [
+        DispatchDecision => json!({"anyOf": [
             tagged("proposed", json!({"task": Task::shape()})), dispatched()
         ]}),
-        "agent.approve" => dispatched(),
-        "agent.claim" => tagged("claimed", json!({"task": Option::<Task>::shape()})),
-        "agent.inbox" => tagged(
+        Dispatched => dispatched(),
+        Claimed => tagged("claimed", json!({"task": Option::<Task>::shape()})),
+        Inbox => tagged(
             "inbox",
             json!({
                 "tasks": Vec::<Task>::shape(), "messages": EventPage::shape()
             }),
         ),
-        "agent.timeline" => tagged("timeline", json!({"page": EventPage::shape()})),
-        _ => updated(),
+        Timeline => tagged("timeline", json!({"page": EventPage::shape()})),
+        Updated => tagged("updated", json!({"sequence": u64::shape()})),
     }
 }

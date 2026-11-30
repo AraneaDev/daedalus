@@ -43,6 +43,8 @@ daemon epoch returns the original result, epoch, and cursor while the reply is r
 Replaying a plan claim also requires the original attempt to still be active. The daemon
 keeps a bounded window of completed replies. If a reply expires, the same ID returns an
 error and the action stays consumed. Inspect the current state before starting a new action.
+For a managed plan whose writer stopped responding, follow the
+[writer recovery steps](../guide/agent-coordination.md#recover-an-interrupted-writer).
 
 Use `daedalus-ctl workspace create NAME --dir PATH --provision` to start the default
 terminals as part of workspace creation. The form without `--provision` leaves terminal
@@ -51,7 +53,8 @@ or `setup.launch_reviewed` to retry assignments from a saved setup baseline. The
 is still available with `daedalus-ctl rpc list`, and plain v1 action objects remain accepted.
 
 Legacy `pane spawn` and `pane resize` allow tall or wide terminals with up to
-262,144 visible cells. Typed actions accept up to 320 columns and 120 rows.
+262,144 visible cells, as does `setup.launch_runner`. The other typed actions that
+set terminal dimensions accept 1–320 columns and 1–120 rows.
 
 ## Loopback HTTP API
 
