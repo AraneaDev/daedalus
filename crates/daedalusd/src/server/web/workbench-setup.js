@@ -29,8 +29,10 @@ async function askWorkspace() {
 async function listRecentProjects() {
   const opening = ++recentProjectsOpening;
   const isCurrent = () => byId("create-workspace").open && recentProjectsOpening === opening;
+  const recent = byId("recent-projects");
   const list = byId("recent-list");
-  list.textContent = "Loading recent projects…";
+  recent.hidden = true;
+  list.replaceChildren();
   try {
     const projects = rpc(await execute("workspace.recent"), "RecentProjects");
     if (!isCurrent()) return;
@@ -54,9 +56,13 @@ async function listRecentProjects() {
       node.title = root;
       return node;
     });
-    list.replaceChildren(...(nodes.length ? nodes : [element("p", "No recent projects.")]));
+    list.replaceChildren(...nodes);
+    recent.hidden = nodes.length === 0;
   } catch (error) {
-    if (isCurrent()) list.textContent = error.message;
+    if (isCurrent()) {
+      list.textContent = error.message;
+      recent.hidden = false;
+    }
   }
 }
 

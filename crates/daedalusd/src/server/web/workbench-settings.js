@@ -136,7 +136,10 @@ for (const control of byId("settings-sections").querySelectorAll("button")) {
 byId("shared-settings-form").addEventListener("invalid", (event) => {
   const panel = event.target.closest("[data-settings-draft]");
   const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
-  if (panel?.hidden && event.target === firstInvalid) showSettingsSection(panel.dataset.settingsDraft);
+  if (event.target !== firstInvalid) return;
+  if (panel?.hidden) showSettingsSection(panel.dataset.settingsDraft);
+  const assignment = event.target.closest("#assignment-settings > fieldset");
+  if (assignment?.hidden) selectSettingsAssignment(assignment);
 }, true);
 
 function isCurrentSettingsView(view) {
@@ -157,7 +160,7 @@ function currentWidgetSettingsView() {
 async function showSettings() {
   const workspace = workspaceId;
   const view = { workspace, generation: workspaceGeneration };
-  Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null });
+  Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null });
   byId("settings-save").disabled = true;
   byId("settings-save-launch").disabled = true;
   byId("new-widget").disabled = true;
@@ -198,7 +201,10 @@ function replaceSettingsDraft(state) {
   setValue("settings-split-width", currentSplitPercent(doc.layout));
   const assignments = byId("assignment-settings");
   assignments.replaceChildren();
+  byId("settings-assignment-picker").replaceChildren();
   (doc.assignments ?? []).forEach((assignment) => addSettingsAssignment(assignment));
+  const selected = [...assignments.children].find((field) => field.dataset.id === browserSettings.assignmentId);
+  selectSettingsAssignment(selected ?? assignments.firstElementChild);
   populatePaneWidgetSettings(doc.pane_widgets);
   renderWidgetSettings();
   if (browserSettings.section === "templates") renderLibrary();
@@ -212,18 +218,40 @@ on("load-settings-current", "click", () => {
   else byId("settings-sections").querySelector(`[data-settings-section="${section}"]`).focus();
 });
 
+function selectSettingsAssignment(selected) {
+  browserSettings.assignmentId = selected?.dataset.id ?? null;
+  for (const field of byId("assignment-settings").children) {
+    field.hidden = field !== selected;
+    if (field.hidden) field.pickerButton.removeAttribute("aria-current");
+    else field.pickerButton.setAttribute("aria-current", "true");
+  }
+}
+
 function addSettingsAssignment(assignment = {}) {
   const container = byId("assignment-settings");
   const field = element("fieldset");
   const identity = "saved-assignment-" + crypto.randomUUID();
   field.dataset.id = assignment.id ?? crypto.randomUUID();
-  field.append(element("legend", assignment.name ?? "Launch assignment"));
+  field.hidden = true;
+  const heading = element("legend", assignment.name ?? "Launch assignment");
+  field.append(heading);
   const name = textInput();
   name.required = true;
   name.value = assignment.name ?? "";
   labeledInput(field, "Assignment name", identity + "-name", name);
   const role = selectOptions(Object.entries(roleLabels), assignment.role ?? "agent");
   labeledInput(field, "Role", identity + "-role", role);
+  const picker = button("", () => selectSettingsAssignment(field));
+  picker.setAttribute("aria-controls", identity);
+  field.id = identity;
+  field.pickerButton = picker;
+  const refreshPickerLabel = () => {
+    heading.textContent = name.value.trim() || "Launch assignment";
+    picker.textContent = heading.textContent + " · " + roleLabels[role.value];
+  };
+  name.addEventListener("input", refreshPickerLabel);
+  role.addEventListener("change", refreshPickerLabel);
+  refreshPickerLabel();
   const executable = textInput();
   executable.required = true;
   const executableValue = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
@@ -242,15 +270,23 @@ function addSettingsAssignment(assignment = {}) {
   const controls = element("div");
   controls.className = "controls";
   controls.append(label, button("Remove assignment", () => {
+    const next = field.nextElementSibling ?? field.previousElementSibling;
     field.remove();
-    byId("new-settings-assignment").focus();
+    picker.remove();
+    selectSettingsAssignment(next);
+    (next?.pickerButton ?? byId("new-settings-assignment")).focus();
   }));
   field.append(controls);
   field.inputs = { name, role, readExecutable: executableValue.read, args, launch };
   container.append(field);
-  return name;
+  byId("settings-assignment-picker").append(picker);
+  return field;
 }
-on("new-settings-assignment", "click", () => addSettingsAssignment().focus());
+on("new-settings-assignment", "click", () => {
+  const field = addSettingsAssignment();
+  selectSettingsAssignment(field);
+  field.inputs.name.focus();
+});
 
 const triStateOptions = [["default", "Project default"], ["true", "Show"], ["false", "Hide"]];
 function populatePaneWidgetSettings(value = {}) {
@@ -591,6 +627,24 @@ on("load-widget-results", "click", (event) => {
 function emptyDefinition() {
   return { sources: [], rules: [], actions: [], display: { summary: [], details: [], elements: [] } };
 }
+function showWidgetEditorPage(page) {
+  for (const section of byId("widget-editor-content").children) {
+    section.hidden = section.dataset.widgetPage !== page;
+  }
+  for (const control of byId("widget-editor-pages").children) {
+    if (control.dataset.widgetEditorPage === page) control.setAttribute("aria-current", "true");
+    else control.removeAttribute("aria-current");
+  }
+}
+for (const control of byId("widget-editor-pages").children) {
+  control.addEventListener("click", () => showWidgetEditorPage(control.dataset.widgetEditorPage));
+}
+byId("widget-form").addEventListener("invalid", (event) => {
+  const section = event.target.closest("[data-widget-page]");
+  const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
+  if (section?.hidden && event.target === firstInvalid) showWidgetEditorPage(section.dataset.widgetPage);
+}, true);
+
 async function openWidgetEditor(kind, item, definition = item?.definition, isCurrent = captureSettingsSection()) {
   if (!isCurrent()) return;
   const opening = ++editorOpening;
@@ -616,6 +670,7 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   byId("preview-widget-editor").disabled = !editorState.workspace;
   byId("preview-widget-editor").title = editorState.workspace ? "" : "Open a workspace to preview a widget.";
   populateEditor(item, definition);
+  showWidgetEditorPage("definition");
   byId("widget-editor-reload").hidden = true;
   byId("widget-editor-status").textContent = item?.template && kind === "widget" ? "Saving this definition will customize the widget." : "";
   byId("widget-preview-result").replaceChildren();

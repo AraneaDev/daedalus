@@ -442,8 +442,30 @@ function labeledPanes(panes) {
   });
 }
 
-function renderWorkspace(workspace) {
+function renderWorkspaceEmptyState(kind) {
   const empty = byId("empty-state");
+  if (empty.dataset.kind === kind) return;
+  const focused = empty.contains(document.activeElement);
+  empty.dataset.kind = kind;
+  empty.hidden = kind === "ready";
+  const states = {
+    workspace: ["No workspaces open", "Choose Workspaces → + Workspace.", "empty-create-workspace"],
+    terminal: ["No terminals open", "Choose Launch to start a session.", "empty-launch"],
+    unavailable: ["Workspaces are unavailable", "Check that the daemon is running, then retry.", "empty-retry"],
+  };
+  const [heading, hint, action] = states[kind] ?? [];
+  if (heading) byId("empty-heading").textContent = heading;
+  const hintNode = byId("empty-hint");
+  hintNode.textContent = hint ?? "";
+  hintNode.hidden = !hint;
+  for (const control of empty.querySelectorAll("button")) control.hidden = control.id !== action;
+  if (focused) {
+    const target = action ? byId(action) : byId("terminals").querySelector('[aria-current="true"]');
+    (target?.getClientRects().length ? target : railToggle).focus({ preventScroll: true });
+  }
+}
+
+function renderWorkspace(workspace) {
   byId("workspace-name").textContent = workspace?.name ?? "Daedalus";
   const branch = byId("workspace-branch");
   branch.textContent = workspace?.git_branch ?? "";
@@ -490,8 +512,7 @@ function renderWorkspace(workspace) {
     return [pane.id, name + (status === "exited" ? " · exited" : ""), [pane.launch_preset, status].filter(Boolean).join(" · "), pane.role];
   }), paneId, setPane);
   updateInputAvailability();
-  empty.hidden = Boolean(paneId);
-  if (!paneId) empty.textContent = workspace ? "This workspace has no open terminals." : "No open workspaces. Create a workspace to get started.";
+  renderWorkspaceEmptyState(paneId ? "ready" : workspace ? "terminal" : "workspace");
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
@@ -539,7 +560,7 @@ function refreshWorkspace(force = false) {
   stateFlight = loadWorkspace(read).catch((error) => {
     if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
-      if (!activeWorkspace) byId("empty-state").textContent = "Workspaces are unavailable.";
+      if (!activeWorkspace) renderWorkspaceEmptyState("unavailable");
     }
   }).finally(() => {
     stateFlight = null;
@@ -692,7 +713,7 @@ function safeTerminalLink(url) {
   } catch { return null; }
 }
 
-function rowNode(row, cursor, match) {
+function rowNode(row, cursor, highlights = []) {
   const node = element("span");
   node.className = "terminal-row";
   node.dataset.row = row.abs_row;
@@ -706,7 +727,12 @@ function rowNode(row, cursor, match) {
     if (flags.has("INVERSE")) [fg, bg] = [bg, fg];
     const url = row.links?.find(({ start, end }) => start <= col && col < end)?.url;
     const isCursor = cursor != null && col <= cursor && cursor < col + cell.width;
-    const highlighted = match && col + cell.width > match.start_col && col < match.end_col;
+    let highlighted = 0;
+    for (const [start, end, active] of highlights) {
+      if (col + cell.width <= start || col >= end) continue;
+      highlighted = active ? 2 : 1;
+      if (active) break;
+    }
     const key = JSON.stringify([cell.flags, fg, bg, url, isCursor, highlighted, cell.width]);
     const previous = runs.at(-1);
     if (previous?.key === key && cell.width === 1) {
@@ -732,6 +758,7 @@ function rowNode(row, cursor, match) {
     }
     if (run.isCursor) part.classList.add("terminal-cursor");
     if (run.highlighted) part.classList.add("terminal-match");
+    if (run.highlighted === 2) part.classList.add("terminal-match-active");
     if (run.fg !== "var(--terminal-text)") part.style.color = run.fg;
     if (run.bg !== "var(--well)") part.style.backgroundColor = run.bg;
     if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
@@ -791,7 +818,15 @@ function drawTerminal() {
   }
   renderDeferred = false;
   const rows = terminal.history ?? grid.rows_data;
-  reconcileTerminalRows(screen, rows, capture, terminal.history ? null : grid.cursor, terminal.matches[terminal.matchIndex]);
+  const highlights = terminal.matches.length ? new Map(rows.filter(Boolean).map((row) => [row.abs_row, []])) : null;
+  if (highlights) {
+    terminal.matches.forEach((match, index) => {
+      for (const span of [match, ...(match.continuations ?? [])]) {
+        highlights.get(span.abs_row)?.push([span.start_col, span.end_col, index === terminal.matchIndex]);
+      }
+    });
+  }
+  reconcileTerminalRows(screen, rows, capture, terminal.history ? null : grid.cursor, highlights);
   if (terminal.revealCursor && !terminal.history) {
     const request = terminal.historyRequest;
     // Text entry can scroll the hidden input into view after its event handler.
@@ -819,7 +854,7 @@ function revealCurrentCursor() {
   else if (cell.bottom > bottom) viewport.scrollTop += cell.bottom - bottom;
 }
 
-function reconcileTerminalRows(output, rows, focusFallback, cursor, match) {
+function reconcileTerminalRows(output, rows, focusFallback, cursor, highlights) {
   const focused = document.activeElement;
   const focusedLink = focused instanceof HTMLAnchorElement && output.contains(focused) ? {
     row: focused.closest(".terminal-row")?.dataset.row,
@@ -829,11 +864,11 @@ function reconcileTerminalRows(output, rows, focusFallback, cursor, match) {
   rows.forEach((row, index) => {
     if (!row) return;
     const column = cursor?.visible && index === cursor.row ? cursor.col : null;
-    const highlight = match?.abs_row === row.abs_row ? match :
-      match?.continuations?.find(({ abs_row }) => abs_row === row.abs_row);
+    const spans = highlights?.get(row.abs_row);
+    const highlight = spans?.length ? JSON.stringify(spans) : null;
     const old = output.children[index];
     if (old?.row === row && old.cursor === column && old.highlight === highlight) return;
-    const node = rowNode(row, column, highlight);
+    const node = rowNode(row, column, spans);
     Object.assign(node, { row, cursor: column, highlight });
     if (old) old.replaceWith(node);
     else output.append(node);
@@ -1139,7 +1174,7 @@ async function showMatch(index, isCurrent = captureFindScope()) {
   const showing = showTerminalRow(match.abs_row, isCurrent);
   const { historyRequest } = terminal;
   if (!(await showing) || !isCurrent() || historyRequest !== terminal.historyRequest) return;
-  const highlighted = screen.querySelector(".terminal-match");
+  const highlighted = screen.querySelector(".terminal-match-active");
   if (highlighted) {
     const view = viewport.getBoundingClientRect();
     const range = highlighted.getBoundingClientRect();
@@ -1335,7 +1370,7 @@ function argumentLines(value) {
   return value ? value.split("\n") : [];
 }
 
-on("workspace-actions", "click", () => {
+function openWorkspaceActions() {
   if (!activeWorkspace) return;
   const target = activeWorkspace.id;
   const actions = (activeWorkspace.manifest?.actions ?? []).map(({ id, label }) =>
@@ -1361,7 +1396,9 @@ on("workspace-actions", "click", () => {
       } catch (error) { announce(error.message, true); }
     }, "setup.launch_runner")));
   showDialog("workspace-menu");
-});
+}
+on("workspace-actions", "click", openWorkspaceActions);
+on("empty-launch", "click", openWorkspaceActions);
 
 const persistenceDescriptions = {
   TemporarySnapshotRejected: "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
@@ -1791,7 +1828,9 @@ async function showFailure() {
   const isCurrent = () => dialog.open && failureView === view && paneId === target && view.stillNavigating();
   traceTarget = null;
   byId("failure-status").textContent = "Loading failure trace…";
-  byId("failure-output").textContent = "";
+  byId("failure-metadata").hidden = true;
+  byId("failure-output-section").hidden = true;
+  byId("failure-diff-section").hidden = true;
   byId("failure-agent").replaceChildren();
   byId("forward-failure").disabled = true;
   if (byId("terminal-menu").open) swapDialog("terminal-menu", "failure-dialog");
@@ -1804,12 +1843,22 @@ async function showFailure() {
       return;
     }
     traceTarget = target;
-    byId("failure-output").textContent = [trace.command, trace.cwd, trace.git_branch, trace.output, trace.git_diff_stat].filter(Boolean).join("\n\n");
+    const metadata = byId("failure-metadata");
+    const entries = [
+      ["Exit status", trace.exit_code], ["Command", trace.command],
+      ["Working directory", trace.cwd], ["Branch", trace.git_branch],
+    ].filter(([, value]) => value != null && value !== "");
+    metadata.replaceChildren(...entries.flatMap(([label, value]) => [element("dt", label), element("dd", String(value))]));
+    metadata.hidden = false;
+    for (const [id, value] of [["failure-output", trace.output], ["failure-diff", trace.git_diff_stat]]) {
+      byId(id).textContent = value ?? "";
+      byId(id + "-section").hidden = !value;
+    }
     const agents = eligibleAgentPanes();
     byId("failure-agent").replaceChildren(...agents.map((agent, index) =>
       new Option((agent.launch_preset ?? "Agent") + " " + (index + 1), agent.id)));
     byId("forward-failure").disabled = !agents.length;
-    byId("failure-status").textContent = "Exit code " + trace.exit_code + (agents.length ? "" : " · Start an agent to forward this failure.");
+    byId("failure-status").textContent = agents.length ? "" : "Start an agent to forward this failure.";
   } catch (error) {
     if (isCurrent()) byId("failure-status").textContent = error.message;
   }
@@ -1899,6 +1948,8 @@ async function refreshAll(forcePersistence = false) {
   void pollTerminal();
 }
 on("refresh", "click", () => void refreshAll(true));
+on("empty-retry", "click", () => void refreshAll(true));
+on("empty-create-workspace", "click", () => void askWorkspace());
 
 const commands = byId("commands");
 const commandQuery = byId("command-query");

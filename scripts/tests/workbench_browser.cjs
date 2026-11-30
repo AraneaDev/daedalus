@@ -91,7 +91,7 @@ async function main() {
       await icon.decode();
       return icon.naturalWidth;
     }), 256);
-    await page.getByText("No open workspaces.").waitFor();
+  await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
     const workspace = cli(["workspace", "create", "Browser parity", "--dir", project]);
     const shell = "/bin/sh";
     const first = cli(["pane", "spawn", workspace, "--shell", shell]);
@@ -161,7 +161,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Close terminal" }).click();
     const closedInBrowser = await closeReply;
     assert(closedInBrowser.ok(), await closedInBrowser.text());
-    await page.getByText("This workspace has no open terminals.").waitFor();
+    await page.getByRole("heading", { name: "No terminals open", exact: true }).waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, []);
     const events = JSON.parse(cli(["rpc", "events", "--after", "0"]));
     assert.deepEqual(events.events
@@ -235,6 +235,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");
   await widget.getByLabel("Pin to workspace").check();
+  await widget.getByRole("button", { name: "Elements", exact: true }).click();
   await widget.getByRole("button", { name: "Add element" }).click();
   await widget.getByLabel("Label text").fill("Browser marker");
   await widget.getByRole("button", { name: "Save widget" }).click();
@@ -327,8 +328,10 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   await report.waitFor({ state: "hidden" });
   assert(!(await readBoard()).tasks.some((task) => task.id === claimed.id));
   await control("Activity").click();
-  await board.getByText("Terminal output verified", { exact: true }).waitFor();
-  await control("Create follow-up").click();
+  await control("Completed · browser-worker").click();
+  const resultDetails = board.getByRole("region", { name: "Result details" });
+  await resultDetails.getByText("Terminal output verified", { exact: true }).waitFor();
+  await control("Create follow-up", resultDetails).click();
   await compose.waitFor();
   assert.equal(await compose.getByLabel("Goal", { exact: true }).inputValue(), claimed.goal);
   assert.equal(await compose.getByLabel("Done when").inputValue(), completion);

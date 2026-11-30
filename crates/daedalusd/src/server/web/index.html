@@ -91,7 +91,15 @@
     </div>
     <main id="workbench" aria-labelledby="workspace-name" tabindex="-1">
       <div id="terminals-view">
-        <p id="empty-state" role="status">Connecting to the daemon…</p>
+        <section id="empty-state" aria-labelledby="empty-heading">
+          <div role="status">
+            <h2 id="empty-heading">Connecting to the daemon…</h2>
+            <p id="empty-hint" hidden></p>
+          </div>
+          <button type="button" id="empty-create-workspace" class="rail-icon" data-icon="add" data-agent-action="workspace.create_manual" hidden>Create workspace</button>
+          <button type="button" id="empty-launch" class="rail-icon" data-icon="launch" hidden>Open launch options</button>
+          <button type="button" id="empty-retry" hidden>Retry</button>
+        </section>
         <div id="terminal-layout" hidden>
           <section id="terminal-area" aria-labelledby="terminal-heading">
             <h2 id="terminal-heading" class="sr-only">Terminal</h2>
@@ -239,6 +247,13 @@
             </header>
             <div id="board-detail-content"></div>
           </section>
+          <section id="board-result-detail" aria-labelledby="board-result-heading" class="board-panel" hidden>
+            <header class="board-inspector-header">
+              <h2 id="board-result-heading" tabindex="-1">Result details</h2>
+              <button id="board-result-back" type="button" aria-label="Back to Activity">Back</button>
+            </header>
+            <div id="board-result-content"></div>
+          </section>
           <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
             <h2 id="board-operation-heading" tabindex="-1"></h2>
             <form id="board-operation-form">
@@ -269,22 +284,28 @@
 
   <dialog id="create-workspace" aria-labelledby="create-heading" data-testid="create-workspace-dialog">
     <h2 id="create-heading" class="dialog-icon" data-icon="folder">New workspace</h2>
-    <form id="workspace-form" data-testid="create-workspace-form">
-      <details id="recent-projects" open data-agent-action="workspace.recent">
+    <form id="workspace-form" class="workspace-composer" data-testid="create-workspace-form">
+      <div class="workspace-composer-field">
+        <label for="new-directory">Directory on daemon host</label>
+        <input id="new-directory" type="text" required autofocus>
+      </div>
+      <div class="workspace-composer-field">
+        <label for="new-name">Name</label>
+        <input id="new-name" type="text" required>
+      </div>
+      <div class="workspace-composer-field">
+        <label for="new-agent">Default agent</label>
+        <select id="new-agent">
+          <option value="shell">Shell</option>
+          <option value="codex">Codex</option>
+          <option value="claude">Claude</option>
+          <option value="agy">Antigravity</option>
+        </select>
+      </div>
+      <details id="recent-projects" open hidden data-agent-action="workspace.recent">
         <summary>Recent projects</summary>
         <div id="recent-list" class="button-list"></div>
       </details>
-      <label for="new-name">Name</label>
-      <input id="new-name" type="text" required autofocus>
-      <label for="new-directory">Directory on daemon host</label>
-      <input id="new-directory" type="text" required>
-      <label for="new-agent">Default agent</label>
-      <select id="new-agent">
-        <option value="shell">Shell</option>
-        <option value="codex">Codex</option>
-        <option value="claude">Claude</option>
-        <option value="agy">Antigravity</option>
-      </select>
       <details id="workspace-advanced">
         <summary>Advanced workspace options</summary>
         <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
@@ -295,7 +316,7 @@
       <div class="dialog-actions">
         <button id="cancel-create" type="button" data-close>Cancel</button>
         <button id="create-defaults" type="submit" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
-        <button id="create-empty" type="submit" data-agent-action="workspace.create_manual">Open without terminals</button>
+        <button id="create-empty" type="submit" data-agent-action="workspace.create_manual">Create only</button>
         <button id="submit-create" class="primary" type="submit" data-agent-action="setup.inspect">Review setup</button>
       </div>
     </form>
@@ -346,16 +367,21 @@
 
   <dialog id="worktrees" aria-labelledby="worktrees-heading">
     <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">Worktrees</h2>
-    <p id="worktree-root" class="mono"></p>
-    <div id="worktree-list" class="button-list"></div>
-    <form id="worktree-form" data-agent-action="worktree.create">
-      <label for="branch">Branch</label>
-      <input id="branch" type="text" required>
-      <fieldset>
+    <form id="worktree-form" class="workspace-composer" data-agent-action="worktree.create">
+      <div class="workspace-composer-field">
+        <label for="branch">Branch</label>
+        <input id="branch" type="text" required autofocus>
+      </div>
+      <fieldset class="worktree-branch-intent">
         <legend>Branch intent</legend>
         <label class="checkbox"><input type="radio" name="branch-intent" value="create" checked> Create a new branch</label>
         <label class="checkbox"><input type="radio" name="branch-intent" value="existing"> Use an existing branch</label>
       </fieldset>
+      <section id="worktree-picker" aria-labelledby="worktree-picker-heading">
+        <h3 id="worktree-picker-heading">Existing checkouts</h3>
+        <p id="worktree-root" class="mono"></p>
+        <div id="worktree-list" class="button-list"></div>
+      </section>
       <p id="worktree-status" role="status"></p>
       <div class="dialog-actions">
         <button type="button" data-close>Cancel</button>
@@ -428,10 +454,18 @@
     </form>
   </dialog>
 
-  <dialog id="failure-dialog" aria-labelledby="failure-heading">
+  <dialog id="failure-dialog" class="tool-output-dialog" aria-labelledby="failure-heading">
     <h2 id="failure-heading">Runner failure</h2>
     <p id="failure-status" role="status"></p>
-    <pre id="failure-output" tabindex="0"></pre>
+    <dl id="failure-metadata" class="output-metadata" hidden></dl>
+    <section id="failure-output-section" aria-labelledby="failure-output-heading" hidden>
+      <h3 id="failure-output-heading">Output</h3>
+      <pre id="failure-output" aria-labelledby="failure-output-heading" tabindex="0"></pre>
+    </section>
+    <section id="failure-diff-section" aria-labelledby="failure-diff-heading" hidden>
+      <h3 id="failure-diff-heading">Git diff</h3>
+      <pre id="failure-diff" aria-labelledby="failure-diff-heading" tabindex="0"></pre>
+    </section>
     <form id="failure-form" data-agent-action="terminal.forward_failure">
       <label for="failure-agent">Send to agent</label>
       <select id="failure-agent" required></select>
@@ -467,7 +501,7 @@
   </dialog>
   <dialog id="settings" aria-labelledby="settings-heading">
     <header><h2 id="settings-heading" class="dialog-icon" data-icon="settings">Workspace settings</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
-    <nav id="settings-sections" class="controls dialog-nav" aria-label="Settings sections">
+    <nav id="settings-sections" class="controls dialog-nav settings-rail" aria-label="Settings sections">
       <button type="button" data-settings-section="shared" data-agent-action="settings.get">Workspace</button>
       <button type="button" data-settings-section="launch">Launch presets</button>
       <button type="button" data-settings-section="pane">Pane widgets</button>
@@ -510,8 +544,9 @@
           </section>
           <section id="saved-assignment-settings" data-settings-draft="launch" hidden>
             <h3>Launch presets</h3>
+            <button id="new-settings-assignment" class="dialog-icon" data-icon="add" type="button">Add assignment</button>
+            <div id="settings-assignment-picker" role="group" aria-label="Saved launch presets"></div>
             <div id="assignment-settings"></div>
-            <button id="new-settings-assignment" type="button">Add assignment</button>
             <ul id="settings-launch-outcomes" hidden></ul>
             <button type="button" id="settings-retry-launch" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>
           </section>
@@ -548,49 +583,65 @@
   <dialog id="widget-editor" aria-labelledby="widget-editor-heading">
     <h2 id="widget-editor-heading" class="dialog-icon" data-icon="settings">New widget</h2>
     <form id="widget-form">
-      <label for="widget-id">Widget ID</label><input id="widget-id" type="text" required>
-      <label for="widget-name">Widget name</label><input id="widget-name" type="text" required>
-      <label class="checkbox" id="widget-pinned-label"><input id="widget-pinned" type="checkbox"> Pin to workspace</label>
-      <div class="form-grid">
-        <label for="widget-style">Style</label>
-        <select id="widget-style"><option value="badge">Badge</option><option value="button">Button</option><option value="led">LED</option></select>
-        <label for="widget-icon">Icon</label><input id="widget-icon" type="text">
-        <label for="widget-accent">Accent (#RRGGBB)</label><input id="widget-accent" type="text" pattern="#[0-9a-fA-F]{6}">
-        <label for="widget-width">Preferred width</label><input id="widget-width" type="number" min="110" max="1024">
-        <label for="widget-density">Density</label>
-        <select id="widget-density"><option value="compact">Compact</option><option value="standard">Standard</option><option value="spacious">Spacious</option></select>
-        <label for="widget-surface">Surface</label>
-        <select id="widget-surface"><option value="automatic">Automatic</option><option value="flat">Flat</option><option value="outline">Outline</option></select>
-        <label for="widget-status-option">Status display</label>
-        <select id="widget-status-option"><option value="light_and_text">Light and text</option><option value="light">Light</option><option value="text">Text</option></select>
+      <nav class="settings-rail controls" id="widget-editor-pages" aria-label="Widget editor sections">
+        <button type="button" data-widget-editor-page="definition" aria-controls="widget-editor-definition" aria-current="true">Definition</button>
+        <button type="button" data-widget-editor-page="appearance" aria-controls="widget-editor-appearance">Appearance</button>
+        <button type="button" data-widget-editor-page="elements" aria-controls="widget-editor-elements">Elements</button>
+        <button type="button" data-widget-editor-page="advanced" aria-controls="widget-editor-advanced">Advanced</button>
+      </nav>
+      <div id="widget-editor-content">
+        <section id="widget-editor-definition" data-widget-page="definition">
+          <h3>Definition</h3>
+          <label for="widget-name">Widget name</label><input id="widget-name" type="text" required autofocus>
+          <label class="checkbox" id="widget-pinned-label"><input id="widget-pinned" type="checkbox"> Pin to workspace</label>
+        </section>
+        <section id="widget-editor-appearance" data-widget-page="appearance" hidden>
+          <h3>Appearance</h3>
+          <div class="form-grid">
+            <label for="widget-style">Style</label>
+            <select id="widget-style"><option value="badge">Badge</option><option value="button">Button</option><option value="led">LED</option></select>
+            <label for="widget-icon">Icon</label><input id="widget-icon" type="text">
+            <label for="widget-accent">Accent (#RRGGBB)</label><input id="widget-accent" type="text" pattern="#[0-9a-fA-F]{6}">
+            <label for="widget-width">Preferred width</label><input id="widget-width" type="number" min="110" max="1024">
+            <label for="widget-density">Density</label>
+            <select id="widget-density"><option value="compact">Compact</option><option value="standard">Standard</option><option value="spacious">Spacious</option></select>
+            <label for="widget-surface">Surface</label>
+            <select id="widget-surface"><option value="automatic">Automatic</option><option value="flat">Flat</option><option value="outline">Outline</option></select>
+            <label for="widget-status-option">Status display</label>
+            <select id="widget-status-option"><option value="light_and_text">Light and text</option><option value="light">Light</option><option value="text">Text</option></select>
+          </div>
+        </section>
+        <section id="widget-editor-elements" data-widget-page="elements" hidden>
+          <h3>Elements</h3>
+          <div id="widget-elements"></div>
+          <button id="add-widget-element" type="button">Add element</button>
+        </section>
+        <section id="widget-editor-advanced" data-widget-page="advanced" hidden>
+          <h3>Advanced</h3>
+          <label for="widget-id">Widget ID</label><input id="widget-id" type="text" required>
+          <label for="widget-primary-action">Primary action ID</label><input id="widget-primary-action" type="text">
+          <label for="widget-sources">Sources (JSON)</label><textarea id="widget-sources" rows="4" spellcheck="false" class="mono"></textarea>
+          <label for="widget-summary">Summary fields (JSON)</label><textarea id="widget-summary" rows="3" spellcheck="false" class="mono"></textarea>
+          <label for="widget-details">Detail fields (JSON)</label><textarea id="widget-details" rows="3" spellcheck="false" class="mono"></textarea>
+          <label for="widget-rules">Rules (JSON)</label><textarea id="widget-rules" rows="3" spellcheck="false" class="mono"></textarea>
+          <label for="widget-actions">Actions (JSON)</label><textarea id="widget-actions" rows="4" spellcheck="false" class="mono"></textarea>
+        </section>
       </div>
-      <fieldset>
-        <legend>Elements</legend>
-        <div id="widget-elements"></div>
-        <button id="add-widget-element" type="button">Add element</button>
-      </fieldset>
-      <details id="widget-advanced">
-        <summary>Sources, rules and actions</summary>
-        <label for="widget-primary-action">Primary action ID</label><input id="widget-primary-action" type="text">
-        <label for="widget-sources">Sources (JSON)</label><textarea id="widget-sources" rows="4" spellcheck="false" class="mono"></textarea>
-        <label for="widget-summary">Summary fields (JSON)</label><textarea id="widget-summary" rows="3" spellcheck="false" class="mono"></textarea>
-        <label for="widget-details">Detail fields (JSON)</label><textarea id="widget-details" rows="3" spellcheck="false" class="mono"></textarea>
-        <label for="widget-rules">Rules (JSON)</label><textarea id="widget-rules" rows="3" spellcheck="false" class="mono"></textarea>
-        <label for="widget-actions">Actions (JSON)</label><textarea id="widget-actions" rows="4" spellcheck="false" class="mono"></textarea>
-      </details>
-      <p id="widget-editor-status" role="status"></p>
-      <div id="widget-preview-result"></div>
-      <div class="dialog-actions">
-        <button id="back-widget-editor" type="button">Back to Settings</button>
-        <button id="preview-widget-editor" type="button" data-agent-action="widget.preview">Preview widget</button>
-        <button id="widget-editor-reload" type="button" hidden>Load current definition</button>
-        <button id="save-widget-editor" class="primary" type="submit">Save widget</button>
-      </div>
+      <footer id="widget-editor-footer">
+        <p id="widget-editor-status" role="status"></p>
+        <div id="widget-preview-result"></div>
+        <div class="dialog-actions">
+          <button id="back-widget-editor" type="button">Back to Settings</button>
+          <button id="preview-widget-editor" type="button" data-agent-action="widget.preview">Preview widget</button>
+          <button id="widget-editor-reload" type="button" hidden>Load current definition</button>
+          <button id="save-widget-editor" class="primary" type="submit">Save widget</button>
+        </div>
+      </footer>
     </form>
   </dialog>
 
-  <dialog id="widget-result-dialog" aria-labelledby="widget-result-heading">
-    <header><h2 id="widget-result-heading">Widget result</h2><button type="button" data-close>Close</button></header>
+  <dialog id="widget-result-dialog" class="tool-output-dialog" aria-labelledby="widget-result-heading">
+    <header><h2 id="widget-result-heading">Widget output</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
     <div id="widget-action-result"></div>
   </dialog>
 

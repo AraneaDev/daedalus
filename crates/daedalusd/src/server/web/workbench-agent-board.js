@@ -44,7 +44,7 @@ function showAgentBoard(focus = true) {
   const view = boardView = {
     workspace: workspaceId, generation: workspaceGeneration, pane: paneId, state: null,
     inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + workspaceId, ""),
-    timeline: emptyEventPage(), filter: "", details: null, operation: null,
+    timeline: emptyEventPage(), timelineResults: new Map(), filter: "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planSelection: planSelection(workspaceId),
   };
   byId("terminals-view").hidden = true;
@@ -67,6 +67,7 @@ function showAgentBoard(focus = true) {
   setValue("join-agent-name", "");
   byId("join-agent-hint").textContent = "";
   byId("board-detail").hidden = true;
+  byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = true;
   byId("board-operation-fields").replaceChildren();
   byId("agent-board").removeAttribute("aria-busy");
@@ -100,6 +101,7 @@ function selectBoardSection(view, section, load = true) {
   if (view.section !== section) {
     closeBoardOperation(view, false);
     closeTaskDetails(view, false);
+    closeResultDetails(view, false);
   }
   view.section = section;
   byId("board-new-goal").hidden = section !== "tasks";
@@ -185,8 +187,9 @@ async function writeBoard(view, action, fields, success, operation = null) {
   }
   const planAction = action === "agent.plan.apply";
   const readCurrent = () => planAction ? readPlanBoard(view) : readBoard(view);
-  const { section, details, operation: startingOperation } = view;
-  const sameSelection = () => view.section === section && view.details === details && view.operation === startingOperation;
+  const { section, details, resultDetail, operation: startingOperation } = view;
+  const sameSelection = () => view.section === section && view.details === details &&
+    view.resultDetail === resultDetail && view.operation === startingOperation;
   view.writing = true;
   byId("agent-board").setAttribute("aria-busy", "true");
   status("");
@@ -493,7 +496,15 @@ function boardBrief(task, includeGoal = false, inspector = false) {
   return brief;
 }
 function updateBoardPanel() {
-  byId("board-content").toggleAttribute("data-panel", !byId("board-detail").hidden || !byId("board-operation").hidden);
+  const content = byId("board-content");
+  if (!byId("board-operation").hidden) {
+    const action = boardView.operation.action;
+    content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join", "agent.send"].includes(action) ? "editor" : "inspector";
+  } else if (!byId("board-detail").hidden || !byId("board-result-detail").hidden) {
+    content.dataset.panel = "inspector";
+  } else {
+    delete content.dataset.panel;
+  }
 }
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
@@ -680,6 +691,7 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   confirm.dataset.agentAction = action;
   byId("board-operation-status").textContent = "";
   byId("board-detail").hidden = true;
+  byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = false;
   updateBoardPanel();
   renderGoalEntry(view);
@@ -695,12 +707,12 @@ function closeBoardOperation(view, focus = true) {
   byId("dispatch-task").hidden = false;
   renderGoalEntry(view);
   if (view.state) renderTaskDetails(view);
-  updateBoardPanel();
+  renderResultDetails(view);
   if (focus && operation.attentionOrigin) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
     const origin = operation.origin;
     (origin?.isConnected && origin.getClientRects().length && !origin.disabled
-      ? origin : boardDestination(view))?.focus();
+      ? origin : view.resultDetail !== null ? byId("board-result-heading") : boardDestination(view))?.focus();
   }
 }
 function updateBoardOperationOptions(view) {
@@ -942,6 +954,68 @@ on("inbox-participant", "change", () => {
   void readInbox(view);
 });
 
+function resultLabel(event) {
+  return (event.outcome === "blocked" ? "Blocked" : "Completed") + " · " + event.name;
+}
+
+function openResultDetails(view, sequence) {
+  if (!isCurrentBoard(view) || view.section !== "activity" || view.operation || !view.timelineResults.has(sequence)) return;
+  view.resultDetail = sequence;
+  renderResultDetails(view);
+  byId("board-result-heading").focus();
+}
+
+function closeResultDetails(view, focus = true) {
+  if (view.resultDetail === null) return;
+  const sequence = view.resultDetail;
+  view.resultDetail = null;
+  renderResultDetails(view);
+  if (focus) {
+    const result = [...byId("board-timeline-list").querySelectorAll("[data-result-sequence]")]
+      .find((button) => button.dataset.resultSequence === String(sequence));
+    (result ?? boardDestination(view))?.focus();
+  }
+}
+on("board-result-back", "click", () => closeResultDetails(boardView));
+
+function markSelectedResult(view) {
+  for (const control of byId("board-timeline-list").querySelectorAll("[data-result-sequence]")) {
+    if (control.dataset.resultSequence === String(view.resultDetail)) control.setAttribute("aria-current", "true");
+    else control.removeAttribute("aria-current");
+  }
+}
+
+function renderResultDetails(view) {
+  const panel = byId("board-result-detail");
+  panel.hidden = view.resultDetail === null || Boolean(view.operation);
+  if (!panel.hidden) {
+    const result = view.timelineResults.get(view.resultDetail);
+    const body = byId("board-result-content");
+    const hadFocus = body.contains(document.activeElement);
+    stableList(body, JSON.stringify([view.resultDetail, result]), () => {
+      if (!result) return [element("p", "This result is no longer available.")];
+      const { event, brief } = result;
+      const text = element("p", event.result);
+      text.className = "board-result";
+      const followup = button("Create follow-up", () => {
+        const selected = view.timelineResults.get(event.sequence);
+        if (isCurrentBoard(view) && view.section === "activity" && !view.operation &&
+            view.resultDetail === event.sequence && selected) {
+          openDispatch(view, selected.brief, selected.event.result);
+        }
+      }, "agent.dispatch");
+      return [
+        element("h3", resultLabel(event)),
+        brief ? boardBrief(brief, true, true) : element("p", "Task " + event.task),
+        text, followup,
+      ];
+    });
+    if (hadFocus && !body.contains(document.activeElement)) byId("board-result-heading").focus();
+  }
+  markSelectedResult(view);
+  updateBoardPanel();
+}
+
 function renderTimeline(view) {
   const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
   for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
@@ -950,30 +1024,24 @@ function renderTimeline(view) {
   for (const event of events) {
     if (event.kind === "task_proposed" || event.kind === "task_dispatched") briefs.set(event.task.id, event.task);
   }
+  view.timelineResults = new Map(events.filter(({ kind }) => kind === "task_finished")
+    .map((event) => [event.sequence, { event, brief: briefs.get(event.task) }]));
   const list = byId("board-timeline-list");
-  stableList(list, JSON.stringify(events), () => {
-    const expanded = new Set([...list.querySelectorAll("details[open]")].map((details) =>
-      details.closest("[data-focus-group]").dataset.focusGroup));
-    return events.slice().reverse().map((event) => {
-      if (event.kind !== "task_finished") return element("li", describeAgentEvent(event));
-      const item = element("li");
-      item.dataset.focusGroup = event.task;
-      const brief = briefs.get(event.task);
-      const outcome = event.outcome === "blocked" ? "Blocked" : "Completed";
-      const result = element("p", event.result);
-      result.className = "board-result";
-      item.append(element("h3", outcome + (brief ? " · " + brief.goal : "")));
-      item.append(element("p", event.name + (brief ? "" : " · Task " + event.task)));
-      if (brief) {
-        const details = element("details");
-        details.open = expanded.has(event.task);
-        details.append(element("summary", "Task brief"), boardBrief(brief));
-        item.append(details);
-      }
-      item.append(result, button("Create follow-up", () => openDispatch(view, brief, event.result), "agent.dispatch"));
-      return item;
-    });
-  }, "button, summary");
+  stableList(list, JSON.stringify(events), () => events.slice().reverse().map((event) => {
+    if (event.kind !== "task_finished") return element("li", describeAgentEvent(event));
+    const item = element("li");
+    item.className = "board-timeline-result";
+    item.dataset.focusGroup = event.sequence;
+    const open = button(resultLabel(event), () => openResultDetails(view, event.sequence));
+    open.dataset.resultSequence = event.sequence;
+    const preview = element("p", event.result.split(/\r?\n/, 1)[0]);
+    preview.className = "board-meta";
+    preview.id = "board-result-preview-" + event.sequence;
+    open.setAttribute("aria-describedby", preview.id);
+    item.append(open, preview);
+    return item;
+  }), "button");
+  renderResultDetails(view);
   byId("timeline-status").textContent = view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
     !events.length ? "The Agent Board has no recorded activity." : "";
 }
@@ -1004,6 +1072,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !view || !isCurrentBoard(view) || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (view.operation) backBoardOperation(view);
+  else if (view.resultDetail !== null) closeResultDetails(view);
   else if (view.details) closeTaskDetails(view);
   else if (view.attentionPlan && view.section === "tasks") closeAttentionPlan(view);
   else leaveAgentBoard();
