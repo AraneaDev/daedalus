@@ -105,10 +105,20 @@ setup and future updates to teammates. Preview an import before applying it. Rep
 updates retain local changes and offer a choice when the same field changed on
 both sides. Live terminals stay open.
 
-The CLI and desktop save workbench changes through the daemon. It caches open
-workspace documents and reads their saved state again when it reopens them.
-These commands use the
-workspace for the current directory unless supplied a workspace ID or directory.
+The CLI and desktop save workbench changes through the daemon. Reopening the UI
+or restarting the daemon restores settings for saved workspace registrations.
+Explicitly closing a workspace removes the registration. Export its configuration
+first if you want to use it after registering that directory again. Save the
+portable copy outside the worktree if you plan to remove the worktree.
+
+```sh
+daedalus-ctl workspace export --workspace ORIGINAL_ID --file /path/to/workbench-backup.toml
+daedalus-ctl workspace import --workspace NEW_ID --file /path/to/workbench-backup.toml --dry-run --json
+daedalus-ctl workspace import --workspace NEW_ID --file /path/to/workbench-backup.toml
+```
+
+These commands use the workspace for the current directory unless you supply a
+workspace ID or directory.
 
 ```sh
 daedalus-ctl widget template list
