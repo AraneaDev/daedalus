@@ -6,7 +6,7 @@ function createWidgetSurfaces({
   function renderPinnedWidgets(workspace, state, results) {
     const parent = byId("pinned-widgets");
     const widgets = state?.document.widgets.filter(({ pinned }) => pinned) ?? [];
-    const signature = JSON.stringify([workspace, state?.revision, widgets, [...results]]);
+    const signature = stringifyWorkbenchJson([workspace, state?.revision, widgets, [...results]]);
     parent.hidden = widgets.length === 0;
     stableList(parent, signature, () => widgets.map((widget) => {
       const card = element("article");
@@ -52,10 +52,11 @@ function createWidgetSurfaces({
           const value = result?.element_values?.[entry.source]?.[entry.field];
           const label = entry.label ?? entry.field;
           card.append(element("p", label + " · " + (value ?? "Unavailable")));
-          if (entry.kind === "progress" && Number.isFinite(Number(value)) && entry.max > 0) {
+          const maximum = Number(entry.max);
+          if (entry.kind === "progress" && Number.isFinite(Number(value)) && maximum > 0) {
             const progress = element("progress");
-            progress.max = entry.max;
-            progress.value = Math.max(0, Math.min(entry.max, Number(value)));
+            progress.max = maximum;
+            progress.value = Math.max(0, Math.min(maximum, Number(value)));
             progress.setAttribute("aria-label", label);
             card.append(progress);
           }

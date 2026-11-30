@@ -3,6 +3,7 @@
 let sharingTarget;
 let sharingReview;
 let sharingGeneration = 0;
+let sharingOpening = 0;
 function syncSharingControls() {
   const create = valueOf("sharing-target") === "new";
   const repository = document.querySelector('input[name="sharing-source"]:checked').value === "repo";
@@ -23,6 +24,7 @@ function clearSharingReview() {
   byId("sharing-comparison").replaceChildren();
 }
 async function showSharing() {
+  sharingOpening++;
   sharingTarget = workspaceId;
   byId("sharing-form").reset();
   byId("sharing-target").options[0].disabled = !sharingTarget;
@@ -35,14 +37,21 @@ async function showSharing() {
   showDialog("sharing");
   if (sharingTarget) await refreshRepoStatus(sharingTarget);
 }
-async function refreshRepoStatus(target) {
+function captureSharingView(target, reviewScoped = false) {
+  const opening = sharingOpening;
+  const generation = sharingGeneration;
+  const selection = workspaceGeneration;
+  return () => byId("sharing").open && sharingTarget === target && workspaceId === target &&
+    sharingOpening === opening && workspaceGeneration === selection && (!reviewScoped || sharingGeneration === generation);
+}
+async function refreshRepoStatus(target, isCurrent = captureSharingView(target)) {
   try {
     const status = await actionRpc("sharing.repo_status", { workspace_id: target }, "WorkspaceRepoStatus");
-    if (sharingTarget !== target || !byId("sharing").open) return;
+    if (!isCurrent()) return;
     byId("sharing-repo-status").textContent = status === null ? "No workspace TOML found in this repository." :
       status ? "Repository configuration is available to review." : "Repository configuration is up to date.";
   } catch {
-    byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
+    if (isCurrent()) byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
   }
 }
 on("open-sharing", "click", () => void showSharing());
@@ -88,7 +97,7 @@ function compareDocuments(current, proposed) {
     if (!document) continue;
     const item = element("div");
     item.append(element("h3", label));
-    const content = element("pre", JSON.stringify(document, null, 2));
+    const content = element("pre", stringifyWorkbenchJson(document, 2));
     content.tabIndex = 0;
     item.append(content);
     columns.push(item);
@@ -186,6 +195,8 @@ on("apply-sharing", "click", (event) => {
       }
       return;
     }
+    const target = review.preview.workspace_id;
+    const isCurrent = captureSharingView(target, true);
     let result;
     try {
       result = await execute("sharing.apply_import", {
@@ -193,22 +204,23 @@ on("apply-sharing", "click", (event) => {
         expected_assignments: review.preview.current.assignments,
       });
     } catch (error) {
+      if (!isCurrent()) return;
       if (error.code === "invalid_request" && review.preview.linked) {
         clearSharingReview();
         throw new Error("Repository configuration changed. Preview the import again.");
       }
       throw error;
     }
-    if (result.WorkbenchConflict) {
-      recordSettings(workspaceId, result.WorkbenchConflict);
-      clearSharingReview();
-      throw new Error("Workspace settings changed. Preview the import again.");
-    }
-    recordSettings(workspaceId, rpc(result, "Workbench"));
+    const conflict = result.WorkbenchConflict;
+    recordSettings(target, conflict ?? rpc(result, "Workbench"));
+    if (!isCurrent()) return;
     clearSharingReview();
+    if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
+    const canShowFeedback = captureSharingView(target, true);
     await refreshWorkspace(true);
+    if (!canShowFeedback()) return;
     byId("sharing-status").textContent = "Workspace settings imported.";
-    if (sharingTarget) void refreshRepoStatus(sharingTarget);
+    void refreshRepoStatus(target, canShowFeedback);
   });
 });
 

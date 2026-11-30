@@ -67,14 +67,61 @@ function updateConnectionNotice(id, message) {
   if (notice.textContent !== message) notice.textContent = message;
 }
 
+const workbenchJsonStrings = /"(?:[^"\\]|\\[\s\S])*"/g;
+const workbenchJsonTokens = /"(?:[^"\\]|\\[\s\S])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+// Preserve integer tokens that Number cannot represent. Temporary marker strings
+// are checked against the document so literal user strings keep their own type.
+function parseWorkbenchJson(source) {
+  const parsed = JSON.parse(source);
+  if (!/\d{16}/.test(source)) return parsed;
+  for (;;) {
+    const marker = "\0" + crypto.randomUUID() + ":";
+    let converted = false;
+    let collision = false;
+    const json = source.replace(workbenchJsonTokens, (token) => {
+      if (token[0] === '"') {
+        if (token.includes("\\") && JSON.parse(token).startsWith(marker)) collision = true;
+      } else if (/^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token))) {
+        converted = true;
+        return JSON.stringify(marker + token);
+      }
+      return token;
+    });
+    if (!converted) return parsed;
+    if (!collision) return JSON.parse(json, (_, value) =>
+      typeof value === "string" && value.startsWith(marker) ? BigInt(value.slice(marker.length)) : value);
+  }
+}
+
+function stringifyWorkbenchJson(value, space) {
+  for (;;) {
+    const marker = "\0" + crypto.randomUUID() + ":";
+    let converted = false;
+    let collision = false;
+    const json = JSON.stringify(value, (key, item) => {
+      if (key.startsWith(marker) || (typeof item === "string" && item.startsWith(marker))) collision = true;
+      if (typeof item !== "bigint") return item;
+      converted = true;
+      return marker + item;
+    }, space);
+    if (!converted) return json;
+    if (!collision) {
+      const prefix = JSON.stringify(marker).slice(0, -1);
+      return json.replace(workbenchJsonStrings, (token) => token.startsWith(prefix) ? token.slice(prefix.length, -1) : token);
+    }
+  }
+}
+
 async function request(path, payload, mutates = false) {
   if (!token) throw new Error("Open the workbench link printed by the daemon to connect.");
   const headers = { Authorization: "Bearer " + token };
   const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : 6000) };
+  const workbenchData = /^\/api\/v2\/actions\/(?:settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
   if (payload) {
     options.method = "POST";
     headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(payload);
+    options.body = workbenchData ? stringifyWorkbenchJson(payload) : JSON.stringify(payload);
     if (new TextEncoder().encode(options.body).length > 2 * 1024 * 1024) {
       throw new Error("This action exceeds the daemon’s 2 MiB request limit.");
     }
@@ -89,7 +136,8 @@ async function request(path, payload, mutates = false) {
     error.unconfirmed = mutates;
     throw error;
   }
-  const body = await response.json().catch(() => null);
+  const readBody = workbenchData ? response.text().then(parseWorkbenchJson) : response.json();
+  const body = await readBody.catch(() => null);
   if (!response.ok || !body) {
     const error = new Error(body?.error?.message || "Unexpected response. Refresh and try again.");
     error.code = body?.error?.code;
@@ -262,7 +310,7 @@ function renderWorkspace(workspace) {
   }
   if (!workspace?.panes.some(({ id }) => id === paneId)) {
     const preferred = workspace && storageGet(localStorage, "daedalus.browser.pane." + workspace.id);
-    setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null);
+    setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null, { automatic: true });
   }
   renderNavigation("terminals", labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
     const status = typeof pane.status === "string" ? pane.status : "exited";
@@ -375,7 +423,7 @@ const viewport = byId("terminal-viewport");
 const capture = byId("terminal-capture");
 const terminal = {
   generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
-  matches: [], matchIndex: -1, searchRequest: 0, navigation: 0,
+  matches: [], matchIndex: -1, searchRequest: 0, navigation: 0, paneSelection: 0,
 };
 let terminalFlightGeneration;
 let resizeTimer;
@@ -394,7 +442,8 @@ function updateInputAvailability() {
   capture.readOnly = typeof paneSummary()?.status !== "string";
 }
 
-function setPane(id) {
+function setPane(id, { automatic = false } = {}) {
+  if (!automatic) terminal.paneSelection++;
   if (paneId === id) return;
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   paneId = id;
@@ -1259,10 +1308,14 @@ on("pane-form", "submit", (event) => {
       shell: byId("pane-shell").value.trim() || null,
       env: parseEnvironment(byId("pane-env").value),
     });
+    const generation = workspaceGeneration;
+    const { paneSelection } = terminal;
     const pane = rpc(await execute(saved.replace ? "terminal.replace_agent" : "terminal.spawn", fields), "PaneSpawned");
     byId("pane-dialog").close();
     await refreshWorkspace(true);
-    if (workspaceId === saved.workspace && paneSummary(pane.id)) setPane(pane.id);
+    if (workspaceId === saved.workspace && workspaceGeneration === generation && terminal.paneSelection === paneSelection && paneSummary(pane.id)) {
+      setPane(pane.id);
+    }
     announce(saved.replace ? "Agent replaced." : "Terminal started.");
   });
 });

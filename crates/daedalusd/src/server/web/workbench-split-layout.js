@@ -3,7 +3,7 @@
 const splitBoundary = { min: 25, max: 75, initial: 55 };
 const splitPaneCache = new Map();
 function clearSplitPaneCache() { splitPaneCache.clear(); }
-let splitFlight = false;
+const splitFlights = new WeakSet();
 const splitWrites = new Map();
 let splitDrag;
 function clampSplit(value) { return Math.round(Math.max(splitBoundary.min, Math.min(splitBoundary.max, value))); }
@@ -100,43 +100,46 @@ function createSplitCard(pane) {
 
 document.addEventListener("workbench:workspace", renderSplitLayout);
 
-async function refreshSplitPanes() {
+function refreshSplitPanes() {
   const area = byId("split-terminals");
-  if (splitFlight || area.hidden || document.hidden) return;
+  if (area.hidden || document.hidden) return;
   const workspace = workspaceId;
   const generation = workspaceGeneration;
-  splitFlight = true;
+  for (const card of area.children) {
+    if (!splitFlights.has(card)) void refreshSplitPane(card, workspace, generation);
+  }
+}
+
+async function refreshSplitPane(card, workspace, generation) {
+  const target = card.dataset.pane;
+  const previous = splitPaneCache.get(target);
+  const isCurrent = () => card.isConnected && workspace === workspaceId && generation === workspaceGeneration;
+  splitFlights.add(card);
   try {
-    await Promise.all([...area.children].map(async (card) => {
-      const target = card.dataset.pane;
-      const previous = splitPaneCache.get(target);
-      try {
-        const update = await execute("terminal.updates", { pane_id: target, after: previous?.seq ?? null });
-        if (!card.isConnected || workspace !== workspaceId || generation !== workspaceGeneration) return;
-        let grid = update.snapshot ?? previous;
-        for (const delta of update.deltas) {
-          if (!grid || delta.seq !== grid.seq + 1) {
-            splitPaneCache.delete(target);
-            return;
-          }
-          const rows = grid.rows_data.slice(0, delta.rows);
-          for (const row of delta.dirty_rows) rows[row.row_index] = row;
-          grid = { seq: delta.seq, rows_data: rows };
-        }
-        if (grid && (previous !== grid || !card.previewed)) {
-          const view = card.querySelector("pre");
-          const selection = getSelection();
-          if (selection && !selection.isCollapsed && selection.containsNode(view, true)) return;
-          if (!card.previewed) view.textContent = "";
-          reconcileTerminalRows(view, grid.rows_data, view);
-          card.previewed = true;
-          splitPaneCache.set(target, grid);
-        }
-      } catch {
-        if (!previous) card.querySelector("pre").textContent = "Terminal output unavailable.";
+    const update = await execute("terminal.updates", { pane_id: target, after: previous?.seq ?? null });
+    if (!isCurrent()) return;
+    let grid = update.snapshot ?? previous;
+    for (const delta of update.deltas) {
+      if (!grid || delta.seq !== grid.seq + 1) {
+        splitPaneCache.delete(target);
+        return;
       }
-    }));
-  } finally { splitFlight = false; }
+      const rows = grid.rows_data.slice(0, delta.rows);
+      for (const row of delta.dirty_rows) rows[row.row_index] = row;
+      grid = { seq: delta.seq, rows_data: rows };
+    }
+    if (grid && (previous !== grid || !card.previewed)) {
+      const view = card.querySelector("pre");
+      const selection = getSelection();
+      if (selection && !selection.isCollapsed && selection.containsNode(view, true)) return;
+      if (!card.previewed) view.textContent = "";
+      reconcileTerminalRows(view, grid.rows_data, view);
+      card.previewed = true;
+      splitPaneCache.set(target, grid);
+    }
+  } catch {
+    if (isCurrent() && !previous) card.querySelector("pre").textContent = "Terminal output unavailable.";
+  } finally { splitFlights.delete(card); }
 }
 setInterval(() => void refreshSplitPanes(), 1100);
 

@@ -1229,6 +1229,35 @@ test("passive Split keeps focus as its link moves and falls back only when the l
   assert(await passive.evaluate((node) => node === document.activeElement));
 });
 
+test("a healthy passive Split card keeps refreshing during another card's held read", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const service = { ...userWorkspace.panes[0], role: "service", id: spawnedPane };
+  const { page, state } = await start(t, { ...userWorkspace, panes: [...userWorkspace.panes, service] });
+  let pending = false;
+  await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+    const request = route.request().postDataJSON().request;
+    if (pending || request.pane_id !== secondPane) return route.continue();
+    pending = true;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    const healthy = page.getByRole("region", { name: "Service terminal" });
+    await healthy.getByText("Started runner output").waitFor();
+    await poll(() => pending);
+    state.sendDelta = true;
+    await healthy.getByText("Delta arrived").waitFor();
+    assert.equal(await page.getByRole("region", { name: "Runner terminal" }).getByText("Loading terminal…").count(), 1);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("browser history pages and scrolls without gaps in a tall terminal", async (t) => {
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
     state.tallTerminal = { rows: 240, scrollback: 600 };
@@ -1698,6 +1727,51 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await sharing.getByRole("button", { name: "Export workspace TOML" }).click();
   assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
 });
+
+for (const conflict of [false, true]) {
+  test(`a delayed Sharing ${conflict ? "conflict" : "success"} cannot adopt settings in the replacement workspace`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let submitted;
+    const { page, state } = await start(t);
+    await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+    await page.route("**/api/v2/actions/sharing.apply_import", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const key = conflict ? "WorkbenchConflict" : "Workbench";
+      submitted = request.workspace_id;
+      await held;
+      await route.fulfill({ headers: { "x-fixture-held": "true" }, json: {
+        cursor: fixture.cursor, result: rpc(key, { revision: 8, document: { ...request.incoming } }),
+      } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Sharing", exact: true }).click();
+    const sharing = page.getByRole("dialog", { name: "Sharing" });
+    await sharing.getByLabel("Workspace TOML file").setInputFiles({
+      name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Imported project"\n'),
+    });
+    await sharing.getByRole("button", { name: "Preview import" }).click();
+    await sharing.getByRole("radio", { name: "Use incoming" }).check();
+    await sharing.getByRole("button", { name: "Review resolutions" }).click();
+    const apply = sharing.getByRole("button", { name: "Apply reviewed import" });
+    await apply.click();
+    await poll(() => submitted === fixture.workspace);
+    state.workspace = { ...userWorkspace, id: spawnedPane, name: "Replacement workspace", panes: [] };
+    state.settings = { revision: 2, document: { ...state.settings.document, name: "Replacement settings" } };
+    await page.evaluate(() => refreshWorkspace(true));
+    await page.locator("#workspace-name").getByText("Replacement workspace").waitFor();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    const dialogFeedback = await page.locator("#sharing-status").textContent();
+    await sharing.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Save shared settings" }).waitFor();
+    assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Replacement settings");
+    assert.equal(dialogFeedback, "");
+  });
+}
 
 for (const template of [false, true]) {
   test(`malformed UTF-8 stops a ${template ? "template" : "workspace"} TOML import before the daemon request`, async (t) => {
@@ -3553,6 +3627,50 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
     { action: "terminal.preview_image", workspace_id: fixture.workspace, path: "reports/plot.png" });
 });
 
+for (const replace of [false, true]) {
+  test(`${replace ? "Replace agent" : "Add terminal"} preserves a tab chosen during its membership refresh`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page } = await start(t, structuredClone(userWorkspace));
+    let committed = false;
+    let pending = false;
+    await page.route(`**/api/v2/actions/${replace ? "terminal.replace_agent" : "terminal.spawn"}`, async (route) => {
+      const response = await route.fetch();
+      committed = true;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.route("**/api/v2/actions/workspace.state", async (route) => {
+      if (!committed || pending) return route.continue();
+      pending = true;
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    });
+    try {
+      if (replace) {
+        await page.getByRole("button", { name: "Terminal actions" }).click();
+        await page.getByRole("button", { name: "Replace agent", exact: true }).click();
+      } else await page.getByRole("button", { name: "Add terminal", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: replace ? "Replace agent" : "Add terminal" });
+      await dialog.getByRole("button", { name: "Start terminal" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await poll(() => pending);
+      const runner = page.getByTestId("terminal-" + secondPane);
+      await runner.click();
+      const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+      release();
+      await afterBrowserReply(page, await delayed);
+      await page.getByText(replace ? "Agent replaced." : "Terminal started.").waitFor();
+      assert.equal(await runner.getAttribute("aria-current"), "true");
+      await page.getByTestId("terminal-" + (replace ? replacementPane : spawnedPane)).waitFor();
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+}
+
 test("terminal dialogs reject changed saved choices until the assignment is reviewed again", async (t) => {
   const original = { id: "saved-agent", name: "Reviewed agent", role: "agent", argv: ["codex", "--old"] };
   const { page, calls, state } = await start(t, { ...userWorkspace, setup: [original] });
@@ -3659,6 +3777,207 @@ for (const scenario of ["manual refresh and unrelated results", "new definitions
     }
   });
 }
+
+for (const change of ["close", "change section"]) {
+  test(`Save as template cannot open an editor after ${change === "close" ? "closing Settings" : "changing Settings section"}`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let pending = false;
+    const { page } = await start(t, userWorkspace, async (page, state) => {
+      state.settings.document.widgets = [{ id: "health", name: "Health", pinned: false, definition: {
+        sources: [], rules: [], actions: [], display: { elements: [] },
+      } }];
+      await page.route("**/api/v2/actions/widget.template.list", async (route) => {
+        const response = await route.fetch();
+        pending = true;
+        await held;
+        await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+      }, { times: 1 });
+    });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+    await settings.getByRole("button", { name: "Save as template" }).click();
+    await poll(() => pending);
+    await settings.getByRole("button", { name: change === "close" ? "Close" : "Preferences", exact: true }).click();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    assert(!await page.locator("#widget-editor").evaluate((node) => node.open));
+    if (change !== "close") assert(await settings.isVisible());
+  });
+}
+
+test("Templates adopts a lower revision after daemon reconnect while an older library read is held", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const old = { id: "old-template", name: "Previous daemon template", definition: { display: { elements: [] } } };
+  const replacement = { ...old, id: "replacement-template", name: "Current daemon template" };
+  const { page, state } = await start(t, userWorkspace, (_, state) => {
+    state.library = { revision: 20, templates: [old] };
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const templates = settings.getByRole("button", { name: "Templates", exact: true });
+  await templates.click();
+  await settings.getByRole("heading", { name: old.name }).waitFor();
+  let pending = false;
+  await page.route("**/api/v2/actions/widget.template.list", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  await templates.click();
+  await poll(() => pending);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.library = { revision: 1, templates: [replacement] };
+  await page.evaluate(() => refreshAll());
+  await templates.click();
+  await settings.getByRole("heading", { name: replacement.name }).waitFor();
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await settings.getByRole("heading", { name: replacement.name }).count(), 1);
+  assert.equal(await settings.getByRole("heading", { name: old.name }).count(), 0);
+});
+
+for (const inFlight of [false, true]) {
+  test(`a template editor keeps its draft when the daemon changes ${inFlight ? "during" : "before"} save`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const template = { id: "old-template", name: "Previous daemon template", definition: { display: { elements: [] } } };
+    let writes = 0;
+    const { page, state } = await start(t, userWorkspace, async (page, state) => {
+      state.library = { revision: 20, templates: [template] };
+      await page.route("**/api/v2/actions/widget.template.update", async (route) => {
+        const request = route.request().postDataJSON().request;
+        writes++;
+        if (inFlight) await held;
+        await route.fulfill({ headers: { "x-fixture-held": "true" }, json: {
+          cursor: fixture.cursor, result: rpc("WidgetLibrary", { revision: 21, templates: request.templates }),
+        } });
+      }, { times: 1 });
+    });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Templates", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit template" }).click();
+    const editor = page.getByRole("dialog", { name: "Edit template" });
+    const draft = editor.getByLabel("Widget name");
+    await draft.fill("Unsaved draft");
+    const save = editor.getByRole("button", { name: "Save template" });
+    if (inFlight) {
+      await save.click();
+      await poll(() => writes === 1);
+    }
+    state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+    state.library = { revision: 1, templates: [{ ...template, name: "Current daemon template" }] };
+    await page.evaluate(() => refreshAll());
+    if (inFlight) release();
+    else await save.click();
+    await editor.getByText("The daemon reconnected. Reopen the template editor to continue.").waitFor();
+    assert.equal(writes, inFlight ? 1 : 0);
+    assert.equal(await draft.inputValue(), "Unsaved draft");
+    await editor.getByRole("button", { name: "Back to Settings" }).click();
+    await settings.getByRole("heading", { name: "Current daemon template" }).waitFor();
+  });
+}
+
+test("template library reads and writes still accept replies without an epoch", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.library = { revision: 2, templates: [{
+      id: "legacy-template", name: "Legacy template", definition: { display: { elements: [] } },
+    }] };
+    for (const action of ["list", "update"]) {
+      await page.route(`**/api/v2/actions/widget.template.${action}`, async (route) => {
+        const response = await route.fetch();
+        const { result } = await response.json();
+        await route.fulfill({ response, json: { result } });
+      }, { times: 1 });
+    }
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await settings.getByRole("heading", { name: "Legacy template" }).waitFor();
+  await settings.getByRole("button", { name: "Edit template" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit template" });
+  await editor.getByLabel("Widget name").fill("Updated legacy template");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await settings.getByRole("heading", { name: "Updated legacy template" }).waitFor();
+});
+
+test("workbench preserves exact signed and unsigned settings integers in unrelated and widget editor saves", async (t) => {
+  const exactMax = "9007199254740993";
+  const signedMin = "-9223372036854775808";
+  const largeRevision = "18446744073709551613";
+  const stringRule = { field: { source: "build", field: "name" }, condition: { kind: "equals", value: signedMin }, level: "warn" };
+  const document = {
+    version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [],
+    widgets: [{ id: "health", name: "Health", pinned: true, definition: {
+      sources: [], actions: [], rules: [stringRule, {
+        field: { source: "build", field: "count" }, condition: { kind: "greater_than", value: "SIGNED_FIXTURE" }, level: "warn",
+      }], display: { elements: [{ kind: "progress", source: "build", field: "count", label: "Count", max: "MAX_FIXTURE" }] },
+    } }],
+  };
+  const fixtureDocument = JSON.stringify(document).replace('"SIGNED_FIXTURE"', signedMin).replace('"MAX_FIXTURE"', exactMax);
+  const reply = (revision, documentValue = fixtureDocument) =>
+    `{"cursor":${JSON.stringify(fixture.cursor)},"result":{"type":"rpc","value":{"Workbench":{"revision":${revision},"document":${documentValue}}}}}`;
+  let sentSettings;
+  let sentWidget;
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/settings.get", (route) => route.fulfill({ contentType: "application/json", body: reply(largeRevision) }));
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "health", result: {
+        label: "Healthy", level: "ok", details: [], element_values: { build: { count: exactMax } },
+      } }]),
+    } }));
+    await page.route("**/api/v2/actions/settings.update", async (route) => {
+      sentSettings = route.request().postData();
+      await route.fulfill({ contentType: "application/json", body: reply("18446744073709551614", fixtureDocument.replace("Fixture project", "Renamed project")) });
+    }, { times: 1 });
+    await page.route("**/api/v2/actions/widget.update", async (route) => {
+      sentWidget = route.request().postData();
+      await route.fulfill({ contentType: "application/json", body: reply("18446744073709551615") });
+    }, { times: 1 });
+  });
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  await pinned.getByText("Count · " + exactMax).waitFor();
+  assert.equal(await pinned.getByRole("progressbar", { name: "Count" }).evaluate((node) => node.value / node.max), 1);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByLabel("Workspace name").fill("Renamed project");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await poll(() => sentSettings);
+  assert.match(sentSettings, new RegExp('"max":' + exactMax + '[,}]'));
+  assert.match(sentSettings, new RegExp('"revision":' + largeRevision + '[,}]'));
+  assert.match(sentSettings, new RegExp('"value":' + signedMin + '[,}]'));
+  assert.match(sentSettings, new RegExp('"value":"' + signedMin + '"'));
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  assert.equal(await editor.getByLabel("Maximum").inputValue(), exactMax);
+  await editor.getByLabel("Maximum").fill("9223372036854775807");
+  await editor.getByText("Sources, rules and actions", { exact: true }).click();
+  const rules = editor.getByLabel("Rules (JSON)");
+  const rawRules = await rules.inputValue();
+  assert.match(rawRules, new RegExp('"value":\\s*' + signedMin));
+  await rules.fill(`[{${exactMax}: "unquoted key"}]`);
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await editor.getByText("Rules must be a JSON array.").waitFor();
+  assert.equal(sentWidget, undefined);
+  await rules.fill(rawRules);
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await poll(() => sentWidget);
+  assert.match(sentWidget, /"max":9223372036854775807[,}]/);
+  assert.match(sentWidget, /"revision":18446744073709551614[,}]/);
+  assert.match(sentWidget, new RegExp('"value":' + signedMin + '[,}]'));
+});
 
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);
