@@ -1351,13 +1351,16 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
     let mut w = Workbench::new();
     let ws = workspace("Managed goal");
     let id = ws.id;
-    w.app.state.set_workspaces(vec![ws]);
+    let other = workspace("Another workspace");
+    let other_id = other.id;
+    w.app.state.set_workspaces(vec![ws, other]);
     w.app.state.agent_board.plans_supported = true;
     w.app.open_agent_board();
     w.app.poll_agent_board(Instant::now());
     let UiCommand::AgentPlan {
         ticket,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("opening the board should read the typed plan snapshot");
@@ -1410,6 +1413,7 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
                 workspace_id,
                 command,
             },
+        ..
     } = w.command()
     else {
         panic!("submitting a goal should use the typed plan action");
@@ -1432,12 +1436,16 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
     w.app.activate_agent_board(Action::Submit);
     let UiCommand::AgentPlan {
         request: ActionRequest::AgentPlanApply { command: retry, .. },
+        scope,
         ..
     } = w.command()
     else {
         panic!("retry should resubmit the same goal directly");
     };
     assert_eq!(command, retry);
+    assert!(scope.is_current());
+    w.app.state.select_workspace(other_id);
+    assert!(!scope.is_current());
 }
 
 fn start_managed_board(
@@ -1454,6 +1462,7 @@ fn start_managed_board(
     let UiCommand::AgentPlan {
         ticket,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("opening the board must fetch plan state");
@@ -1553,6 +1562,7 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
                         revision: 2,
                     },
             },
+        ..
     } = w.command()
     else {
         panic!("approval must name the rendered proposal revision");
@@ -1569,6 +1579,7 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
     let UiCommand::AgentPlan {
         ticket: refresh,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("a stale approval must refresh the proposal");

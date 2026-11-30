@@ -137,6 +137,7 @@ pub enum UiCommand {
     AgentPlan {
         ticket: uuid::Uuid,
         request: daedalus_proto::actions_v2::ActionRequest,
+        scope: crate::agent_board::WorkspaceScope,
     },
     Workbench {
         workspace_id: WorkspaceId,
@@ -810,7 +811,7 @@ async fn session_loop(
                     });
                     continue;
                 }
-                if let UiCommand::AgentPlan { ticket, request } = cmd {
+                if let UiCommand::AgentPlan { ticket, request, scope } = cmd {
                     use daedalus_proto::actions_v2::ActionRequest;
                     let workspace_id = match &request {
                         ActionRequest::AgentPlanGet { workspace_id }
@@ -826,7 +827,13 @@ async fn session_loop(
                             if !supported {
                                 return Err("Update the daemon to manage agent plans.".into());
                             }
-                            match background_rpc::request(&endpoint, token.as_deref(), "agent plans", request).await? {
+                            match background_rpc::request_if(
+                                &endpoint,
+                                token.as_deref(),
+                                "agent plans",
+                                request,
+                                || scope.is_current(),
+                            ).await? {
                                 ResponsePayload::AgentPlan(reply) => Ok(reply.board),
                                 _ => Err("Unexpected agent plan reply.".into()),
                             }

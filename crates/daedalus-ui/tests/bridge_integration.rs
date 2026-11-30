@@ -1994,6 +1994,157 @@ async fn held_widget_preview_does_not_delay_typing_or_paste() {
 }
 
 #[tokio::test]
+async fn managed_plan_write_checks_workspace_after_authentication() {
+    use daedalus_proto::WorkspaceId;
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use daedalus_proto::agent_plan::{self, Command};
+    use daedalus_ui::state::AppState;
+    use tokio::net::{TcpListener, TcpStream};
+    use uuid::Uuid;
+
+    async fn respond(peer: &mut TcpStream, id: u64, payload: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(payload),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("fixture-token".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut session, _) = listener.accept().await.unwrap();
+        let authenticate = ClientMessage::Authenticate {
+            token: "fixture-token".into(),
+        };
+        for (expected, response) in [
+            (authenticate.clone(), ResponsePayload::Ok),
+            (
+                ClientMessage::Ping,
+                ResponsePayload::Pong(daedalus_proto::PongInfo {
+                    version: "test".into(),
+                    action_v2_ids: vec!["agent.plan.apply".into()],
+                    ..Default::default()
+                }),
+            ),
+            (
+                ClientMessage::Subscribe {
+                    pane_ids: None,
+                    project_setup_events: false,
+                },
+                ResponsePayload::Ok,
+            ),
+            (
+                ClientMessage::ListWorkspaces,
+                ResponsePayload::Workspaces(vec![]),
+            ),
+        ] {
+            let request: Request = read_frame(&mut session).await.unwrap().unwrap();
+            assert_eq!(request.payload, expected);
+            respond(&mut session, request.id, response).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+        for retire_before_send in [false, true] {
+            let workspace_id = WorkspaceId::new();
+            let mut state = AppState::default();
+            state.active_workspace_id = Some(workspace_id);
+            let ticket = Uuid::new_v4();
+            let request = ActionRequest::AgentPlanApply {
+                workspace_id,
+                command: Command::Approve {
+                    plan_id: Uuid::new_v4(),
+                    revision: 2,
+                },
+            };
+            assert!(bridge.send(UiCommand::AgentPlan {
+                ticket,
+                request: request.clone(),
+                scope: state.agent_board.scope.clone(),
+            }));
+
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let auth: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            assert_eq!(auth.payload, authenticate);
+            if retire_before_send {
+                state.select_workspace(WorkspaceId::new());
+            }
+            respond(&mut peer, auth.id, ResponsePayload::Ok).await;
+            let applied = read_frame::<_, Request>(&mut peer).await.unwrap();
+            if retire_before_send {
+                assert!(applied.is_none(), "retired workspace sent a plan request");
+            } else {
+                let applied = applied.expect("the current workspace should send Apply");
+                let ClientMessage::ExecuteActionV2(action) = applied.payload else {
+                    panic!("expected a typed plan write")
+                };
+                assert_eq!(action.request, request);
+                assert_eq!(action.request_id, Some(ticket));
+                state.select_workspace(WorkspaceId::new());
+                respond(
+                    &mut peer,
+                    applied.id,
+                    ResponsePayload::ActionV2(Box::new(ActionReply {
+                        result: ResponsePayload::AgentPlan(agent_plan::Reply {
+                            board: agent_plan::Board::default(),
+                            claim: None,
+                            revision: None,
+                        })
+                        .into(),
+                        cursor: EventCursor {
+                            epoch: Uuid::new_v4(),
+                            sequence: 0,
+                        },
+                    })),
+                )
+                .await;
+            }
+            loop {
+                if let UiEvent::AgentPlan {
+                    workspace_id: routed_workspace,
+                    ticket: routed_ticket,
+                    result,
+                } = events.recv().await.unwrap()
+                {
+                    assert_eq!(routed_workspace, workspace_id);
+                    assert_eq!(routed_ticket, ticket);
+                    if retire_before_send {
+                        assert!(
+                            result.unwrap_err().contains("workspace changed"),
+                            "expected a workspace scope error"
+                        );
+                    } else {
+                        assert_eq!(result.unwrap(), agent_plan::Board::default());
+                    }
+                    break;
+                }
+            }
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown())
+            .await
+            .unwrap();
+        drop(session);
+    })
+    .await
+    .expect("managed plan bridge test stalled");
+}
+
+#[tokio::test]
 async fn reconnect_hydrates_surviving_pane_before_ready_and_recents_do_not_delay_input() {
     use daedalus_proto::{GridSnapshot, PaneId, ProtoError, WorkspaceId, WorkspaceInfo};
     use tokio::net::{TcpListener, TcpStream};

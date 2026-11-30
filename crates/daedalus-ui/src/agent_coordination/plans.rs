@@ -59,7 +59,12 @@ impl DaedalusApp {
             panel.plans.error = None;
             panel.plans.write_error = false;
         }
-        if !self.send_command(UiCommand::AgentPlan { ticket, request }) {
+        let scope = panel.scope.clone();
+        if !self.send_command(UiCommand::AgentPlan {
+            ticket,
+            request,
+            scope,
+        }) {
             let plans = &mut self.state.agent_board.plans;
             plans.pending = None;
             plans.error = Some("The agent plan request could not be sent.".into());

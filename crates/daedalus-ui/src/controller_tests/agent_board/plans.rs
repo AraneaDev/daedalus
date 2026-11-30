@@ -12,6 +12,7 @@ fn plan_read(w: &Workbench, id: WorkspaceId) -> uuid::Uuid {
     let UiCommand::AgentPlan {
         ticket,
         request: ActionRequest::AgentPlanGet { workspace_id },
+        ..
     } = w.command()
     else {
         panic!("expected a typed board read");
@@ -28,6 +29,7 @@ fn plan_write(w: &Workbench, id: WorkspaceId, expected: Command) -> uuid::Uuid {
                 workspace_id,
                 command,
             },
+        ..
     } = w.command()
     else {
         panic!("expected a typed plan mutation");
