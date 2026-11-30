@@ -1280,7 +1280,7 @@ test("an Activity baseline is shared with overlapping workspace observations and
 test("a deferred Activity jump cannot apply on a later terminal visit", async (t) => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  t.after(release);
+  let claimed = false;
   let pending = false;
   const { page, calls, state } = await start(t);
   await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
@@ -1292,23 +1292,31 @@ test("a deferred Activity jump cannot apply on a later terminal visit", async (t
   await activity.getByRole("button", { name: "Check for new activity" }).click();
   await page.route("**/api/v2/actions/terminal.updates", async (route) => {
     const request = route.request().postDataJSON().request;
+    if (claimed || request.pane_id !== fixture.pane || request.after !== null) return route.continue();
+    claimed = true;
     const response = await route.fetch();
-    if (!pending && request.pane_id === fixture.pane && request.after === null) {
-      pending = true;
-      await held;
-    }
-    await route.fulfill({ response });
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
   });
-  await activity.getByRole("button", { name: "View recorded output" }).click();
-  await poll(() => pending);
-  await page.getByTestId("terminal-" + secondPane).click();
-  const switched = page.waitForResponse((response) => response.url().endsWith("/terminal.updates") &&
-    response.request().postDataJSON()?.request.pane_id === secondPane);
-  release();
-  await switched;
-  await page.getByTestId("terminal-" + fixture.pane).click();
-  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
-  assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+  try {
+    await activity.getByRole("button", { name: "View recorded output" }).click();
+    await poll(() => pending);
+    await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/terminal.updates") &&
+        response.request().postDataJSON()?.request.pane_id === secondPane),
+      page.getByTestId("terminal-" + secondPane).click(),
+    ]);
+    await page.getByTestId("terminal-" + fixture.pane).click();
+    await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
