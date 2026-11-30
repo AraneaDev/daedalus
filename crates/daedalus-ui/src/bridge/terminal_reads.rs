@@ -206,11 +206,6 @@ impl Scope {
     }
 }
 
-enum Reply {
-    Rpc(ResponsePayload),
-    Recovery(TerminalUpdate),
-}
-
 pub(super) struct Read {
     scope: Scope,
     pub(super) request: ClientMessage,
@@ -335,22 +330,17 @@ impl Read {
         })
     }
 
-    async fn fetch(self, endpoint: &Path, auth_token: Option<&str>) -> Result<Reply, String> {
+    async fn fetch(
+        self,
+        endpoint: &Path,
+        auth_token: Option<&str>,
+    ) -> Result<ResponsePayload, String> {
         if matches!(self.scope.kind, Kind::Snapshot { updates: true, .. }) {
             let mut stream =
                 background_rpc::connect(endpoint, auth_token, "terminal recovery").await?;
-            let reply =
-                background_rpc::call(&mut stream, "terminal recovery", 2, self.request).await?;
-            if let ResponsePayload::ActionV2(reply) = reply
-                && let ActionValue::Terminal(update) = reply.result
-            {
-                return Ok(Reply::Recovery(update));
-            }
-            return Err("Unexpected typed reply to terminal snapshot.".into());
+            return background_rpc::call(&mut stream, "terminal recovery", 2, self.request).await;
         }
-        background_rpc::request(endpoint, auth_token, "terminal read", self.request)
-            .await
-            .map(Reply::Rpc)
+        background_rpc::request(endpoint, auth_token, "terminal read", self.request).await
     }
 
     #[cfg(test)]
@@ -367,7 +357,7 @@ pub(super) struct Lane<'a> {
     resize_claims: ResizeClaims,
     waiting: VecDeque<Read>,
     active: HashMap<Id, Scope>,
-    jobs: JoinSet<Result<Reply, String>>,
+    jobs: JoinSet<Result<ResponsePayload, String>>,
 }
 
 impl<'a> Lane<'a> {
@@ -446,11 +436,18 @@ impl<'a> Lane<'a> {
         };
         if !self.waiting.iter().any(|read| read.scope.same_lane(scope)) {
             let event = match result {
-                Ok((_, Ok(Reply::Rpc(response)))) => scope.received(Ok(response)),
-                Ok((_, Ok(Reply::Recovery(update)))) => {
-                    scope.recovered(self.session_id, &self.resize_claims, update)
+                Ok((_, Ok(response)))
+                    if matches!(scope.kind, Kind::Snapshot { updates: true, .. }) =>
+                {
+                    if let ResponsePayload::ActionV2(reply) = response
+                        && let ActionValue::Terminal(update) = reply.result
+                    {
+                        scope.recovered(self.session_id, &self.resize_claims, update)
+                    } else {
+                        scope.failed("Unexpected typed reply to terminal snapshot.".into())
+                    }
                 }
-                Ok((_, Err(message))) => scope.failed(message),
+                Ok((_, response)) => scope.received(response),
                 Err(_) => scope.failed("Terminal read did not complete.".into()),
             };
             self.sink.emit(event);
