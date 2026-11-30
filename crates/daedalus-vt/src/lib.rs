@@ -246,6 +246,73 @@ mod tests {
     }
 
     #[test]
+    fn private_keyboard_modifiers_do_not_change_text_attributes() {
+        fn exercise(mut vt: impl VtEngine) {
+            vt.feed(b"A\x1b[>4;2mB\x1b[0mC\x1b[4;2mD");
+            let snapshot = vt.snapshot(PaneId::new(), 0);
+            let cells = &snapshot.rows_data[0].cells;
+            assert_eq!(cells[0].flags, CellFlags::empty());
+            assert_eq!(cells[1].flags, CellFlags::empty());
+            assert_eq!(cells[2].flags, CellFlags::empty());
+            assert!(
+                cells[3]
+                    .flags
+                    .contains(CellFlags::UNDERLINE | CellFlags::DIM)
+            );
+        }
+        let config = VtConfig {
+            cols: 10,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn renders_grouped_foreground_and_background_sgr_colors() {
+        fn exercise(mut vt: impl VtEngine) {
+            vt.feed(b"\x1b[38:2::10:20:30mA\x1b[0;48:5:123;1mB\x1b[0;38;2;10;20;30;48;5;123mC");
+            let snapshot = vt.snapshot(PaneId::new(), 0);
+            let cells = &snapshot.rows_data[0].cells;
+            assert_eq!(cells[0].fg, Color::Rgb(10, 20, 30));
+            assert_eq!(cells[0].bg, Color::Default);
+            assert_eq!(cells[1].fg, Color::Default);
+            assert_eq!(cells[1].bg, Color::Indexed(123));
+            assert!(cells[1].flags.contains(CellFlags::BOLD));
+            assert_eq!(cells[2].fg, cells[0].fg);
+            assert_eq!(cells[2].bg, cells[1].bg);
+        }
+        let config = VtConfig {
+            cols: 10,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn renders_mixed_sgr_color_separators_and_ignores_invalid_components() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 10,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        vt.feed(b"\x1b[38;2::10:20:30;48;5:123mA\x1b[38:2::256:0:0;48:5:300;1mB");
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let cells = &snapshot.rows_data[0].cells;
+        assert_eq!(cells[0].fg, Color::Rgb(10, 20, 30));
+        assert_eq!(cells[0].bg, Color::Indexed(123));
+        assert_eq!(cells[0].flags, CellFlags::empty());
+        assert_eq!(cells[1].fg, cells[0].fg);
+        assert_eq!(cells[1].bg, cells[0].bg);
+        assert_eq!(cells[1].flags, CellFlags::BOLD);
+    }
+
+    #[test]
     fn handles_scrollback_and_carriage_return_overwrites() {
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 20,
