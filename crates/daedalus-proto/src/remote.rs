@@ -292,10 +292,10 @@ impl SshTunnel {
             )
             .await
             {
-                Ok(Ok(_)) => return Ok(tunnel),
+                Ok(Ok(probe)) if confirms_listener(&probe)? => return Ok(tunnel),
                 Err(_) => break,
-                Ok(Err(_)) if tokio::time::Instant::now() >= deadline => break,
-                Ok(Err(_)) => {
+                Ok(_) if tokio::time::Instant::now() >= deadline => break,
+                Ok(_) => {
                     tokio::time::sleep_until(
                         (tokio::time::Instant::now() + TUNNEL_POLL_INTERVAL).min(deadline),
                     )
@@ -351,6 +351,11 @@ impl Drop for SshTunnel {
         // Tokio reaps the killed child without waiting in the caller's thread.
         let _ = self.child.start_kill();
     }
+}
+
+fn confirms_listener(probe: &tokio::net::TcpStream) -> std::io::Result<bool> {
+    // A loopback socket can connect to itself before SSH binds the forward.
+    Ok(probe.local_addr()? != probe.peer_addr()?)
 }
 
 fn drain_stderr(
@@ -450,6 +455,21 @@ mod tests {
             "hold-pipe" => std::thread::sleep(Duration::from_secs(2)),
             other => panic!("unexpected fixture mode {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn connecting_to_the_same_loopback_socket_does_not_confirm_a_listener() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
+        let connection = tokio::time::timeout(Duration::from_secs(1), socket.connect(address))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(connection.local_addr().unwrap(), address);
+        assert_eq!(connection.peer_addr().unwrap(), address);
+        assert!(!confirms_listener(&connection).unwrap());
     }
 
     #[tokio::test]
