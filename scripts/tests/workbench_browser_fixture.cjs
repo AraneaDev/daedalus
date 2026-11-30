@@ -57,7 +57,7 @@ const mutates = new Set([
 ]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function start(t, workspace = userWorkspace) {
+async function start(t, workspace = userWorkspace, configurePage) {
   const calls = [];
   const document = { version: 1, name: "Fixture project", layout: { split_view: false, splits: {} }, assignments: [], templates: [], widgets: [] };
   const state = {
@@ -79,6 +79,7 @@ async function start(t, workspace = userWorkspace) {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
       "/workbench.js": ["workbench.js", "text/javascript"],
+      "/workbench-setup.js": ["workbench-setup.js", "text/javascript"],
       "/workbench-split-layout.js": ["workbench-split-layout.js", "text/javascript"],
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
@@ -514,6 +515,7 @@ async function start(t, workspace = userWorkspace) {
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await configurePage?.(page);
   await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
   return { page, calls, state, errors };
 }
@@ -623,8 +625,24 @@ test("terminal search moves between history and live rows without sending input"
 });
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
-  const { page, calls } = await start(t, null);
-  await page.getByRole("button", { name: "New workspace" }).click();
+  const { page, calls, errors } = await start(t, null, async (page) => {
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (...args) => {
+        window.setupReadyAtFirstFetch ??= typeof window.askWorkspace === "function";
+        return originalFetch(...args);
+      };
+    });
+    await page.route("**/workbench-setup.js", async (route) => {
+      await page.waitForFunction(() => typeof window.refreshAll === "function");
+      await route.continue();
+    });
+  });
+  const scripts = await page.locator("script[defer][src]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("src")));
+  assert(scripts.indexOf("/workbench-setup.js") > scripts.indexOf("/workbench.js"));
+  assert.equal(await page.evaluate(() => window.setupReadyAtFirstFetch), true);
+  await page.getByTestId("open-commands").click();
+  await page.getByTestId("command-palette").getByRole("button", { name: "New workspace", exact: true }).click();
   await page.getByRole("dialog", { name: "New workspace" }).getByRole("button", { name: "Fixture project" }).click();
   await page.getByRole("button", { name: "Review setup" }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
@@ -632,7 +650,9 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   await review.getByLabel("Start tests").check();
   await review.getByRole("button", { name: "Save and launch" }).click();
   await review.getByText(/changed since you reviewed/).waitFor();
-  await review.getByRole("button", { name: "Load current setup" }).click();
+  const loadBaseline = review.getByRole("button", { name: "Load current setup" });
+  assert(await loadBaseline.evaluate((node) => node === document.activeElement));
+  await loadBaseline.click();
   await review.getByLabel("Start tests").check();
   await review.getByRole("button", { name: "Save and launch" }).click();
   await review.getByText(/spawn failed/i).waitFor();
@@ -645,6 +665,7 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(retry.request.launch, [failed.id]);
   assert.equal(retry.request.action, "setup.launch_reviewed");
   assert.equal(calls.filter(({ request }) => request.action === "workspace.create_manual").length, 1);
+  assert.deepEqual(errors, []);
 });
 
 test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {

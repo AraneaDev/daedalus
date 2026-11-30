@@ -1,0 +1,387 @@
+"use strict";
+
+const reviewLabels = { agent: "Coding agent", service: "Development server", runner: "Tests" };
+const initialSize = { cols: 120, rows: 40 };
+function provisionOptions(agent = "shell", launchProjectCommands = false) {
+  return { agent, ...initialSize, launch_project_commands: launchProjectCommands };
+}
+function reportProvision(result, success) {
+  const failed = result.outcomes.filter(({ state }) => state === "failed");
+  const fallback = result.outcomes.filter(({ state }) => state === "started_fallback_shell");
+  if (failed.length) announce("Could not start " + failed.map(({ role }) => roleLabels[role]).join(", ") + ". Use Start default terminals to retry.", true);
+  else if (fallback.length) announce(success + " A shell was started for " + fallback.map(({ role }) => roleLabels[role]).join(", ") + ".");
+  else announce(success);
+}
+
+function setupInspection(root, executables) {
+  return execute("setup.inspect", { root_dir: root, executables }).then((result) => rpc(result, "SetupInspection"));
+}
+
+async function askWorkspace() {
+  const list = byId("recent-list");
+  byId("create-status").textContent = "";
+  byId("new-agent").value = storageGet(localStorage, "daedalus.browser.default-agent") || "shell";
+  list.textContent = "Loading recent projects…";
+  showDialog("create-workspace");
+  try {
+    const projects = rpc(await execute("workspace.recent"), "RecentProjects");
+    const nodes = projects.map(({ name, root_dir: root, has_setup: saved }) => {
+      const node = button(name + (saved ? " · Open saved setup" : ""), (event) => {
+        if (saved) {
+          void inDialog("create-workspace", "create-status", event.currentTarget, async () => {
+            const inspection = await setupInspection(root, setupTools);
+            const entries = rpc(await execute("workspace.list"), "Workspaces");
+            const opened = entries.find(({ root_dir: directory }) => directory === root) ?? await createManual(name, root);
+            const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
+            await chooseWorkspace(workspace.id);
+            startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
+          });
+          return;
+        }
+        byId("new-name").value = name;
+        byId("new-directory").value = root;
+        byId("submit-create").focus();
+      });
+      node.title = root;
+      return node;
+    });
+    list.replaceChildren(...(nodes.length ? nodes : [element("p", "No recent projects.")]));
+  } catch (error) {
+    list.textContent = error.message;
+  }
+}
+
+let review;
+const setupTools = ["codex", "claude", "agy", "sh", "cmd", "npm", "node", "brew"];
+function defaultAssignments(inspection, preset) {
+  const suggestions = new Map(inspection.commands);
+  const defaultShell = !suggestions.has("agent") && preset === "shell";
+  if (!suggestions.has("agent")) suggestions.set("agent", [preset]);
+  return ["agent", "service", "runner"].flatMap((role) => suggestions.has(role)
+    ? [{ id: defaultShell && role === "agent" ? "manifest-agent" : "setup-" + role, name: reviewLabels[role], role, argv: suggestions.get(role) }]
+    : []);
+}
+function currentReviewBaseline(workspace) {
+  return { assignments: workspace?.setup ?? null };
+}
+function startReview({ workspace, name, root, preset, inspection, from }) {
+  const baseline = currentReviewBaseline(workspace);
+  review = { workspace, name, root, inspection, preset, baseline, conflict: null, failed: [], from, fieldSequence: 0 };
+  byId("review-context").textContent = inspection.host + " · " + root;
+  byId("review-status").textContent = "";
+  byId("review-back").hidden = from !== "create-workspace" || Boolean(workspace);
+  byId("load-baseline").hidden = true;
+  setReviewOutcomes([]);
+  populateReview(baseline.assignments ?? defaultAssignments(inspection, preset));
+  if (from) swapDialog(from, "setup-review");
+  else showDialog("setup-review");
+}
+function populateReview(assignments) {
+  byId("review-fields").replaceChildren();
+  assignments.forEach((assignment) => addAssignment(assignment, assignment.role === "agent"));
+  byId("launch-saved").hidden = !review.baseline.assignments?.length;
+  updateSetupTools();
+}
+
+function addAssignment(assignment = {}, launch = false) {
+  const fieldId = "assignment-" + ++review.fieldSequence;
+  const field = element("fieldset");
+  Object.assign(field.dataset, { id: assignment.id ?? crypto.randomUUID() });
+  field.className = "assignment";
+  const role = element("select");
+  for (const [value, label] of Object.entries(reviewLabels)) role.add(new Option(label, value));
+  role.value = assignment.role ?? "runner";
+
+  const legend = element("legend", reviewLabels[role.value]);
+  const title = element("input");
+  title.required = true;
+  title.value = assignment.name ?? "New assignment";
+  const executable = element("input");
+  executable.required = true;
+  executable.value = assignment.argv?.[0] ?? "";
+  const args = element("textarea");
+  args.rows = 2;
+  args.value = assignment.argv?.slice(1).join("\n") ?? "";
+  const start = element("input");
+  start.type = "checkbox";
+  start.checked = launch;
+
+  field.append(legend);
+  const [roleLabel] = labeledInput(field, "Role", fieldId + "-role", role);
+  const [titleLabel] = labeledInput(field, "Assignment name", fieldId + "-name", title);
+  const [exeLabel] = labeledInput(field, "", fieldId + "-exe", executable);
+  const [argsLabel] = labeledInput(field, "", fieldId + "-args", args);
+  args.setAttribute("aria-describedby", fieldId + "-help");
+  const help = element("small", "Enter one argument per line. A blank line adds an empty argument.");
+  help.id = fieldId + "-help";
+  const footer = element("div");
+  footer.className = "assignment-footer";
+  const check = element("label");
+  check.className = "checkbox";
+  const checkText = element("span");
+  const availability = element("span");
+  availability.className = "assignment-status";
+  check.append(start, checkText);
+  footer.append(check, availability, button("Remove", () => {
+    field.remove();
+    byId("add-assignment").focus();
+    updateSetupTools();
+  }));
+  field.append(help, footer);
+  function updateRole() {
+    const label = reviewLabels[role.value];
+    legend.textContent = label;
+    roleLabel.textContent = label + " role";
+    titleLabel.textContent = label + " assignment name";
+    exeLabel.textContent = label + " executable";
+    argsLabel.textContent = label + " arguments";
+    checkText.textContent = "Start " + label.toLowerCase();
+  }
+  role.addEventListener("change", updateRole);
+  executable.addEventListener("input", updateSetupTools);
+  field.inputs = { title, role, executable, args, start, availability };
+  updateRole();
+  byId("review-fields").append(field);
+  return title;
+}
+
+function readAssignments() {
+  return [...byId("review-fields").children].map((field) => {
+    const { title, role, executable, args, start } = field.inputs;
+    return {
+      assignment: { id: field.dataset.id, name: title.value.trim(), role: role.value, argv: [executable.value.trim(), ...argumentLines(args.value)] },
+      launch: start.checked,
+    };
+  });
+}
+
+const installers = {
+  codex: ["npm", "install", "-g", "@openai/codex"],
+  claude: ["npm", "install", "-g", "@anthropic-ai/claude-code"],
+  node: ["brew", "install", "node"],
+  npm: ["brew", "install", "node"],
+};
+const guides = {
+  codex: "https://developers.openai.com/codex/cli/",
+  claude: "https://code.claude.com/docs/en/setup",
+  agy: "https://antigravity.google/docs/cli/tutorial/",
+  cargo: "https://rust-lang.org/install",
+  rustc: "https://rust-lang.org/install",
+  npm: "https://nodejs.org/en/download",
+  node: "https://nodejs.org/en/download",
+  docker: "https://docs.docker.com/get-started/get-docker/",
+  composer: "https://getcomposer.org/download/",
+  python: "https://www.python.org/downloads/",
+  python3: "https://www.python.org/downloads/",
+  make: "https://www.gnu.org/software/make/",
+};
+
+function updateSetupTools() {
+  if (!review) return;
+  const available = new Set(review.inspection.available);
+  const missing = new Set();
+  const checked = new Set(review.checked ?? [...setupTools, ...review.inspection.commands.map(([, argv]) => argv[0])]);
+  for (const field of byId("review-fields").children) {
+    const { executable, availability } = field.inputs;
+    const name = executable.value.trim();
+    const defaultShell = name === "shell" && /^manifest-agent-*$/.test(field.dataset.id) && field.inputs.role.value === "agent" && !field.inputs.args.value;
+    availability.textContent = !name ? "Enter executable" : defaultShell ? "Default shell" : available.has(name) ? "Available on daemon host" : checked.has(name) ? "Missing on daemon host" : "Availability not checked";
+    if (name && !defaultShell && checked.has(name) && !available.has(name)) missing.add(name);
+  }
+  const items = [];
+  const dependencies = review.inspection.dependency_install;
+  if (dependencies && available.has(dependencies[0])) {
+    items.push(installButton("Install project dependencies", dependencies));
+  }
+  for (const tool of missing) {
+    const command = Object.hasOwn(installers, tool) && installers[tool];
+    if (command && available.has(command[0]) && (command[0] !== "brew" || review.inspection.platform === "macos")) {
+      items.push(installButton("Install " + tool, command));
+    }
+    if (Object.hasOwn(guides, tool)) {
+      const link = element("a", "Official " + tool + " setup guide");
+      link.href = guides[tool];
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      items.push(element("p"));
+      items.at(-1).append(link);
+    }
+  }
+  byId("setup-installers").replaceChildren(...items);
+}
+function installButton(label, argv) {
+  const node = button(label + " · " + argv.join(" "), () => {
+    void inDialog("setup-review", "review-status", node, async () => {
+      const workspace = await ensureReviewWorkspace(review);
+      const pane = rpc(await execute("setup.install", { workspace_id: workspace.id, argv, ...initialSize }), "PaneSpawned");
+      await chooseWorkspace(workspace.id);
+      setPane(pane.id);
+      byId("review-status").textContent = "Installer started in a terminal. Close this review to see its output, then review saved setup and check again.";
+    });
+  }, "setup.install");
+  return node;
+}
+
+function createManual(name, root) {
+  return execute("workspace.create_manual", { name, root_dir: root }).then((result) => rpc(result, "WorkspaceCreated"));
+}
+async function ensureReviewWorkspace(target) {
+  if (!target.workspace) {
+    target.workspace = await createManual(target.name, target.root);
+    await chooseWorkspace(target.workspace.id);
+  }
+  return target.workspace;
+}
+
+on("new-workspace", "click", () => void askWorkspace());
+on("workspace-form", "submit", (event) => {
+  event.preventDefault();
+  void inDialog("create-workspace", "create-status", event.submitter, async () => {
+    const name = byId("new-name").value.trim();
+    const root = byId("new-directory").value.trim();
+    const preset = byId("new-agent").value;
+    if (!name || !root) throw new Error("Enter a workspace name and directory.");
+    if (event.submitter === byId("create-empty")) {
+      const workspace = await createManual(name, root);
+      byId("create-workspace").close();
+      await chooseWorkspace(workspace.id);
+    } else if (event.submitter === byId("create-pending")) {
+      const env = parseEnvironment(byId("workspace-env").value);
+      const workspace = rpc(await execute("workspace.create", { name, root_dir: root, env }), "WorkspaceCreated");
+      byId("workspace-env").value = "";
+      byId("create-workspace").close();
+      await chooseWorkspace(workspace.id);
+    } else if (event.submitter === byId("create-defaults")) {
+      const options = provisionOptions(preset);
+      const result = await execute("workspace.create_and_provision", { name, root_dir: root, options });
+      storageSet(sessionStorage, "daedalus.provision." + result.workspace_id, JSON.stringify(options));
+      byId("create-workspace").close();
+      await chooseWorkspace(result.workspace_id);
+      reportProvision(result, "Workspace opened.");
+    } else {
+      const inspection = await setupInspection(root, setupTools);
+      startReview({ name, root, preset, inspection, from: "create-workspace" });
+    }
+  });
+});
+on("review-back", "click", () => {
+  if (!byId("setup-review").dataset.busy && review?.from === "create-workspace" && !review.workspace) {
+    swapDialog("setup-review", "create-workspace");
+  }
+});
+on("add-assignment", "click", () => { addAssignment().focus(); updateSetupTools(); });
+on("check-tools", "click", (event) => {
+  void inDialog("setup-review", "review-status", event.currentTarget, async () => {
+    const tools = [...new Set([...setupTools, ...readAssignments().map(({ assignment }) => assignment.argv[0]).filter(Boolean)])];
+    review.inspection = await setupInspection(review.root, tools);
+    review.checked = tools;
+    updateSetupTools();
+    byId("review-status").textContent = "Executable availability updated.";
+  });
+});
+
+function setReviewOutcomes(outcomes) {
+  const list = byId("launch-outcomes");
+  list.replaceChildren(...outcomes.map(({ role, pane, error_code: code }) =>
+    element("li", reviewLabels[role] + " · " + (pane ? "Running" : errorLabels[code] ?? code ?? "Launch failed"))));
+  list.hidden = !outcomes.length;
+  byId("retry-launches").hidden = !outcomes.some(({ pane }) => !pane);
+}
+function hideStaleControls() {
+  byId("load-baseline").hidden = true;
+  byId("save-and-launch").disabled = false;
+  byId("launch-saved").hidden = !review.baseline.assignments?.length;
+}
+on("load-baseline", "click", () => {
+  if (!review.conflict) return;
+  review.baseline = review.conflict;
+  review.conflict = null;
+  review.failed = [];
+  setReviewOutcomes([]);
+  populateReview(review.baseline.assignments ?? defaultAssignments(review.inspection, review.preset));
+  hideStaleControls();
+  byId("review-status").textContent = "Current setup loaded. Review the commands and select which to start.";
+  byId("review-fields").querySelector("select")?.focus();
+});
+
+async function launchReviewed(action, assignments, launch) {
+  const target = review;
+  if (target.conflict) {
+    byId("review-status").textContent = "Load the current setup before saving again.";
+    return;
+  }
+  const workspace = await ensureReviewWorkspace(target);
+  byId("review-back").hidden = true;
+  const result = await execute(action, {
+    workspace_id: workspace.id, expected: target.baseline, ...(assignments ? { assignments } : {}), launch, ...initialSize,
+  });
+  target.failed = [];
+  setReviewOutcomes([]);
+  await refreshWorkspace(true);
+  if (!result.committed) {
+    target.conflict = result.baseline;
+    byId("load-baseline").hidden = false;
+    byId("load-baseline").focus();
+    byId("review-status").textContent = "Setup changed since you reviewed it. Load the current setup and review again.";
+    return;
+  }
+  target.baseline = result.baseline;
+  target.failed = result.outcomes.filter(({ pane }) => !pane).map(({ assignment_id: id }) => id);
+  if (target.failed.length) {
+    setReviewOutcomes(result.outcomes);
+    byId("review-status").textContent = "Setup saved. Retry failed launches or edit the assignments before saving again.";
+    byId("retry-launches").focus();
+    return;
+  }
+  byId("setup-review").close();
+  announce(launch.length ? "Terminal setup started." : "Terminal setup saved.");
+}
+on("review-form", "submit", (event) => {
+  event.preventDefault();
+  void inDialog("setup-review", "review-status", event.submitter, async () => {
+    const rows = readAssignments();
+    await launchReviewed("setup.save_and_launch", rows.map(({ assignment }) => assignment),
+      rows.filter(({ launch }) => launch).map(({ assignment }) => assignment.id));
+  });
+});
+on("launch-saved", "click", (event) => {
+  void inDialog("setup-review", "review-status", event.currentTarget, () => {
+    const saved = new Set((review.baseline.assignments ?? []).map(({ id }) => id));
+    const launch = readAssignments().filter(({ launch, assignment }) => launch && saved.has(assignment.id))
+      .map(({ assignment }) => assignment.id);
+    if (!launch.length) throw new Error("Select at least one saved assignment to launch.");
+    return launchReviewed("setup.launch_reviewed", null, launch);
+  });
+});
+on("retry-launches", "click", (event) => {
+  void inDialog("setup-review", "review-status", event.currentTarget, () => launchReviewed("setup.launch_reviewed", null, review.failed));
+});
+
+on("open-setup", "click", async (event) => {
+  const control = event.currentTarget;
+  const workspace = activeWorkspace;
+  if (!workspace || control.disabled) return;
+  control.disabled = true;
+  try {
+    const inspection = await setupInspection(workspace.root_dir, [...new Set([...setupTools, ...(workspace.setup ?? []).map(({ argv }) => argv[0])])]);
+    if (workspaceId === workspace.id && byId("workspace-menu").open) {
+      startReview({ workspace, name: workspace.name, root: workspace.root_dir, preset: "shell", inspection, from: "workspace-menu" });
+    }
+  } catch (error) { announce(error.message, true); }
+  finally { control.disabled = false; }
+});
+on("provision", "click", async (event) => {
+  const workspace = activeWorkspace;
+  if (!workspace) return;
+  const control = event.currentTarget;
+  control.disabled = true;
+  byId("workspace-menu").close();
+  try {
+    const rawOptions = storageGet(sessionStorage, "daedalus.provision." + workspace.id);
+    const options = rawOptions ? JSON.parse(rawOptions) : provisionOptions();
+    const result = await execute("workspace.provision", { workspace_id: workspace.id, options });
+    await refreshWorkspace(true);
+    reportProvision(result, "Default terminals ready.");
+  } catch (error) { announce(error.message, true); }
+  finally { control.disabled = false; }
+});

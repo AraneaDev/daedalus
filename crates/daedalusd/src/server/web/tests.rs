@@ -465,6 +465,11 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
         (
+            "/workbench-setup.js",
+            "text/javascript",
+            "function launchReviewed(",
+        ),
+        (
             "/workbench-split-layout.js",
             "text/javascript",
             "function refreshSplitPanes()",
