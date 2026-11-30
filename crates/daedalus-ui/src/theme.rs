@@ -58,20 +58,20 @@ impl Rgba {
 pub const DIM_FACTOR: f32 = 0.6;
 
 // Cool neutral surfaces with a distinct focus accent and semantic status ink.
-pub const BG_WINDOW: Rgba = Rgba::from_rgb_u8(0x10, 0x14, 0x19);
-pub const BG_SIDEBAR: Rgba = Rgba::from_rgb_u8(0x19, 0x1F, 0x26);
+pub const BG_WINDOW: Rgba = Rgba::from_rgb_u8(0x08, 0x09, 0x0B);
+pub const BG_SIDEBAR: Rgba = Rgba::from_rgb_u8(0x10, 0x14, 0x18);
 pub const BG_PANE: Rgba = Rgba::from_rgb_u8(0x0B, 0x10, 0x15);
-pub const BG_HEADER: Rgba = Rgba::from_rgb_u8(0x19, 0x1F, 0x26);
-pub const BORDER_UNFOCUSED: Rgba = Rgba::from_rgb_u8(0x3B, 0x48, 0x57);
-pub const BORDER_FOCUSED: Rgba = Rgba::from_rgb_u8(0xA4, 0xD4, 0xFF);
+pub const BG_HEADER: Rgba = Rgba::from_rgb_u8(0x10, 0x14, 0x18);
+pub const BORDER_UNFOCUSED: Rgba = Rgba::from_rgb_u8(0x33, 0x42, 0x4B);
+pub const BORDER_FOCUSED: Rgba = Rgba::from_rgb_u8(0x3B, 0xFF, 0x9E);
 pub const TEXT_PRIMARY: Rgba = Rgba::from_rgb_u8(0xED, 0xF2, 0xF8);
-pub const TEXT_MUTED: Rgba = Rgba::from_rgb_u8(0xAD, 0xB9, 0xC7);
+pub const TEXT_MUTED: Rgba = Rgba::from_rgb_u8(0xA5, 0xB3, 0xBC);
 pub const STATUS_OK: Rgba = Rgba::from_rgb_u8(0x7B, 0xD4, 0xAE);
 pub const STATUS_BUSY: Rgba = Rgba::from_rgb_u8(0xEA, 0xBD, 0x76);
 pub const STATUS_ERR: Rgba = Rgba::from_rgb_u8(0xFF, 0xB5, 0xAD);
 pub const SELECTION_BG: Rgba = Rgba::from_rgba_u8(0x38, 0x8B, 0xFD, 0x66);
 pub const CURSOR_BG: Rgba = Rgba::from_rgb_u8(0xAD, 0xA0, 0xEB);
-pub const PICKER_BG: Rgba = Rgba::from_rgba_u8(0x1C, 0x21, 0x2E, 0xF8);
+pub const PICKER_BG: Rgba = BG_SIDEBAR;
 
 /// Standard 16-color ANSI palette tuned for a dark terminal workbench.
 const ANSI_16: [Rgba; 16] = [
@@ -160,6 +160,8 @@ pub struct Theme {
     pub border_focused: Rgba,
     pub text_primary: Rgba,
     pub text_muted: Rgba,
+    pub branch_accent: Option<Rgba>,
+    pub terminal_fg: Option<Rgba>,
     pub status_ok: Rgba,
     pub status_busy: Rgba,
     pub status_err: Rgba,
@@ -178,6 +180,8 @@ const DAEDALUS_DARK_THEME: Theme = Theme {
     border_focused: BORDER_FOCUSED,
     text_primary: TEXT_PRIMARY,
     text_muted: TEXT_MUTED,
+    branch_accent: Some(Rgba::from_rgb_u8(0xA8, 0x8B, 0xFF)),
+    terminal_fg: None,
     status_ok: STATUS_OK,
     status_busy: STATUS_BUSY,
     status_err: STATUS_ERR,
@@ -196,6 +200,8 @@ const CATPPUCCIN_MOCHA_THEME: Theme = Theme {
     border_focused: Rgba::from_rgb_u8(0x89, 0xB4, 0xFA),
     text_primary: Rgba::from_rgb_u8(0xCD, 0xD6, 0xF4),
     text_muted: Rgba::from_rgb_u8(0xA6, 0xAD, 0xC8),
+    branch_accent: None,
+    terminal_fg: None,
     status_ok: Rgba::from_rgb_u8(0xA6, 0xE3, 0xA1),
     status_busy: Rgba::from_rgb_u8(0xF9, 0xE2, 0xAF),
     status_err: Rgba::from_rgb_u8(0xF3, 0x8B, 0xA8),
@@ -231,6 +237,8 @@ const TOKYO_NIGHT_THEME: Theme = Theme {
     border_focused: Rgba::from_rgb_u8(0x7A, 0xA2, 0xF7),
     text_primary: Rgba::from_rgb_u8(0xC0, 0xCA, 0xF5),
     text_muted: Rgba::from_rgb_u8(0x8D, 0x92, 0xAF),
+    branch_accent: None,
+    terminal_fg: None,
     status_ok: Rgba::from_rgb_u8(0x9E, 0xCE, 0x6A),
     status_busy: Rgba::from_rgb_u8(0xE0, 0xAF, 0x68),
     status_err: Rgba::from_rgb_u8(0xF7, 0x76, 0x8E),
@@ -266,6 +274,8 @@ const GRUVBOX_DARK_THEME: Theme = Theme {
     border_focused: Rgba::from_rgb_u8(0xFE, 0x80, 0x19),
     text_primary: Rgba::from_rgb_u8(0xEB, 0xDB, 0xB2),
     text_muted: Rgba::from_rgb_u8(0xB4, 0xA5, 0x8F),
+    branch_accent: None,
+    terminal_fg: None,
     status_ok: Rgba::from_rgb_u8(0xB8, 0xBB, 0x26),
     status_busy: Rgba::from_rgb_u8(0xFA, 0xBD, 0x2F),
     status_err: Rgba::from_rgb_u8(0xFF, 0x80, 0x6B),
@@ -301,6 +311,8 @@ const SOLARIZED_LIGHT_THEME: Theme = Theme {
     border_focused: Rgba::from_rgb_u8(0x16, 0x63, 0x9B),
     text_primary: Rgba::from_rgb_u8(0x40, 0x56, 0x5D),
     text_muted: Rgba::from_rgb_u8(0x53, 0x64, 0x6A),
+    branch_accent: None,
+    terminal_fg: None,
     status_ok: Rgba::from_rgb_u8(0x59, 0x68, 0x00),
     status_busy: Rgba::from_rgb_u8(0x7F, 0x5C, 0x00),
     status_err: Rgba::from_rgb_u8(0xAD, 0x29, 0x26),
@@ -328,16 +340,18 @@ const SOLARIZED_LIGHT_THEME: Theme = Theme {
 };
 
 const DAEDALUS_LIGHT_THEME: Theme = Theme {
-    bg_window: Rgba::from_rgb_u8(0xEE, 0xF2, 0xF6),
-    bg_sidebar: Rgba::from_rgb_u8(0xFF, 0xFF, 0xFF),
+    bg_window: Rgba::from_rgb_u8(0xFB, 0xFC, 0xFD),
+    bg_sidebar: Rgba::from_rgb_u8(0xFB, 0xFC, 0xFD),
     bg_pane: Rgba::from_rgb_u8(0xF8, 0xFA, 0xFC),
-    bg_header: Rgba::from_rgb_u8(0xFF, 0xFF, 0xFF),
-    border_unfocused: Rgba::from_rgb_u8(0xA8, 0xB3, 0xBF),
-    border_focused: Rgba::from_rgb_u8(0x16, 0x52, 0x8A),
-    text_primary: Rgba::from_rgb_u8(0x16, 0x23, 0x30),
-    text_muted: Rgba::from_rgb_u8(0x49, 0x59, 0x69),
+    bg_header: Rgba::from_rgb_u8(0xF0, 0xF5, 0xF4),
+    border_unfocused: Rgba::from_rgb_u8(0xBA, 0xC9, 0xC8),
+    border_focused: Rgba::from_rgb_u8(0x00, 0x74, 0x4A),
+    text_primary: Rgba::from_rgb_u8(0x17, 0x20, 0x21),
+    text_muted: Rgba::from_rgb_u8(0x49, 0x59, 0x5D),
+    branch_accent: Some(Rgba::from_rgb_u8(0x69, 0x45, 0xC1)),
+    terminal_fg: Some(Rgba::from_rgb_u8(0x16, 0x23, 0x30)),
     status_err: Rgba::from_rgb_u8(0x9E, 0x29, 0x27),
-    picker_bg: Rgba::from_rgb_u8(0xFF, 0xFF, 0xFF),
+    picker_bg: Rgba::from_rgb_u8(0xFB, 0xFC, 0xFD),
     ..SOLARIZED_LIGHT_THEME
 };
 
@@ -428,12 +442,13 @@ fn resolve_cell_colors_with_theme(
     bg: Color,
     flags: CellFlags,
 ) -> (Rgba, Option<Rgba>) {
+    let terminal_fg = theme.terminal_fg.unwrap_or(theme.text_primary);
     let (mut resolved_fg, resolved_bg) = if flags.contains(CellFlags::INVERSE) {
         let swapped_fg = resolve_color(bg, theme.bg_pane, &theme.ansi_16);
-        let swapped_bg = resolve_color(fg, theme.text_primary, &theme.ansi_16);
+        let swapped_bg = resolve_color(fg, terminal_fg, &theme.ansi_16);
         (swapped_fg, Some(swapped_bg))
     } else {
-        let fg_rgba = resolve_color(fg, theme.text_primary, &theme.ansi_16);
+        let fg_rgba = resolve_color(fg, terminal_fg, &theme.ansi_16);
         let bg_rgba = match bg {
             Color::Default => None,
             other => Some(resolve_color(other, theme.bg_pane, &theme.ansi_16)),
@@ -632,6 +647,42 @@ mod tests {
     }
 
     #[test]
+    fn daedalus_chrome_uses_the_brand_palette_and_keeps_terminal_defaults() {
+        let cases = [
+            (
+                ThemeName::DaedalusDark,
+                Rgba::from_rgb_u8(0x08, 0x09, 0x0B),
+                Rgba::from_rgb_u8(0x3B, 0xFF, 0x9E),
+                Rgba::from_rgb_u8(0xED, 0xF2, 0xF8),
+                Rgba::from_rgb_u8(0x0B, 0x10, 0x15),
+            ),
+            (
+                ThemeName::DaedalusLight,
+                Rgba::from_rgb_u8(0xFB, 0xFC, 0xFD),
+                Rgba::from_rgb_u8(0x00, 0x74, 0x4A),
+                Rgba::from_rgb_u8(0x16, 0x23, 0x30),
+                Rgba::from_rgb_u8(0xF8, 0xFA, 0xFC),
+            ),
+        ];
+        for (preset, canvas, focus, terminal_fg, terminal_bg) in cases {
+            let theme = Theme::from_preset(preset);
+            assert_eq!(theme.bg_window, canvas);
+            assert_eq!(theme.border_focused, focus);
+            assert_ne!(theme.border_focused, theme.status_ok);
+            assert_ne!(theme.border_focused, theme.status_err);
+            assert_eq!(theme.bg_pane, terminal_bg);
+            assert_eq!(
+                theme.resolve_cell_colors(Color::Default, Color::Default, CellFlags::empty()),
+                (terminal_fg, None)
+            );
+            assert_eq!(
+                theme.resolve_cell_colors(Color::Default, Color::Default, CellFlags::INVERSE),
+                (terminal_bg, Some(terminal_fg))
+            );
+        }
+    }
+
+    #[test]
     fn chrome_labels_meet_contrast_on_header_sidebar_and_badges() {
         for preset in ThemeName::ALL {
             let theme = Theme::from_preset(preset);
@@ -639,6 +690,7 @@ mod tests {
                 ("primary", theme.text_primary),
                 ("muted", theme.text_muted),
                 ("focused", theme.border_focused),
+                ("branch", theme.branch_accent.unwrap_or(theme.text_muted)),
                 ("ok", theme.status_ok),
                 ("busy", theme.status_busy),
                 ("error", theme.status_err),
@@ -647,6 +699,7 @@ mod tests {
                     ("header", theme.bg_header),
                     ("sidebar", theme.bg_sidebar),
                     ("badge", theme.bg_pane),
+                    ("window", theme.bg_window),
                 ] {
                     let ratio = contrast_ratio(color, background);
                     assert!(ratio >= 4.5, "{preset} {name} on {surface}: {ratio:.2}:1");

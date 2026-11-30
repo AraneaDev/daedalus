@@ -5,6 +5,7 @@ mod terminal_mouse;
 
 use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
+use daedalus_ui::agent_board::{Action, Appearance};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
 use daedalus_ui::layout::{Divider, HitTarget, PaneSplits, Rect, WorkspaceLayout, hit_test};
@@ -71,6 +72,7 @@ struct PaintedWidgetFooter {
 struct PointerHit {
     divider: Option<Divider>,
     target: HitTarget,
+    approval: Option<Action>,
     viewport_available: bool,
 }
 
@@ -350,6 +352,14 @@ impl DaedalusApp {
     pub(super) fn leave_pointer(&mut self) {
         self.pointer.inside_window = false;
         self.update_link_hover(None);
+        self.update_approval_hover(None);
+    }
+
+    fn update_approval_hover(&mut self, action: Option<Action>) {
+        if self.state.agent_board.hovered_approval != action {
+            self.state.agent_board.hovered_approval = action;
+            self.request_redraw();
+        }
     }
 
     fn pointer_hit(&self, layout: &WorkspaceLayout, metrics: ViewportMetrics) -> PointerHit {
@@ -371,9 +381,20 @@ impl DaedalusApp {
         let viewport_available = divider.is_none()
             && !overlay
             && preview_at(layout, &self.state, metrics.scale_factor, (x, y)).is_none();
+        let approval = layout
+            .agent_board
+            .as_ref()
+            .filter(|_| viewport_available)
+            .and_then(|board| {
+                board.items.iter().find(|item| {
+                    item.appearance == Appearance::Approval && item.rect.contains(x, y)
+                })
+            })
+            .and_then(|item| item.action.clone());
         PointerHit {
             divider,
             target,
+            approval,
             viewport_available,
         }
     }
@@ -390,12 +411,14 @@ impl DaedalusApp {
             None
         };
         self.update_link_hover(url);
+        let over_approval = hit.approval.is_some();
+        self.update_approval_hover(hit.approval);
         if let Some(window) = &self.window {
             use winit::window::CursorIcon;
             window.set_cursor(match hit.divider {
                 Some(Divider::Column) => CursorIcon::ColResize,
                 Some(_) => CursorIcon::RowResize,
-                None if self.pointer.hovered_url.is_some() => CursorIcon::Pointer,
+                None if self.pointer.hovered_url.is_some() || over_approval => CursorIcon::Pointer,
                 None if hit.viewport_available
                     && matches!(
                         hit.target,

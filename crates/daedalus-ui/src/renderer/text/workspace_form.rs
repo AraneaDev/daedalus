@@ -84,7 +84,7 @@ impl TextRenderer {
                 band,
                 super::MODAL_TITLE_FONT_SIZE_LOGICAL,
                 theme.text_primary,
-                true,
+                false,
                 false,
             );
         }
@@ -93,7 +93,7 @@ impl TextRenderer {
             row(0.02, 0.17),
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
-            true,
+            false,
             false,
         );
         for (control, rect) in form.controls(modal) {

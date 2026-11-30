@@ -431,7 +431,7 @@ fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, pla
                     plan_id: plan.id,
                     revision: plan.revision,
                 },
-                Appearance::Primary,
+                Appearance::Approval,
             );
             list.control(
                 "Send back with note",

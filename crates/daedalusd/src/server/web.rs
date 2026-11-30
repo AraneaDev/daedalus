@@ -163,6 +163,26 @@ impl Routes {
                     "image/png",
                     include_bytes!("../../../../packaging/daedalus.png"),
                 )),
+                "/favicon.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../packaging/daedalus.svg"),
+                )),
+                "/workbench-icons/tasks.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/tasks.svg"),
+                )),
+                "/workbench-icons/participants.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/participants.svg"),
+                )),
+                "/workbench-icons/inbox.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/inbox.svg"),
+                )),
+                "/workbench-icons/activity.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/activity.svg"),
+                )),
                 "/workbench-agent-board.js" => Some((
                     "text/javascript; charset=utf-8",
                     include_bytes!("web/workbench-agent-board.js"),

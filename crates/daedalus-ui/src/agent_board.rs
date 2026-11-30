@@ -130,6 +130,7 @@ pub struct AgentBoard {
     pub tab: Tab,
     pub first: usize,
     pub focused: Option<Action>,
+    pub hovered_approval: Option<Action>,
     pub attention_return: Option<AttentionTarget>,
     pub snapshot: Option<Board>,
     pub pending: Option<Uuid>,
@@ -195,6 +196,7 @@ pub enum Appearance {
     Button,
     Selected,
     Primary,
+    Approval,
     Input,
 }
 
@@ -825,7 +827,7 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
                 } else if !panel.needs_review && panel.pending.is_none() {
                     if board.proposals.iter().any(|proposal| proposal.id == id) {
                         rows.push(vec![
-                            control("Approve", Action::Approve(id), Appearance::Primary),
+                            control("Approve", Action::Approve(id), Appearance::Approval),
                             button("Reject", Action::Reject(id)),
                         ]);
                     } else if task.claimed && online(board, &task.to) {

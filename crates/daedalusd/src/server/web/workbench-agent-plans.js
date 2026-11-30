@@ -305,7 +305,7 @@ function renderPlan(view, plan, active) {
         void writeBoard(view, "agent.plan.apply", () => planCommand(view, { kind: "approve", ...update }),
           () => "Revision " + plan.revision + " approved.");
       }, "agent.plan.apply");
-      approve.className = "primary";
+      approve.className = "approve-action";
       actions.append(approve, button("Send back", () => {
         openPlanOperation(view, "Send back revision " + plan.revision, "Send back", (fields) =>
           requiredText(fields, "plan-feedback", "Feedback", 2048),

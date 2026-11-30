@@ -222,6 +222,7 @@ struct ChromeTextItem {
     default_color: GlyphonColor,
 }
 
+#[derive(Clone, Copy)]
 struct ChromeLineSpec<'a> {
     text: &'a str,
     left: f32,
@@ -258,6 +259,7 @@ pub struct TextRenderer {
     cell_h: f32,
     pane_buffers: HashMap<PaneId, CachedPaneRows>,
     chrome_items: Vec<ChromeTextItem>,
+    pub(super) board_icon_quads: Vec<super::QuadInstance>,
     modal_items: Vec<ChromeTextItem>,
     pub(super) has_modal_text: bool,
     pub(super) recap_drawn: bool,
@@ -321,6 +323,7 @@ impl TextRenderer {
             cell_h,
             pane_buffers: HashMap::new(),
             chrome_items: Vec::new(),
+            board_icon_quads: Vec::new(),
             modal_items: Vec::new(),
             has_modal_text: false,
             recap_drawn: false,
@@ -432,6 +435,7 @@ impl TextRenderer {
     ) {
         let visible_panes = self.update_visible_pane_buffers(state, layout, theme);
         self.chrome_items.clear();
+        self.board_icon_quads.clear();
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);

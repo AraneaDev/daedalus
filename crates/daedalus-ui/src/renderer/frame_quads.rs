@@ -1,6 +1,6 @@
 use super::footer_widget::FooterWidget;
 use super::{
-    agent_tab_mark, banner_appearance, overlay_quads::collect_overlay_quads, pane,
+    agent_tab_mark, approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
     push_chrome_badge, push_control, push_status_chip, quads::QuadInstance, sidebar,
     sidebar::SidebarCards,
 };
@@ -197,6 +197,21 @@ pub(super) fn collect_prepared_quads(
     }
     use crate::agent_board::{Appearance, header_button};
     let paint_board_item = |quads: &mut Vec<QuadInstance>, item: &crate::agent_board::Item| {
+        if let Some(style) = approval_style(item, state, s) {
+            if style.focused {
+                let inset = (8. * s).min(style.rect.width * 0.25);
+                let thickness = (2. * s).max(1.).min(style.rect.height);
+                quads.push(QuadInstance::from_xywh(
+                    style.rect.x + inset,
+                    style.rect.bottom() - thickness,
+                    style.rect.width - 2. * inset,
+                    thickness,
+                    theme.border_focused,
+                ));
+            }
+            return;
+        }
+
         let focused =
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
         let (fill, stroke) = match item.appearance {

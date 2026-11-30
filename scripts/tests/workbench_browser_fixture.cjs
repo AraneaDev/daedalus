@@ -90,6 +90,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
     const asset = {
       "/": ["index.html", "text/html"], "/workbench.css": ["workbench.css", "text/css"],
       "/daedalus.png": ["../../../../../packaging/daedalus.png", "image/png"],
+      "/favicon.svg": ["../../../../../packaging/daedalus.svg", "image/svg+xml"],
       "/workbench.js": ["workbench.js", "text/javascript"],
       "/workbench-terminal-input.js": ["workbench-terminal-input.js", "text/javascript"],
       "/workbench-setup.js": ["workbench-setup.js", "text/javascript"],
@@ -98,6 +99,10 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/workbench-settings.js": ["workbench-settings.js", "text/javascript"],
       "/workbench-coordination.js": ["workbench-coordination.js", "text/javascript"],
       "/workbench-client-local.js": ["workbench-client-local.js", "text/javascript"],
+      "/workbench-icons/tasks.svg": ["../../../../../assets/workbench-icons/tasks.svg", "image/svg+xml"],
+      "/workbench-icons/participants.svg": ["../../../../../assets/workbench-icons/participants.svg", "image/svg+xml"],
+      "/workbench-icons/inbox.svg": ["../../../../../assets/workbench-icons/inbox.svg", "image/svg+xml"],
+      "/workbench-icons/activity.svg": ["../../../../../assets/workbench-icons/activity.svg", "image/svg+xml"],
       "/workbench-agent-board.js": ["workbench-agent-board.js", "text/javascript"],
       "/workbench-agent-plans.js": ["workbench-agent-plans.js", "text/javascript"],
     }[path];
@@ -2534,6 +2539,11 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   state.board.orchestrator = "lead";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  for (const [label, icon] of [["Tasks", "tasks"], ["Participants", "participants"], ["Inbox", "inbox"], ["Activity", "activity"]]) {
+    const tab = board.getByRole("button", { name: label, exact: true });
+    const mask = await tab.evaluate((node) => getComputedStyle(node, "::before").maskImage);
+    assert(mask.includes(`/workbench-icons/${icon}.svg`));
+  }
   const details = board.getByRole("region", { name: "Task details", exact: true });
   for (const goal of ["First proposed", "Run the fixture"]) {
     await board.getByRole("button", { name: "Propose task", exact: true }).click();
@@ -2549,7 +2559,23 @@ test("Agent Board makes approval explicit and lets the selected participant clai
     await board.getByRole("button", { name: goal, exact: true }).click();
     await details.getByText("Output is green", { exact: true }).waitFor();
     await details.getByText("test-report.txt", { exact: true }).waitFor();
-    await details.getByRole("button", { name: "Approve task", exact: true }).click();
+    const approve = details.getByRole("button", { name: "Approve task", exact: true });
+    const approvalChrome = await approve.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        height: node.getBoundingClientRect().height,
+        border: style.borderTopColor,
+        fill: style.backgroundColor,
+      };
+    });
+    assert(approvalChrome.height >= 40);
+    assert.equal(approvalChrome.border, "rgba(0, 0, 0, 0)");
+    assert.equal(approvalChrome.fill, "rgba(0, 0, 0, 0)");
+    await details.getByRole("heading", { name: goal, exact: true }).focus();
+    await page.keyboard.press("Tab");
+    assert(await approve.evaluate((node) => node.matches(":focus-visible")
+      && getComputedStyle(node).textDecorationLine === "underline"));
+    await approve.press("Enter");
     await details.waitFor({ state: "hidden" });
   }
   assert(!calls.some(({ request }) => request.action === "agent.claim"));
@@ -2805,7 +2831,10 @@ test("Agent Board retains managed attention and focus during a failed plan refre
   assert(await attention.getByText(/Revision 4 awaits approval/).isVisible());
   assert(await attention.getByRole("button", { name: "Review task", exact: true }).isVisible());
   assert(await collapse.evaluate((button) => button === document.activeElement));
-  await board.getByRole("button", { name: "Approve revision 4", exact: true }).click();
+  const approve = board.getByRole("button", { name: "Approve revision 4", exact: true });
+  const approvalSize = await approve.boundingBox();
+  assert(approvalSize && approvalSize.width >= 44 && approvalSize.height >= 44);
+  await approve.click();
   await board.locator("#board-status").getByText("Plan read failed", { exact: true }).waitFor();
   assert(!calls.some(({ request }) => request.action === "agent.plan.apply"));
   await collapse.click();

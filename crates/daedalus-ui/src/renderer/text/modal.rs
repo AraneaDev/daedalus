@@ -44,7 +44,7 @@ impl PickerKind {
                 MODAL_TITLE_FONT_SIZE_LOGICAL,
                 MODAL_TITLE_LINE_HEIGHT_LOGICAL,
                 theme.text_primary,
-                true,
+                false,
             ),
             (
                 hint,
@@ -263,7 +263,7 @@ impl TextRenderer {
             font_size_logical: super::MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: super::MODAL_TITLE_LINE_HEIGHT_LOGICAL * font_scale,
             color: theme.text_primary,
-            bold: true,
+            bold: false,
         });
 
         self.push_modal_line(ChromeLineSpec {
@@ -427,7 +427,7 @@ impl TextRenderer {
             font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: MODAL_TITLE_LINE_HEIGHT_LOGICAL * font_scale,
             color: theme.text_primary,
-            bold: true,
+            bold: false,
         });
 
         let summary_line = match &cm.branch {

@@ -219,7 +219,7 @@ impl Card {
             self.badges.push(Badge {
                 kind: BadgeKind::Branch,
                 label,
-                color: theme.text_muted,
+                color: theme.branch_accent.unwrap_or(theme.text_muted),
                 bold: false,
                 border: theme.border_unfocused,
                 rect,

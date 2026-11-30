@@ -44,7 +44,7 @@ impl TextRenderer {
             } else {
                 theme.text_muted
             },
-            bold: is_focused,
+            bold: false,
         });
 
         if let Some((pill, label, color)) = agent_badge {

@@ -36,7 +36,7 @@ impl TextRenderer {
             layout.title,
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
-            true,
+            false,
             false,
         );
         let section = layout.section;
@@ -54,7 +54,7 @@ impl TextRenderer {
             },
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
-            true,
+            false,
             false,
         );
         if !position.is_empty() {

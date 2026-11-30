@@ -66,12 +66,18 @@ async function main() {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(launchUrl);
-    const iconPath = await page.locator('link[rel="icon"]').getAttribute("href");
+    const iconPath = await page.locator('link[rel="icon"][type="image/png"]').getAttribute("href");
     assert.equal(iconPath, "/daedalus.png");
     const iconResponse = await page.request.get(new URL(iconPath, launchUrl).href);
     assert.equal(iconResponse.status(), 200);
     assert.equal(iconResponse.headers()["content-type"], "image/png");
     assert.deepEqual(await iconResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.png")));
+    const vectorPath = await page.locator('link[rel="icon"][type="image/svg+xml"]').getAttribute("href");
+    assert.equal(vectorPath, "/favicon.svg");
+    const vectorResponse = await page.request.get(new URL(vectorPath, launchUrl).href);
+    assert.equal(vectorResponse.status(), 200);
+    assert.equal(vectorResponse.headers()["content-type"], "image/svg+xml; charset=utf-8");
+    assert.deepEqual(await vectorResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.svg")));
     const brandIcon = page.locator("img.brand-mark");
     assert.equal(await brandIcon.getAttribute("src"), iconPath);
     assert.equal(await brandIcon.evaluate(async (icon) => {

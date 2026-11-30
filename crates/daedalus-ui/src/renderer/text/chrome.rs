@@ -643,7 +643,7 @@ impl TextRenderer {
             font_size_logical: title_size,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
             color: theme.text_primary,
-            bold: is_active,
+            bold: false,
         });
 
         // Compact `×` close button in top-right corner

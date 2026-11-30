@@ -78,8 +78,50 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .find(|item| item.action == Some(Action::Approve(task.id)))
         .unwrap()
         .rect;
+    let theme = daedalus_ui::theme::Theme::dark();
+    let collect_quads = |app: &DaedalusApp| {
+        daedalus_ui::renderer::collect_quads(
+            &app.state,
+            &app.layout_for(metrics),
+            &theme,
+            1450.,
+            840.,
+            1.,
+            metrics.cell,
+        )
+        .0
+    };
+    let idle = collect_quads(&workbench.app);
+    // Hover and click near the right edge, well beyond the compact label.
+    workbench
+        .app
+        .move_pointer(approve.right() - 2., approve.y + 2., Some(metrics));
+    assert_eq!(
+        workbench.app.state.agent_board.hovered_approval,
+        Some(Action::Approve(task.id))
+    );
+    assert_eq!(
+        collect_quads(&workbench.app),
+        idle,
+        "hover changes only the label"
+    );
+    workbench.app.leave_pointer();
+    assert_eq!(workbench.app.state.agent_board.hovered_approval, None);
+
+    workbench.app.focus_agent_board(Action::Approve(task.id));
+    let focused = collect_quads(&workbench.app);
+    let added = focused
+        .iter()
+        .filter(|quad| approve.contains(quad.rect[0], quad.rect[1]) && !idle.contains(quad))
+        .collect::<Vec<_>>();
+    assert_eq!(added.len(), 1, "focus adds one underline");
+    let [x, y, width, height] = added[0].rect;
+    assert_eq!(added[0].color, theme.border_focused.to_array());
+    assert_eq!(height, 2.);
+    assert!(x > approve.x && y > approve.y);
+    assert!(y + height <= approve.bottom() && width < approve.width / 2.);
+
     workbench.app.pointer.painted_agent_board = Some((id, board));
-    workbench.app.pointer.position = (approve.x + 2., approve.y + 2.);
     workbench.app.click_at(metrics);
 
     let UiCommand::AgentBoard {
@@ -1771,6 +1813,24 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
         w.idle(),
         "an old keyboard or accessibility action cannot approve revision 3"
     );
+    w.app.focus_agent_board(Action::Plan(PlanAction::Approve {
+        plan_id,
+        revision: 3,
+    }));
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
+    );
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentPlan {
+            request: ActionRequest::AgentPlanApply {
+                workspace_id,
+                command: Command::Approve { plan_id: approved, revision: 3 },
+            },
+            ..
+        } if workspace_id == id && approved == plan_id
+    ));
 }
 
 #[test]

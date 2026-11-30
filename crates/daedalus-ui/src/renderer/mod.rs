@@ -338,6 +338,37 @@ fn push_control(
     quads.push(QuadInstance::new(rect, edge).rounded(radius, stroke, 0.0));
 }
 
+struct ApprovalStyle {
+    rect: Rect,
+    focused: bool,
+    hovered: bool,
+}
+
+fn approval_style(
+    item: &crate::agent_board::Item,
+    state: &AppState,
+    scale: f32,
+) -> Option<ApprovalStyle> {
+    use crate::agent_board::Appearance;
+    use unicode_width::UnicodeWidthStr;
+
+    if item.appearance != Appearance::Approval {
+        return None;
+    }
+    let action = item.action.as_ref()?;
+    // Keep the label and focus underline compact inside the full input target.
+    let hit = item.rect;
+    let width = hit
+        .width
+        .min((item.label.width() as f32 * 8. + 20.) * scale);
+    let height = hit.height.min(23. * scale);
+    Some(ApprovalStyle {
+        rect: Rect::new(hit.x, hit.y + (hit.height - height) / 2., width, height),
+        focused: state.agent_board.focused.as_ref() == Some(action),
+        hovered: state.agent_board.hovered_approval.as_ref() == Some(action),
+    })
+}
+
 fn push_inner_focus(quads: &mut Vec<QuadInstance>, rect: Rect, stroke: f32, color: Rgba) {
     let inset = 2.0 * stroke;
     let ring = Rect::new(
@@ -655,7 +686,7 @@ impl GpuRenderer {
                 layout.sidebar_content.as_ref(),
             )
         });
-        let (quads, base_quad_count) = collect_prepared_quads(
+        let (mut quads, mut base_quad_count) = collect_prepared_quads(
             state,
             layout,
             &self.theme,
@@ -664,10 +695,6 @@ impl GpuRenderer {
             cell_size,
             cards.as_ref(),
         );
-        let total_quad_count = quads.len() as u32;
-
-        self.quad_pipeline
-            .prepare(&self.device, &self.queue, screen_w, screen_h, &quads);
         self.text_renderer.prepare_with_sidebar(
             &self.device,
             &self.queue,
@@ -678,6 +705,15 @@ impl GpuRenderer {
             screen_h,
             cards.as_ref(),
         );
+        let board_icons = &self.text_renderer.board_icon_quads;
+        if !board_icons.is_empty() {
+            let at = base_quad_count as usize;
+            quads.splice(at..at, board_icons.iter().copied());
+            base_quad_count += board_icons.len() as u32;
+        }
+        let total_quad_count = quads.len() as u32;
+        self.quad_pipeline
+            .prepare(&self.device, &self.queue, screen_w, screen_h, &quads);
 
         let (frame, suboptimal) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),

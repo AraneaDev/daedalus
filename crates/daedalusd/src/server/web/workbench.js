@@ -529,7 +529,7 @@ function rowNode(row, cursor, match) {
     const cell = row.cells[col];
     if (!cell.width) continue;
     const flags = new Set(typeof cell.flags === "string" ? cell.flags.split(" | ") : []);
-    let fg = terminalColor(cell.fg, "var(--text)");
+    let fg = terminalColor(cell.fg, "var(--terminal-text)");
     let bg = terminalColor(cell.bg, "var(--well)");
     if (flags.has("INVERSE")) [fg, bg] = [bg, fg];
     const url = row.links?.find(({ start, end }) => start <= col && col < end)?.url;
@@ -560,7 +560,7 @@ function rowNode(row, cursor, match) {
     }
     if (run.isCursor) part.classList.add("terminal-cursor");
     if (run.highlighted) part.classList.add("terminal-match");
-    if (run.fg !== "var(--text)") part.style.color = run.fg;
+    if (run.fg !== "var(--terminal-text)") part.style.color = run.fg;
     if (run.bg !== "var(--well)") part.style.backgroundColor = run.bg;
     if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
     if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
