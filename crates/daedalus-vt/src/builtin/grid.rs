@@ -74,9 +74,6 @@ impl StoredRow {
         {
             self.links.push(tail);
         }
-        if end == self.cells.len() {
-            self.wrap_column = None;
-        }
         if start > 0 && self.cells[start].width == 0 {
             self.cells[start - 1] = blank_cell(background);
         }
@@ -237,6 +234,12 @@ impl Grid {
                     col = col.saturating_sub(1);
                 }
                 if row.cells[col].text.len() + ch.len_utf8() <= MAX_CELL_TEXT_BYTES {
+                    if row
+                        .wrap_column
+                        .is_some_and(|column| col >= usize::from(column))
+                    {
+                        row.wrap_column = None;
+                    }
                     row.cells[col].text.push(ch);
                     self.dirty[self.cursor_row as usize] = true;
                 }
@@ -259,7 +262,15 @@ impl Grid {
         let r = self.cursor_row as usize;
         let col = self.cursor_col as usize;
         let row = &mut self.viewport[r];
-        row.clear_overlapping_glyphs(col, col + width, Color::Default);
+        let end = col + width;
+        // A write into old wrap padding makes those cells part of this physical row.
+        if row
+            .wrap_column
+            .is_some_and(|column| end > usize::from(column) || end == row.cells.len())
+        {
+            row.wrap_column = None;
+        }
+        row.clear_overlapping_glyphs(col, end, Color::Default);
         if let Some(url) = self.active_url.as_ref() {
             if let Some(span) = row
                 .links
@@ -437,6 +448,13 @@ impl Grid {
             _ => return,
         };
         let row = &mut self.viewport[r];
+        // Erasing only the unused tail leaves the logical line intact.
+        if row.wrap_column.is_some_and(|column| {
+            let column = usize::from(column);
+            start < column && end >= column
+        }) {
+            row.wrap_column = None;
+        }
         row.clear_overlapping_glyphs(start, end, self.pen_bg);
         row.cells[start..end].fill(blank_cell(self.pen_bg));
         self.dirty[r] = true;
@@ -572,7 +590,7 @@ impl Grid {
         push_to_scrollback: bool,
     ) {
         for row in buf.iter_mut() {
-            if row.cells.len() != cols as usize {
+            if row.wrap_column.is_some_and(|column| column > cols) {
                 row.wrap_column = None;
             }
             row.links.retain_mut(|span| {

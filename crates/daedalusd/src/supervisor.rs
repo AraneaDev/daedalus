@@ -200,10 +200,9 @@ impl Supervisor {
         let launch_preset = match role {
             PaneRole::Agent => daedalus_proto::agent_launch_preset(&launch.program)
                 .or((!launch.direct).then_some("shell")),
-            PaneRole::Runner if launch.direct => daedalus_proto::cargo_launch_preset(
-                &launch.program,
-                launch.args.first().map(String::as_str),
-            ),
+            PaneRole::Runner if launch.direct => {
+                daedalus_proto::cargo_runner_launch_preset_for_args(&launch.program, &launch.args)
+            }
             _ => None,
         }
         .map(str::to_owned);

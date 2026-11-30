@@ -1100,6 +1100,87 @@ mod tests {
     }
 
     #[test]
+    fn builtin_resize_preserves_wrap_until_padding_is_written() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+
+        terminal.resize(8, 3);
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 0).rows_data[0].wrap_column,
+            Some(5)
+        );
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+
+        terminal.feed(b"\x1b[1;6H\x1b[K");
+        terminal.resize(7, 3);
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+
+        terminal.feed(b"\x1b[1;6HX");
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 1).rows_data[0].wrap_column,
+            None
+        );
+        assert_eq!(terminal.search("EX", true).len(), 1);
+        assert!(terminal.search("EFG", true).is_empty());
+
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        terminal.resize(8, 3);
+        terminal.feed("\x1b[1;6H\u{0301}".as_bytes());
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 2).rows_data[0].wrap_column,
+            Some(5)
+        );
+        terminal.feed("\x1b[1;7H\u{0301}".as_bytes());
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 3).rows_data[0].wrap_column,
+            None
+        );
+        assert!(
+            terminal
+                .search("\u{0301}", true)
+                .iter()
+                .any(|result| result.start_col == 5)
+        );
+    }
+
+    #[test]
+    fn builtin_resize_drops_wrap_when_the_original_boundary_is_erased_or_truncated() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        terminal.resize(8, 3);
+        terminal.feed(b"\x1b[1;2H\x1b[1K");
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+        terminal.feed(b"\x1b[1;5H\x1b[1K");
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 0).rows_data[0].wrap_column,
+            None
+        );
+
+        let mut terminal = BuiltinVt::new(config);
+        terminal.feed(b"ABCDEFGHI");
+        terminal.resize(5, 3);
+        assert_eq!(terminal.search("EFG", true).len(), 1);
+        terminal.resize(4, 3);
+        assert_eq!(
+            terminal.snapshot(PaneId::new(), 1).rows_data[0].wrap_column,
+            None
+        );
+        assert!(terminal.search("DFG", true).is_empty());
+    }
+
+    #[test]
     fn partial_scroll_preserves_only_wraps_with_their_continuation() {
         let size = VtConfig {
             cols: 5,

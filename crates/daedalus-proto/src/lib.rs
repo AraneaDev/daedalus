@@ -73,6 +73,17 @@ pub fn cargo_launch_preset(program: &str, subcommand: Option<&str>) -> Option<&'
     }
 }
 
+/// Identifies Cargo's direct test or check invocation after an optional toolchain selector.
+pub fn cargo_runner_launch_preset_for_args(program: &str, args: &[String]) -> Option<&'static str> {
+    let (first, remaining) = args.split_first()?;
+    let subcommand = if first.starts_with('+') && first.len() > 1 {
+        remaining.first()?
+    } else {
+        first
+    };
+    cargo_launch_preset(program, Some(subcommand))
+}
+
 #[cfg(test)]
 #[test]
 fn cargo_launch_identity_is_specific_to_test_or_check() {
@@ -86,6 +97,35 @@ fn cargo_launch_identity_is_specific_to_test_or_check() {
     );
     assert_eq!(cargo_launch_preset("cargo", Some("build")), None);
     assert_eq!(cargo_launch_preset("echo", Some("test")), None);
+}
+
+#[cfg(test)]
+#[test]
+fn cargo_runner_launch_identity_accepts_a_leading_toolchain() {
+    for (program, args, expected) in [
+        (
+            "/usr/bin/cargo",
+            &["+stable", "test", "--lib"][..],
+            Some(CARGO_TEST_PRESET),
+        ),
+        (
+            r"C:\tools\Cargo.exe",
+            &["+nightly-2026-08-15", "check"],
+            Some(CARGO_CHECK_PRESET),
+        ),
+        ("cargo", &["test", "--lib"], Some(CARGO_TEST_PRESET)),
+        ("cargo", &["+", "test"], None),
+        ("cargo", &["--version", "+stable", "test"], None),
+        ("cargo", &["+stable", "build"], None),
+        ("cargo", &["+stable"], None),
+        ("echo", &["+stable", "test"], None),
+    ] {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(
+            cargo_runner_launch_preset_for_args(program, &args),
+            expected
+        );
+    }
 }
 
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
