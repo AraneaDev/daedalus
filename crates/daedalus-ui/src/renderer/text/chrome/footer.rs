@@ -53,17 +53,9 @@ impl TextRenderer {
             } else {
                 text_inset
             } * s;
-            let color = match (style, widget.as_ref()) {
-                (WidgetStyle::Badge, Some(widget)) => {
-                    widget.status_color(theme, theme.text_primary)
-                }
-                (WidgetStyle::Led, Some(widget))
-                    if widget.status_presentation() == WidgetStatusPresentation::Text =>
-                {
-                    widget.status_color(theme, theme.text_primary)
-                }
-                _ => theme.text_primary,
-            };
+            let color = widget
+                .as_ref()
+                .map_or(theme.text_primary, |widget| widget.text_color(theme));
             let spec = ChromeLineSpec {
                 text: &title,
                 bounds,
@@ -73,8 +65,7 @@ impl TextRenderer {
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                 color,
-                bold: style == WidgetStyle::Button
-                    || widget.is_some_and(|widget| widget.action.is_some()),
+                bold: false,
             };
             if style == WidgetStyle::Led {
                 self.push_chrome_line(spec);
@@ -98,9 +89,14 @@ impl TextRenderer {
             let button = matches!(cell.kind, WidgetFooterCellKind::Button);
             let progress = matches!(cell.kind, WidgetFooterCellKind::Progress { .. });
             let color = match cell.kind {
-                WidgetFooterCellKind::Status(level) => {
+                WidgetFooterCellKind::Status(level)
+                    if row.status == WidgetStatusPresentation::Text =>
+                {
                     status_color(level, theme, theme.text_primary)
                 }
+                WidgetFooterCellKind::Status(_)
+                | WidgetFooterCellKind::Counter
+                | WidgetFooterCellKind::Progress { .. } => theme.text_muted,
                 _ => theme.text_primary,
             };
             let placeholder;
@@ -119,12 +115,12 @@ impl TextRenderer {
                 bounds,
                 left: bounds.x + leading,
                 top: bounds.y + (bounds.height - CHROME_LINE_HEIGHT_LOGICAL * scale) * 0.5
-                    - if progress { 3. * scale } else { 0. },
+                    - if progress { 1.5 * scale } else { 0. },
                 max_w: bounds.width - leading - trailing,
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                 color,
-                bold: button || matches!(cell.kind, WidgetFooterCellKind::Text),
+                bold: false,
             };
             if button {
                 self.push_chrome_button(spec);

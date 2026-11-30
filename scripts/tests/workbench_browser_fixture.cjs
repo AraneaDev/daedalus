@@ -624,6 +624,10 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   };
   const tooltip = async (control) => page.locator("#" + await control.getAttribute("aria-labelledby"));
 
+  await page.getByRole("button", { name: "Split terminals", exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".topbar button").evaluateAll((buttons) => buttons.map((node) => node.id)),
+    ["open-commands", "toggle-split", "open-board", "theme", "open-settings"]);
+
   const command = utility("Search commands");
   assert.equal(await page.locator("#open-commands").getAttribute("aria-keyshortcuts"), "Control+K Meta+K");
   await assertIcon(command, "command-search");
@@ -663,8 +667,22 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   const focus = utility("Focus terminal");
   await assertIcon(focus, "focus");
   assert(await page.getByRole("complementary", { name: "Other terminals" }).isVisible());
+  const terminal = page.getByRole("textbox", { name: "Interactive terminal" });
+  const focusStyle = () => page.locator(".terminal-header").evaluate((node) => {
+    const indicator = getComputedStyle(node, "::before");
+    const viewport = getComputedStyle(document.getElementById("terminal-viewport"));
+    return { marker: indicator.opacity, height: parseFloat(indicator.height), viewportOutline: viewport.outlineStyle };
+  });
+  await terminal.focus();
+  assert.equal((await focusStyle()).marker, "1");
   await focus.press("Space");
   assert(await split.isVisible());
+  assert.equal((await focusStyle()).marker, "0");
+  await terminal.focus();
+  const focused = await focusStyle();
+  assert.equal(focused.marker, "1");
+  assert(focused.height >= 12 && focused.height <= 32);
+  assert.equal(focused.viewportOutline, "none");
 
   const settings = utility("Workspace settings");
   await assertIcon(settings, "settings");
@@ -682,8 +700,8 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   const boardRegion = page.getByRole("region", { name: "Agent Board", exact: true });
   await boardRegion.waitFor();
   await boardRegion.getByRole("button", { name: "Back to terminals" }).press("Enter");
-  const terminal = page.getByRole("textbox", { name: "Interactive terminal" });
   assert(await terminal.evaluate((node) => node === document.activeElement));
+  assert.equal((await focusStyle()).marker, "1");
   await command.hover();
   await commandTooltip.waitFor();
   await page.keyboard.press("Escape");
@@ -699,7 +717,29 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
+  await page.setViewportSize({ width: 320, height: 220 });
+  await settings.focus();
+  const viewport = page.locator("#terminal-viewport");
+  await viewport.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().top + 12));
+  const header = await page.locator(".terminal-header").boundingBox();
+  assert(header.y + header.height <= 0);
+  const scrolled = await viewport.boundingBox();
+  assert(scrolled.y <= 0 && scrolled.y + scrolled.height > 32);
+  await page.mouse.click(scrolled.x + 32, 32);
+  assert(await terminal.evaluate((node) => node === document.activeElement));
+  assert.equal((await viewport.boundingBox()).y, scrolled.y);
+  const assertLeadingEdge = async () => {
+    const edge = await viewport.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const header = getComputedStyle(document.querySelector(".terminal-header"), "::before");
+      return [style.borderInlineStartWidth, style.borderInlineStartColor, header.backgroundColor];
+    });
+    assert.equal(edge[0], "1px");
+    assert.equal(edge[1], edge[2]);
+  };
+  await assertLeadingEdge();
   await page.emulateMedia({ forcedColors: "active" });
+  await assertLeadingEdge();
   assert.equal(await command.evaluate((node) => getComputedStyle(node, "::before").forcedColorAdjust), "none");
   assert.deepEqual(errors, []);
 });
@@ -2501,6 +2541,94 @@ test("write recovery does not replay when its workspace state read fails", async
     assert.equal(writes, 1);
     assert.equal(calls.filter(({ request }) => request.action === "terminal.input").length, 0);
   } finally { await page.unrouteAll({ behavior: "wait" }); }
+});
+
+test("custom widget strip and preview honor appearance and keep configured actions", async (t) => {
+  const definition = (display, label = "Run tests") => ({
+    sources: [], rules: [], actions: [{ id: "run", label, kind: "diff" }], display,
+  });
+  const button = { kind: "button", action: "run" };
+  const counter = { kind: "counter", source: "build", field: "passed", label: "Passed" };
+  const progress = { kind: "progress", source: "build", field: "verified", label: "Verified", max: 10 };
+  const status = { kind: "status" };
+  const checks = definition({
+    icon: "✓", appearance: { accent: "#B6A3F7", surface: "outline", density: "compact", width: 364, status: "light_and_text" },
+    elements: [{ kind: "label", text: "Checks" }, status, counter, button],
+  });
+  const values = { build: { passed: 3, verified: 7 } };
+  const results = [
+    { id: "checks", result: { label: "Tests passing", level: "ok", details: [], element_values: values } },
+    { id: "service", result: { label: "Ready", level: "info", details: [] } },
+    { id: "release", result: { label: "In progress", level: "warn", details: [], element_values: values } },
+    { id: "validate", result: { label: "Needs review", level: "error", details: [] } },
+    { id: "logs", result: { label: "Open logs", level: "info", details: [] } },
+  ];
+  const widgets = [
+    { id: "checks", name: "Checks", definition: checks },
+    { id: "service", name: "Health API", definition: definition({ style: "led", primary_action: "run", appearance: { accent: "#67D0AC", width: 164, status: "light" } }, "Health API") },
+    { id: "release", name: "Release checklist", definition: definition({ appearance: { accent: "#F4C27C", surface: "flat", density: "spacious", status: "text" }, elements: [status, progress] }) },
+    { id: "validate", name: "Validate config", definition: definition({ style: "button", primary_action: "run", appearance: { accent: "#70C9E3", status: "text" } }, "Validate config") },
+    { id: "logs", name: "Open logs", definition: definition({ style: "button", primary_action: "run", appearance: { width: 174, status: "light_and_text" } }, "Open logs") },
+  ].map((widget) => ({ ...widget, pinned: true }));
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = widgets;
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", results),
+    } }));
+    await page.route("**/api/v2/actions/widget.preview", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResult", results[0].result),
+    } }));
+  });
+  await page.setViewportSize({ width: 1600, height: 800 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const checksCard = strip.locator("article").filter({ hasText: "Tests passing" });
+  await checksCard.getByText("Passed · 3").waitFor();
+  assert.equal(await checksCard.evaluate((node) => node.offsetWidth), 364);
+  assert.equal(await checksCard.evaluate((node) => getComputedStyle(node).borderTopWidth), "1px");
+  assert.equal(await checksCard.evaluate((node) => node.style.getPropertyValue("--widget-accent")), "#B6A3F7");
+  assert.deepEqual(await checksCard.locator(":scope > *").evaluateAll((nodes) =>
+    nodes.filter((node) => !node.classList.contains("sr-only")).map((node) => node.textContent.trim())),
+  ["✓ Checks", "OK · Tests passing", "Passed · 3", "Run tests"]);
+  const led = strip.locator("article").filter({ hasText: "Status · Ready" });
+  assert.equal(await led.getByText("Status · Ready").getAttribute("class"), "sr-only");
+  assert.equal(await led.locator(".widget-indicator").getAttribute("aria-hidden"), "true");
+  assert.equal(await led.locator(".widget-strip-label").count(), 0);
+  assert(await led.getByRole("button", { name: "Health API", exact: true }).isVisible());
+  const logs = strip.locator("article").filter({ has: page.getByRole("button", { name: "Open logs", exact: true }) });
+  assert.equal(await logs.count(), 1);
+  assert.equal(await logs.getByText("Status · Open logs").count(), 0);
+  assert.equal(await strip.getByText("Error · Needs review").count(), 1);
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal(await led.getByText("Status · Ready").evaluate((node) => getComputedStyle(node).clipPath), "none");
+  await page.emulateMedia({ forcedColors: "none" });
+  const release = strip.locator("article").filter({ hasText: "Release checklist" });
+  assert.equal(await release.evaluate((node) => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
+  assert.equal(await release.evaluate((node) => getComputedStyle(node).borderTopWidth), "0px");
+  assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .7);
+  const primary = strip.getByRole("button", { name: "Validate config" });
+  await primary.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog", { name: "Widget result" }).getByText(/Action performed/).waitFor();
+  assert(calls.some(({ request }) => request.action === "widget.activate" && request.widget === "validate"));
+  await page.keyboard.press("Escape");
+  await page.locator("#theme").click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await page.setViewportSize({ width: 350, height: 800 });
+  assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetHeight >= 44));
+  await page.setViewportSize({ width: 1600, height: 800 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Checks", exact: true }) })
+    .getByRole("button", { name: "Edit widget" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  await editor.getByRole("button", { name: "Preview widget" }).click();
+  const preview = editor.locator("#widget-preview-result article");
+  await preview.getByText("Passed · 3").waitFor();
+  assert.equal(await preview.getAttribute("data-surface"), "outline");
+  assert.equal(await preview.getByRole("button", { name: "Run tests" }).isDisabled(), true);
 });
 
 test("settings preserve a stale draft and widget preview and create use the reviewed revision", async (t) => {

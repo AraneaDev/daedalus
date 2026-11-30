@@ -9,9 +9,9 @@ Open an existing or recent workspace, start a reviewed setup, or choose a new or
 worktree branch. The workbench shows individual launch outcomes so you can retry pending
 assignments. Use **Find** to search terminal output and scrollback. **Take size control**
 lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
-Use **Commands** or **Ctrl/Cmd+K** to search for actions.
+Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
-**Settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
+**Workspace settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
 file or the daemon-host repository configuration before applying it. When a preview reports
 conflicts, choose which values to keep and review the result before saving. **Agent Board**
 opens a workspace view for participants, approvals, inboxes, and task results. Dispatch requires

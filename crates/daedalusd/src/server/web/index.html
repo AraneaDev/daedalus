@@ -32,34 +32,35 @@
         </div>
       </div>
     </div>
-    <div class="controls">
+    <div class="controls workbench-utilities">
       <span class="icon-control">
         <button type="button" id="open-commands" class="utility-button" data-icon="command-search"
           data-testid="open-commands" aria-labelledby="commands-tooltip" aria-keyshortcuts="Control+K Meta+K"></button>
         <span id="commands-tooltip" class="utility-tooltip" aria-hidden="true">Search commands</span>
       </span>
+      <span class="icon-control" hidden>
+        <button id="toggle-split" class="utility-button" data-icon="split" type="button"
+          aria-controls="split-terminals" aria-expanded="false" aria-labelledby="split-tooltip"></button>
+        <span id="split-tooltip" class="utility-tooltip" aria-hidden="true">Split terminals</span>
+      </span>
       <button id="open-board" class="utility-button" data-icon="board" type="button" data-agent-action="agent.board" hidden>Agent Board</button>
+      <span class="utility-divider" aria-hidden="true"></span>
       <span class="icon-control">
         <button type="button" id="theme" class="utility-button" data-icon="sun"
           data-testid="theme-toggle" aria-labelledby="theme-tooltip"></button>
         <span id="theme-tooltip" class="utility-tooltip" aria-hidden="true">Switch to light theme</span>
+      </span>
+      <span class="icon-control">
+        <button id="open-settings" class="utility-button" data-icon="settings" type="button"
+          data-agent-action="settings.get" aria-labelledby="settings-tooltip"></button>
+        <span id="settings-tooltip" class="utility-tooltip" aria-hidden="true">Workspace settings</span>
       </span>
     </div>
   </header>
   <nav class="workbench-toolbar controls" aria-label="Workbench controls">
     <div class="controls">
       <button id="toggle-workspaces" type="button" aria-expanded="true" aria-controls="workspace-rail">Workspaces</button>
-      <span class="icon-control" hidden>
-        <button id="toggle-split" class="utility-button" data-icon="split" type="button"
-          aria-controls="split-terminals" aria-expanded="false" aria-labelledby="split-tooltip"></button>
-        <span id="split-tooltip" class="utility-tooltip" aria-hidden="true">Split terminals</span>
-      </span>
       <button id="workspace-actions" type="button" aria-label="Launch and workspace actions" hidden>Launch</button>
-      <span class="icon-control">
-        <button id="open-settings" class="utility-button" data-icon="settings" type="button"
-          data-agent-action="settings.get" aria-labelledby="settings-tooltip"></button>
-        <span id="settings-tooltip" class="utility-tooltip" aria-hidden="true">Workspace settings</span>
-      </span>
     </div>
     <div class="controls">
       <button id="add-terminal" type="button" data-agent-action="terminal.spawn" hidden>Add terminal</button>

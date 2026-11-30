@@ -118,8 +118,8 @@ impl TextRenderer {
                 &title,
                 text_rect,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
-                theme.text_primary,
-                true,
+                widget.text_color(theme),
+                false,
                 !widget.shows_status_light(),
             );
         }

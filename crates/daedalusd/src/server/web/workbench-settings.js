@@ -401,18 +401,7 @@ function renderWidgetResult(result, presentation = "light_and_text", showDetails
     block.textContent = "Widget status unavailable.";
     return block;
   }
-  block.dataset.level = result.level;
-  const status = element("p");
-  if (presentation !== "text") {
-    const light = element("span", "●");
-    light.className = "widget-indicator";
-    light.setAttribute("aria-hidden", "true");
-    status.append(light);
-  }
-  const statusLabel = element("span", (widgetLevels[result.level] ?? "Status") + " · " + result.label);
-  if (presentation === "light") statusLabel.className = "sr-only";
-  status.append(statusLabel);
-  block.append(status);
+  block.append(renderWidgetStatus((widgetLevels[result.level] ?? "Status") + " · " + result.label, result.level, presentation));
   if (showDetails && result.details?.length) {
     const details = element("details");
     details.append(element("summary", "Details"));
@@ -422,6 +411,22 @@ function renderWidgetResult(result, presentation = "light_and_text", showDetails
     block.append(details);
   }
   return block;
+}
+
+function renderWidgetStatus(label, level, presentation = "light_and_text") {
+  const status = element("p");
+  status.className = "widget-status-line";
+  status.dataset.level = level;
+  if (presentation !== "text") {
+    const light = element("span");
+    light.className = "widget-indicator";
+    light.setAttribute("aria-hidden", "true");
+    status.append(light);
+  }
+  const statusLabel = element("span", label);
+  if (presentation === "light") statusLabel.className = "sr-only";
+  status.append(statusLabel);
+  return status;
 }
 
 function currentDefinition(document, widget) {
@@ -738,10 +743,10 @@ on("preview-widget-editor", "click", (event) => {
   if (!byId("widget-form").reportValidity()) return;
   void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {
     if (editorState.workspace !== workspaceId) throw new Error("Select the original workspace before previewing.");
-    const result = await actionRpc("widget.preview", {
-      workspace_id: editorState.workspace, name: valueOf("widget-name").trim(), definition: editorDefinition(),
-    }, "WidgetResult");
-    byId("widget-preview-result").replaceChildren(renderWidgetResult(result));
+    const name = valueOf("widget-name").trim();
+    const definition = editorDefinition();
+    const result = await actionRpc("widget.preview", { workspace_id: editorState.workspace, name, definition }, "WidgetResult");
+    byId("widget-preview-result").replaceChildren(widgetSurfaces.renderWidgetStripItem(name, definition, result));
   });
 });
 

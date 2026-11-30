@@ -684,7 +684,8 @@ impl TextRenderer {
         }
         if let Some((label, rect)) = tooltip {
             let scale = self.scale_factor;
-            self.push_modal_button(ChromeLineSpec {
+            let wrap = rect.height > 25. * scale;
+            let spec = ChromeLineSpec {
                 text: label,
                 left: rect.x + 5. * scale,
                 top: rect.y + 2. * scale,
@@ -694,7 +695,10 @@ impl TextRenderer {
                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
                 color: theme.text_primary,
                 bold: false,
-            });
+            };
+            if let Some(item) = self.build_chrome_text(spec, !wrap, wrap) {
+                self.modal_items.push(item);
+            }
         }
         if self.has_modal_text {
             let modal_areas: Vec<TextArea<'_>> = self

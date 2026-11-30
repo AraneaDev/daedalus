@@ -397,11 +397,13 @@ fn workspace_tooltip(
     }
     let button = toolbar.rect(control);
     let label = control.label(state);
-    let width = ((label.len() as f32 * 7. + 20.) * scale).min(header.width);
+    let preferred_width = (label.len() as f32 * 7. + 20.) * scale;
+    let width = preferred_width.min(header.width);
+    let height = if width < preferred_width { 44. } else { 25. } * scale;
     let left = (button.x + (button.width - width) / 2.).clamp(header.x, header.right() - width);
     Some((
         label,
-        Rect::new(left, header.bottom() + 2. * scale, width, 25. * scale),
+        Rect::new(left, header.bottom() + 2. * scale, width, height),
     ))
 }
 
