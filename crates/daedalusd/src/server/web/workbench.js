@@ -658,6 +658,16 @@ async function showHistory(offset) {
   }
 }
 
+function showTerminalRow(row) {
+  const grid = terminal.grid;
+  const bottom = grid?.rows_data.at(-1)?.abs_row;
+  if (bottom == null || grid.rows_data.some(({ abs_row }) => abs_row === row)) {
+    followLive();
+    return;
+  }
+  return showHistory(bottom - row - Math.floor(historyPageSize(grid) / 2));
+}
+
 on("older-output", "click", () => void showHistory(terminal.historyOffset + historyPageSize()));
 on("live-output", "click", () => {
   followLive();
@@ -687,10 +697,7 @@ async function showMatch(index) {
   const match = terminal.matches[terminal.matchIndex];
   byId("search-result").textContent = count + (count === 1 ? " match · row " : " matches · row ") +
     (match.abs_row + 1) + (count > 1 ? " · " + (terminal.matchIndex + 1) + " of " + count : "");
-  const bottom = terminal.grid?.rows_data.at(-1)?.abs_row;
-  if (bottom != null && !terminal.grid.rows_data.some(({ abs_row }) => abs_row === match.abs_row)) {
-    await showHistory(bottom - match.abs_row - Math.floor(historyPageSize() / 2));
-  } else followLive();
+  await showTerminalRow(match.abs_row);
   const highlighted = screen.querySelector(".terminal-match");
   if (highlighted) {
     const view = viewport.getBoundingClientRect();

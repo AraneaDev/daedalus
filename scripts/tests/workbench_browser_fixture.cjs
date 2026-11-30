@@ -310,7 +310,9 @@ async function start(t, workspace = userWorkspace, configurePage) {
       case "workspace.activity":
         result = rpc("Activity", {
           workspace_id: state.workspace.id, cursor: { epoch: fixture.workspace, seq: state.statusChanges }, gap: false,
-          entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: { pane_id: fixture.pane, abs_row: 12, pane_seq: 1, history_generation: 0 } } }],
+          entries: data.after ? [] : [{ seq: 1, at_ms: 1, kind: { AgentOutput: {
+            pane_id: fixture.pane, abs_row: state.tallTerminal?.recorded ?? 12, pane_seq: 1, history_generation: 0,
+          } } }],
         });
         break;
       case "agent.plan.get":
@@ -642,6 +644,34 @@ test("a passive browser applies daemon terminal updates and sends ordered PTY in
   assert.deepEqual(errors, []);
 });
 
+test("a held write cannot delay another pane's input or interrupt", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/terminal.input", async (route) => {
+    const request = route.request().postDataJSON().request;
+    const response = await route.fetch();
+    if (request.pane_id === fixture.pane) await held;
+    await route.fulfill({ response });
+  });
+  const writes = () => calls.filter(({ request }) =>
+    ["terminal.input", "terminal.send_bytes"].includes(request.action)).map(({ request }) => request);
+  const input = page.getByRole("textbox", { name: "Interactive terminal" });
+  await input.press("a");
+  await poll(() => writes().length === 1);
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
+  await input.press("b");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Interrupt process" }).click();
+  await poll(() => writes().length === 3);
+  assert.deepEqual(writes().map(({ pane_id, text, data }) => [pane_id, text ?? data]),
+    [[fixture.pane, "a"], [secondPane, "b"], [secondPane, [3]]]);
+});
+
 test("Send with Enter follows queued interactive terminal input", async (t) => {
   const { page, calls } = await start(t);
   await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
@@ -781,6 +811,21 @@ test("browser history centers a search match inside the bounded page of a tall t
   const match = page.getByTestId("terminal-output").locator(".terminal-match");
   await match.waitFor({ state: "attached" });
   assert.equal(await match.textContent(), "Needle");
+});
+
+test("Activity opens the retained row inside a bounded page of a tall terminal", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 400, scrollback: 400, recorded: 399 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 799", { exact: true }).waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  await page.getByRole("dialog", { name: "Workspace activity" })
+    .getByRole("button", { name: "View recorded output" }).click();
+  const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
+  await poll(() => Boolean(history()));
+  assert.deepEqual([history().offset_from_bottom, history().count], [300, 200]);
+  await output.getByText("Row 399", { exact: true }).waitFor({ state: "attached" });
 });
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {

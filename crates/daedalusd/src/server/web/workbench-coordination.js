@@ -366,7 +366,6 @@ function applyJournalSelection() {
     announce("The terminal no longer retains that output.", true);
     return;
   }
-  if (grid.rows_data.some(({ abs_row }) => abs_row === selected.row)) followLive();
-  else void showHistory(bottom - selected.row - Math.floor(grid.rows / 2));
+  void showTerminalRow(selected.row);
 }
 document.addEventListener("workbench:grid", applyJournalSelection);

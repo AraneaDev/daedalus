@@ -9,9 +9,7 @@ function createTerminalInput({
   let pressedMouse = null;
   let mouseCell = "";
 
-  let pendingWrites = [];
-  let writeTimer;
-  let sendingWrites = false;
+  const queues = new Map();
 
   function sendTerminal(action, field, value, target = currentPane()) {
     if (!target || (target === currentPane() && capture.readOnly)) return;
@@ -19,14 +17,19 @@ function createTerminalInput({
   }
 
   function enqueueTerminalWrite(write) {
-    const tail = pendingWrites.at(-1);
-    if (!write.submit && !tail?.submit && tail?.target === write.target && tail.action === write.action &&
+    let pending = queues.get(write.target);
+    if (!pending) {
+      pending = [];
+      queues.set(write.target, pending);
+      setTimeout(() => void flushTerminalWrites(write.target, pending), 24);
+    }
+    const tail = pending.at(-1);
+    if (!write.submit && tail && !tail.submit && tail.action === write.action &&
         write.action !== "terminal.paste" && tail.value.length + write.value.length <= 4096) {
       tail.value = tail.value.concat(write.value);
     } else {
-      pendingWrites.push(write);
+      pending.push(write);
     }
-    if (!sendingWrites && !writeTimer) writeTimer = setTimeout(() => void flushTerminalWrites(), 24);
   }
 
   function submitTerminal(text, target, isCurrent) {
@@ -35,37 +38,32 @@ function createTerminalInput({
     }));
   }
 
-  async function flushTerminalWrites() {
-    writeTimer = null;
-    sendingWrites = true;
+  async function flushTerminalWrites(target, pending) {
     try {
-      while (pendingWrites.length) {
-        const write = pendingWrites.shift();
+      while (pending.length) {
+        const write = pending.shift();
         if (write.isCurrent && !write.isCurrent()) {
           write.reject(new Error("The terminal selection changed. Reopen Terminal actions to continue."));
           continue;
         }
-        const fields = { pane_id: write.target, [write.field]: write.value };
+        const fields = { pane_id: target, [write.field]: write.value };
         if (write.action === "terminal.input") fields.submit = Boolean(write.submit);
         try {
           await execute(write.action, fields);
           if (write.resolve) write.resolve();
-          else if (write.target === currentPane()) void pollTerminal();
+          else if (target === currentPane()) void pollTerminal();
         } catch (error) {
           if (write.reject) write.reject(error);
           else announce(error.message, true);
           if (error.unconfirmed) {
             const blocked = new Error("Earlier terminal input could not be confirmed. Review the terminal before sending again.");
-            pendingWrites = pendingWrites.filter((pending) => {
-              if (pending.target !== write.target) return true;
-              pending.reject?.(blocked);
-              return false;
-            });
+            for (const waiting of pending) waiting.reject?.(blocked);
+            pending.length = 0;
           }
         }
       }
     } finally {
-      sendingWrites = false;
+      queues.delete(target);
     }
   }
 
