@@ -1889,6 +1889,76 @@ test("split layout and font preference survive a reload and passive panes stay p
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
+test("split divider geometry and writes stay with their workspace during a conflict", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const secondId = "77777777-7777-4777-8777-777777777777";
+  const second = {
+    ...userWorkspace, id: secondId, name: "Other workspace",
+    panes: [spawnedPane, replacementPane].map((id, i) => ({ ...userWorkspace.panes[i], id, workspace_id: secondId })),
+  };
+  const columns = new Map([[fixture.workspace, 600], [secondId, 700]]);
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.workspaces = [userWorkspace, second];
+    await page.route("**/api/v2/actions/settings.get", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      const body = await response.json();
+      const layout = body.result.value.Workbench.document.layout;
+      Object.assign(layout, { split_view: true, splits: { column: columns.get(request.workspace_id) } });
+      await route.fulfill({ response, json: body });
+    });
+    await page.route("**/api/v2/actions/settings.update", async (route) => {
+      const request = route.request().postDataJSON().request;
+      if (request.workspace_id === secondId) {
+        columns.set(secondId, request.document.layout.splits.column);
+        await route.fulfill({ json: { result: rpc("Workbench", {
+          revision: request.revision + 1, document: request.document,
+        }), cursor: fixture.cursor } });
+        return;
+      }
+      const response = await route.fetch();
+      const body = await response.json();
+      const document = { ...request.document, layout: { split_view: true, splits: { column: 650 } } };
+      body.result = rpc("WorkbenchConflict", { revision: 4, document });
+      await held;
+      columns.set(fixture.workspace, 650);
+      await route.fulfill({ response, json: body });
+    });
+  });
+  const divider = page.getByRole("separator", { name: "Terminal column width" });
+  const width = (percent) => page.waitForFunction((value) =>
+    document.querySelector("#terminal-divider").getAttribute("aria-valuenow") === value, String(percent));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await divider.waitFor();
+  await width(60);
+  await divider.press("ArrowRight");
+  await width(62);
+  await poll(() => calls.some(({ request }) => request.action === "settings.update" && request.workspace_id === fixture.workspace));
+
+  await page.getByTestId("workspace-" + secondId).click();
+  await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+  await divider.waitFor();
+  assert.equal(await divider.getAttribute("aria-valuenow"), "70");
+  const saved = page.waitForResponse((response) => response.url().endsWith("/settings.update") &&
+    response.request().postDataJSON().request.workspace_id === secondId);
+  await divider.press("ArrowRight");
+  const result = await saved;
+  assert.equal(result.request().postDataJSON().request.document.layout.splits.column, 720);
+  assert.equal(await divider.getAttribute("aria-valuenow"), "72");
+
+  const conflict = page.waitForResponse((response) => response.url().endsWith("/settings.update") &&
+    response.request().postDataJSON().request.workspace_id === fixture.workspace);
+  release();
+  await afterBrowserReply(page, await conflict);
+  assert.equal(await divider.getAttribute("aria-valuenow"), "72");
+  assert(!await page.locator("#status").textContent());
+  await page.getByTestId("workspace-" + fixture.workspace).click();
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
+  await width(65);
+});
+
 test("Agent Board permits custom registration and reads persisted inbox and timeline events", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls } = await start(t, workspace);
@@ -1928,6 +1998,132 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert.equal(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
+});
+
+async function afterBrowserReply(page, response) {
+  await response.finished();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+for (const outcome of ["success", "failure"]) {
+  test(`a delayed Settings read ${outcome} cannot replace a reopened draft`, async (t) => {
+    const { page, calls, state } = await start(t);
+    await poll(() => calls.some(({ request }) => request.action === "settings.get"));
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let requests = 0;
+    await page.route("**/api/v2/actions/settings.get", async (route) => {
+      const sequence = ++requests;
+      const response = await route.fetch();
+      if (sequence !== 1) return route.fulfill({ response });
+      await held;
+      const headers = { "x-fixture-delayed": "true" };
+      if (outcome === "failure") {
+        await route.fulfill({ status: 400, headers, json: { error: { code: "invalid_request", message: "Old read failed." } } });
+      } else {
+        await route.fulfill({ response, headers });
+      }
+    });
+    const open = page.getByRole("button", { name: "Settings", exact: true });
+    await open.click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByText("Loading workspace settings…").waitFor();
+    await poll(() => requests === 1 && calls.filter(({ request }) => request.action === "settings.get").length >= 2);
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+    state.settings = { revision: 4, document: { ...state.settings.document, name: "Newer baseline" } };
+    await open.click();
+    await page.waitForFunction(() => document.querySelector("#settings-workspace-name").value === "Newer baseline");
+    const name = settings.getByLabel("Workspace name");
+    await name.fill("Unsaved new draft");
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-delayed"] === "true");
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert.equal(await name.inputValue(), "Unsaved new draft");
+    assert.equal(await settings.locator("#settings-status").textContent(), "");
+    await settings.getByRole("button", { name: "Save shared settings" }).click();
+    await settings.getByText("Shared settings saved.").waitFor();
+    const { request } = calls.find(({ request }) => request.action === "settings.update");
+    assert.equal(request.revision, 4);
+    assert.equal(request.document.name, "Unsaved new draft");
+  });
+}
+
+for (const outcome of ["output", "pane", "failure"]) {
+  test(`a delayed widget ${outcome} cannot take over newer Settings`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      state.workspaces = [userWorkspace, second];
+      state.settings.document.widgets = [{
+        id: "fixture", name: "First check", pinned: true, definition: {
+          sources: [], rules: [], actions: [{ id: "check", label: "Check first worktree", kind: "diff" }],
+          display: { elements: [{ kind: "button", action: "check" }] },
+        },
+      }];
+      await page.route("**/api/v2/actions/widget.activate", async (route) => {
+        const response = await route.fetch();
+        await held;
+        if (outcome === "failure") {
+          await route.fulfill({ status: 400, json: { error: { code: "invalid_request", message: "Old widget failed." } } });
+        } else if (outcome === "pane") {
+          await route.fulfill({ response, json: { result: rpc("WidgetAction", { Pane: spawnedPane }), cursor: fixture.cursor } });
+        } else {
+          await route.fulfill({ response });
+        }
+      });
+    });
+    const open = page.getByRole("button", { name: "Settings", exact: true });
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (outcome === "failure") {
+      await open.click();
+      await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+      await settings.getByRole("button", { name: "Check first worktree" }).click();
+      await settings.getByRole("button", { name: "Close", exact: true }).click();
+    } else {
+      await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: "Check first worktree" }).click();
+      await page.getByTestId("workspace-" + second.id).click();
+      await page.getByRole("heading", { name: second.name, exact: true }).waitFor();
+    }
+    await poll(() => calls.some(({ request }) => request.action === "widget.activate" && request.workspace_id === fixture.workspace));
+    await open.click();
+    await settings.getByLabel("Workspace name").fill("Keep these edits");
+    const delayed = page.waitForResponse((response) => response.url().endsWith("/widget.activate"));
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert(await settings.isVisible());
+    assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Keep these edits");
+    assert.equal(await settings.locator("#settings-status").textContent(), "");
+    assert(!await page.getByRole("dialog", { name: "Widget result" }).isVisible());
+  });
+}
+
+test("a widget pane result selects the new pane in the initiating Settings view", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [{
+      id: "fixture", name: "Launch check", definition: {
+        sources: [], rules: [],
+        actions: [{ id: "check", label: "Start check", kind: "diff" }],
+        display: { elements: [{ kind: "button", action: "check" }] },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.activate", async (route) => {
+      const response = await route.fetch();
+      const pane = { ...userWorkspace.panes[1], id: spawnedPane };
+      state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
+      await route.fulfill({ response, json: { result: rpc("WidgetAction", { RunnerStarted: pane }), cursor: fixture.cursor } });
+    });
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Start check" }).click();
+  await settings.waitFor({ state: "hidden" });
+  await page.getByTestId("terminal-output").getByText("Started runner output", { exact: false }).waitFor();
+  assert(calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === spawnedPane));
 });
 
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {

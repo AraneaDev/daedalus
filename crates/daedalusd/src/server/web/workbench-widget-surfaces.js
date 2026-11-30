@@ -1,7 +1,7 @@
 "use strict";
 
 function createWidgetSurfaces({
-  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
+  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus, currentWidgetSettingsView,
 }) {
   function renderPinnedWidgets(workspace, state, results) {
     const parent = byId("pinned-widgets");
@@ -67,18 +67,26 @@ function createWidgetSurfaces({
   }
 
   async function invokeWidget(widgetId, revision, action, workspace, direct = false) {
+    const settings = byId("settings");
+    const view = currentWidgetSettingsView();
+    const generation = workspaceGeneration;
+    const isCurrent = () => workspace === workspaceId && generation === workspaceGeneration &&
+      currentWidgetSettingsView() === view && dialogs.every((dialog) => !dialog.open || (dialog === settings && view));
+    if (!isCurrent()) return;
     try {
-      if (workspace !== workspaceId) throw new Error("Select the original workspace before running this action.");
       const fields = { workspace_id: workspace, widget: widgetId, revision, action_id: action };
       const result = await actionRpc(direct ? "widget.invoke" : "widget.activate",
         direct ? fields : { ...fields, ...terminalSize() }, "WidgetAction");
       const pane = result.Pane ?? result.RunnerStarted?.id;
       if (pane) {
-        if (byId("settings").open) byId("settings").close();
-        await refreshWorkspace(true);
-        if (workspaceId === workspace && paneSummary(pane)) setPane(pane);
+        if (workspace === workspaceId) await refreshWorkspace(true);
+        if (isCurrent() && paneSummary(pane)) {
+          if (view) settings.close();
+          setPane(pane);
+        }
         return;
       }
+      if (!isCurrent()) return;
       const body = byId("widget-action-result");
       if (result.OpenUrl) {
         const href = safeTerminalLink(result.OpenUrl);
@@ -89,11 +97,13 @@ function createWidgetSurfaces({
         link.rel = "noopener noreferrer";
         body.replaceChildren(link);
       } else if (result.Output) body.replaceChildren(renderWidgetResult(result.Output));
-      if (byId("settings").open) swapDialog("settings", "widget-result-dialog");
+      if (view) swapDialog("settings", "widget-result-dialog");
       else showDialog("widget-result-dialog");
     } catch (error) {
-      if (byId("settings").open) settingsStatus(error.message);
-      else announce(error.message, true);
+      if (isCurrent()) {
+        if (view) settingsStatus(error.message);
+        else announce(error.message, true);
+      }
       if (workspaceId === workspace) void refreshWorkspaceSurface(workspace, true);
     }
   }

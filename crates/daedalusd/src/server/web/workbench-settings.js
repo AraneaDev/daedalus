@@ -45,7 +45,7 @@ function recordSettings(workspace, state) {
 function settingsStatus(text) { byId("settings-status").textContent = text; }
 
 const widgetSurfaces = createWidgetSurfaces({
-  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
+  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus, currentWidgetSettingsView,
 });
 
 function readBrowserPreference(key, fallback) {
@@ -99,9 +99,20 @@ for (const control of byId("settings-sections").querySelectorAll("button")) {
   control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
 }
 
+function isCurrentSettingsView(view) {
+  return byId("settings").open && browserSettings.view === view &&
+    view.workspace === workspaceId && view.generation === workspaceGeneration;
+}
+
+function currentWidgetSettingsView() {
+  const view = browserSettings.view;
+  return view && browserSettings.section === "widgets" && isCurrentSettingsView(view) ? view : null;
+}
+
 async function showSettings() {
   const workspace = workspaceId;
-  Object.assign(browserSettings, { workspace, baseline: null, conflict: null, launch: null });
+  const view = { workspace, generation: workspaceGeneration };
+  Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null });
   byId("settings-save").disabled = true;
   byId("settings-save-launch").disabled = true;
   byId("new-widget").disabled = true;
@@ -116,10 +127,12 @@ async function showSettings() {
   if (!workspace) return;
   try {
     const state = await loadSettingsState(workspace);
-    if (!byId("settings").open || browserSettings.workspace !== workspace) return;
+    if (!isCurrentSettingsView(view)) return;
     replaceSettingsDraft(state);
     settingsStatus("");
-  } catch (error) { settingsStatus(error.message); }
+  } catch (error) {
+    if (isCurrentSettingsView(view)) settingsStatus(error.message);
+  }
 }
 on("open-settings", "click", () => void showSettings());
 

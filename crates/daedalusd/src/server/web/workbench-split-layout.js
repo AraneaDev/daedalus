@@ -4,8 +4,7 @@ const splitBoundary = { min: 25, max: 75, initial: 55 };
 const splitPaneCache = new Map();
 function clearSplitPaneCache() { splitPaneCache.clear(); }
 let splitFlight = false;
-let splitPending;
-let splitWrite = false;
+const splitWrites = new Map();
 let splitDrag;
 function clampSplit(value) { return Math.round(Math.max(splitBoundary.min, Math.min(splitBoundary.max, value))); }
 function currentSplitPercent(layout) { return clampSplit((layout?.splits?.column ?? splitBoundary.initial * 10) / 10); }
@@ -35,6 +34,7 @@ function renderSplitLayout() {
   if (layoutOverride && (layoutOverride.workspace !== workspaceId || (state && layoutOverride.savedSplit !== savedSplit))) {
     layoutOverride = undefined;
   }
+  if (splitDrag && (splitDrag.workspace !== workspaceId || splitDrag.generation !== workspaceGeneration)) splitDrag = null;
   const canSplit = Boolean(state && paneId && panes.length);
   const active = canSplit && (layoutOverride?.visible ?? savedSplit);
   const toggle = byId("toggle-split");
@@ -48,7 +48,7 @@ function renderSplitLayout() {
   for (const id of splitPaneCache.keys()) {
     if (!activeIds.has(id)) splitPaneCache.delete(id);
   }
-  if (!splitDrag && !splitPending && !splitWrite) drawSplitFraction(currentSplitPercent(state.document.layout));
+  drawSplitFraction(splitDrag?.value ?? splitWrites.get(workspaceId)?.value ?? currentSplitPercent(state.document.layout));
   const signature = JSON.stringify([workspaceId, paneId, panes.map(([pane, name]) => [pane.id, name])]);
   stableList(paneArea, signature, () => panes.map(([pane, name]) => {
     const article = element("section");
@@ -110,37 +110,43 @@ async function refreshSplitPanes() {
 setInterval(() => void refreshSplitPanes(), 1100);
 
 function queueSplitWrite(value) {
-  if (!workspaceId || byId("terminal-divider").hidden) return;
-  splitPending = { workspace: workspaceId, value: clampSplit(value) };
-  drawSplitFraction(splitPending.value);
-  void flushSplitWrites();
+  const workspace = workspaceId;
+  if (!workspace || byId("terminal-divider").hidden) return;
+  const column = clampSplit(value);
+  drawSplitFraction(column);
+  const queue = splitWrites.get(workspace);
+  if (queue) {
+    queue.pending = queue.value = column;
+  } else {
+    const next = { pending: column, value: column };
+    splitWrites.set(workspace, next);
+    void flushSplitWrites(workspace, next);
+  }
 }
-async function flushSplitWrites() {
-  if (splitWrite) return;
-  splitWrite = true;
+async function flushSplitWrites(workspace, queue) {
   try {
-    while (splitPending) {
-      const { workspace, value } = splitPending;
-      splitPending = null;
+    while (queue.pending != null) {
+      const value = queue.pending;
+      queue.pending = null;
       const state = cachedSettingsState(workspace);
-      if (!state || workspace !== workspaceId) continue;
+      if (!state) break;
       const document = structuredClone(state.document);
       document.layout.splits.column = value * 10;
       const result = await execute("settings.update", { workspace_id: workspace, revision: state.revision, document, scope: "layout" });
       if (result.WorkbenchConflict) {
         recordSettings(workspace, result.WorkbenchConflict);
-        splitPending = null;
-        announce("The shared layout changed. Adjust the current divider to save a new width.", true);
+        if (workspace === workspaceId) {
+          announce("The shared layout changed. Adjust the current divider to save a new width.", true);
+        }
         break;
       }
       recordSettings(workspace, rpc(result, "Workbench"));
     }
   } catch (error) {
-    splitPending = null;
-    announce(error.message, true);
+    if (workspace === workspaceId) announce(error.message, true);
   } finally {
-    splitWrite = false;
-    renderSplitLayout();
+    splitWrites.delete(workspace);
+    if (workspace === workspaceId) renderSplitLayout();
   }
 }
 on("terminal-divider", "keydown", (event) => {
@@ -154,16 +160,19 @@ on("terminal-divider", "keydown", (event) => {
 on("terminal-divider", "pointerdown", (event) => {
   if (event.button !== 0) return;
   event.currentTarget.setPointerCapture(event.pointerId);
-  splitDrag = { pointer: event.pointerId, value: Number(event.currentTarget.getAttribute("aria-valuenow")) };
+  splitDrag = {
+    workspace: workspaceId, generation: workspaceGeneration, pointer: event.pointerId,
+    value: Number(event.currentTarget.getAttribute("aria-valuenow")),
+  };
 });
 on("terminal-divider", "pointermove", (event) => {
-  if (splitDrag?.pointer !== event.pointerId) return;
+  if (splitDrag?.pointer !== event.pointerId || splitDrag.workspace !== workspaceId || splitDrag.generation !== workspaceGeneration) return;
   const bounds = byId("terminal-layout").getBoundingClientRect();
   splitDrag.value = clampSplit((event.clientX - bounds.left) * 100 / bounds.width);
   drawSplitFraction(splitDrag.value);
 });
 on("terminal-divider", "pointerup", (event) => {
-  if (splitDrag?.pointer !== event.pointerId) return;
+  if (splitDrag?.pointer !== event.pointerId || splitDrag.workspace !== workspaceId || splitDrag.generation !== workspaceGeneration) return;
   const { value } = splitDrag;
   splitDrag = null;
   queueSplitWrite(value);
