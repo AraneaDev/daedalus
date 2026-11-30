@@ -343,6 +343,7 @@ fn history_reset_discards_displayed_rows_inflight_reads_and_search_results() {
     search.set_results(
         12,
         vec![SearchMatch {
+            continuations: Vec::new(),
             abs_row: 1,
             start_col: 0,
             end_col: 3,
@@ -802,11 +803,13 @@ fn stale_search_results_are_ignored_when_generation_or_pane_mismatches() {
     assert!(gen_error > gen_err);
 
     let stale_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 3,
         start_col: 0,
         end_col: 3,
     }];
     let fresh_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 8,
         start_col: 1,
         end_col: 6,
@@ -878,11 +881,13 @@ fn closing_and_reopening_search_rejects_earlier_session_results() {
     assert_ne!(gen_session1, gen_session2);
 
     let old_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 1,
         start_col: 0,
         end_col: 1,
     }];
     let new_match = vec![SearchMatch {
+        continuations: Vec::new(),
         abs_row: 4,
         start_col: 2,
         end_col: 3,

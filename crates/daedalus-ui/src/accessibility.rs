@@ -10,6 +10,7 @@ mod dividers;
 mod local_action;
 pub(super) use dividers::action as divider_action;
 mod overlays;
+mod recap;
 mod search;
 mod settings;
 mod terminals;
@@ -1005,6 +1006,7 @@ mod tests {
         search.set_results(
             0,
             vec![daedalus_proto::SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col: 0,
                 end_col: 4,

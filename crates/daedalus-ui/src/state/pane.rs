@@ -201,6 +201,7 @@ impl PaneViewState {
                     self.viewport_rows.push(GridRow {
                         links: Vec::new(),
                         wraps: false,
+                        wrap_column: None,
                         row_index: fill_idx as u16,
                         abs_row: 0,
                         cells: Vec::new(),
@@ -371,6 +372,16 @@ impl PaneViewState {
         } else {
             &self.viewport_rows
         }
+    }
+
+    pub fn displayed_rows(&self) -> &[GridRow] {
+        let rows = self.visible_rows();
+        let count = if self.scroll_offset == 0 {
+            self.rendered_live_rows()
+        } else {
+            self.history_page_rows()
+        };
+        &rows[..rows.len().min(count)]
     }
 
     pub fn set_scroll_offset(&mut self, offset: usize) {

@@ -72,7 +72,7 @@ impl DaedalusApp {
         };
         let selected_text = self.state.panes.get(&pane_id).and_then(|pane| {
             let sel = pane.selection?;
-            let text = extract_selected_text(pane.visible_rows(), &sel);
+            let text = extract_selected_text(pane.displayed_rows(), &sel);
             (!text.is_empty()).then_some(text)
         });
         let Some(text) = selected_text else {
@@ -96,21 +96,14 @@ impl DaedalusApp {
     }
 
     pub(super) fn paste_clipboard_to_focused(&mut self) {
-        let Some(pane_id) = self.state.focused_pane_id() else {
-            return;
-        };
-        let Some(text) = self.clipboard_text() else {
-            return;
-        };
-        if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-            pane.reset_scroll();
-            pane.selection = None;
+        if self.state.focused_pane_id().is_some()
+            && let Some(text) = self.clipboard_text()
+        {
+            self.send_focused_terminal_input(|pane_id| UiCommand::Paste {
+                pane_id,
+                data: text.into_bytes(),
+            });
         }
-        self.send_command(UiCommand::Paste {
-            pane_id,
-            data: text.into_bytes(),
-        });
-        self.request_redraw();
     }
 
     pub(super) fn clicked_link(
@@ -218,12 +211,13 @@ impl DaedalusApp {
         let Some(pane_id) = self.state.focused_pane_id() else {
             return;
         };
-        if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-            pane.reset_scroll();
-            pane.selection = None;
+        if self.send_command(command(pane_id)) {
+            if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                pane.reset_scroll();
+                pane.selection = None;
+            }
+            self.request_redraw();
         }
-        self.send_command(command(pane_id));
-        self.request_redraw();
     }
 
     pub(super) fn handle_terminal_action(&mut self, action: UiAction) {

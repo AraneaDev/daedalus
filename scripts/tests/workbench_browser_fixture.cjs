@@ -654,6 +654,93 @@ test("losing resize ownership suppresses the pending failure and retry", async (
   assert.equal(resizes().length, 1);
 });
 
+test("owned resize flights are independent across panes and ordered on return", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t);
+  const resizes = () => calls.filter(({ request }) => request.action === "terminal.resize").map(({ request }) => request);
+  await page.setViewportSize({ width: 1700, height: 950 });
+  await page.route("**/api/v2/actions/terminal.resize", async (route) => {
+    const first = resizes().length === 0;
+    const response = await route.fetch();
+    if (first) await held;
+    await route.fulfill({ response });
+  });
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  await poll(() => resizes().length === 1);
+  await page.getByRole("button", { name: "Runner", exact: true }).click();
+  await poll(() => resizes().some(({ pane_id }) => pane_id === secondPane));
+  await page.setViewportSize({ width: 1440, height: 820 });
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  await page.evaluate(() => resizeOwnedTerminal());
+  assert.equal(resizes().filter(({ pane_id }) => pane_id === fixture.pane).length, 1);
+  release();
+  await poll(() => resizes().filter(({ pane_id }) => pane_id === fixture.pane).length === 2);
+  const [older, newer] = resizes().filter(({ pane_id }) => pane_id === fixture.pane);
+  assert(newer.cols < older.cols && newer.rows < older.rows);
+});
+
+for (const heldAction of ["terminal.updates", "terminal.snapshot"]) {
+  test(`a held ${heldAction} reply cannot delay reads for a newly selected pane`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let firstHeld = false;
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      state.snapshotFallback = heldAction === "terminal.snapshot";
+      await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+        const request = route.request().postDataJSON().request;
+        assert.equal(request.pane_id, fixture.pane);
+        const response = await route.fetch();
+        firstHeld = true;
+        await held;
+        await route.fulfill({ response });
+      }, { times: 1 });
+    });
+    await poll(() => firstHeld);
+    await page.getByRole("button", { name: "Runner", exact: true }).click();
+    await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+    assert(calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
+    const previousReply = page.waitForResponse((response) => response.url().endsWith(`/${heldAction}`) &&
+      response.request().postDataJSON()?.request.pane_id === fixture.pane);
+    release();
+    await afterBrowserReply(page, await previousReply);
+    assert.equal(await page.getByTestId("terminal-output").getByText("Fallback snapshot").count(), 0);
+    assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  });
+}
+
+test("input availability follows exited, live and unselected panes immediately", async (t) => {
+  const workspace = { ...userWorkspace, panes: [userWorkspace.panes[0], {
+    ...userWorkspace.panes[1], status: { exited: { code: 0 } },
+  }] };
+  const { page, calls, state } = await start(t, workspace);
+  const live = page.getByRole("button", { name: "Agent", exact: true });
+  const exited = page.getByRole("button", { name: "Runner · exited", exact: true });
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  await exited.click();
+  assert.equal(await capture.getAttribute("readonly"), "");
+  await live.click();
+  assert.equal(await capture.getAttribute("readonly"), null);
+  await capture.press("a");
+  await exited.click();
+  assert.equal(await capture.getAttribute("readonly"), "");
+  await capture.press("b");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input").map(({ request }) => request);
+  await poll(() => writes().length >= 1);
+  assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[fixture.pane, "a"]]);
+  state.workspace = userWorkspace;
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await capture.getAttribute("readonly"), null);
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  state.workspace = { ...workspace, panes: [] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#terminal-capture").getAttribute("readonly"), "");
+});
+
 test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
   const { page, calls, state, errors } = await start(t);
   const screen = page.getByTestId("terminal-output");
@@ -806,6 +893,153 @@ test("terminal search moves between history and live rows without sending input"
   assert.equal(calls.find(({ request }) => request.action === "terminal.search").request.case_sensitive, true);
   const history = calls.find(({ request }) => request.action === "terminal.scrollback");
   assert(history.request.offset_from_bottom > 0 && history.request.count <= 200);
+});
+
+for (const [heldAction, change] of [["terminal.search", "query"], ["terminal.search", "case"],
+  ["terminal.scrollback", "Escape"], ["terminal.scrollback", "query"]]) {
+  test(`Find ignores a held ${heldAction} reply after changing ${change}`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    let awaiting = false;
+    const { page, calls } = await start(t, userWorkspace, async (page) => {
+      await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+        const response = await route.fetch();
+        awaiting = true;
+        await held;
+        await route.fulfill({ response });
+      });
+    });
+    const output = page.getByTestId("terminal-output");
+    await output.getByText("Initial text").waitFor();
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    const query = page.getByLabel("Find terminal text");
+    await query.fill("Earlier");
+    await page.getByRole("button", { name: "Search terminal" }).click();
+    await poll(() => awaiting);
+    if (change === "query") await query.fill("Replacement");
+    else if (change === "case") await page.getByLabel("Match case").check();
+    else await query.press("Escape");
+    const pending = page.waitForResponse((response) => response.url().endsWith(`/${heldAction}`));
+    release();
+    await afterBrowserReply(page, await pending);
+    if (heldAction === "terminal.search") assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+    assert.equal(await output.getByText("Initial text").count(), 1);
+    assert.equal(await output.locator(".terminal-match").count(), 0);
+    assert.equal(await page.locator("#search-result").textContent(), "");
+  });
+}
+
+test("editing Find leaves a pending manual history page active", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.scrollback", async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      await route.fulfill({ response });
+    });
+  });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByRole("button", { name: "Older output" }).click();
+  await poll(() => awaiting);
+  await page.getByLabel("Find terminal text").fill("Replacement");
+  release();
+  await page.getByTestId("terminal-output").getByText("Earlier row").waitFor();
+});
+
+test("a held Find reply cannot replace a newer manual history page", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let awaiting = false;
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.tallTerminal = { rows: 400, scrollback: 350, match: 240 };
+    await page.route("**/api/v2/actions/terminal.search", async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      await route.fulfill({ response });
+    });
+  });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await poll(() => awaiting);
+  await page.getByRole("button", { name: "Older output" }).click();
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 350", { exact: true }).waitFor({ state: "attached" });
+  const reply = page.waitForResponse((response) => response.url().endsWith("/terminal.search"));
+  release();
+  await afterBrowserReply(page, await reply);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.scrollback")
+    .map(({ request }) => request.offset_from_bottom), [200]);
+  assert.equal(await output.getByText("Row 350", { exact: true }).count(), 1);
+  assert.equal(await page.locator("#search-result").textContent(), "");
+});
+
+test("Find highlights every row of a wrapped result and counts it once", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.search", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.result.value.SearchMatches.matches = [{ abs_row: 12, start_col: 8, end_col: 12,
+        continuations: [{ abs_row: 13, start_col: 0, end_col: 8 }] }];
+      await route.fulfill({ response, json: body });
+    });
+  });
+  await page.getByTestId("terminal-output").getByText("Initial text").waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("textRendered");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  await page.locator("#search-result").getByText("1 match · row 13").waitFor();
+  assert.deepEqual(await page.getByTestId("terminal-output").locator(".terminal-match").allTextContents(), ["text", "Rendered"]);
+  assert(await page.getByRole("button", { name: "Next match" }).isDisabled());
+});
+
+test("passive Split keeps focus as its link moves and falls back only when the link disappears", async (t) => {
+  let step = 0;
+  const href = "https://example.test/document";
+  const docs = (index) => ({ ...row("Docs", index, 13), links: [{ start: 0, end: 4, url: href }] });
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+      const request = route.request().postDataJSON().request;
+      const response = await route.fetch();
+      if (request.pane_id !== secondPane) return route.fulfill({ response });
+      const body = await response.json();
+      if (request.after == null) {
+        body.result.value.snapshot.rows_data[1] = docs(1);
+      } else if (step > 0 && request.after === snapshot.seq) {
+        body.result.value.deltas = [{ ...delta, dirty_rows: [row("Changed passive row", 0, 12)] }];
+      } else if (step > 1 && request.after === delta.seq) {
+        body.result.value.deltas = [{ ...delta, seq: delta.seq + 1, dirty_rows: [
+          docs(0), { ...row("Same URL", 1, 14), links: [{ start: 0, end: 8, url: href }] },
+          row("Scrolled row", 2, 15), row("New bottom row", 3, 16),
+        ] }];
+      } else if (step > 2 && request.after === delta.seq + 1) {
+        body.result.value.deltas = [{ ...delta, seq: delta.seq + 2, dirty_rows: [row("Link removed", 0, 13)] }];
+      }
+      await route.fulfill({ response, json: body });
+    });
+  });
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const passive = page.getByRole("region", { name: "Runner terminal" }).locator("pre");
+  const link = passive.getByRole("link", { name: "Docs" });
+  await link.focus();
+  const focused = await link.elementHandle();
+  step = 1;
+  await passive.getByText("Changed passive row").waitFor();
+  assert(await focused.evaluate((node) => node === document.activeElement && node.isConnected));
+  step = 2;
+  await passive.getByRole("link", { name: "Same URL" }).waitFor();
+  assert(await link.evaluate((node) => node === document.activeElement));
+  assert(!(await focused.evaluate((node) => node.isConnected)));
+  step = 3;
+  await passive.getByText("Link removed").waitFor();
+  assert(await passive.evaluate((node) => node === document.activeElement));
 });
 
 test("browser history pages and scrolls without gaps in a tall terminal", async (t) => {

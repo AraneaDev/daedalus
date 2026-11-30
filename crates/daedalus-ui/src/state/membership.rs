@@ -21,6 +21,7 @@ impl AppState {
             .flat_map(|ws| ws.panes.iter().copied())
             .collect();
         self.panes.retain(|id, _| live_panes.contains(id));
+        self.session_names.retain(|id, _| live_panes.contains(id));
         self.last_sent_sizes.retain(|id, _| live_panes.contains(id));
         if self
             .search
@@ -70,6 +71,8 @@ impl AppState {
         let ws = self.cache_workspace(ws);
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
+        self.session_names
+            .retain(|id, _| self.panes.contains_key(id));
         let ws_id = ws.id;
         if let Some(existing) = self.workspaces.iter_mut().find(|item| item.id == ws_id) {
             *existing = ws;

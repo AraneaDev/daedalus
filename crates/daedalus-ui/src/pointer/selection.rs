@@ -100,6 +100,7 @@ mod tests {
         pane.viewport_rows.push(GridRow {
             links: Vec::new(),
             wraps: false,
+            wrap_column: None,
             row_index: 0,
             abs_row: 42,
             cells: "a cat"

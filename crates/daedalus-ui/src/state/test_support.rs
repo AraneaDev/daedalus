@@ -8,6 +8,7 @@ pub(super) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
     GridRow {
         links: Vec::new(),
         wraps: false,
+        wrap_column: None,
         row_index,
         abs_row,
         cells: text

@@ -261,8 +261,7 @@ function renderWorkspace(workspace) {
     const status = typeof pane.status === "string" ? pane.status : "exited";
     return [pane.id, name + (status === "exited" ? " · exited" : ""), [pane.launch_preset, status].filter(Boolean).join(" · "), pane.role];
   }), paneId, setPane);
-  const currentPane = paneSummary();
-  if (currentPane) byId("terminal-capture").readOnly = typeof currentPane.status !== "string";
+  updateInputAvailability();
   empty.hidden = Boolean(paneId);
   if (!paneId) empty.textContent = workspace ? "This workspace has no open terminals." : "No open workspaces. Create a workspace to get started.";
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
@@ -369,9 +368,9 @@ const terminal = {
   generation: 0, grid: null, owner: null, history: null, historyOffset: 0, historyRequest: 0,
   matches: [], matchIndex: -1, searchRequest: 0, navigation: 0,
 };
-let terminalFlight = false;
+let terminalFlightGeneration;
 let resizeTimer;
-let resizeFlight = false;
+const resizeFlights = new Set();
 let resizeAttempt;
 const maxResizeAttempts = 2;
 let renderDeferred = false;
@@ -382,31 +381,33 @@ function captureTerminalNavigation(workspace) {
   return () => workspaceId === workspace && workspaceGeneration === generation && terminal.navigation === navigation;
 }
 
+function updateInputAvailability() {
+  capture.readOnly = typeof paneSummary()?.status !== "string";
+}
+
 function setPane(id) {
   if (paneId === id) return;
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   paneId = id;
+  updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyOffset: 0,
-    matches: [], matchIndex: -1,
   });
   terminalInput.resetPointer();
   terminal.historyRequest++;
-  terminal.searchRequest++;
+  clearFindResults();
   terminal.navigation++;
   resizeAttempt = null;
   renderDeferred = false;
   byId("pane-id").textContent = id ?? "";
   byId("terminal-layout").hidden = !id;
   byId("terminal-input").value = "";
-  byId("search-result").textContent = "";
   byId("search").value = "";
   capture.value = "";
   screen.replaceChildren();
   viewport.scrollTo(0, 0);
   markCurrent(byId("terminals"), id);
-  updateSearchButtons();
   updateTerminalMeta();
   if (!id && hadFocus) {
     const create = workspaceRail.hidden ? railToggle : byId("new-workspace");
@@ -512,29 +513,34 @@ function drawTerminal() {
   }
   renderDeferred = false;
   const rows = terminal.history ?? grid.rows_data;
-  const match = terminal.matches[terminal.matchIndex];
+  reconcileTerminalRows(screen, rows, capture, terminal.history ? null : grid.cursor, terminal.matches[terminal.matchIndex]);
+}
+
+function reconcileTerminalRows(output, rows, focusFallback, cursor, match) {
+  const focused = document.activeElement;
+  const focusedLink = focused instanceof HTMLAnchorElement && output.contains(focused) ? {
+    row: focused.closest(".terminal-row")?.dataset.row,
+    column: focused.dataset.column,
+    href: focused.href,
+  } : null;
   rows.forEach((row, index) => {
     if (!row) return;
-    const cursor = !terminal.history && grid.cursor.visible && index === grid.cursor.row ? grid.cursor.col : null;
-    const highlight = match?.abs_row === row.abs_row ? match : null;
-    const old = screen.children[index];
-    if (old?.row === row && old.cursor === cursor && old.highlight === highlight) return;
-    const node = rowNode(row, cursor, highlight);
-    Object.assign(node, { row, cursor, highlight });
-    const focused = document.activeElement;
-    const restoreLink = focused instanceof HTMLAnchorElement && old?.contains(focused);
-    const replacement = restoreLink && old.row?.abs_row === row.abs_row
-      ? [...node.querySelectorAll("a")].find((link) => link.href === focused.href && link.dataset.column === focused.dataset.column)
-      : null;
+    const column = cursor?.visible && index === cursor.row ? cursor.col : null;
+    const highlight = match?.abs_row === row.abs_row ? match :
+      match?.continuations?.find(({ abs_row }) => abs_row === row.abs_row);
+    const old = output.children[index];
+    if (old?.row === row && old.cursor === column && old.highlight === highlight) return;
+    const node = rowNode(row, column, highlight);
+    Object.assign(node, { row, cursor: column, highlight });
     if (old) old.replaceWith(node);
-    else screen.append(node);
-    if (restoreLink) (replacement ?? byId("terminal-capture")).focus({ preventScroll: true });
+    else output.append(node);
   });
-  while (screen.children.length > rows.length) {
-    const discarded = screen.lastElementChild;
-    const restoresFocus = discarded.contains(document.activeElement);
-    discarded.remove();
-    if (restoresFocus) byId("terminal-capture").focus({ preventScroll: true });
+  while (output.children.length > rows.length) output.lastElementChild.remove();
+  if (focusedLink && !output.contains(focused)) {
+    const row = [...output.children].find((node) => node.dataset.row === focusedLink.row);
+    const replacement = row && [...row.querySelectorAll("a")].find((link) =>
+      link.href === focusedLink.href && link.dataset.column === focusedLink.column);
+    (replacement ?? focusFallback).focus({ preventScroll: true });
   }
 }
 
@@ -574,11 +580,7 @@ function followLive() {
 }
 
 function resetHistory() {
-  terminal.matches = [];
-  terminal.matchIndex = -1;
-  terminal.searchRequest++;
-  byId("search-result").textContent = "";
-  updateSearchButtons();
+  clearFindResults();
   followLive();
 }
 
@@ -610,10 +612,10 @@ function applyTerminalUpdate(update) {
 }
 
 async function pollTerminal() {
-  if (!paneId || terminalFlight || document.hidden) return;
   const target = paneId;
   const generation = terminal.generation;
-  terminalFlight = true;
+  if (!target || terminalFlightGeneration === generation || document.hidden) return;
+  terminalFlightGeneration = generation;
   try {
     const first = !terminal.grid;
     const args = { pane_id: target, after: terminal.grid?.seq ?? null };
@@ -630,8 +632,7 @@ async function pollTerminal() {
       else if (!terminal.grid) byId("terminal-meta").textContent = error.message;
     }
   } finally {
-    terminalFlight = false;
-    if (generation !== terminal.generation) void pollTerminal();
+    if (terminalFlightGeneration === generation) terminalFlightGeneration = undefined;
   }
 }
 
@@ -643,37 +644,41 @@ function oldestHistoryOffset(grid, scrollback = grid.scrollback_len) {
   return scrollback > 0 ? scrollback + grid.rows - historyPageSize(grid) : 0;
 }
 
-async function showHistory(offset) {
+async function showHistory(offset, stillNavigating) {
   const grid = terminal.grid;
-  if (!paneId || !grid) return;
+  if (!paneId || !grid || stillNavigating?.() === false) return false;
   const clamped = Math.max(0, Math.min(oldestHistoryOffset(grid), offset));
-  if (!clamped) { followLive(); return; }
+  if (!clamped) { followLive(); return true; }
   const historyRequest = ++terminal.historyRequest;
+  const isCurrent = () => historyRequest === terminal.historyRequest && stillNavigating?.() !== false;
   const target = paneId;
   try {
     const result = rpc(await execute("terminal.scrollback", {
       pane_id: target, offset_from_bottom: clamped, count: historyPageSize(grid),
     }), "ScrollbackRows");
-    if (historyRequest !== terminal.historyRequest) return;
+    if (!isCurrent()) return false;
     const displayedOffset = Math.min(oldestHistoryOffset(grid, result.total_scrollback), clamped);
-    if (!displayedOffset) { followLive(); return; }
+    if (!displayedOffset) { followLive(); return true; }
     terminal.history = result.rows;
     terminal.historyOffset = displayedOffset;
     updateTerminalMeta();
     drawTerminal();
+    return true;
   } catch (error) {
-    if (historyRequest === terminal.historyRequest) announce(error.message, true);
+    if (isCurrent()) announce(error.message, true);
+    return false;
   }
 }
 
-function showTerminalRow(row) {
+function showTerminalRow(row, stillNavigating) {
+  if (stillNavigating?.() === false) return false;
   const grid = terminal.grid;
   const bottom = grid?.rows_data.at(-1)?.abs_row;
   if (bottom == null || grid.rows_data.some(({ abs_row }) => abs_row === row)) {
     followLive();
-    return;
+    return true;
   }
-  return showHistory(bottom - row - Math.floor(historyPageSize(grid) / 2));
+  return showHistory(bottom - row - Math.floor(historyPageSize(grid) / 2), stillNavigating);
 }
 
 on("older-output", "click", () => void showHistory(terminal.historyOffset + historyPageSize()));
@@ -684,14 +689,14 @@ on("live-output", "click", () => {
 
 function toggleSearch(open = byId("search-form").hidden) {
   if (!paneId) return;
-  terminal.navigation++;
+  if (open === byId("search-form").hidden) changeFindScope();
   byId("search-form").hidden = !open;
   byId("toggle-search").setAttribute("aria-expanded", String(open));
   (open ? byId("search") : byId("toggle-search")).focus();
 }
 on("toggle-search", "click", () => toggleSearch());
-on("search", "input", () => { terminal.navigation++; });
-on("case-sensitive", "change", () => { terminal.navigation++; });
+on("search", "input", changeFindScope);
+on("case-sensitive", "change", changeFindScope);
 on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
@@ -701,14 +706,33 @@ on("search-form", "keydown", (event) => {
 function updateSearchButtons() {
   for (const id of ["previous-match", "next-match"]) byId(id).disabled = terminal.matches.length < 2;
 }
-async function showMatch(index) {
+function clearFindResults() {
+  terminal.searchRequest++;
+  terminal.matches = [];
+  terminal.matchIndex = -1;
+  byId("search-result").textContent = "";
+  updateSearchButtons();
+}
+function changeFindScope() {
+  terminal.navigation++;
+  clearFindResults();
+  drawTerminal();
+}
+function captureFindScope() {
+  const { searchRequest } = terminal;
+  const stillNavigating = captureTerminalNavigation(workspaceId);
+  return () => searchRequest === terminal.searchRequest && stillNavigating() && !byId("search-form").hidden;
+}
+async function showMatch(index, isCurrent = captureFindScope()) {
   const count = terminal.matches.length;
-  if (!count) return;
+  if (!count || !isCurrent()) return;
   terminal.matchIndex = (index + count) % count;
   const match = terminal.matches[terminal.matchIndex];
   byId("search-result").textContent = count + (count === 1 ? " match · row " : " matches · row ") +
     (match.abs_row + 1) + (count > 1 ? " · " + (terminal.matchIndex + 1) + " of " + count : "");
-  await showTerminalRow(match.abs_row);
+  const showing = showTerminalRow(match.abs_row, isCurrent);
+  const { historyRequest } = terminal;
+  if (!(await showing) || !isCurrent() || historyRequest !== terminal.historyRequest) return;
   const highlighted = screen.querySelector(".terminal-match");
   if (highlighted) {
     const view = viewport.getBoundingClientRect();
@@ -727,27 +751,32 @@ on("next-match", "click", () => {
 });
 on("search-form", "submit", async (event) => {
   event.preventDefault();
-  if (!paneId) return;
-  terminal.navigation++;
-  const searchRequest = ++terminal.searchRequest;
-  byId("search-result").textContent = "Searching…";
+  if (!paneId || byId("search-form").hidden) return;
+  changeFindScope();
+  const isCurrent = captureFindScope();
+  const status = byId("search-result");
+  const { historyRequest } = terminal;
+  const canPublish = () => {
+    if (!isCurrent()) return false;
+    if (historyRequest === terminal.historyRequest) return true;
+    status.textContent = "";
+    return false;
+  };
+  status.textContent = "Searching…";
+  let result;
   try {
-    const result = rpc(await execute("terminal.search", {
+    result = rpc(await execute("terminal.search", {
       pane_id: paneId, query: byId("search").value, case_sensitive: byId("case-sensitive").checked,
     }), "SearchMatches");
-    if (searchRequest !== terminal.searchRequest) return;
-    terminal.matches = result.matches;
-    terminal.matchIndex = -1;
-    updateSearchButtons();
-    if (!result.matches.length) {
-      byId("search-result").textContent = "No matching terminal text.";
-      drawTerminal();
-      return;
-    }
-    await showMatch(0);
   } catch (error) {
-    if (searchRequest === terminal.searchRequest) byId("search-result").textContent = error.message;
+    if (canPublish()) status.textContent = error.message;
+    return;
   }
+  if (!canPublish()) return;
+  terminal.matches = result.matches;
+  updateSearchButtons();
+  if (result.matches.length) await showMatch(0, isCurrent);
+  else status.textContent = "No matching terminal text.";
 });
 
 function metrics() {
@@ -772,8 +801,8 @@ function sameTerminalSize(left, right) {
   return left.cols === right.cols && left.rows === right.rows;
 }
 async function resizeOwnedTerminal() {
-  if (!paneId || terminal.owner !== sessionId || !terminal.grid || resizeFlight) return;
   const target = paneId;
+  if (!target || terminal.owner !== sessionId || !terminal.grid || resizeFlights.has(target)) return;
   const size = terminalSize();
   if (resizeAttempt?.target !== target || !sameTerminalSize(resizeAttempt, size)) {
     resizeAttempt = { target, ...size, count: 0, acknowledged: false };
@@ -782,7 +811,7 @@ async function resizeOwnedTerminal() {
   if (attempt.acknowledged || attempt.count >= maxResizeAttempts || sameTerminalSize(size, terminal.grid)) return;
   const isCurrent = () => resizeAttempt === attempt && paneId === target &&
     terminal.owner === sessionId && sameTerminalSize(size, terminalSize());
-  resizeFlight = true;
+  resizeFlights.add(target);
   attempt.count++;
   try {
     await execute("terminal.resize", { pane_id: target, ...size }, { replayUnconfirmed: false });
@@ -793,9 +822,11 @@ async function resizeOwnedTerminal() {
       void pollTerminal();
     }
   } finally {
-    resizeFlight = false;
-    if (!isCurrent()) scheduleResize();
-    else if (!attempt.acknowledged && attempt.count < maxResizeAttempts) scheduleResize(250);
+    resizeFlights.delete(target);
+    if (paneId === target && terminal.owner === sessionId) {
+      if (!isCurrent()) scheduleResize();
+      else if (!attempt.acknowledged && attempt.count < maxResizeAttempts) scheduleResize(250);
+    }
   }
 }
 new ResizeObserver(() => scheduleResize()).observe(viewport);

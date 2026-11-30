@@ -75,7 +75,13 @@ impl SearchState {
     pub fn match_is_past_visible_columns(&self, rendered_cols: Option<u16>) -> bool {
         self.active_match()
             .zip(rendered_cols)
-            .is_some_and(|(found, cols)| found.start_col >= cols)
+            .is_some_and(|(found, cols)| {
+                found.start_col >= cols
+                    && found
+                        .continuations
+                        .iter()
+                        .all(|span| span.start_col >= cols)
+            })
     }
 
     pub fn status_label(&self, rendered_cols: Option<u16>) -> Option<String> {
@@ -211,11 +217,11 @@ impl SearchState {
         true
     }
 
-    pub fn active_match(&self) -> Option<SearchMatch> {
-        self.matches.get(self.current_index).copied()
+    pub fn active_match(&self) -> Option<&SearchMatch> {
+        self.matches.get(self.current_index)
     }
 
-    pub fn step_next(&mut self) -> Option<SearchMatch> {
+    pub fn step_next(&mut self) -> Option<&SearchMatch> {
         if self.matches.is_empty() {
             self.current_index = 0;
             return None;
@@ -224,7 +230,7 @@ impl SearchState {
         self.active_match()
     }
 
-    pub fn step_prev(&mut self) -> Option<SearchMatch> {
+    pub fn step_prev(&mut self) -> Option<&SearchMatch> {
         if self.matches.is_empty() {
             self.current_index = 0;
             return None;
@@ -322,6 +328,7 @@ mod tests {
         search.set_results(
             0,
             vec![SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col: 1,
                 end_col: 2,
@@ -357,16 +364,19 @@ mod tests {
         // Suppose total_scrollback = 100, viewport_rows = 20 -> live viewport is abs_row 100..120
         let matches = vec![
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 5,
                 start_col: 0,
                 end_col: 4,
             },
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 50,
                 start_col: 2,
                 end_col: 6,
             },
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 112,
                 start_col: 1,
                 end_col: 5,
@@ -374,26 +384,26 @@ mod tests {
         ];
         search.set_results(100, matches.clone());
         assert_eq!(search.display_counter(), (1, 3));
-        assert_eq!(search.active_match(), Some(matches[0]));
+        assert_eq!(search.active_match(), Some(&matches[0]));
         // abs_row=5 near top clamps to total_scrollback=100 (window 0..20)
         assert_eq!(search.target_scroll_offset(20), Some(100));
 
         // Step next -> abs_row=50 centered in 20-row window: offset = (100 - 50) + 10 = 60 (window 40..60)
-        assert_eq!(search.step_next(), Some(matches[1]));
+        assert_eq!(search.step_next(), Some(&matches[1]));
         assert_eq!(search.display_counter(), (2, 3));
         assert_eq!(search.target_scroll_offset(20), Some(60));
 
         // Step next -> abs_row=112 in live viewport (100..120): offset = 0
-        assert_eq!(search.step_next(), Some(matches[2]));
+        assert_eq!(search.step_next(), Some(&matches[2]));
         assert_eq!(search.display_counter(), (3, 3));
         assert_eq!(search.target_scroll_offset(20), Some(0));
 
         // Wrap forward -> index 0; wrap backward -> index 2
-        assert_eq!(search.step_next(), Some(matches[0]));
+        assert_eq!(search.step_next(), Some(&matches[0]));
         assert_eq!(search.current_index, 0);
-        assert_eq!(search.step_prev(), Some(matches[2]));
+        assert_eq!(search.step_prev(), Some(&matches[2]));
         assert_eq!(search.current_index, 2);
-        assert_eq!(search.step_prev(), Some(matches[1]));
+        assert_eq!(search.step_prev(), Some(&matches[1]));
         assert_eq!(search.current_index, 1);
 
         // Editing query clears stale matches and resets index

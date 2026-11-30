@@ -2612,3 +2612,306 @@ async fn held_terminal_reads_leave_input_and_primary_connection_available() {
         tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
     }).await.expect("a secondary terminal read stalled the fixture");
 }
+
+#[tokio::test]
+async fn held_local_approval_poll_does_not_delay_terminal_input() {
+    use daedalus_proto::actions::ActionOrigin;
+    use daedalus_proto::actions_v2::ActionRequest;
+    use daedalus_proto::actions_v2::client_local::{
+        ClientCommand, ClientReply, Completion, Prompt,
+    };
+    use daedalus_proto::{PaneId, ProtoError};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn respond(peer: &mut TcpStream, request: Request, response: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(response),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn prompt(approval_id: uuid::Uuid) -> ResponsePayload {
+        ResponsePayload::LocalClient(ClientReply::Prompt(Some(Box::new(Prompt {
+            approval_id,
+            requester: ActionOrigin::DaemonRpc,
+            request: ActionRequest::ClipboardReadText {},
+            expires_in_ms: 1000,
+        }))))
+    }
+
+    async fn expect_begin(peer: &mut TcpStream, approval_id: uuid::Uuid) -> Request {
+        loop {
+            let request: Request = read_frame(peer).await.unwrap().unwrap();
+            match request.payload {
+                ClientMessage::LocalClient(ClientCommand::Poll) => {
+                    respond(peer, request, prompt(approval_id)).await;
+                }
+                ClientMessage::LocalClient(ClientCommand::Begin {
+                    approval_id: approved,
+                }) => {
+                    assert_eq!(approved, approval_id);
+                    return request;
+                }
+                other => panic!("expected approval on the registered socket, got {other:?}"),
+            }
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let token = "local-approval-fixture";
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some(token.into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        let auth = ClientMessage::Authenticate { token: token.into() };
+        for (payload, response) in [
+            (auth.clone(), ResponsePayload::Ok),
+            (ClientMessage::Ping, ResponsePayload::Pong(daedalus_proto::PongInfo {
+                action_v2_ids: vec!["client.sessions.list".into()],
+                ..Default::default()
+            })),
+            (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+            (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(request.payload, payload);
+            respond(&mut main, request, response).await;
+        }
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let (mut local, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("local approvals occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let request: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(request.payload, auth);
+        respond(&mut local, request, ResponsePayload::Ok).await;
+        let registered: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert!(matches!(registered.payload, ClientMessage::RegisterDesktopClient { .. }));
+        respond(&mut local, registered, ResponsePayload::Ok).await;
+        let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+
+        let pane_id = PaneId::new();
+        let data = b"input during local approval poll".to_vec();
+        assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+        let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+        respond(&mut main, input, ResponsePayload::Ok).await;
+        let expired = uuid::Uuid::new_v4();
+        respond(&mut local, poll, prompt(expired)).await;
+        while !matches!(events.recv().await.unwrap(), UiEvent::LocalPrompt(Some(p)) if p.approval_id == expired) {}
+        assert!(bridge.send(UiCommand::DecideLocalAction { approval_id: expired, approved: true }));
+        let refused = expect_begin(&mut local, expired).await;
+        write_frame(&mut local, &ServerMessage::Response {
+            id: refused.id,
+            result: Err(ProtoError::InvalidRequest("Local approval is no longer pending.".into())),
+        }).await.unwrap();
+
+        let poll: Request = read_frame(&mut local).await.unwrap()
+            .expect("refusal must preserve the registered approval socket");
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+
+        let approval_id = uuid::Uuid::new_v4();
+        respond(&mut local, poll, prompt(approval_id)).await;
+        loop {
+            match events.recv().await.unwrap() {
+                UiEvent::LocalPrompt(Some(p)) if p.approval_id == approval_id => break,
+                UiEvent::RunLocalAction(_) => panic!("a refused approval must never run"),
+                _ => {}
+            }
+        }
+        assert!(bridge.send(UiCommand::DecideLocalAction { approval_id, approved: true }));
+        let begin = expect_begin(&mut local, approval_id).await;
+        respond(&mut local, begin, ResponsePayload::LocalClient(ClientReply::Ok)).await;
+        loop {
+            if let UiEvent::RunLocalAction(prompt) = events.recv().await.unwrap() {
+                assert_eq!(prompt.approval_id, approval_id);
+                break;
+            }
+        }
+        assert!(bridge.send(UiCommand::FinishLocalAction { approval_id, outcome: Completion::Cancelled }));
+        let finish: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(finish.payload, ClientMessage::LocalClient(ClientCommand::Finish { approval_id, outcome: Completion::Cancelled }));
+        respond(&mut local, finish, ResponsePayload::LocalClient(ClientReply::Ok)).await;
+
+        let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        let data = b"input awaiting a reply".to_vec();
+        assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+        let unresolved: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(unresolved.payload, ClientMessage::SendInput { pane_id, data });
+
+        let retired_id = uuid::Uuid::new_v4();
+        respond(&mut local, poll, prompt(retired_id)).await;
+        // The next poll proves the worker processed the previous prompt while the
+        // primary session was still waiting for a command acknowledgement.
+        let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        drop(main);
+        loop {
+            match events.recv().await.unwrap() {
+                UiEvent::Disconnected => break,
+                UiEvent::LocalPrompt(Some(p)) if p.approval_id == retired_id => {
+                    panic!("a queued approval escaped the disconnected session");
+                }
+                _ => {}
+            }
+        }
+        assert!(read_frame::<_, Request>(&mut local).await.unwrap().is_none());
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, UiEvent::LocalPrompt(Some(p)) if p.approval_id == retired_id));
+        }
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+    }).await.expect("held local approval poll delayed input");
+}
+
+#[tokio::test]
+async fn held_inactive_snapshot_does_not_delay_active_terminal_readiness() {
+    use daedalus_proto::{GridSnapshot, PaneId, ProtoError, WorkspaceId, WorkspaceInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn respond(peer: &mut TcpStream, id: u64, response: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(response),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let workspace = |name, id: WorkspaceId, pane_id: PaneId| -> WorkspaceInfo {
+        toml::from_str(&format!(
+            r#"id = "{id}"
+            name = "{name}"
+            root_dir = "."
+            slot_index = 0
+            injected_env = {{}}
+            [[panes]]
+            id = "{pane_id}"
+            workspace_id = "{id}"
+            role = "agent"
+            status = "idle"
+            cols = 80
+            rows = 24
+            has_failure_trace = false"#
+        ))
+        .unwrap()
+    };
+
+    struct HintedSink {
+        active_workspace: WorkspaceId,
+        channel: ChannelSink,
+    }
+    impl UiEventSink for HintedSink {
+        fn emit(&self, event: UiEvent) {
+            self.channel.emit(event);
+        }
+
+        fn active_workspace_hint(&self) -> Option<WorkspaceId> {
+            Some(self.active_workspace)
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let active = PaneId::new();
+    let inactive = PaneId::new();
+    let active_workspace = workspace("Active", WorkspaceId::new(), active);
+    let inactive_workspace = workspace("Inactive", WorkspaceId::new(), inactive);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: false,
+            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+            initial_dir: ".".into(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: None,
+        },
+        Arc::new(HintedSink {
+            active_workspace: active_workspace.id,
+            channel: ChannelSink { tx },
+        }),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut main, _) = listener.accept().await.unwrap();
+        for response in [
+            ResponsePayload::Pong(Default::default()),
+            ResponsePayload::Ok,
+            ResponsePayload::Workspaces(vec![inactive_workspace, active_workspace]),
+        ] {
+            let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+            respond(&mut main, request.id, response).await;
+        }
+        let initial: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(initial.payload, ClientMessage::GetSnapshot { pane_id: active });
+        respond(&mut main, initial.id, ResponsePayload::Snapshot(GridSnapshot {
+            pane_id: active, seq: 1, cols: 80, rows: 24, cursor: Default::default(), rows_data: vec![],
+            history_generation: 0, scrollback_len: 0, terminal_modes: Default::default(),
+            activity: None, insight: None,
+        })).await;
+        let (mut background, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("inactive hydration occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let pending: Request = read_frame(&mut background).await.unwrap().unwrap();
+        assert_eq!(pending.payload, ClientMessage::GetSnapshot { pane_id: inactive });
+        while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+        let data = b"active input".to_vec();
+        assert!(bridge.send(UiCommand::SendInput { pane_id: active, data: data.clone() }));
+        let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+        assert_eq!(input.payload, ClientMessage::SendInput { pane_id: active, data });
+        respond(&mut main, input.id, ResponsePayload::Ok).await;
+
+        write_frame(&mut background, &ServerMessage::Response {
+            id: pending.id,
+            result: Err(ProtoError::InvalidRequest("Snapshot unavailable.".into())),
+        }).await.unwrap();
+        while !matches!(events.recv().await.unwrap(), UiEvent::DeferredSnapshot {
+            pane_id, snapshot: None, retry_on_visible: true,
+        } if pane_id == inactive) {}
+
+        assert!(bridge.send(UiCommand::RetryDeferredSnapshot { pane_id: inactive }));
+        let (mut retry, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            unexpected = read_frame::<_, Request>(&mut main) => {
+                panic!("deferred retry occupied the primary connection: {:?}", unexpected.unwrap());
+            }
+        };
+        let request: Request = read_frame(&mut retry).await.unwrap().unwrap();
+        assert_eq!(request.payload, ClientMessage::GetSnapshot { pane_id: inactive });
+        respond(&mut retry, request.id, ResponsePayload::Snapshot(GridSnapshot {
+            pane_id: inactive, seq: 2, cols: 80, rows: 24, cursor: Default::default(), rows_data: vec![],
+            history_generation: 0, scrollback_len: 0, terminal_modes: Default::default(),
+            activity: None, insight: None,
+        })).await;
+        while !matches!(events.recv().await.unwrap(), UiEvent::DeferredSnapshot {
+            pane_id, snapshot: Some(snapshot), retry_on_visible: false,
+        } if pane_id == inactive && snapshot.seq == 2) {}
+
+        tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        assert!(read_frame::<_, Request>(&mut background).await.unwrap().is_none());
+    }).await.expect("inactive hydration delayed terminal readiness");
+}

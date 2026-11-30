@@ -228,6 +228,21 @@ record!(GridRow {
     cells: Vec<Cell>,
 } optional {
     links: Vec<LinkSpan>,
+    wrap_column: u16,
+});
+
+record!(SearchSpan {
+    abs_row: u64,
+    start_col: u16,
+    end_col: u16,
+});
+
+record!(SearchMatch {
+    abs_row: u64,
+    start_col: u16,
+    end_col: u16,
+} optional {
+    continuations: Vec<SearchSpan>,
 });
 
 record!(GridSnapshot {

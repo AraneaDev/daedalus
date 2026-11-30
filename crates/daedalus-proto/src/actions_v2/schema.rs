@@ -298,7 +298,8 @@ fn rpc(kind: &str, value: Value) -> Value {
 
 fn output(id: &str) -> Value {
     use crate::types::{
-        FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, WorkspaceInfo,
+        FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, SearchMatch,
+        WorkspaceInfo,
     };
     let provision = || {
         fields(json!({
@@ -393,9 +394,7 @@ fn output(id: &str) -> Value {
             "SearchMatches",
             fields(json!({
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(),
-                "matches": {"type":"array", "items": fields(json!({
-                    "abs_row": u64::shape(), "start_col": u16::shape(), "end_col": u16::shape()
-                }))}
+                "matches": Vec::<SearchMatch>::shape()
             })),
         ),
         "terminal.failure_trace" => rpc("FailureTrace", Option::<FailureTrace>::shape()),

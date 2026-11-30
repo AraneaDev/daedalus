@@ -452,6 +452,37 @@ mod tests {
     }
 
     #[test]
+    fn alternate_screen_does_not_change_primary_scroll_margins() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 4,
+            rows: 4,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"p0\r\np1\r\np2\r\np3");
+        terminal.feed(b"\x1b[?1049h\x1b[2;3r\x1b[?1049l\x1b[4;1Ha\r\nb\r\nc");
+        assert_eq!(terminal.scrollback_len(), 2);
+        assert_eq!(terminal.search("c", true).len(), 1);
+
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 4,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"first\r\ninner1\r\ninner2\r\nlast");
+        terminal.feed(b"\x1b[2;3r\x1b[?1049h");
+        terminal.resize(8, 5);
+        terminal.feed(b"\x1b[5;1Halt\r\nbottom");
+        assert_eq!(terminal.search("bottom", true).len(), 1);
+        terminal.feed(b"\x1b[?1049l\x1b[3;1H\r\nnew");
+        assert_eq!(terminal.scrollback_len(), 0);
+        let snapshot = terminal.snapshot(PaneId::new(), 1);
+        assert_eq!(snapshot.rows_data[0].abs_row, 0);
+        assert_eq!(snapshot.rows_data[1].abs_row, 2);
+        assert_eq!(snapshot.rows_data[3].abs_row, 3);
+        assert_eq!(terminal.search("new", true).len(), 1);
+    }
+
+    #[test]
     fn command_tracker_captures_failure_trace_on_nonzero_exit_only() {
         let pane_id = PaneId::new();
         let mut tracker = CommandTracker::new(pane_id, create_vt_engine(VtConfig::default()));
@@ -631,6 +662,108 @@ mod tests {
     }
 
     #[test]
+    fn search_matches_a_single_term_across_a_soft_wrap() {
+        fn exercise(mut terminal: Box<dyn VtEngine>) {
+            use daedalus_proto::SearchSpan;
+
+            terminal.feed(b"abcdefgh");
+            let snapshot = terminal.snapshot(PaneId::new(), 0);
+            let [first, second, ..] = snapshot.rows_data.as_slice() else {
+                unreachable!("terminal fixture displays three rows");
+            };
+            assert_eq!(first.wrap_column, Some(5));
+            assert_eq!(
+                terminal.search("defg", true),
+                [SearchMatch {
+                    abs_row: first.abs_row,
+                    start_col: 3,
+                    end_col: 5,
+                    continuations: vec![SearchSpan {
+                        abs_row: second.abs_row,
+                        start_col: 0,
+                        end_col: 2,
+                    }],
+                }]
+            );
+
+            terminal.feed(b"\x1b[2J\x1b[Habcde\r\nfgh");
+            assert!(terminal.search("defg", true).is_empty());
+            terminal.feed("\x1b[2J\x1b[HABCD界e".as_bytes());
+            let snapshot = terminal.snapshot(PaneId::new(), 1);
+            assert_eq!(snapshot.rows_data[0].wrap_column, Some(4));
+            let matches = terminal.search("d界E", false);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].end_col, 4);
+            assert_eq!(matches[0].continuations[0].end_col, 3);
+
+            terminal.feed(b"\x1b[2J\x1b[HABCD E");
+            assert_eq!(terminal.search("D E", true).len(), 1);
+            assert!(terminal.search("DE", true).is_empty());
+
+            terminal.feed(b"\x1b[2J\x1b[Haaaaaaaaaaa");
+            assert_eq!(terminal.search("aaa", true).len(), 3);
+            let across_three = terminal.search("aaaaaaaaaaa", true);
+            assert_eq!(across_three.len(), 1);
+            assert_eq!(across_three[0].continuations.len(), 2);
+        }
+        let size = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        };
+        exercise(Box::new(BuiltinVt::new(size)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(size)));
+    }
+
+    #[test]
+    fn partial_scroll_preserves_only_wraps_with_their_continuation() {
+        let size = VtConfig {
+            cols: 5,
+            rows: 4,
+            scrollback_limit: 10,
+        };
+        let mut terminal = BuiltinVt::new(size);
+        terminal.feed(b"abcdeFGHIJ\r\nxyz\r\nend");
+        assert_eq!(terminal.search("deFG", true).len(), 1);
+        terminal.take_dirty_delta(PaneId::new(), 1).unwrap();
+        terminal.feed(b"\x1b[2;4r\x1b[4;1H\n");
+        assert!(terminal.search("dexy", true).is_empty());
+        let delta = terminal.take_dirty_delta(PaneId::new(), 2).unwrap();
+        assert!(
+            delta
+                .dirty_rows
+                .iter()
+                .any(|row| row.row_index == 0 && row.wrap_column.is_none())
+        );
+
+        let mut terminal = BuiltinVt::new(size);
+        terminal.feed(b"\x1b[2;3r\x1b[3;1Habcdefgh");
+        let matches = terminal.search("defg", true);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].continuations.len(), 1);
+    }
+
+    #[test]
+    fn search_keeps_only_the_matching_prefix_across_many_wraps() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 31,
+            rows: 4,
+            scrollback_limit: 300,
+        });
+        let output = "a".repeat(8_000) + "b";
+        terminal.feed(output.as_bytes());
+        let query = "a".repeat(4_000) + "b";
+        let matches = terminal.search(&query, true);
+        assert_eq!(matches.len(), 1);
+        let hit = &matches[0];
+        assert_eq!((hit.abs_row, hit.start_col, hit.end_col), (129, 1, 31));
+        assert_eq!(hit.continuations.len(), 129);
+        let last = hit.continuations.last().unwrap();
+        assert_eq!((last.abs_row, last.end_col), (258, 3));
+    }
+
+    #[test]
     fn search_scans_scrollback_and_viewport_with_case_and_unicode() {
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 40,
@@ -650,21 +783,25 @@ mod tests {
                     abs_row: 0,
                     start_col: 6,
                     end_col: 9,
+                    continuations: Vec::new(),
                 },
                 SearchMatch {
                     abs_row: 2,
                     start_col: 3,
                     end_col: 6,
+                    continuations: Vec::new(),
                 },
                 SearchMatch {
                     abs_row: 2,
                     start_col: 12,
                     end_col: 15,
+                    continuations: Vec::new(),
                 },
                 SearchMatch {
                     abs_row: 4,
                     start_col: 9,
                     end_col: 12,
+                    continuations: Vec::new(),
                 },
             ]
         );
@@ -676,6 +813,7 @@ mod tests {
                 abs_row: 2,
                 start_col: 3,
                 end_col: 6,
+                continuations: Vec::new(),
             }]
         );
 
@@ -692,6 +830,7 @@ mod tests {
                 abs_row: 0,
                 start_col: 7,
                 end_col: 10,
+                continuations: Vec::new(),
             }]
         );
         assert_eq!(
@@ -700,6 +839,7 @@ mod tests {
                 abs_row: 0,
                 start_col: 2,
                 end_col: 6,
+                continuations: Vec::new(),
             }]
         );
     }
@@ -719,6 +859,7 @@ mod tests {
                     abs_row: 0,
                     start_col: 3,
                     end_col: 5,
+                    continuations: Vec::new(),
                 }],
                 "{query}"
             );

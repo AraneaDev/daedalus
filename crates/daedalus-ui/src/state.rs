@@ -204,7 +204,7 @@ impl AppState {
     pub fn selected_png_path(&self) -> Option<String> {
         let pane = self.panes.get(&self.focused_pane_id()?)?;
         let selection = pane.selection?;
-        let rows = pane.visible_rows();
+        let rows = pane.displayed_rows();
         let (start, end) = selection.normalized();
         if !rows.iter().any(|row| row.abs_row == start.abs_row)
             || !rows.iter().any(|row| row.abs_row == end.abs_row)
@@ -727,22 +727,23 @@ impl AppState {
         rows
     }
 
+    pub fn recap_row_target(
+        &self,
+        row: &crate::recap::RecapEntry,
+    ) -> Option<(WorkspaceId, PaneRole, PaneId)> {
+        let ws = self.active_workspace()?;
+        let id = row.pane?;
+        let role = self.workspace_panes(ws).find(|pane| pane.id == id)?.role;
+        self.recap_rows(ws)
+            .contains(row)
+            .then_some((ws.id, role, id))
+    }
+
     pub fn focus_recap_row(&mut self, row: &crate::recap::RecapEntry) -> bool {
-        let Some(ws) = self.active_workspace() else {
+        let Some((workspace, role, pane)) = self.recap_row_target(row) else {
             return false;
         };
-        let Some(id) = row.pane else { return false };
-        if !self.recap_rows(ws).contains(row) {
-            return false;
-        }
-        let Some(role) = self
-            .workspace_panes(ws)
-            .find(|pane| pane.id == id)
-            .map(|pane| pane.role)
-        else {
-            return false;
-        };
-        self.select_session(ws.id, role, id);
+        self.select_session(workspace, role, pane);
         self.recap.keyboard_row = None;
         true
     }

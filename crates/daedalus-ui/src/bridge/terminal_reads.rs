@@ -13,6 +13,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Snapshot,
     Search,
     Scrollback { skip: usize, slice: Option<usize> },
 }
@@ -37,6 +38,11 @@ impl Scope {
             kind,
         } = self;
         match kind {
+            Kind::Snapshot => UiEvent::DeferredSnapshot {
+                pane_id,
+                snapshot: None,
+                retry_on_visible: false,
+            },
             Kind::Search => UiEvent::SearchFailed {
                 pane_id,
                 generation,
@@ -61,6 +67,16 @@ impl Scope {
             Err(message) => return self.failed(message),
         };
         match (kind, payload) {
+            (Kind::Snapshot, ResponsePayload::Snapshot(snapshot))
+                if snapshot.pane_id == pane_id =>
+            {
+                UiEvent::DeferredSnapshot {
+                    pane_id,
+                    snapshot: Some(snapshot),
+                    retry_on_visible: false,
+                }
+            }
+            (Kind::Snapshot, _) => self.failed("Unexpected reply to terminal snapshot.".into()),
             (
                 Kind::Search,
                 ResponsePayload::SearchMatches {
@@ -117,6 +133,12 @@ pub(super) struct Read {
 impl Read {
     pub(super) fn prepare(command: &UiCommand, conn: &RpcConnection) -> Option<Self> {
         let (pane_id, generation, kind, request) = match *command {
+            UiCommand::RetryDeferredSnapshot { pane_id } => (
+                pane_id,
+                0,
+                Kind::Snapshot,
+                conn.prepare_background(ClientMessage::GetSnapshot { pane_id }),
+            ),
             UiCommand::SearchPane {
                 pane_id,
                 ref query,

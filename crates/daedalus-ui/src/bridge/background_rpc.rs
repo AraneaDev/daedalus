@@ -1,6 +1,6 @@
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{
-    ClientMessage, Request, ResponsePayload, ServerMessage, read_frame, write_frame,
+    ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, read_frame, write_frame,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -72,6 +72,17 @@ async fn call(
     id: u64,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, String> {
+    exchange(stream, connection, id, payload)
+        .await?
+        .map_err(|error| error.to_string())
+}
+
+pub(super) async fn exchange(
+    stream: &mut IpcStream,
+    connection: &str,
+    id: u64,
+    payload: ClientMessage,
+) -> Result<Result<ResponsePayload, ProtoError>, String> {
     write_frame(stream, &Request { id, payload })
         .await
         .map_err(|error| error.to_string())?;
@@ -82,7 +93,7 @@ async fn call(
         Some(ServerMessage::Response {
             id: response_id,
             result,
-        }) if response_id == id => result.map_err(|error| error.to_string()),
+        }) if response_id == id => Ok(result),
         Some(_) => Err(format!("Unexpected reply on the {connection} connection.")),
         None => Err(format!(
             "The {connection} connection closed before reporting a result."

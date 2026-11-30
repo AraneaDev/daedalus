@@ -52,6 +52,10 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// in the GUI binary and by an async channel in headless integration tests).
 pub trait UiEventSink: Send + Sync + 'static {
     fn emit(&self, event: UiEvent);
+
+    fn active_workspace_hint(&self) -> Option<WorkspaceId> {
+        None
+    }
 }
 
 /// Configuration for `DaemonBridge`.
@@ -283,6 +287,9 @@ pub enum UiCommand {
     RequestSnapshot {
         pane_id: PaneId,
     },
+    RetryDeferredSnapshot {
+        pane_id: PaneId,
+    },
     RequestScrollback {
         pane_id: PaneId,
         generation: u64,
@@ -462,6 +469,11 @@ pub enum UiEvent {
         pane_id: PaneId,
     },
     Snapshot(GridSnapshot),
+    DeferredSnapshot {
+        pane_id: PaneId,
+        snapshot: Option<GridSnapshot>,
+        retry_on_visible: bool,
+    },
     ScrollbackLoaded {
         pane_id: PaneId,
         generation: u64,
@@ -611,7 +623,7 @@ async fn run_bridge(
                 )
                 .await;
                 match initialized {
-                    Ok(()) => {
+                    Ok(deferred) => {
                         let endpoint = tunnel
                             .as_ref()
                             .map_or(config.socket_path.as_path(), |tunnel| {
@@ -623,6 +635,7 @@ async fn run_bridge(
                             &mut cmd_rx,
                             endpoint,
                             config.auth_token.as_deref(),
+                            deferred,
                         )
                         .await;
                     }
@@ -716,11 +729,16 @@ async fn session_loop(
     cmd_rx: &mut mpsc::UnboundedReceiver<UiCommand>,
     endpoint: &std::path::Path,
     auth_token: Option<&str>,
+    deferred: Vec<PaneId>,
 ) {
-    let supports_local_client = conn.supports("client.sessions.list");
-    let mut local_client: Option<local_client::LocalClient> = None;
-    let mut local_poll = tokio::time::interval(Duration::from_millis(500));
-    local_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Relay approvals and deferred snapshots here so retiring the session
+    // drops queued events even if a worker is still being cancelled.
+    let (worker_events, mut worker_event_rx) = mpsc::channel(8);
+    let local_client = conn.supports("client.sessions.list").then(|| {
+        local_client::Lane::start(endpoint, auth_token, conn.session_id, worker_events.clone())
+    });
+    let mut hydration =
+        session_init::start_deferred_hydration(conn, worker_events, endpoint, auth_token, deferred);
     let membership = conn.membership_notifications();
     let mut repo_status = repo_status_lane::RepoStatusLane::new(endpoint, auth_token, sink);
     let mut widgets = widget_lane::WidgetLane::new(endpoint, auth_token, sink);
@@ -760,13 +778,8 @@ async fn session_loop(
             _ = conn.disconnected() => {
                 return;
             }
-            _ = local_poll.tick(), if supports_local_client => {
-                if let Some(local) = &mut local_client {
-                    local.poll(conn, sink).await;
-                } else {
-                    local_client = local_client::LocalClient::register(conn).await;
-                }
-            }
+            Some(event) = worker_event_rx.recv() => sink.emit(event),
+            _ = hydration.join_next(), if !hydration.is_empty() => {}
             _ = widgets.join_next(), if widgets.has_jobs() => {}
             _ = terminal_reads.complete_next(), if terminal_reads.has_jobs() => {}
             _ = repo_status.join_next(), if repo_status.has_job() => {}
@@ -810,8 +823,11 @@ async fn session_loop(
                     continue;
                 }
                 if matches!(cmd, UiCommand::DecideLocalAction { .. } | UiCommand::FinishLocalAction { .. }) {
-                    if let Some(local) = &mut local_client {
-                        local.handle(conn, sink, cmd).await;
+                    if !local_client.as_ref().is_some_and(|local| local.submit(cmd)) {
+                        sink.emit(UiEvent::Toast {
+                            message: "The local approval connection is unavailable.".into(),
+                            is_error: true,
+                        });
                     }
                     continue;
                 }
@@ -1270,7 +1286,9 @@ async fn handle_command(
         UiCommand::RequestSnapshot { pane_id } => {
             terminal::snapshot(conn, sink, pane_id).await?;
         }
-        UiCommand::RequestScrollback { .. } | UiCommand::SearchPane { .. } => {
+        UiCommand::RequestScrollback { .. }
+        | UiCommand::SearchPane { .. }
+        | UiCommand::RetryDeferredSnapshot { .. } => {
             unreachable!("terminal reads use the read lane");
         }
         UiCommand::EnsureWorkspacePanes {

@@ -22,8 +22,8 @@ pub use types::{
     AgentState, Cell, CellFlags, Color, ContainerHealth, CursorState, CustomAction, ExternalStatus,
     FailureTrace, GitWorkspaceStatus, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot,
     MouseTracking, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource, ProjectInfo,
-    RunnerInsight, SearchMatch, SidebarWidget, StatusLevel, StatusProvider, TerminalModes,
-    WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest, single_line_paste,
+    RunnerInsight, SearchMatch, SearchSpan, SidebarWidget, StatusLevel, StatusProvider,
+    TerminalModes, WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest, single_line_paste,
     wrap_bracketed_paste,
 };
 
@@ -781,6 +781,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn terminal_wrap_extensions_are_optional_on_the_wire() {
+        let old_row = serde_json::json!({"wraps": true, "row_index": 0, "abs_row": 9, "cells": []});
+        let mut row: GridRow = serde_json::from_value(old_row.clone()).unwrap();
+        assert_eq!(row.wrap_column, None);
+        assert_eq!(serde_json::to_value(&row).unwrap(), old_row);
+        row.wrap_column = Some(79);
+        let extended = serde_json::to_value(&row).unwrap();
+        assert_eq!(extended["wrap_column"], 79);
+        assert_eq!(serde_json::from_value::<GridRow>(extended).unwrap(), row);
+
+        let old_match = serde_json::json!({"abs_row": 9, "start_col": 77, "end_col": 80});
+        let hit: SearchMatch = serde_json::from_value(old_match.clone()).unwrap();
+        assert!(hit.continuations.is_empty());
+        assert_eq!(serde_json::to_value(&hit).unwrap(), old_match);
+    }
+
     #[tokio::test]
     async fn round_trips_manifest_and_search_rpcs() {
         let (mut client, mut server) = duplex(8192);
@@ -809,11 +826,17 @@ mod tests {
                         abs_row: 5,
                         start_col: 2,
                         end_col: 8,
+                        continuations: vec![SearchSpan {
+                            abs_row: 6,
+                            start_col: 0,
+                            end_col: 2,
+                        }],
                     },
                     SearchMatch {
                         abs_row: 125,
                         start_col: 0,
                         end_col: 6,
+                        continuations: Vec::new(),
                     },
                 ],
             }),

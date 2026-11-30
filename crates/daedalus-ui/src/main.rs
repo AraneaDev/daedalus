@@ -124,11 +124,21 @@ impl From<accesskit_winit::Event> for AppEvent {
     }
 }
 
-struct EventLoopProxySink(EventLoopProxy<AppEvent>);
+struct EventLoopProxySink {
+    proxy: EventLoopProxy<AppEvent>,
+    active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
+}
 
 impl UiEventSink for EventLoopProxySink {
     fn emit(&self, event: UiEvent) {
-        let _ = self.0.send_event(AppEvent::Daemon(event));
+        let _ = self.proxy.send_event(AppEvent::Daemon(event));
+    }
+
+    fn active_workspace_hint(&self) -> Option<WorkspaceId> {
+        *self
+            .active_workspace
+            .lock()
+            .expect("active workspace synchronization")
     }
 }
 
@@ -160,6 +170,8 @@ struct DaedalusApp {
     terminal_controls: accessibility::TerminalControls,
     last_accessibility_tree: Option<accesskit::TreeUpdate>,
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
+    bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
+    deferred_snapshot_needed: std::collections::HashSet<PaneId>,
     state: AppState,
     modifiers: ModifiersState,
     key_repeats: KeyRepeatGuard,
@@ -244,6 +256,8 @@ impl DaedalusApp {
             terminal_controls: accessibility::TerminalControls::default(),
             last_accessibility_tree: None,
             bridge: None,
+            bridge_active_workspace: Default::default(),
+            deferred_snapshot_needed: Default::default(),
             state,
             modifiers: ModifiersState::empty(),
             key_repeats: KeyRepeatGuard::default(),
@@ -254,16 +268,32 @@ impl DaedalusApp {
         }
     }
 
+    fn sync_bridge_workspace(&mut self) {
+        let active = self.state.active_workspace_id;
+        {
+            let mut hint = self
+                .bridge_active_workspace
+                .lock()
+                .expect("active workspace synchronization");
+            if *hint == active {
+                return;
+            }
+            *hint = active;
+        }
+        if let Some(workspace_id) = active {
+            self.retry_deferred_snapshots(workspace_id);
+        }
+    }
+
     fn sync_history_visit(&mut self) {
+        self.sync_bridge_workspace();
         let visible = self.focused
             && !self.occluded
-            && !self.state.setup_review.open
-            && !self.state.settings.open
-            && !self.state.workspace_form.open
-            && !self.state.worktree_modal.open
-            && !self.state.close_modal.open
-            && !self.state.picker.open
-            && !self.state.action_palette.open;
+            && !daedalus_ui::agent_board::is_visible(&self.state)
+            && matches!(
+                self.state.active_overlay(),
+                None | Some(ActiveOverlay::Search)
+            );
         if visible
             && let Some(id) = self.state.focused_pane_id()
             && let Some(pane) = self.state.panes.get_mut(&id)
@@ -393,6 +423,7 @@ impl DaedalusApp {
             return;
         }
         self.state.select_workspace(id);
+        self.sync_bridge_workspace();
         self.prepare_active_workbench_layout();
         self.state.close_search();
         self.ensure_active_workspace_panes();

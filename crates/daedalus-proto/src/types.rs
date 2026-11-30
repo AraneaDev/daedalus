@@ -461,6 +461,9 @@ pub struct GridRow {
     pub links: Vec<LinkSpan>,
     #[serde(default)]
     pub wraps: bool,
+    /// First unused column at a soft wrap. Older producers omit the boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_column: Option<u16>,
     pub row_index: u16,
     pub abs_row: u64,
     pub cells: Vec<Cell>,
@@ -545,12 +548,21 @@ pub struct GridDelta {
     pub activity: Option<TerminalActivity>,
 }
 
-/// A single substring match in a pane's scrollback/viewport history (`end_col` is exclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSpan {
+    pub abs_row: u64,
+    pub start_col: u16,
+    pub end_col: u16,
+}
+
+/// A logical substring match. The first and subsequent row spans use exclusive end columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchMatch {
     pub abs_row: u64,
     pub start_col: u16,
     pub end_col: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<SearchSpan>,
 }
 
 const BRACKETED_PASTE_FORBIDDEN: &[&[u8]] = &[b"\x1b[201~", b"\x1b[200~", b"\x9b201~", b"\x9b200~"];

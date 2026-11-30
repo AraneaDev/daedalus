@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, ops::Range};
 
 use daedalus_proto::{Cell, GridRow};
 
@@ -76,53 +76,76 @@ pub fn normalize_selection(selection: &Selection) -> (CellPos, CellPos) {
     selection.normalized()
 }
 
-/// Extracts plain text covered by `selection`, preserving soft wraps and trimming
-/// trailing whitespace at the end of each logical line.
-pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String {
+/// Resolves endpoint identities against the presented rows and yields physical
+/// row order. Numeric IDs are only a clipping fallback when an endpoint is
+/// outside the displayed page.
+pub fn displayed_selection<'a>(
+    rows: &'a [GridRow],
+    selection: &Selection,
+) -> impl Iterator<Item = (usize, &'a GridRow, Range<usize>)> + use<'a> {
+    let by_identity = |pos: CellPos| {
+        rows.iter()
+            .position(|row| row.abs_row == pos.abs_row)
+            .map(|row| (row, pos.col))
+    };
+    let endpoints = by_identity(selection.anchor).zip(by_identity(selection.head));
     let (start, end) = selection.normalized();
-
-    let mut matching: Vec<&GridRow> = rows
-        .iter()
-        .filter(|row| row.abs_row >= start.abs_row && row.abs_row <= end.abs_row)
-        .collect();
-    matching.sort_by_key(|row| row.abs_row);
-
-    let mut matching = matching.into_iter().peekable();
-    let mut text = String::new();
-    let mut line_start = 0;
-    while let Some(row) = matching.next() {
-        let col_start = if row.abs_row == start.abs_row {
-            start.col as usize
+    rows.iter().enumerate().filter_map(move |(index, row)| {
+        let (first, last, pos) = if let Some((a, b)) = endpoints {
+            let (first, last) = (a.min(b), a.max(b));
+            (
+                (first.0 as u64, first.1),
+                (last.0 as u64, last.1),
+                index as u64,
+            )
+        } else {
+            (
+                (start.abs_row, start.col),
+                (end.abs_row, end.col),
+                row.abs_row,
+            )
+        };
+        if pos < first.0 || pos > last.0 {
+            return None;
+        }
+        let row_end = row.wrap_column.map_or(row.cells.len(), |column| {
+            usize::from(column).min(row.cells.len())
+        });
+        let end = if pos == last.0 {
+            row_end.min(usize::from(last.1) + 1)
+        } else {
+            row_end
+        };
+        let mut start = if pos == first.0 {
+            usize::from(first.1)
         } else {
             0
         };
-        let col_end = if row.abs_row == end.abs_row {
-            (end.col as usize).min(row.cells.len().saturating_sub(1))
-        } else {
-            row.cells.len().saturating_sub(1)
-        };
+        if start < end && row.cells.get(start).is_some_and(|cell| cell.width == 0) {
+            start = start.saturating_sub(1);
+        }
+        Some((index, row, start.min(end)..end))
+    })
+}
 
-        let col_start = if row.cells.get(col_start).is_some_and(|cell| cell.width == 0) {
-            col_start.saturating_sub(1)
-        } else {
-            col_start
-        };
-        if let Some(cells) = row.cells.get(col_start..=col_end) {
-            for cell in cells.iter().filter(|cell| cell.width != 0) {
-                if cell.text.is_empty() {
-                    text.push(' ');
-                } else {
-                    text.push_str(&cell.text);
-                }
+/// Extracts plain text covered by the displayed selection, preserving logical wraps.
+pub fn extract_selected_text(rows: &[GridRow], selection: &Selection) -> String {
+    let mut selected = displayed_selection(rows, selection).peekable();
+    let mut text = String::new();
+    let mut line_start = 0;
+    while let Some((_, row, columns)) = selected.next() {
+        for cell in row.cells[columns].iter().filter(|cell| cell.width != 0) {
+            if cell.text.is_empty() {
+                text.push(' ');
+            } else {
+                text.push_str(&cell.text);
             }
         }
-
-        let next = matching.peek();
+        let next = selected.peek();
         if row.wraps
-            && next.is_some_and(|next| row.row_index.checked_add(1) == Some(next.row_index))
+            && next.is_some_and(|(_, next, _)| row.row_index.checked_add(1) == Some(next.row_index))
         {
-            // A plain written space and a padding cell can look identical here.
-            // Keep the spaces at a soft wrap so an entered separator is not lost.
+            // Older peers omit the wrap boundary, so preserve any possible typed spaces.
             continue;
         }
         text.truncate(line_start + text[line_start..].trim_end().len());
@@ -211,6 +234,7 @@ mod tests {
         GridRow {
             links: Vec::new(),
             wraps: false,
+            wrap_column: None,
             row_index,
             abs_row,
             cells,
@@ -293,6 +317,40 @@ mod tests {
             extract_selected_text(&rows, &selection),
             "wide 界 word next\nhard"
         );
+    }
+
+    #[test]
+    fn copy_respects_rendered_order_after_partial_region_scroll() {
+        let rows = [
+            make_row(0, 0, "top", 4),
+            make_row(1, 2, "left", 4),
+            make_row(2, 4, "new", 4),
+            make_row(3, 3, "end", 4),
+        ];
+        let (first, last) = (CellPos::new(1, 0), CellPos::new(1, 3));
+        for selection in [Selection::new(first, last), Selection::new(last, first)] {
+            assert_eq!(
+                extract_selected_text(&rows, &selection),
+                "op\nleft\nnew\nen"
+            );
+        }
+        let between = Selection::new(CellPos::new(0, 4), CellPos::new(1, 3));
+        assert_eq!(extract_selected_text(&rows, &between), "new\nen");
+    }
+
+    #[test]
+    fn wrapped_copy_uses_authoritative_padding_boundary_and_keeps_typed_spaces() {
+        let mut lead = make_row(0, 20, "a  ", 3);
+        lead.wraps = true;
+        lead.wrap_column = Some(2);
+        let selection = Selection::new(CellPos::new(0, 20), CellPos::new(1, 21));
+        let mut wide = make_row(1, 21, "界 ", 3);
+        wide.cells[0].width = 2;
+        wide.cells[1].width = 0;
+        let mut rows = [lead, wide];
+        assert_eq!(extract_selected_text(&rows, &selection), "a 界");
+        rows[0].wrap_column = None;
+        assert_eq!(extract_selected_text(&rows, &selection), "a  界");
     }
 
     #[test]

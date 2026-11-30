@@ -57,12 +57,22 @@ impl GhosttyVt {
         GridRow {
             links,
             wraps,
+            wrap_column: self.wrap_column(y as u32, wraps),
             row_index: index as u16,
             abs_row: self.base() + y as u64,
             cells: (0..self.info.cols)
                 .map(|x| self.terminal.cell(x, y as u32))
                 .collect(),
         }
+    }
+
+    fn wrap_column(&self, y: u32, wraps: bool) -> Option<u16> {
+        wraps.then(|| {
+            let last = self.info.cols.saturating_sub(1);
+            self.info
+                .cols
+                .saturating_sub(u16::from(self.terminal.is_wrap_padding(last, y)))
+        })
     }
 
     fn row_text(&self, y: usize, start_col: u16) -> String {
@@ -162,7 +172,7 @@ impl VtEngine for GhosttyVt {
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
         let rows = (self.first_visible_history()..self.total()).map(|y| {
             let row = self.row(y, 0);
-            (row.abs_row, row.cells)
+            (row.abs_row, row.wrap_column, row.cells)
         });
         search_rows(query, case_sensitive, rows)
     }
@@ -258,9 +268,7 @@ impl VtEngine for GhosttyVt {
         let command_rows = (start as usize..=cursor).map(|y| {
             let y = y as u32;
             let (wraps, _) = self.terminal.row_flags(y);
-            let last = self.info.cols.saturating_sub(1);
-            let padding = wraps && self.terminal.is_wrap_padding(last, y);
-            let end = self.info.cols - u16::from(padding);
+            let end = self.wrap_column(y, wraps).unwrap_or(self.info.cols);
             let cells = (0..end).map(move |x| self.terminal.cell(x, y).text);
             (wraps, cells)
         });
@@ -303,7 +311,7 @@ mod tests {
             let pane = PaneId::new();
             vt.feed("one\r\ntwo\r\nthree\r\n\x1b[1;38;2;10;20;30m界e\u{301}\x1b[0m".as_bytes());
             assert_eq!(vt.scrollback_len(), 1);
-            let hit = vt.search("界", true)[0];
+            let hit = &vt.search("界", true)[0];
             assert_eq!((hit.abs_row, hit.start_col, hit.end_col), (3, 0, 2));
             let grid = vt.snapshot(pane, 1);
             let cells = &grid.rows_data[2].cells;

@@ -528,7 +528,7 @@ async fn image_preview_keeps_terminal_input_moving_and_checks_capability_and_rep
             let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
             let (commands, mut incoming) = mpsc::unbounded_channel();
             let bridge = tokio::spawn(async move {
-                session_loop(&mut conn, &sink, &mut incoming, &endpoint, Some("fixture")).await;
+                session_loop(&mut conn, &sink, &mut incoming, &endpoint, Some("fixture"), Vec::new()).await;
                 conn.close().await;
             });
             let workspace_id = WorkspaceId::new();
@@ -891,6 +891,7 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
                     row_index,
                     abs_row: first + u64::from(row_index),
                     wraps: false,
+                    wrap_column: None,
                     links: Vec::new(),
                     cells: Vec::new(),
                 })

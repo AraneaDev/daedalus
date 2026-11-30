@@ -23,6 +23,77 @@ fn terminal_readiness_starts_the_hydrated_dormant_workspace() {
 }
 
 #[test]
+fn selecting_an_existing_pane_retries_failed_deferred_hydration() {
+    let mut w = Workbench::new();
+    let current = workspace("Current");
+    let inactive = workspace("Background");
+    let pane_id = inactive.panes[0].id;
+    w.app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![
+        current.clone(),
+        inactive.clone(),
+    ]));
+    assert_eq!(w.app.state.active_workspace_id, Some(current.id));
+    assert!(w.app.state.panes.contains_key(&pane_id));
+
+    let failed = |retry_on_visible| UiEvent::DeferredSnapshot {
+        pane_id,
+        snapshot: None,
+        retry_on_visible,
+    };
+    let snapshot = |seq, retry_on_visible| UiEvent::DeferredSnapshot {
+        pane_id,
+        snapshot: Some(GridSnapshot {
+            pane_id,
+            seq,
+            cols: 70,
+            rows: 20,
+            cursor: Default::default(),
+            rows_data: Vec::new(),
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: None,
+            insight: None,
+        }),
+        retry_on_visible,
+    };
+
+    w.app.handle_daemon_event(failed(true));
+    assert!(w.idle());
+    w.app.activate_workspace(inactive.id);
+    assert!(matches!(
+        w.command(),
+        UiCommand::RetryDeferredSnapshot { pane_id: retry } if retry == pane_id
+    ));
+
+    w.app.handle_daemon_event(failed(false));
+    assert!(w.idle());
+    w.app.activate_workspace(current.id);
+    w.app.activate_workspace(inactive.id);
+    assert!(matches!(
+        w.command(),
+        UiCommand::RetryDeferredSnapshot { pane_id: retry } if retry == pane_id
+    ));
+    w.app.handle_daemon_event(snapshot(10, false));
+    assert_eq!(w.app.state.panes[&pane_id].last_seq, 10);
+
+    w.app.handle_daemon_event(snapshot(9, true));
+    assert_eq!(w.app.state.panes[&pane_id].last_seq, 10);
+    assert!(matches!(
+        w.command(),
+        UiCommand::RetryDeferredSnapshot { pane_id: retry } if retry == pane_id
+    ));
+    w.app.handle_daemon_event(snapshot(9, false));
+    assert!(w.idle());
+
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(w.app.deferred_snapshot_needed.is_empty());
+    w.app.handle_daemon_event(failed(true));
+    assert!(w.app.deferred_snapshot_needed.is_empty());
+    assert!(w.idle());
+}
+
+#[test]
 fn removing_active_workspace_starts_only_the_newly_selected_dormant_workspace() {
     let mut w = Workbench::new();
     let active = workspace("Current");
@@ -81,6 +152,7 @@ fn membership_reconciles_new_panes_without_stealing_focus_or_resetting_other_gri
                 ..Default::default()
             }],
             wraps: false,
+            wrap_column: None,
             links: Vec::new(),
         }],
         history_generation: 0,

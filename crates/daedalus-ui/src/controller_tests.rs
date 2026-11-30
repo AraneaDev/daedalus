@@ -623,6 +623,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
             .map(|n| GridRow {
                 links: Vec::new(),
                 wraps: false,
+                wrap_column: None,
                 row_index: n,
                 abs_row: 100 + u64::from(n),
                 cells: vec![],
@@ -662,6 +663,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         matches: [101, 5]
             .into_iter()
             .map(|abs_row| SearchMatch {
+                continuations: Vec::new(),
                 abs_row,
                 start_col: 0,
                 end_col: 4,
@@ -1053,6 +1055,7 @@ fn clicked_links_follow_the_scrollback_view_and_remote_host_boundary() {
         row_index: 0,
         abs_row: 0,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: text
             .chars()
@@ -1356,6 +1359,7 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
             .map(|row| GridRow {
                 links: Vec::new(),
                 wraps: false,
+                wrap_column: None,
                 row_index: row,
                 abs_row: 50 + u64::from(row),
                 cells: vec![],
@@ -1417,6 +1421,7 @@ fn terminal_mouse_reports_live_clicks_and_shift_preserves_selection() {
         rows_data: vec![GridRow {
             links: Vec::new(),
             wraps: false,
+            wrap_column: None,
             row_index: 0,
             abs_row: 0,
             cells: vec![],
@@ -1611,6 +1616,7 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
             dirty_rows: vec![GridRow {
                 links: Vec::new(),
                 wraps: false,
+                wrap_column: None,
                 row_index: 0,
                 abs_row: 0,
                 cells: vec![],
@@ -2676,6 +2682,7 @@ fn image_preview_button_does_not_report_terminal_motion() {
         row_index: 0,
         abs_row: 0,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: "image.png"
             .chars()
@@ -2717,6 +2724,7 @@ fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
         row_index: index,
         abs_row,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: vec![],
     };
@@ -2744,6 +2752,7 @@ fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
         generation,
         total_scrollback: 100,
         matches: vec![SearchMatch {
+            continuations: Vec::new(),
             abs_row: 0,
             start_col: 0,
             end_col: 6,
@@ -2801,6 +2810,7 @@ fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
         generation,
         total_scrollback: 100,
         matches: vec![SearchMatch {
+            continuations: Vec::new(),
             abs_row: 300,
             start_col: 0,
             end_col: 6,
@@ -2838,6 +2848,7 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         row_index: 0,
         abs_row: 3,
         wraps: false,
+        wrap_column: None,
         links: vec![],
         cells: "image.png"
             .chars()
@@ -2953,6 +2964,7 @@ fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
         row_index: index,
         abs_row: u64::from(index) * 2,
         wraps,
+        wrap_column: None,
         links: vec![],
         cells: text
             .chars()
@@ -3300,6 +3312,7 @@ fn find_reports_a_match_entirely_beyond_the_passive_pane_width() {
         search.set_results(
             0,
             vec![SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col,
                 end_col: start_col + 6,
@@ -3359,4 +3372,207 @@ fn close_uses_authoritative_compose_availability_on_open_and_submit() {
     assert!(
         matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)
     );
+}
+
+#[test]
+fn covering_surfaces_preserve_unread_terminal_attention() {
+    use daedalus_proto::{GridDelta, GridSnapshot, ServerEvent, types::TerminalActivity};
+
+    for surface in ["terminal", "board", "recipients", "local"] {
+        let mut w = Workbench::new();
+        let mut ws = workspace("Unread");
+        let pane_id = ws.panes[0].id;
+        ws.panes[2].has_failure_trace = true;
+        let mut other_agent = ws.panes[0].clone();
+        other_agent.id = PaneId::new();
+        ws.panes.push(other_agent);
+        w.app.state.set_workspaces(vec![ws]);
+        w.app.state.select_session(
+            w.app.state.active_workspace_id.unwrap(),
+            PaneRole::Agent,
+            pane_id,
+        );
+        w.app.focused = true;
+        let activity = |attention_seq| {
+            Some(TerminalActivity {
+                title: "Test agent".into(),
+                attention_seq,
+            })
+        };
+        w.app.handle_daemon_event(UiEvent::Snapshot(GridSnapshot {
+            pane_id,
+            seq: 1,
+            cols: 80,
+            rows: 24,
+            cursor: Default::default(),
+            rows_data: vec![],
+            history_generation: 0,
+            scrollback_len: 0,
+            terminal_modes: Default::default(),
+            activity: activity(0),
+            insight: None,
+        }));
+        match surface {
+            "board" => w.app.open_agent_board(),
+            "recipients" => w.app.handle_ui_action(UiAction::ForwardFailureToAgent),
+            "local" => {
+                use daedalus_proto::actions::ActionOrigin;
+                use daedalus_proto::actions_v2::{ActionRequest, client_local::Prompt};
+                w.app.state.local_prompt = Some(Box::new(Prompt {
+                    approval_id: uuid::Uuid::new_v4(),
+                    requester: ActionOrigin::DaemonRpc,
+                    request: ActionRequest::ClipboardReadText {},
+                    expires_in_ms: 1000,
+                }));
+            }
+            _ => {}
+        }
+        w.app
+            .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::GridDelta(GridDelta {
+                pane_id,
+                seq: 2,
+                cols: 80,
+                rows: 24,
+                cursor: Default::default(),
+                dirty_rows: vec![],
+                history_generation: 0,
+                scrollback_len: None,
+                terminal_modes: Default::default(),
+                activity: activity(1),
+                insight: None,
+            })));
+        assert_eq!(
+            w.app.state.panes[&pane_id].unread_attention,
+            surface != "terminal",
+            "{surface}"
+        );
+    }
+}
+
+#[test]
+fn external_pane_membership_prunes_removed_session_names() {
+    let mut w = Workbench::new();
+    let ws = workspace("Remote close");
+    let old = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    w.app
+        .state
+        .session_names
+        .insert(old, "Old bound agent".into());
+    let mut current = ws;
+    current.panes.remove(0);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![current]));
+    assert!(!w.app.state.panes.contains_key(&old));
+    assert!(!w.app.state.session_names.contains_key(&old));
+}
+
+#[test]
+fn rejected_terminal_input_preserves_history_and_selection() {
+    use daedalus_ui::selection::{CellPos, Selection};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Disconnected terminal");
+    let pane_id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let selection = Selection::new(CellPos::new(1, 7), CellPos::new(6, 7));
+    let view = w.app.state.panes.get_mut(&pane_id).unwrap();
+    view.selection = Some(selection);
+    view.scroll_offset = 7;
+    view.requested_scroll_offset = 7;
+    w.app.bridge = Some(Box::new(|_| false));
+    w.app
+        .handle_ui_action(UiAction::SendBytes(b"test".to_vec()));
+    let view = &w.app.state.panes[&pane_id];
+    assert_eq!((view.scroll_offset, view.selection), (7, Some(selection)));
+    w.app.bridge = Some(Box::new(|_| true));
+    w.app
+        .handle_ui_action(UiAction::SendBytes(b"test".to_vec()));
+    let view = &w.app.state.panes[&pane_id];
+    assert_eq!((view.scroll_offset, view.selection), (0, None));
+}
+
+#[test]
+fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
+    use accesskit::{Action, ActionRequest, Role, TreeId};
+    use daedalus_proto::{ActivityCursor, ActivityEntry, ActivityKind, ActivityPage};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Recap activity");
+    let workspace_id = ws.id;
+    let pane_id = ws.panes[2].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.recap.select(Some(workspace_id));
+    w.app.state.recap.focus(true);
+    w.app.state.recap.journal(
+        &ActivityPage {
+            workspace_id,
+            cursor: ActivityCursor {
+                epoch: workspace_id,
+                seq: 2,
+            },
+            gap: false,
+            entries: vec![
+                ActivityEntry {
+                    seq: 1,
+                    at_ms: 1,
+                    kind: ActivityKind::Command {
+                        pane_id,
+                        role: PaneRole::Runner,
+                        exit_code: 1,
+                    },
+                },
+                ActivityEntry {
+                    seq: 2,
+                    at_ms: 2,
+                    kind: ActivityKind::Git,
+                },
+            ],
+        },
+        false,
+        false,
+        &w.app.state.panes,
+    );
+    let row = w
+        .app
+        .state
+        .recap_rows(w.app.state.active_workspace().unwrap())
+        .into_iter()
+        .find(|row| row.pane == Some(pane_id))
+        .unwrap();
+    w.app.state.recap.keyboard_row = Some(row.clone());
+    let mut controls = accessibility::TerminalControls::default();
+    controls.register_recap(
+        &w.app.state,
+        &[(
+            daedalus_ui::layout::Rect::new(5., 5., 200., 30.),
+            row.clone(),
+        )],
+    );
+    let tree = accessibility::workbench_tree(&w.app.state, 960., 640., 1., &mut controls);
+    let (node_id, control) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(row.label.as_str()) && node.role() == Role::Button)
+        .expect("actionable rendered recap row");
+    assert_eq!(*node_id, tree.focus);
+    assert!(control.supports_action(Action::Click));
+    assert!(
+        tree.nodes
+            .iter()
+            .all(|(_, node)| node.label() != Some("Git state changed")
+                || !node.supports_action(Action::Click))
+    );
+    let request = ActionRequest {
+        target_tree: TreeId::ROOT,
+        target_node: *node_id,
+        action: Action::Click,
+        data: None,
+    };
+    let target = controls.recap_action(&w.app.state, &request).unwrap();
+    assert!(w.app.state.focus_recap_row(&target));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
+    w.app.state.remove_session(pane_id);
+    assert!(controls.recap_action(&w.app.state, &request).is_none());
 }

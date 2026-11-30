@@ -762,6 +762,7 @@ pub(crate) mod tests {
         let row = GridRow {
             links: Vec::new(),
             wraps: false,
+            wrap_column: None,
             row_index: 0,
             abs_row: 0,
             cells: vec![
@@ -1187,6 +1188,7 @@ pub(crate) mod tests {
 
         let mut hits: Vec<SearchMatch> = (100..2097)
             .map(|abs_row| SearchMatch {
+                continuations: Vec::new(),
                 abs_row,
                 start_col: 0,
                 end_col: 1,
@@ -1195,16 +1197,19 @@ pub(crate) mod tests {
         // Provide matches out of screen order so grouping must preserve the original active index.
         hits.extend([
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 93,
                 start_col: 0,
                 end_col: 2,
             },
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col: 2,
                 end_col: 3,
             },
             SearchMatch {
+                continuations: Vec::new(),
                 abs_row: 0,
                 start_col: 0,
                 end_col: 1,
@@ -1249,6 +1254,49 @@ pub(crate) mod tests {
                 && (q.rect[0] - bar.x).abs() < 1e-3
                 && (q.rect[1] - bar.y).abs() < 1e-3
         }));
+    }
+
+    #[test]
+    fn collect_quads_highlights_every_span_of_one_logical_find_result() {
+        use crate::state::SearchState;
+        use daedalus_proto::{SearchMatch, SearchSpan};
+
+        let (mut state, layout) = make_state_with_agent_row();
+        let pane_id = state.pane_id_for_role(PaneRole::Agent).unwrap();
+        let pane = state.panes.get_mut(&pane_id).unwrap();
+        let mut continuation = pane.viewport_rows[0].clone();
+        continuation.abs_row = 4;
+        continuation.row_index = 1;
+        pane.viewport_rows.push(continuation);
+        let mut search = SearchState::new(pane_id);
+        search.query = "wrapped".into();
+        search.set_results(
+            0,
+            vec![SearchMatch {
+                abs_row: 0,
+                start_col: 2,
+                end_col: 4,
+                continuations: vec![SearchSpan {
+                    abs_row: 4,
+                    start_col: 0,
+                    end_col: 2,
+                }],
+            }],
+        );
+        assert_eq!(search.display_counter(), (1, 1));
+        state.search = Some(search);
+        let theme = Theme::dark();
+        let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+        let fills: Vec<_> = quads[..base as usize]
+            .iter()
+            .filter(|quad| quad.color == theme.status_busy.with_alpha(0.55).to_array())
+            .map(|quad| quad.rect)
+            .collect();
+        let vp = layout.pane(PaneRole::Agent).unwrap().viewport;
+        assert_eq!(
+            fills,
+            [[vp.x + 16., vp.y, 16., 19.], [vp.x, vp.y + 19., 16., 19.]]
+        );
     }
 
     #[test]

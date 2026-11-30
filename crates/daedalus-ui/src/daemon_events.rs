@@ -1,5 +1,5 @@
 use super::{DaedalusApp, play_notification_ping};
-use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
+use daedalus_proto::{GridSnapshot, PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
     bridge::{PaneSelection, UiCommand, UiEvent},
     state::ConnectionState,
@@ -19,6 +19,7 @@ impl DaedalusApp {
     }
 
     fn on_daemon_disconnected(&mut self) {
+        self.deferred_snapshot_needed.clear();
         self.state.local_prompt = None;
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
@@ -370,6 +371,7 @@ impl DaedalusApp {
                 navigation,
             } => self.assignment_started(workspace_id, pane_id, assignment, navigation),
             UiEvent::PaneClosed { pane_id } => {
+                self.deferred_snapshot_needed.remove(&pane_id);
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);
                 self.schedule_resize_flush();
@@ -379,9 +381,15 @@ impl DaedalusApp {
                 if let Some(pane_id) = self.state.apply_grid_snapshot(snapshot) {
                     self.send_command(UiCommand::RequestSnapshot { pane_id });
                 } else {
+                    self.deferred_snapshot_needed.remove(&pane_id);
                     self.request_scrollback_if_needed(pane_id);
                 }
             }
+            UiEvent::DeferredSnapshot {
+                pane_id,
+                snapshot,
+                retry_on_visible,
+            } => self.apply_deferred_snapshot(pane_id, snapshot, retry_on_visible),
             UiEvent::ScrollbackLoaded {
                 pane_id,
                 generation,
@@ -473,11 +481,61 @@ impl DaedalusApp {
         }
         self.state.recap.select(self.state.active_workspace_id);
         if previous_workspace != self.state.active_workspace_id {
+            self.sync_bridge_workspace();
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
         self.flush_due_resizes(false);
         self.request_redraw();
+    }
+
+    fn apply_deferred_snapshot(
+        &mut self,
+        pane_id: PaneId,
+        snapshot: Option<GridSnapshot>,
+        retry_on_visible: bool,
+    ) {
+        if self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        let Some(pane) = self.state.panes.get(&pane_id) else {
+            return;
+        };
+        let active = self.state.active_workspace_id == Some(pane.summary.workspace_id);
+        if snapshot.is_some_and(|snapshot| self.state.apply_grid_snapshot(snapshot).is_none()) {
+            self.deferred_snapshot_needed.remove(&pane_id);
+            self.request_scrollback_if_needed(pane_id);
+        } else {
+            self.deferred_snapshot_needed.insert(pane_id);
+            if retry_on_visible && active {
+                self.retry_deferred_snapshot(pane_id);
+            }
+        }
+    }
+
+    pub(super) fn retry_deferred_snapshots(&mut self, workspace_id: WorkspaceId) {
+        let panes = self
+            .deferred_snapshot_needed
+            .iter()
+            .copied()
+            .filter(|pane_id| {
+                self.state
+                    .panes
+                    .get(pane_id)
+                    .is_some_and(|pane| pane.summary.workspace_id == workspace_id)
+            })
+            .collect::<Vec<_>>();
+        for pane_id in panes {
+            self.retry_deferred_snapshot(pane_id);
+        }
+    }
+
+    fn retry_deferred_snapshot(&mut self, pane_id: PaneId) {
+        if self.state.connection == ConnectionState::Connected
+            && self.send_command(UiCommand::RetryDeferredSnapshot { pane_id })
+        {
+            self.deferred_snapshot_needed.remove(&pane_id);
+        }
     }
 
     fn apply_workspace_list(&mut self, workspaces: Vec<WorkspaceInfo>, initialize: bool) {
@@ -497,6 +555,8 @@ impl DaedalusApp {
         }
         self.restore_session_names(&workspaces);
         self.state.set_workspaces(workspaces);
+        self.deferred_snapshot_needed
+            .retain(|pane_id| self.state.panes.contains_key(pane_id));
         self.prune_layout_saves();
         self.reconcile_setup_installer();
         if initialize {

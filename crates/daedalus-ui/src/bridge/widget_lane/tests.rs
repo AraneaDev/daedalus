@@ -298,7 +298,7 @@ async fn primary_disconnect_drops_the_widget_connection_without_reporting_a_resu
     };
     bounded(async {
         tokio::join!(
-            session_loop(&mut conn, &sink, &mut commands, &endpoint, None),
+            session_loop(&mut conn, &sink, &mut commands, &endpoint, None, Vec::new()),
             peer,
         )
     })

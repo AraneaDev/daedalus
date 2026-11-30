@@ -88,7 +88,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             }
         };
 
-        let sink = Arc::new(EventLoopProxySink(proxy.clone()));
+        let sink = Arc::new(EventLoopProxySink {
+            proxy: proxy.clone(),
+            active_workspace: Arc::clone(&self.bridge_active_workspace),
+        });
         let bridge = DaemonBridge::start(self.config.clone(), sink);
 
         window.set_visible(true);
@@ -122,7 +125,17 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                         }
                         accesskit_winit::WindowEvent::ActionRequested(request) => {
                             if self.accessibility_active {
-                                if self.state.active_overlay().is_none()
+                                if let Some(row) =
+                                    self.terminal_controls.recap_action(&self.state, &request)
+                                {
+                                    if request.action == accesskit::Action::Focus {
+                                        self.state.recap.keyboard_row = Some(row);
+                                        self.request_redraw();
+                                    } else if self.state.focus_recap_row(&row) {
+                                        self.schedule_resize_flush();
+                                        self.request_redraw();
+                                    }
+                                } else if self.state.active_overlay().is_none()
                                     && let Some(action) =
                                         self.compute_current_layout().as_ref().and_then(|layout| {
                                             accessibility::agent_board_action(
@@ -394,6 +407,12 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     None
                 }
             });
+            let recap_targets = self
+                .renderer
+                .as_ref()
+                .map_or(&[][..], GpuRenderer::recap_targets);
+            self.terminal_controls
+                .register_recap(&self.state, recap_targets);
             let tree = accessibility::workbench_tree_with_layout(
                 &self.state,
                 size.width as f32,

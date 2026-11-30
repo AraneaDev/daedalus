@@ -37,6 +37,7 @@ pub(crate) struct TerminalControls {
     widget_cells: HashMap<WidgetCellId, NodeId>,
     choices: ChoiceControls,
     failure_recipients: FailureRecipientControls,
+    pub(super) recap: super::recap::RecapControls,
 }
 
 pub(super) fn next_control_group(serial: &mut u64) -> NodeId {
@@ -45,6 +46,22 @@ pub(super) fn next_control_group(serial: &mut u64) -> NodeId {
 }
 
 impl TerminalControls {
+    pub(crate) fn register_recap(
+        &mut self,
+        state: &AppState,
+        painted: &[(Rect, daedalus_ui::recap::RecapEntry)],
+    ) {
+        self.recap.register(state, painted, &mut self.serial);
+    }
+
+    pub(crate) fn recap_action(
+        &self,
+        state: &AppState,
+        request: &ActionRequest,
+    ) -> Option<daedalus_ui::recap::RecapEntry> {
+        self.recap.action(state, request)
+    }
+
     pub(super) fn append_choices(
         &mut self,
         state: &AppState,

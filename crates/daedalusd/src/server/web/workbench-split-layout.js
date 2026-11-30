@@ -97,7 +97,8 @@ async function refreshSplitPanes() {
           const view = card.querySelector("pre");
           const selection = getSelection();
           if (selection && !selection.isCollapsed && selection.containsNode(view, true)) return;
-          view.replaceChildren(...grid.rows_data.map((row) => rowNode(row)));
+          if (!card.previewed) view.textContent = "";
+          reconcileTerminalRows(view, grid.rows_data, view);
           card.previewed = true;
           splitPaneCache.set(target, grid);
         }

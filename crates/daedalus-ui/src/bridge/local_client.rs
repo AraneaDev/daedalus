@@ -1,103 +1,260 @@
-use super::{RpcConnection, UiCommand, UiEvent, UiEventSink};
+use super::{UiCommand, UiEvent, background_rpc};
 use daedalus_proto::actions_v2::client_local::{ClientCommand, ClientReply, Prompt};
-use daedalus_proto::{ClientMessage, ResponsePayload};
-use std::sync::Arc;
+use daedalus_proto::transport::IpcStream;
+use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
 
-#[derive(Default)]
-pub(super) struct LocalClient {
-    prompt: Option<Box<Prompt>>,
-    running: bool,
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) struct Lane {
+    commands: mpsc::Sender<UiCommand>,
+    worker: JoinHandle<()>,
 }
 
-impl LocalClient {
-    pub(super) async fn register(conn: &RpcConnection) -> Option<Self> {
-        matches!(
-            conn.call(ClientMessage::RegisterDesktopClient {
-                session_id: conn.session_id
-            })
-            .await,
-            Ok(ResponsePayload::Ok)
-        )
-        .then(Self::default)
+impl Lane {
+    pub(super) fn start(
+        endpoint: &Path,
+        auth_token: Option<&str>,
+        session: Uuid,
+        events: mpsc::Sender<UiEvent>,
+    ) -> Self {
+        let (commands, receiver) = mpsc::channel(8);
+        let worker = tokio::spawn(run(
+            endpoint.to_owned(),
+            auth_token.map(str::to_owned),
+            session,
+            events,
+            receiver,
+        ));
+        Self { commands, worker }
     }
 
-    pub(super) async fn poll(&mut self, conn: &RpcConnection, sink: &Arc<dyn UiEventSink>) {
-        if self.running {
+    pub(super) fn submit(&self, command: UiCommand) -> bool {
+        self.commands.try_send(command).is_ok()
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+async fn run(
+    endpoint: PathBuf,
+    auth_token: Option<String>,
+    session: Uuid,
+    events: mpsc::Sender<UiEvent>,
+    mut commands: mpsc::Receiver<UiCommand>,
+) {
+    loop {
+        let mut approval = Approval::default();
+        let result =
+            match ControlConnection::connect(&endpoint, auth_token.as_deref(), session).await {
+                Ok(mut conn) => {
+                    // Approval commands belong to the registration that displayed their ID.
+                    while let Ok(command) = commands.try_recv() {
+                        let _ = events.send(unavailable(&command)).await;
+                    }
+                    approval.serve(&mut conn, &events, &mut commands).await
+                }
+                Err(error) => Err(error),
+            };
+        if let Err(error) = result {
+            tracing::debug!(%error, "local approval connection interrupted");
+        } else {
             return;
         }
-        let prompt = match conn
-            .call(ClientMessage::LocalClient(ClientCommand::Poll))
+        if approval.prompt.is_some() {
+            let _ = events.send(UiEvent::LocalPrompt(None)).await;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+struct ControlConnection {
+    stream: IpcStream,
+    next_id: u64,
+}
+
+impl ControlConnection {
+    async fn connect(endpoint: &Path, token: Option<&str>, session: Uuid) -> Result<Self, String> {
+        let stream = tokio::time::timeout(RPC_TIMEOUT, IpcStream::connect(endpoint))
             .await
+            .map_err(|_| "Local approval connection timed out.".to_string())?
+            .map_err(|error| error.to_string())?;
+        let mut conn = Self { stream, next_id: 0 };
+        if let Some(token) = token.filter(|token| !token.is_empty())
+            && conn
+                .call(ClientMessage::Authenticate {
+                    token: token.to_owned(),
+                })
+                .await?
+                .map_err(|error| error.to_string())?
+                != ResponsePayload::Ok
         {
-            Ok(ResponsePayload::LocalClient(ClientReply::Prompt(prompt))) => prompt,
-            _ => None,
-        };
-        let identity =
-            |prompt: &Option<Box<Prompt>>| prompt.as_ref().map(|prompt| prompt.approval_id);
-        if identity(&self.prompt) != identity(&prompt) {
-            self.prompt = prompt;
-            sink.emit(UiEvent::LocalPrompt(self.prompt.clone()));
+            return Err("Unexpected local approval authentication reply.".into());
+        }
+        if conn
+            .call(ClientMessage::RegisterDesktopClient {
+                session_id: session,
+            })
+            .await?
+            .map_err(|error| error.to_string())?
+            != ResponsePayload::Ok
+        {
+            return Err("Unexpected local approval registration reply.".into());
+        }
+        Ok(conn)
+    }
+
+    async fn call(
+        &mut self,
+        request: ClientMessage,
+    ) -> Result<Result<ResponsePayload, ProtoError>, String> {
+        self.next_id += 1;
+        tokio::time::timeout(
+            RPC_TIMEOUT,
+            background_rpc::exchange(&mut self.stream, "local approval", self.next_id, request),
+        )
+        .await
+        .map_err(|_| "Local approval reply timed out.".to_string())?
+    }
+}
+
+#[derive(Default)]
+struct Approval {
+    prompt: Option<Box<Prompt>>,
+    running: Option<Uuid>,
+}
+
+impl Approval {
+    async fn serve(
+        &mut self,
+        conn: &mut ControlConnection,
+        events: &mpsc::Sender<UiEvent>,
+        commands: &mut mpsc::Receiver<UiCommand>,
+    ) -> Result<(), String> {
+        let mut poll = tokio::time::interval(POLL_INTERVAL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                command = commands.recv() => {
+                    let Some(command) = command else { return Ok(()) };
+                    self.handle(conn, events, command).await?;
+                }
+                _ = poll.tick(), if self.running.is_none() => {
+                    let prompt = match conn
+                        .call(ClientMessage::LocalClient(ClientCommand::Poll))
+                        .await?
+                    {
+                        Ok(ResponsePayload::LocalClient(ClientReply::Prompt(prompt))) => prompt,
+                        Err(error) => {
+                            tracing::debug!(%error, "local approval poll refused");
+                            continue;
+                        }
+                        Ok(_) => return Err("Unexpected local approval poll reply.".into()),
+                    };
+                    let identity = |prompt: &Option<Box<Prompt>>|
+                        prompt.as_ref().map(|prompt| prompt.approval_id);
+                    if identity(&self.prompt) != identity(&prompt) {
+                        self.prompt = prompt;
+                        let _ = events.send(UiEvent::LocalPrompt(self.prompt.clone())).await;
+                    }
+                }
+            }
         }
     }
 
-    pub(super) async fn handle(
+    async fn handle(
         &mut self,
-        conn: &RpcConnection,
-        sink: &Arc<dyn UiEventSink>,
+        conn: &mut ControlConnection,
+        events: &mpsc::Sender<UiEvent>,
         action: UiCommand,
-    ) {
-        match action {
+    ) -> Result<(), String> {
+        let (request, notice, begin) = match action {
             UiCommand::DecideLocalAction {
                 approval_id,
                 approved,
-            } => {
-                if self
-                    .prompt
-                    .as_ref()
-                    .is_none_or(|prompt| prompt.approval_id != approval_id)
-                {
-                    return;
-                }
-                let Some(prompt) = self.prompt.take() else {
-                    return;
-                };
+            } if self
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.approval_id == approval_id) =>
+            {
+                let prompt = self.prompt.take();
                 let command = if approved {
                     ClientCommand::Begin { approval_id }
                 } else {
                     ClientCommand::Decline { approval_id }
                 };
-                match conn.call(ClientMessage::LocalClient(command)).await {
-                    Ok(ResponsePayload::LocalClient(ClientReply::Ok)) if approved => {
-                        self.running = true;
-                        sink.emit(UiEvent::RunLocalAction(prompt));
-                    }
-                    Ok(ResponsePayload::LocalClient(ClientReply::Ok)) => {}
-                    _ => sink.emit(UiEvent::Toast {
-                        message: "The local request is no longer available.".into(),
-                        is_error: true,
-                    }),
-                }
+                (
+                    command,
+                    "The local request is no longer available.",
+                    prompt.filter(|_| approved),
+                )
             }
             UiCommand::FinishLocalAction {
                 approval_id,
                 outcome,
-            } => {
-                self.running = false;
-                if !matches!(
-                    conn.call(ClientMessage::LocalClient(ClientCommand::Finish {
+            } if self.running == Some(approval_id) => {
+                self.running = None;
+                (
+                    ClientCommand::Finish {
                         approval_id,
-                        outcome
-                    }))
-                    .await,
-                    Ok(ResponsePayload::LocalClient(ClientReply::Ok))
-                ) {
-                    sink.emit(UiEvent::Toast {
-                        message: "The daemon did not confirm the local action result.".into(),
-                        is_error: true,
-                    });
-                }
+                        outcome,
+                    },
+                    "The daemon did not confirm the local action result.",
+                    None,
+                )
             }
-            _ => {}
+            other => {
+                let _ = events.send(unavailable(&other)).await;
+                return Ok(());
+            }
+        };
+
+        let result = conn.call(ClientMessage::LocalClient(request)).await;
+        if matches!(
+            result,
+            Ok(Ok(ResponsePayload::LocalClient(ClientReply::Ok)))
+        ) {
+            if let Some(prompt) = begin {
+                self.running = Some(prompt.approval_id);
+                let _ = events.send(UiEvent::RunLocalAction(prompt)).await;
+            }
+            return Ok(());
         }
+        let _ = events
+            .send(UiEvent::Toast {
+                message: notice.into(),
+                is_error: true,
+            })
+            .await;
+        match result {
+            // The daemon refused this request, but the socket still owns pending approvals.
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "local approval action refused");
+                Ok(())
+            }
+            Ok(Ok(_)) => Err("Unexpected local approval action reply.".into()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn unavailable(command: &UiCommand) -> UiEvent {
+    let message = if matches!(command, UiCommand::FinishLocalAction { .. }) {
+        "The daemon did not confirm the local action result."
+    } else {
+        "The local request is no longer available."
+    };
+    UiEvent::Toast {
+        message: message.into(),
+        is_error: true,
     }
 }
