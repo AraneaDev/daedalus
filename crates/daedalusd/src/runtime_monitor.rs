@@ -15,16 +15,17 @@ use crate::registry::Registry;
 use crate::worktree;
 use bollard::Docker;
 use daedalus_proto::{ContainerHealth, GitWorkspaceStatus, PortMapping, WorkspaceId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::debug;
 
 const RUNTIME_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const DOCKER_POLL_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_CONCURRENT_DOCKER_POLLS: usize = 4;
 
 /// Snapshot of a workspace's runtime monitoring inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,116 +54,168 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 /// through the registry.
 pub fn spawn_runtime_monitor(
     registry: Arc<Registry>,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    spawn_runtime_monitor_with(
+        registry,
+        shutdown,
+        RUNTIME_POLL_INTERVAL,
+        connect_docker_client,
+        probe_local_targets,
+    )
+}
+
+fn spawn_runtime_monitor_with(
+    registry: Arc<Registry>,
+    shutdown: watch::Receiver<bool>,
+    poll_interval: Duration,
+    connect_docker: impl Fn() -> Option<Docker> + Clone + Send + 'static,
+    probe_local: impl Fn(&[ActiveMonitorTarget]) -> JoinHandle<HashMap<WorkspaceId, LocalSample>>
+    + Send
+    + 'static,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(RUNTIME_POLL_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tokio::join!(
+            monitor_local(&registry, shutdown.clone(), poll_interval, probe_local),
+            monitor_docker(&registry, shutdown, poll_interval, connect_docker),
+        );
+    })
+}
 
-        let mut docker_client: Option<Docker> = None;
-        let mut docker_unavailable_logged = false;
+fn poll_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
+}
 
-        loop {
-            tokio::select! {
-                biased;
-                _ = wait_for_shutdown(&mut shutdown) => break,
-                _ = interval.tick() => {}
+async fn monitor_local(
+    registry: &Registry,
+    mut shutdown: watch::Receiver<bool>,
+    period: Duration,
+    probe: impl Fn(&[ActiveMonitorTarget]) -> JoinHandle<HashMap<WorkspaceId, LocalSample>>,
+) {
+    let mut interval = poll_interval(period);
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => return,
+            _ = interval.tick() => {}
+        }
+
+        let targets = registry.monitor_targets_with_roots().await;
+        if targets.is_empty() {
+            continue;
+        }
+        let mut local_by_ws = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => return,
+            res = probe(&targets) => match res {
+                Ok(map) => map,
+                Err(e) => {
+                    debug!(error = %e, "local port and git discovery task failed");
+                    HashMap::new()
+                }
             }
+        };
 
+        for target in targets {
             if *shutdown.borrow() {
-                break;
+                return;
             }
-
-            let targets = registry.monitor_targets_with_roots().await;
-            if targets.is_empty() {
-                continue;
-            }
-
-            let local_probe_fut = probe_local_targets(&targets);
-
-            let mut local_by_ws = tokio::select! {
-                biased;
-                _ = wait_for_shutdown(&mut shutdown) => break,
-                res = local_probe_fut => match res {
-                    Ok(map) => map,
-                    Err(e) => {
-                        debug!(error = %e, "local port and git discovery task failed");
-                        HashMap::new()
-                    }
-                }
-            };
-
-            if targets
-                .iter()
-                .any(|t| t.snapshot.compose_project_name.is_some())
-                && docker_client.is_none()
-            {
-                match connect_docker_client() {
-                    Some(client) => docker_client = Some(client),
-                    None => {
-                        if !docker_unavailable_logged {
-                            debug!(
-                                "docker unavailable; retaining last successful container observations"
-                            );
-                            docker_unavailable_logged = true;
-                        }
-                    }
-                }
-            }
-
-            for ActiveMonitorTarget {
-                snapshot: target, ..
-            } in targets
-            {
-                if *shutdown.borrow() {
-                    break;
-                }
-
-                let observations = match (
-                    docker_client.as_ref(),
-                    target.compose_project_name.as_deref(),
-                ) {
-                    (Some(docker), Some(project)) => tokio::select! {
-                        biased;
-                        _ = wait_for_shutdown(&mut shutdown) => break,
-                        result = poll_compose_observations(docker, project, &mut docker_unavailable_logged) => result,
-                    },
-                    (_, None) => Some(ComposeObservation::default()),
-                    (None, Some(_)) => None,
+            let id = target.snapshot.workspace_id;
+            let ((mut ports, status, branch), mut sampled) =
+                local_by_ws.remove(&id).unwrap_or_default();
+            if sampled.iter().any(|root| root.live_pid().is_none()) {
+                // A pane can exit before its sample is published. Resample the
+                // surviving processes so their ports stay visible.
+                (ports, sampled) = tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(&mut shutdown) => return,
+                    result = tokio::task::spawn_blocking(move || sample_ports(sampled)) =>
+                        result.unwrap_or_default(),
                 };
-                let mut local = None;
-                if let Some(((mut ports, status, branch), mut sampled)) =
-                    local_by_ws.remove(&target.workspace_id)
-                {
-                    if sampled.iter().any(|root| root.live_pid().is_none()) {
-                        // Docker polling can outlast a pane. Resample the surviving
-                        // processes so their ports stay visible when this one exits.
-                        (ports, sampled) = tokio::select! {
-                            biased;
-                            _ = wait_for_shutdown(&mut shutdown) => break,
-                            result = tokio::task::spawn_blocking(move || sample_ports(sampled)) =>
-                                result.unwrap_or_default(),
-                        };
-                    }
-                    if sampled.iter().any(|root| root.live_pid().is_none()) {
-                        ports.clear();
-                    }
-                    local = Some((ports, status, branch));
-                }
-                let (local_ports, git_status, git_branch) = local.unwrap_or_default();
+            }
+            if sampled.iter().any(|root| root.live_pid().is_none()) {
+                ports.clear();
+            }
+            registry
+                .update_runtime_observations(id, None, ports, status, branch)
+                .await;
+        }
+    }
+}
 
-                registry
-                    .update_runtime_observations(
-                        target.workspace_id,
-                        observations,
-                        local_ports,
-                        git_status,
-                        git_branch,
-                    )
-                    .await;
+async fn monitor_docker(
+    registry: &Registry,
+    mut shutdown: watch::Receiver<bool>,
+    period: Duration,
+    connect: impl Fn() -> Option<Docker> + Clone + Send + 'static,
+) {
+    let mut interval = poll_interval(period);
+    let mut docker_client: Option<Docker> = None;
+    let mut connection_unavailable_logged = false;
+    let mut unavailable = HashSet::new();
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => return,
+            _ = interval.tick() => {}
+        }
+        let targets = registry.compose_monitor_targets().await;
+        unavailable.retain(|id| targets.contains_key(id));
+        if targets.is_empty() {
+            continue;
+        }
+        if docker_client.is_none() {
+            docker_client = tokio::select! {
+                biased;
+                _ = wait_for_shutdown(&mut shutdown) => return,
+                result = tokio::task::spawn_blocking(connect.clone()) => result.unwrap_or_default(),
+            };
+        }
+        let Some(docker) = &docker_client else {
+            if !connection_unavailable_logged {
+                debug!("docker unavailable; retaining last successful container observations");
+                connection_unavailable_logged = true;
+            }
+            continue;
+        };
+
+        let mut targets = targets.into_iter();
+        let mut probes = JoinSet::new();
+        loop {
+            while probes.len() < MAX_CONCURRENT_DOCKER_POLLS {
+                let Some((workspace, project)) = targets.next() else {
+                    break;
+                };
+                let docker = docker.clone();
+                let mut logged = unavailable.contains(&workspace);
+                probes.spawn(async move {
+                    let sample = poll_compose_observations(&docker, &project, &mut logged).await;
+                    (workspace, project, sample)
+                });
+            }
+            let finished = tokio::select! {
+                biased;
+                _ = wait_for_shutdown(&mut shutdown) => return,
+                result = probes.join_next() => result,
+            };
+            match finished {
+                Some(Ok((workspace, project, Some(sample)))) => {
+                    unavailable.remove(&workspace);
+                    registry
+                        .update_compose_observation(workspace, &project, sample)
+                        .await;
+                }
+                Some(Ok((workspace, _, None))) => {
+                    unavailable.insert(workspace);
+                }
+                Some(Err(error)) => debug!(%error, "docker poll task failed"),
+                None => break,
             }
         }
-    })
+    }
 }
 
 type LocalObservation = (Vec<PortMapping>, Option<GitWorkspaceStatus>, Option<String>);
@@ -238,6 +291,168 @@ mod tests {
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::{ActivityKind, PortSource, ServerEvent};
+
+    #[tokio::test]
+    async fn local_samples_keep_publishing_with_a_bounded_number_of_held_docker_requests() {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let docker = Docker::connect_with_http(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            5,
+            bollard::API_DEFAULT_VERSION,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mode = if cfg!(windows) {
+            IsolationMode::WindowsProcessTree
+        } else {
+            IsolationMode::PgidFallback
+        };
+        let registry = Arc::new(Registry::new(
+            Supervisor::with_mode(mode),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(64).0,
+        ));
+        let local_path = dir.path().join("local");
+        std::fs::create_dir(&local_path).unwrap();
+        let local = registry
+            .create_workspace("local".into(), local_path, HashMap::new())
+            .await
+            .unwrap()
+            .id;
+        for index in 0..6 {
+            let name = format!("compose-{index}");
+            let path = dir.path().join(&name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(
+                path.join("compose.yaml"),
+                "services:\n  demo:\n    image: fixture\n",
+            )
+            .unwrap();
+            registry
+                .create_workspace(name, path, HashMap::new())
+                .await
+                .unwrap();
+        }
+        let port = Arc::new(AtomicU16::new(3000));
+        let (stop, shutdown) = watch::channel(false);
+        let mut events = registry.subscribe_events();
+        let monitor = spawn_runtime_monitor_with(
+            registry,
+            shutdown,
+            Duration::from_millis(40),
+            move || Some(docker.clone()),
+            {
+                let port = Arc::clone(&port);
+                move |targets| {
+                    let local = PortMapping {
+                        host_port: port.load(Ordering::Relaxed),
+                        source: PortSource::LocalProcess,
+                        container_port: None,
+                        service: None,
+                    };
+                    let samples = targets
+                        .iter()
+                        .map(|target| {
+                            (
+                                target.snapshot.workspace_id,
+                                ((vec![local.clone()], None, Some("dev".into())), Vec::new()),
+                            )
+                        })
+                        .collect();
+                    tokio::spawn(async move { samples })
+                }
+            },
+        );
+
+        let wait = Duration::from_millis(1400);
+        let (stream, _) = tokio::time::timeout(wait, listener.accept())
+            .await
+            .expect("a Compose poll was started")
+            .unwrap();
+        port.store(3100, Ordering::Relaxed);
+        tokio::time::timeout(wait, async {
+            loop {
+                if matches!(
+                    events.recv().await.unwrap(),
+                    ServerEvent::WorkspaceRuntimeUpdated { workspace_id, bound_ports, .. }
+                        if workspace_id == local && bound_ports.iter().any(|p| p.host_port == 3100)
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the next local sample should publish while the Compose reply is held");
+
+        let mut held = Vec::new();
+        for _ in 1..4 {
+            held.push(
+                tokio::time::timeout(wait, listener.accept())
+                    .await
+                    .expect("the other Compose polls start concurrently")
+                    .unwrap()
+                    .0,
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), listener.accept())
+                .await
+                .is_err(),
+            "a fifth Compose request started before one of four slots became free"
+        );
+
+        let mut stream = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+        }
+        let body = r#"[{"Id":"demo","Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"}]}]"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        tokio::time::timeout(wait, async {
+            loop {
+                if let ServerEvent::WorkspaceRuntimeUpdated {
+                    bound_ports,
+                    containers,
+                    git_branch,
+                    ..
+                } = events.recv().await.unwrap()
+                    && !containers.is_empty()
+                {
+                    assert_eq!(
+                        bound_ports.iter().map(|p| p.host_port).collect::<Vec<_>>(),
+                        [8080, 3100]
+                    );
+                    assert_eq!(git_branch.as_deref(), Some("dev"));
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("Docker should merge with the latest local sample");
+        held.push(
+            tokio::time::timeout(wait, listener.accept())
+                .await
+                .expect("the freed slot should admit another request")
+                .unwrap()
+                .0,
+        );
+        stop.send(true).unwrap();
+        tokio::time::timeout(wait, monitor)
+            .await
+            .expect("shutdown must cancel held Compose polls")
+            .unwrap();
+        drop(held);
+    }
 
     #[tokio::test]
     async fn docker_poll_retains_observations_until_a_successful_empty_sample() {

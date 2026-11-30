@@ -1153,6 +1153,15 @@ impl Registry {
             .collect()
     }
 
+    pub(crate) async fn compose_monitor_targets(&self) -> HashMap<WorkspaceId, String> {
+        self.workspaces
+            .read()
+            .await
+            .values()
+            .filter_map(|workspace| Some((workspace.id, workspace.compose_project_name.clone()?)))
+            .collect()
+    }
+
     pub async fn update_workspace_runtime(
         &self,
         workspace_id: WorkspaceId,
@@ -1181,11 +1190,7 @@ impl Registry {
         git_status: Option<GitWorkspaceStatus>,
         git_branch: Option<String>,
     ) -> bool {
-        let (bound_ports, containers) = {
-            let mut ws_map = self.workspaces.write().await;
-            let Some(ws) = ws_map.get_mut(&workspace_id) else {
-                return false;
-            };
+        self.apply_runtime_observation(workspace_id, |ws| {
             let (containers, mut bound_ports) = compose.unwrap_or_else(|| {
                 let docker_ports = ws
                     .bound_ports
@@ -1196,44 +1201,100 @@ impl Registry {
                 (ws.containers.clone(), docker_ports)
             });
             bound_ports.extend(local_ports);
-            if ws.bound_ports == bound_ports
-                && ws.containers == containers
-                && ws.git_status == git_status
-                && ws.git_branch == git_branch
-            {
-                return false;
-            }
-            use daedalus_proto::ActivityKind;
-            if ws.bound_ports != bound_ports {
-                ws.journal.record(ActivityKind::Ports {
-                    bound: bound_ports.len(),
-                });
-            }
-            if ws.containers != containers {
-                ws.journal.record(ActivityKind::Containers {
-                    total: containers.len(),
-                    unhealthy: containers
-                        .iter()
-                        .filter(|c| c.health.as_deref() == Some("unhealthy"))
-                        .count(),
-                });
-            }
-            if ws.git_status != git_status || ws.git_branch != git_branch {
-                ws.journal.record(ActivityKind::Git);
-            }
-            ws.bound_ports = bound_ports.clone();
-            ws.containers = containers.clone();
-            ws.git_status = git_status;
-            ws.git_branch = git_branch.clone();
-            (bound_ports, containers)
-        };
+            Some(RuntimeObservation {
+                bound_ports,
+                containers,
+                git_status,
+                git_branch,
+            })
+        })
+        .await
+    }
 
-        self.record_action(
+    /// Merge a completed Compose poll with the latest local sample if its
+    /// workspace still owns the project that was queried.
+    pub(crate) async fn update_compose_observation(
+        &self,
+        workspace_id: WorkspaceId,
+        project: &str,
+        (containers, mut bound_ports): ComposeObservation,
+    ) -> bool {
+        self.apply_runtime_observation(workspace_id, |ws| {
+            if ws.compose_project_name.as_deref() != Some(project) {
+                return None;
+            }
+            bound_ports.extend(
+                ws.bound_ports
+                    .iter()
+                    .filter(|port| port.source != PortSource::Docker)
+                    .cloned(),
+            );
+            Some(RuntimeObservation {
+                bound_ports,
+                containers,
+                git_status: ws.git_status,
+                git_branch: ws.git_branch.clone(),
+            })
+        })
+        .await
+    }
+
+    async fn apply_runtime_observation(
+        &self,
+        workspace_id: WorkspaceId,
+        observe: impl FnOnce(&WorkspaceRecord) -> Option<RuntimeObservation>,
+    ) -> bool {
+        let mut ws_map = self.workspaces.write().await;
+        let Some(ws) = ws_map.get_mut(&workspace_id) else {
+            return false;
+        };
+        let Some(RuntimeObservation {
+            bound_ports,
+            containers,
+            git_status,
+            git_branch,
+        }) = observe(ws)
+        else {
+            return false;
+        };
+        if ws.bound_ports == bound_ports
+            && ws.containers == containers
+            && ws.git_status == git_status
+            && ws.git_branch == git_branch
+        {
+            return false;
+        }
+
+        // Publish in merge order so a delayed local or Docker event cannot
+        // overwrite a more recent snapshot in subscribed clients.
+        let mut action_log = self.action_log.lock().await;
+        use daedalus_proto::ActivityKind;
+        if ws.bound_ports != bound_ports {
+            ws.journal.record(ActivityKind::Ports {
+                bound: bound_ports.len(),
+            });
+        }
+        if ws.containers != containers {
+            ws.journal.record(ActivityKind::Containers {
+                total: containers.len(),
+                unhealthy: containers
+                    .iter()
+                    .filter(|c| c.health.as_deref() == Some("unhealthy"))
+                    .count(),
+            });
+        }
+        if ws.git_status != git_status || ws.git_branch != git_branch {
+            ws.journal.record(ActivityKind::Git);
+        }
+        ws.bound_ports = bound_ports.clone();
+        ws.containers = containers.clone();
+        ws.git_status = git_status;
+        ws.git_branch = git_branch.clone();
+        action_log.record_v2(
             Some(workspace_id),
             "workspace.runtime_updated",
             daedalus_proto::actions::ActionOrigin::DaemonBackground,
-        )
-        .await;
+        );
         let _ = self.event_tx.send(ServerEvent::WorkspaceRuntimeUpdated {
             workspace_id,
             bound_ports,
@@ -1243,6 +1304,13 @@ impl Registry {
         });
         true
     }
+}
+
+struct RuntimeObservation {
+    bound_ports: Vec<PortMapping>,
+    containers: Vec<ContainerHealth>,
+    git_status: Option<GitWorkspaceStatus>,
+    git_branch: Option<String>,
 }
 
 fn map_worktree_error(err: WorktreeError) -> ProtoError {
