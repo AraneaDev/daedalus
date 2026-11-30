@@ -7,6 +7,7 @@ use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
 use daedalus_proto::agent_bus::Request as AgentRequest;
 use daedalus_proto::workbench::{TemplateDocument, WORKSPACE_FORMAT_VERSION, WorkbenchState};
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
+use std::ops::ControlFlow;
 
 type ActionOutcome = (ActionValue, Option<WorkspaceId>, bool);
 
@@ -18,6 +19,12 @@ impl Registry {
         use ActionRequest::*;
         use ResponsePayload as Reply;
 
+        let request = match request.into_agent_bus() {
+            ControlFlow::Continue((workspace_id, request)) => {
+                return self.execute_bus_action(workspace_id, request).await;
+            }
+            ControlFlow::Break(request) => request,
+        };
         let result = match request {
             GetSettings { workspace_id } => read(
                 Reply::Workbench(self.workbench(workspace_id).await?),
@@ -261,54 +268,6 @@ impl Registry {
                 Reply::WorkspaceRepoStatus(self.workspace_repo_status(workspace_id).await?),
                 Some(workspace_id),
             ),
-            AgentJoin {
-                workspace_id,
-                name,
-                pane,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Join { name, pane })
-                    .await?
-            }
-            AgentLeave { workspace_id, name } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Leave { name })
-                    .await?
-            }
-            AgentSelectOrchestrator { workspace_id, name } => {
-                self.execute_bus_action(workspace_id, AgentRequest::SelectOrchestrator { name })
-                    .await?
-            }
-            AgentList { workspace_id } => {
-                self.execute_bus_action(workspace_id, AgentRequest::List)
-                    .await?
-            }
-            AgentBoard { workspace_id } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Board)
-                    .await?
-            }
-            AgentSetApprovalMode { workspace_id, mode } => {
-                self.execute_bus_action(workspace_id, AgentRequest::SetApprovalMode { mode })
-                    .await?
-            }
-            AgentDispatch {
-                workspace_id,
-                from,
-                to,
-                goal,
-                done_when,
-                artifacts,
-            } => {
-                self.execute_bus_action(
-                    workspace_id,
-                    AgentRequest::Dispatch {
-                        from,
-                        to,
-                        goal,
-                        done_when,
-                        artifacts,
-                    },
-                )
-                .await?
-            }
             AgentDispatchChecked {
                 workspace_id,
                 from,
@@ -332,68 +291,6 @@ impl Registry {
                     )
                     .await?;
                 (Reply::AgentBus(reply).into(), Some(workspace_id), changed)
-            }
-            AgentApprove { workspace_id, task } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Approve { task })
-                    .await?
-            }
-            AgentReject { workspace_id, task } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Reject { task })
-                    .await?
-            }
-            AgentClaim { workspace_id, name } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Claim { name })
-                    .await?
-            }
-            AgentFinish {
-                workspace_id,
-                name,
-                task,
-                outcome,
-                result,
-            } => {
-                self.execute_bus_action(
-                    workspace_id,
-                    AgentRequest::Finish {
-                        name,
-                        task,
-                        outcome,
-                        result,
-                    },
-                )
-                .await?
-            }
-            AgentCancel {
-                workspace_id,
-                from,
-                task,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Cancel { from, task })
-                    .await?
-            }
-            AgentSend {
-                workspace_id,
-                from,
-                to,
-                text,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Send { from, to, text })
-                    .await?
-            }
-            AgentInbox {
-                workspace_id,
-                name,
-                after,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Inbox { name, after })
-                    .await?
-            }
-            AgentTimeline {
-                workspace_id,
-                after,
-            } => {
-                self.execute_bus_action(workspace_id, AgentRequest::Timeline { after })
-                    .await?
             }
             PublishStatus {
                 workspace_id,

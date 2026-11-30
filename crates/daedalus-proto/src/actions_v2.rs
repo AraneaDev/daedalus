@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+mod agent_bus;
 pub mod client_local;
 mod schema;
 use crate::{
