@@ -16,8 +16,19 @@ from uuid import uuid4
 @contextlib.contextmanager
 def fixture_user(home):
     name = f"dd-ssh-{uuid4().hex[:12]}"
+    # An impossible password hash permits public-key authentication with PAM off.
     subprocess.run(
-        ["useradd", "-MUl", "-d", str(home), "-s", "/bin/sh", name],
+        [
+            "useradd",
+            "-MUl",
+            "-d",
+            str(home),
+            "-s",
+            "/usr/sbin/nologin",
+            "-p",
+            "*",
+            name,
+        ],
         check=True,
         timeout=5,
     )
@@ -36,6 +47,21 @@ def fixture_user(home):
             )
             if result.returncode != 8 or time.monotonic() >= deadline:
                 sys.stderr.write(result.stderr)
+                if result.returncode == 8:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        subprocess.run(
+                            [
+                                "ps",
+                                "-u",
+                                name,
+                                "-U",
+                                name,
+                                "-o",
+                                "pid,ppid,pgid,sid,state,comm",
+                            ],
+                            stdout=sys.stderr,
+                            timeout=2,
+                        )
                 result.check_returncode()
                 break
             time.sleep(0.1)
@@ -47,13 +73,14 @@ def process(args, **kwargs):
     try:
         yield child
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGTERM)
-        try:
-            child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait(timeout=3)
+        if child.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=3)
 
 
 def wait_for(child, description, ready):
@@ -63,14 +90,6 @@ def wait_for(child, description, ready):
             return
         time.sleep(0.05)
     raise RuntimeError(f"{description} did not become ready (status {child.poll()})")
-
-
-def ssh_listening(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.2) as client:
-            return client.recv(4) == b"SSH-"
-    except OSError:
-        return False
 
 
 def keypair(path, user=None):
@@ -93,21 +112,17 @@ def smoke(root, user, version):
     (home / "authorized_keys").write_text(f"restrict,port-forwarding {client_public}\n")
     (home / "authorized_keys").chmod(0o644)
 
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
     sshd_config = root / "sshd_config"
     sshd_config.write_text(
-        f"""ListenAddress 127.0.0.1:{port}
-HostKey {root / "host_key"}
-PidFile {root / "sshd.pid"}
+        f"""HostKey {root / "host_key"}
 AuthorizedKeysFile {home / "authorized_keys"}
 AllowUsers {user.pw_name}
 AuthenticationMethods publickey
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
-UsePAM yes
+# The fixture does not need login sessions or a systemd user manager.
+UsePAM no
 # OpenSSH 9.6 also uses this setting to authorize local Unix-socket forwards.
 AllowTcpForwarding local
 AllowStreamLocalForwarding local
@@ -130,7 +145,6 @@ MaxSessions 0
         "cwd": home,
         "env": {"HOME": str(home), "PATH": f"{root}:/usr/bin:/bin", "LC_ALL": "C"},
     }
-    endpoint = f"ssh://{user.pw_name}@127.0.0.1:{port}{daemon_socket}"
 
     def ping(host_key, identity):
         known_hosts.write_text(f"[127.0.0.1]:{port} {host_key}\n")
@@ -154,8 +168,22 @@ MaxSessions 0
             text=True,
             **run_as_user,
         ) as child:
-            output, error = child.communicate(timeout=15)
-            return child.returncode, output, error
+            connection, _ = listener.accept()
+            # Inetd mode ties each connection's sshd to this subprocess group.
+            with (
+                connection,
+                process(
+                    ["/usr/sbin/sshd", "-i", "-e", "-f", str(sshd_config)],
+                    stdin=connection,
+                    stdout=connection,
+                    stderr=sshd_log,
+                ) as sshd,
+            ):
+                # Only sshd should keep the server side of the connection open.
+                connection.close()
+                output, error = child.communicate(timeout=15)
+                sshd.wait(timeout=3)
+                return child.returncode, output, error
 
     daemon_args = [
         "/usr/bin/daedalusd",
@@ -171,18 +199,18 @@ MaxSessions 0
     with contextlib.ExitStack() as stack:
         daemon_log = stack.enter_context((root / "daemon.log").open("w"))
         sshd_log = stack.enter_context((root / "sshd.log").open("w"))
+        listener = stack.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(10)
+        port = listener.getsockname()[1]
+        endpoint = f"ssh://{user.pw_name}@127.0.0.1:{port}{daemon_socket}"
         daemon = stack.enter_context(
             process(
                 daemon_args, stdout=daemon_log, stderr=subprocess.STDOUT, **run_as_user
             )
         )
-        sshd = stack.enter_context(
-            process(
-                ["/usr/sbin/sshd", "-D", "-e", "-f", str(sshd_config)], stderr=sshd_log
-            )
-        )
         wait_for(daemon, "Installed daemon", daemon_socket.is_socket)
-        wait_for(sshd, "Loopback sshd", lambda: ssh_listening(port))
 
         code, output, error = ping(host_public, "client_key")
         if code != 0 or not output.startswith(f"daedalusd v{version} ("):
