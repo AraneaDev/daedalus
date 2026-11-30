@@ -394,6 +394,10 @@ on("settings-retry-launch", "click", (event) => {
 });
 
 const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };
+function widgetStatusText(result) {
+  return (widgetLevels[result.level] ?? "Status") + " · " + result.label;
+}
+
 function renderWidgetResult(result, presentation = "light_and_text", showDetails = true) {
   const block = element("div");
   block.className = "widget-result";
@@ -401,20 +405,22 @@ function renderWidgetResult(result, presentation = "light_and_text", showDetails
     block.textContent = "Widget status unavailable.";
     return block;
   }
-  block.append(renderWidgetStatus((widgetLevels[result.level] ?? "Status") + " · " + result.label, result.level, presentation));
-  if (showDetails && result.details?.length) {
-    const details = element("details");
-    details.append(element("summary", "Details"));
-    const list = element("dl");
-    for (const [label, value] of result.details) list.append(element("dt", label), element("dd", value));
-    details.append(list);
-    block.append(details);
-  }
+  block.append(renderWidgetStatus(widgetStatusText(result), result.level, presentation));
+  if (showDetails && result.details?.length) block.append(renderWidgetDetails(result.details));
   return block;
 }
 
+function renderWidgetDetails(entries) {
+  const details = element("details");
+  details.append(element("summary", "Details"));
+  const list = element("dl");
+  for (const [label, value] of entries) list.append(element("dt", label), element("dd", value));
+  details.append(list);
+  return details;
+}
+
 function renderWidgetStatus(label, level, presentation = "light_and_text") {
-  const status = element("p");
+  const status = element("span");
   status.className = "widget-status-line";
   status.dataset.level = level;
   if (presentation !== "text") {

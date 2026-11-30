@@ -231,7 +231,8 @@ function renderNavigation(id, entries, active, select) {
     parent.dataset.signature = signature;
     if (focused) {
       const target = [...parent.children].find((node) => node.dataset.id === (entries.some(([id]) => id === focused) ? focused : active));
-      (target || byId(parent.id === "workspaces" ? "new-workspace" : "add-terminal")).focus({ preventScroll: true });
+      const create = parent.id === "workspaces" ? "new-workspace" : "add-terminal";
+      (target || (workspaceRail.hidden ? railToggle : byId(create))).focus({ preventScroll: true });
     }
   }
   markCurrent(parent, active);
@@ -255,10 +256,12 @@ on("terminals", "keydown", (event) => cycleNavigation(event, "terminals", paneId
 
 const railToggle = byId("toggle-workspaces");
 const workspaceRail = byId("workspace-rail");
+const workspaceLayout = workspaceRail.closest(".layout");
 function setWorkspaceRail(visible) {
-  const returnFocus = !visible && workspaceRail.contains(document.activeElement);
+  const returnFocus = !visible && (workspaceRail.contains(document.activeElement) ||
+    document.activeElement === byId("workspace-actions"));
   workspaceRail.hidden = !visible;
-  workspaceRail.parentElement.dataset.rail = String(visible);
+  workspaceLayout.dataset.rail = String(visible);
   railToggle.setAttribute("aria-expanded", String(visible));
   if (returnFocus) railToggle.focus();
 }
@@ -281,12 +284,10 @@ function labeledPanes(panes) {
 function renderWorkspace(workspace) {
   const empty = byId("empty-state");
   byId("workspace-name").textContent = workspace?.name ?? "Daedalus";
-  for (const [id, label] of [["workspace-branch", workspace?.git_branch], ["workspace-path", workspace?.root_dir]]) {
-    const node = byId(id);
-    node.textContent = label ?? "";
-    node.title = label ?? "";
-    node.hidden = !label;
-  }
+  const branch = byId("workspace-branch");
+  branch.textContent = workspace?.git_branch ?? "";
+  branch.title = branch.textContent;
+  branch.hidden = !workspace?.git_branch;
   for (const id of ["workspace-actions", "add-terminal", "workspace-details", "open-board", "open-activity"]) byId(id).hidden = !workspace;
   const hasRepo = Boolean(workspace?.project?.repository);
   byId("open-worktrees").disabled = !hasRepo;
@@ -295,6 +296,7 @@ function renderWorkspace(workspace) {
   if (workspace) {
     const git = workspace.git_status;
     const lines = [
+      workspace.root_dir ? "Folder · " + workspace.root_dir : null,
       workspace.project?.repository ? "Repository · " + workspace.project.repository : null,
       workspace.git_branch ? "Git · " + workspace.git_branch + (git?.dirty ? " · Local changes" : "") +
         (git?.ahead ? " · Ahead " + git.ahead : "") + (git?.behind ? " · Behind " + git.behind : "") : null,
@@ -484,8 +486,8 @@ function setPane(id, { automatic = false } = {}) {
   markCurrent(byId("terminals"), id);
   updateTerminalMeta();
   if (!id && hadFocus) {
-    const create = workspaceRail.hidden ? railToggle : byId("new-workspace");
-    (activeWorkspace ? byId("add-terminal") : create).focus();
+    const create = activeWorkspace ? "add-terminal" : "new-workspace";
+    (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
   if (id) void pollTerminal();
   document.dispatchEvent(new CustomEvent("workbench:pane"));
@@ -700,7 +702,8 @@ function updateTerminalMeta() {
   const back = byId("live-output");
   screen.dataset.mouse = String(Boolean(grid?.terminal_modes?.mouse && grid.terminal_modes.mouse !== "Off"));
   take.disabled = !grid || own;
-  take.textContent = own ? "Controlling size" : "Take control of size";
+  take.title = own ? "Controlling size" : "Take control of size";
+  take.querySelector(".sr-only").textContent = take.title;
   before.disabled = !grid || oldestHistoryOffset(grid) <= terminal.historyOffset;
   back.hidden = !terminal.historyOffset;
   byId("terminal-meta").textContent = grid
@@ -1724,21 +1727,22 @@ function renderCommands() {
   const entries = [
     ["New workspace", askWorkspace, true, "workspace.create_manual"],
     ["Refresh workspace", refreshAll, true, "workspace.state"],
-    ["Change theme", toggleTheme, true],
+    [byId("theme-tooltip").textContent, toggleTheme, true, null, "change theme"],
     ["Diagnostics", showDiagnostics, true, "session.inspect"],
-    ["Settings", () => byId("open-settings").click(), true, "settings.get"],
+    ["Workspace settings", () => byId("open-settings").click(), true, "settings.get"],
     ["Sharing", () => byId("open-sharing").click(), true, "sharing.repo_status"],
     ["Agent Board", () => byId("open-board").click(), Boolean(activeWorkspace), "agent.board"],
     ["Activity", () => byId("open-activity").click(), Boolean(activeWorkspace), "workspace.activity"],
     ["Workspace actions", () => byId("workspace-actions").click(), Boolean(activeWorkspace)],
     ["Add terminal", () => openPaneForm(), Boolean(activeWorkspace), "terminal.spawn"],
     ["Focus terminal", focusTerminalCapture, Boolean(paneId), "terminal.send_bytes"],
-    ["Find terminal text", () => toggleSearch(true), Boolean(paneId), "terminal.search"],
+    ["Search terminal", () => toggleSearch(true), Boolean(paneId), "terminal.search", "find terminal text"],
     ["Terminal actions", showTerminalMenu, Boolean(paneId)],
     ["Close terminal", askCloseTerminal, Boolean(paneId), "terminal.close"],
     ["Inspect runner failure", showFailure, paneSummary()?.role === "runner", "terminal.failure_trace"],
   ];
-  const matches = entries.filter(([label, , available]) => available && label.toLowerCase().includes(query));
+  const matches = entries.filter(([label, , available, , keywords = ""]) =>
+    available && `${label} ${keywords}`.toLowerCase().includes(query));
   commandResults.replaceChildren(...(matches.length
     ? matches.map(([label, run, , action]) => button(label, () => { commands.close(); void run(); }, action))
     : [element("p", "No matching commands.")]));
@@ -1759,6 +1763,11 @@ on("open-commands", "click", toggleCommands);
 on("dismiss-commands", "click", () => commands.close());
 on("command-query", "input", renderCommands);
 on("commands", "keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    commands.close();
+    return;
+  }
   const matches = [...commandResults.querySelectorAll("button")];
   if (!matches.length) return;
   const index = matches.indexOf(document.activeElement);

@@ -614,7 +614,7 @@ impl TextRenderer {
         );
         let font_scale = s / self.scale_factor;
         for (text, top, color, bold) in [
-            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, true),
+            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, false),
             (prompt.requester_label(), body_top, theme.text_muted, false),
         ] {
             self.push_modal_line(ChromeLineSpec {

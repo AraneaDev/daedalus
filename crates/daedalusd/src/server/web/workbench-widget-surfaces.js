@@ -8,9 +8,12 @@ function createWidgetSurfaces({
     const widgets = state?.document.widgets.filter(({ pinned }) => pinned) ?? [];
     const signature = stringifyWorkbenchJson([workspace, state?.revision, widgets, [...results]]);
     parent.hidden = widgets.length === 0;
-    stableList(parent, signature, () => widgets.map((widget) =>
-      renderWidgetStripItem(widget.name, currentDefinition(state.document, widget), results.get(widget.id),
-        (id) => void invokeWidget(widget.id, state.revision, id, workspace))));
+    stableList(parent, signature, () => widgets.map((widget) => {
+      const card = renderWidgetStripItem(widget.name, currentDefinition(state.document, widget), results.get(widget.id),
+        (id) => void invokeWidget(widget.id, state.revision, id, workspace));
+      card.dataset.focusGroup = `${workspace}:${widget.id}`;
+      return card;
+    }));
   }
 
   function renderWidgetStripItem(name, definition, result, invoke) {
@@ -22,36 +25,66 @@ function createWidgetSurfaces({
     card.dataset.surface = appearance.surface ?? "automatic";
     card.dataset.density = appearance.density ?? "standard";
     if (/^#[0-9a-f]{6}$/i.test(appearance.accent ?? "")) card.style.setProperty("--widget-accent", appearance.accent);
-    if (appearance.width) card.style.setProperty("--widget-width", appearance.width + "px");
+    if (appearance.width) {
+      card.style.setProperty("--widget-width", appearance.width + "px");
+      card.dataset.preferredWidth = "true";
+    }
 
     const elements = display.elements ?? [];
     const actions = definition?.actions ?? [];
-    const customTitle = elements.find(({ kind, text }) => kind === "label" && text === name);
     const primary = actions.find(({ id }) => id === display.primary_action);
+    const presentation = appearance.status ?? "light_and_text";
+    if (!elements.length && primary) {
+      const chip = createWidgetAction(primary, invoke);
+      chip.replaceChildren();
+      chip.className = "widget-strip-chip";
+      const label = element("span", name === primary.label ? name : name + " · " + primary.label);
+      chip.setAttribute("aria-label", label.textContent);
+      label.className = "widget-strip-label";
+      if (display.icon) prependWidgetIcon(label, display.icon);
+      const repeatsAction = display.style === "button" && presentation === "light_and_text" &&
+        result?.level === "info" && result.label === name && primary.label === name && !result.details?.length;
+      if (!repeatsAction) {
+        const statusText = result ? widgetStatusText(result) : "Widget status unavailable.";
+        const status = renderWidgetStatus(statusText, result?.level ?? "info", result ? presentation : "text");
+        status.id = "widget-chip-status-" + crypto.randomUUID();
+        chip.setAttribute("aria-describedby", status.id);
+        chip.title = label.textContent + " · " + statusText;
+        chip.append(status);
+      } else {
+        chip.title = label.textContent;
+      }
+      chip.append(label);
+      card.dataset.layout = "standalone";
+      card.append(chip);
+      if (result?.details?.length) {
+        const details = renderWidgetDetails(result.details);
+        details.className = "widget-chip-details";
+        card.append(details);
+      }
+      return card;
+    }
+
+    card.dataset.layout = elements.length ? "composed" : "readout";
+    const customTitle = elements.find(({ kind, text }) => kind === "label" && text === name);
     const actionIsTitle = !customTitle && ["button", "led"].includes(display.style) && primary?.label === name;
     const title = element("h3", name);
     title.className = customTitle || actionIsTitle ? "sr-only" : "widget-strip-label";
     card.append(title);
     if (display.icon && !customTitle && !actionIsTitle) prependWidgetIcon(title, display.icon);
 
-    const presentation = appearance.status ?? "light_and_text";
     let statusShown = !elements.some(({ kind }) => kind === "status");
-    const repeatsAction = actionIsTitle && display.style === "button" && presentation === "light_and_text" &&
-      result?.level === "info" && result.label === name && !result.details?.length;
-    if (statusShown && !repeatsAction) card.append(renderWidgetResult(result, presentation));
+    if (statusShown) card.append(renderWidgetResult(result, presentation));
     const handled = new Set();
     function addWidgetAction(id) {
       const action = actions.find((candidate) => candidate.id === id);
       if (!action || handled.has(action.id)) return;
       handled.add(action.id);
-      const control = invoke
-        ? button(action.label, () => invoke(action.id), "widget.activate")
-        : element("button", action.label);
-      control.type = "button";
-      control.disabled = !invoke;
+      const control = createWidgetAction(action, invoke);
       control.className = "widget-strip-action";
       if (display.style === "button" && action === primary) control.dataset.primary = "true";
       if (actionIsTitle && action === primary && display.icon) prependWidgetIcon(control, display.icon);
+      sizeWidgetCell(control, action.label, 46);
       card.append(control);
     }
     for (const entry of elements) {
@@ -61,13 +94,18 @@ function createWidgetSurfaces({
           const label = element("span", entry.text);
           label.className = "widget-strip-label";
           if (entry === customTitle && display.icon) prependWidgetIcon(label, display.icon);
+          sizeWidgetCell(label, label.textContent, 24);
           card.append(label);
           break;
         }
-        case "status":
-          card.append(renderWidgetResult(result, presentation, !statusShown));
+        case "status": {
+          const status = renderWidgetResult(result, presentation, !statusShown);
+          const statusAllowance = presentation === "light" ? "" : "0".repeat(18);
+          sizeWidgetCell(status, statusAllowance, 24);
+          card.append(status);
           statusShown = true;
           break;
+        }
         case "counter":
         case "progress":
           card.append(renderWidgetMetric(entry, result?.element_values?.[entry.source]?.[entry.field]));
@@ -76,6 +114,23 @@ function createWidgetSurfaces({
     }
     if (display.primary_action) addWidgetAction(display.primary_action);
     return card;
+  }
+
+  function createWidgetAction(action, invoke) {
+    const control = invoke
+      ? button(action.label, () => invoke(action.id), "widget.activate")
+      : element("button", action.label);
+    control.type = "button";
+    control.disabled = !invoke;
+    control.dataset.focusKey = action.id;
+    return control;
+  }
+
+  function sizeWidgetCell(node, text, minimum) {
+    // Reserve fixed widths from configured labels, as the desktop footer does.
+    node.classList.add("widget-strip-cell");
+    node.style.setProperty("--widget-cell-ink-width", Array.from(text).length * 9 + "px");
+    node.style.setProperty("--widget-cell-min", minimum + "px");
   }
 
   function prependWidgetIcon(label, icon) {
@@ -89,18 +144,25 @@ function createWidgetSurfaces({
     const label = entry.label ?? entry.field;
     const metric = element("div");
     metric.className = "widget-strip-metric";
-    const text = element("p", label + " · ");
-    const reading = element("span", value ?? "Unavailable");
+    const maximum = Number(entry.max);
+    const showProgress = entry.kind === "progress" && value != null && Number.isFinite(Number(value)) && maximum > 0;
+    const text = element("p", label + ": ");
+    const reading = element("span", showProgress ? value + "/" + entry.max : value ?? "Unavailable");
     reading.className = "widget-strip-value";
     text.append(reading);
     metric.append(text);
-    const maximum = Number(entry.max);
-    if (entry.kind === "progress" && Number.isFinite(Number(value)) && maximum > 0) {
+    if (entry.kind === "progress") {
+      sizeWidgetCell(metric, label + ": " + entry.max + "/" + entry.max, 66);
+      metric.classList.add("widget-strip-progress");
+    } else {
+      sizeWidgetCell(metric, label + ": 00000", 24);
+      metric.classList.add("widget-strip-counter");
+    }
+    if (showProgress) {
       const progress = element("progress");
       progress.max = maximum;
       progress.value = Math.max(0, Math.min(maximum, Number(value)));
       progress.setAttribute("aria-label", label);
-      metric.classList.add("widget-strip-progress");
       metric.append(progress);
     }
     return metric;

@@ -23,6 +23,18 @@ const activeTask = (view, id) => view.state?.tasks.find((task) => task.id === id
 const taskById = (view, id) => proposalById(view, id) ?? activeTask(view, id);
 const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
 
+function renderBoardWorkspace() {
+  const selector = byId("board-workspace-select");
+  const choices = [...byId("workspaces").querySelectorAll("button[data-id]")]
+    .map((control) => [control.dataset.id, control.firstChild?.textContent ?? control.textContent]);
+  selector.hidden = choices.length < 2;
+  fillSelect(selector, choices, workspaceId);
+}
+
+on("board-workspace-select", "change", (event) => {
+  if (boardView && isCurrentBoard(boardView)) void chooseWorkspace(event.currentTarget.value);
+});
+
 function showAgentBoard(focus = true) {
   if (!workspaceId || activeWorkspace?.id !== workspaceId) return;
   if (boardView && isCurrentBoard(boardView)) {
@@ -38,6 +50,8 @@ function showAgentBoard(focus = true) {
   byId("terminals-view").hidden = true;
   byId("agent-board").hidden = false;
   byId("board-workspace").textContent = activeWorkspace.name;
+  renderBoardWorkspace();
+  byId("board-lead").textContent = "";
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
   for (const id of ["dispatch-task", "save-approval-mode", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
@@ -86,9 +100,9 @@ function selectBoardSection(view, section, load = true) {
   if (view.section !== section) {
     closeBoardOperation(view, false);
     closeTaskDetails(view, false);
-    byId(section === "tasks" ? "board-task-actions" : "board-header-actions").prepend(byId("dispatch-task"));
   }
   view.section = section;
+  byId("board-new-goal").hidden = section !== "tasks";
   writeBrowserPreference("board-section." + view.workspace, section);
   for (const name of boardTabs) byId("board-" + name).hidden = name !== section;
   for (const control of boardDestinations) {
@@ -269,9 +283,10 @@ function renderBoard(view) {
   primary.textContent = dispatchLabel(state.mode);
   primary.hidden = Boolean(view.operation?.action === "agent.dispatch");
   primary.disabled = !lead?.online;
-  byId("board-approval").textContent = (state.orchestrator
-    ? "Orchestrator " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
-    : "No orchestrator selected") + " · " + (state.mode === "auto_start" ? "Direct dispatch" : "Approval required");
+  byId("board-lead").textContent = state.orchestrator
+    ? "Orchestrator · " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
+    : "No orchestrator selected";
+  byId("board-approval").textContent = state.mode === "auto_start" ? "Direct dispatch" : "Require approval";
   byId("board-guidance").hidden = Boolean(lead?.online);
   byId("board-guidance-text").textContent = state.participants.some(({ online }) => online)
     ? "Select an online orchestrator in Participants."
@@ -419,15 +434,10 @@ function renderTasks(view) {
     group.className = "board-task-group";
     group.setAttribute("aria-label", label);
     const heading = element("h3", label);
-    const count = element("span", items.length);
+    const count = element("span", " · " + items.length);
     count.className = "board-count";
     heading.append(count);
     group.append(heading);
-    if (!items.length) {
-      const empty = element("p", "No tasks");
-      empty.className = "board-meta";
-      group.append(empty);
-    }
     for (const task of items) {
       const card = element("article");
       card.className = "board-task-card";
@@ -436,7 +446,7 @@ function renderTasks(view) {
       inspect.setAttribute("aria-controls", "board-detail");
       if (view.details === task.id) inspect.setAttribute("aria-current", "true");
       const participant = element("p", "To " + task.to);
-      participant.className = "board-meta";
+      participant.className = "sr-only";
       card.append(inspect, participant);
       group.append(card);
     }
@@ -460,14 +470,16 @@ function renderTasks(view) {
   }));
 }
 
-function boardBrief(task, includeGoal = false) {
+function boardBrief(task, includeGoal = false, inspector = false) {
   const brief = element("dl");
   brief.className = "board-brief";
   const pair = (label, value) => brief.append(element("dt", label), element("dd", value));
   if (includeGoal) pair("Goal", task.goal);
   pair("Done when", task.done_when);
-  pair("Sender", task.from);
-  pair("Recipient", task.to);
+  if (!inspector) {
+    pair("Sender", task.from);
+    pair("Recipient", task.to);
+  }
   const artifacts = element("dd");
   if (task.artifacts.length) {
     const list = element("ul");
@@ -476,7 +488,8 @@ function boardBrief(task, includeGoal = false) {
   } else {
     artifacts.textContent = "None";
   }
-  brief.append(element("dt", "Artifact references"), artifacts);
+  brief.append(element("dt", inspector ? "Artifacts" : "Artifact references"), artifacts);
+  if (inspector) pair("From", task.from + " to " + task.to);
   return brief;
 }
 function updateBoardPanel() {
@@ -519,6 +532,8 @@ function renderTaskDetails(view) {
     if (!task) return [element("p", "This task is no longer active.")];
     const title = element("h2", task.goal);
     title.id = "board-task-heading";
+    title.className = "board-inspector-goal";
+    title.setAttribute("aria-label", task.goal);
     title.tabIndex = -1;
     const controls = element("div");
     controls.className = "controls";
@@ -543,8 +558,10 @@ function renderTaskDetails(view) {
         controls.append(button("Cancel and redispatch", () => openCancelTask(view, task, true), "agent.cancel"));
       }
     }
-    return [title, element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued"),
-      boardBrief(task), ...(!online ? [element("p", "The recipient is offline. Reconnect them in Participants to keep the assignment.")] : []), controls];
+    const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
+    state.className = "sr-only";
+    return [title, state, boardBrief(task, false, true),
+      ...(!online ? [element("p", "The recipient is offline. Reconnect them in Participants to keep the assignment.")] : []), controls];
   }, "button, #board-task-heading");
   byId("board-detail").hidden = false;
   updateBoardPanel();
@@ -1003,6 +1020,7 @@ document.addEventListener("workbench:workspace", () => {
   if (!view) return;
   if (!activeWorkspace) return leaveAgentBoard(null, false);
   if (!isCurrentBoard(view)) return showAgentBoard(false);
+  renderBoardWorkspace();
   if (view.state) {
     renderMembers(view);
     renderPlanBoard(view);

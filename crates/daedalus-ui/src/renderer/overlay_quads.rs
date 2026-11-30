@@ -445,7 +445,7 @@ impl OverlayQuads<'_> {
     }
 
     fn local_action(&mut self) {
-        let (modal, [decline, approve]) =
+        let (modal, [decline, _]) =
             crate::layout::overlays::local_action_rects(self.screen.0, self.screen.1, self.s);
         let header = close_modal_metrics(modal, self.s);
         push_modal_frame(
@@ -456,20 +456,13 @@ impl OverlayQuads<'_> {
             self.border_w,
             (header.header_height - 2.0) * header.scale,
         );
-        self.quads
-            .push(QuadInstance::new(decline, self.theme.bg_header));
-        push_rect_border(
+        push_control(
             self.quads,
             decline,
-            self.border_w,
+            self.theme.bg_header,
             self.theme.border_unfocused,
-        );
-        push_chrome_badge(
-            self.quads,
-            approve,
-            self.theme,
             self.border_w,
-            self.theme.border_focused,
+            4.0 * header.scale,
         );
     }
 

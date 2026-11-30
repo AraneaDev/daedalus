@@ -223,7 +223,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   }
 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByLabel("Workspace name").fill("Saved from browser");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   await settings.getByText("Shared settings saved.").waitFor({ timeout: 10000 });

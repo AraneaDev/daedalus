@@ -56,6 +56,15 @@ function renderSplitLayout() {
     if (!activeIds.has(id)) splitPaneCache.delete(id);
   }
   drawSplitFraction(splitDrag?.value ?? splitWrites.get(workspaceId)?.value ?? currentSplitPercent(state.document.layout));
+  const roleStack = panes.length === 2 && panes.some(([pane]) => pane.role === "service") &&
+    panes.some(([pane]) => pane.role === "runner");
+  paneArea.classList.toggle("role-stack", roleStack);
+  if (roleStack) {
+    if (panes[0][0].role === "runner") panes.reverse();
+    const service = Math.min(850, Math.max(150, state.document.layout.splits?.right_row ?? 500));
+    paneArea.style.setProperty("--service-row", `${service}fr`);
+    paneArea.style.setProperty("--runner-row", `${1000 - service}fr`);
+  }
   const signature = JSON.stringify([workspaceId, workspaceGeneration, panes.map(([pane, name]) => [pane.id, name])]);
   const changed = paneArea.dataset.signature !== signature;
   if (changed) {
