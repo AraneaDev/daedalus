@@ -94,8 +94,8 @@ mod tests {
         let (mut writer, mut reader) = tokio::io::duplex(1);
         let value = "split prefix";
         let (written, read) = tokio::join!(
-            write_frame(&mut writer, &value),
-            read_frame::<_, String>(&mut reader)
+            async move { write_frame(&mut writer, &value).await },
+            async move { read_frame::<_, String>(&mut reader).await }
         );
         written.unwrap();
         assert_eq!(read.unwrap().as_deref(), Some(value));
