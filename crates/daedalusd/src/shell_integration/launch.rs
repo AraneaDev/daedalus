@@ -59,6 +59,15 @@ impl ShellIntegration {
         command: Option<&[String]>,
         shell_override: Option<&str>,
     ) -> ShellLaunchSpec {
+        self.build_launch_spec_with_env(command, shell_override, &HashMap::new())
+    }
+
+    pub(crate) fn build_launch_spec_with_env(
+        &self,
+        command: Option<&[String]>,
+        shell_override: Option<&str>,
+        pane_env: &HashMap<String, String>,
+    ) -> ShellLaunchSpec {
         if let Some(cmd) = command
             && let Some((program, args)) = cmd.split_first()
         {
@@ -80,6 +89,13 @@ impl ShellIntegration {
             .unwrap_or(shell_path.as_str())
             .to_ascii_lowercase();
 
+        let effective_var = |name: &str| {
+            pane_env
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        };
+
         match base_name.as_str() {
             "bash" | "bash.exe" => ShellLaunchSpec {
                 direct: false,
@@ -93,7 +109,7 @@ impl ShellIntegration {
             },
             "zsh" => {
                 let mut extra_env = HashMap::new();
-                if let Ok(orig) = std::env::var("ZDOTDIR") {
+                if let Some(orig) = effective_var("ZDOTDIR") {
                     extra_env.insert("DAEDALUS_ORIG_ZDOTDIR".to_string(), orig);
                 }
                 extra_env.insert(
@@ -113,7 +129,7 @@ impl ShellIntegration {
                     "XDG_DATA_DIRS".to_string(),
                     build_fish_xdg_data_dirs(
                         &self.shell_dir,
-                        std::env::var("XDG_DATA_DIRS").ok().as_deref(),
+                        effective_var("XDG_DATA_DIRS").as_deref(),
                     ),
                 );
                 ShellLaunchSpec {

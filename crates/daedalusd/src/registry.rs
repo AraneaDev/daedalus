@@ -1631,6 +1631,91 @@ mod tests {
         Registry::new(supervisor, shell_integration, event_tx)
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_shell_bootstrap_preserves_effective_zsh_and_fish_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let registry = test_registry(tmp.path());
+        let workspace = registry
+            .create_workspace(
+                "Shell fixture".into(),
+                tmp.path().to_path_buf(),
+                HashMap::from([
+                    ("ZDOTDIR".into(), "/workspace/zsh".into()),
+                    (
+                        "XDG_DATA_DIRS".into(),
+                        "/workspace/fish:/shared/fish".into(),
+                    ),
+                ]),
+            )
+            .await
+            .unwrap();
+
+        for (shell, variable, values, script) in [
+            (
+                "zsh",
+                "ZDOTDIR",
+                ["/workspace/zsh", "/pane/zsh"],
+                r#"{ printf '%s\n' "$DAEDALUS_ORIG_ZDOTDIR"; printf '%s\n' "$ZDOTDIR"; }"#,
+            ),
+            (
+                "fish",
+                "XDG_DATA_DIRS",
+                ["/workspace/fish:/shared/fish", "/pane/fish"],
+                r#"printf '%s\n' "$XDG_DATA_DIRS""#,
+            ),
+        ] {
+            let executable = tmp.path().join(shell);
+            std::fs::write(&executable, format!("#!/bin/sh\n{script} > \"$DAEDALUS_TEST_PATH.pending\"\nmv \"$DAEDALUS_TEST_PATH.pending\" \"$DAEDALUS_TEST_PATH\"\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            for (index, value) in values.into_iter().enumerate() {
+                let record = tmp.path().join(format!("{shell}-{index}"));
+                let mut env = HashMap::from([(
+                    "DAEDALUS_TEST_PATH".into(),
+                    record.to_string_lossy().into_owned(),
+                )]);
+                if index > 0 {
+                    env.insert(variable.into(), value.into());
+                }
+                registry
+                    .spawn_pane(
+                        workspace.id,
+                        PaneRole::Runner,
+                        None,
+                        Some(executable.to_string_lossy().into_owned()),
+                        80,
+                        24,
+                        env,
+                    )
+                    .await
+                    .unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    while !record.is_file() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                let actual = std::fs::read_to_string(record).unwrap();
+                let shell_root = tmp.path().join("shell");
+                if shell == "zsh" {
+                    assert_eq!(
+                        actual,
+                        format!("{value}\n{}\n", shell_root.join("zsh").display())
+                    );
+                } else {
+                    assert_eq!(actual, format!("{}:{value}\n", shell_root.display()));
+                }
+            }
+        }
+        registry
+            .close_workspace(workspace.id, false, false, false)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn workspace_create_list_and_close_lifecycle() {
         let dir = TempDir::new().unwrap();

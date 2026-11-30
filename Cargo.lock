@@ -940,6 +940,7 @@ dependencies = [
  "daedalus-proto",
  "daedalusd",
  "serde_json",
+ "shell-words",
  "tempfile",
  "tokio",
  "uuid",

@@ -1408,3 +1408,61 @@ exit 2
     );
     app.finish().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_editor_accepts_quoted_arguments_blank_visual_and_literal_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = Workbench::start().await;
+    let workspace = app.workspace(app.directory.path()).await;
+    let editor = app.file("editor with spaces");
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = "--wait" ] && [ "$2" = "name with spaces; literal" ] || exit 4
+printf 'version = 1\nname = "Argument editor"\n' > "$3"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let command = format!(
+        "'{}' --wait \"name with spaces; literal\"",
+        editor.display()
+    );
+    let args = [
+        "workspace",
+        "configure",
+        "--edit",
+        "--workspace",
+        &workspace,
+    ];
+    let edited = output(
+        app.command(&args)
+            .env("VISUAL", "  ")
+            .env("EDITOR", command)
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(edited.contains("Argument editor saved"));
+
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+[ "$#" -eq 1 ] || exit 4
+printf 'version = 1\nname = "Literal editor"\n' > "$1"
+"#,
+    )
+    .unwrap();
+    let edited = output(
+        app.command(&args)
+            .env("VISUAL", &editor)
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(edited.contains("Literal editor saved"));
+    app.finish().await;
+}

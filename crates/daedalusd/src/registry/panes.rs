@@ -360,9 +360,11 @@ impl Registry {
         merged_env.extend(pane_env);
 
         let pane_id = PaneId::new();
-        let launch = self
-            .shell_integration
-            .build_launch_spec(command.as_deref(), shell.as_deref());
+        let launch = self.shell_integration.build_launch_spec_with_env(
+            command.as_deref(),
+            shell.as_deref(),
+            &merged_env,
+        );
 
         let mut spawned = self
             .supervisor

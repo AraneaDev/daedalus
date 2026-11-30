@@ -1,11 +1,18 @@
-use std::io::Read;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::task::JoinHandle;
 
 const DEFAULT_REMOTE_TCP_TARGET: &str = "127.0.0.1:7777";
 const TUNNEL_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const TUNNEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const DIAGNOSTIC_FLUSH_TIMEOUT: Duration = Duration::from_millis(150);
+const DIAGNOSTIC_TAIL_LIMIT: usize = 16 * 1024;
+
+type DiagnosticTail = Arc<Mutex<VecDeque<u8>>>;
 
 /// Parsed `ssh://[user@]host[:port][/remote/socket/path]` or `ssh://[user@]host[:port][?tcp=host:port]` target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +214,9 @@ pub fn build_ssh_forward_args(target: &SshTarget, local_port: u16) -> Vec<String
 
 /// Active OpenSSH local port-forwarding tunnel backed by a child `ssh` process.
 pub struct SshTunnel {
-    child: Child,
+    child: tokio::process::Child,
+    diagnostics: DiagnosticTail,
+    stderr_task: JoinHandle<()>,
     local_endpoint: PathBuf,
     target: SshTarget,
 }
@@ -216,74 +225,112 @@ impl SshTunnel {
     /// Reserves an ephemeral localhost TCP port, spawns `ssh -N -T -L ...`,
     /// and waits up to 10 seconds for the forwarded local port to accept connections.
     pub async fn start(target: SshTarget) -> std::io::Result<Self> {
+        Self::start_with_command(target, TUNNEL_READY_TIMEOUT, |target, port| {
+            let mut cmd = Command::new("ssh");
+            cmd.args(build_ssh_forward_args(target, port));
+            cmd
+        })
+        .await
+    }
+
+    async fn start_with_command(
+        target: SshTarget,
+        timeout: Duration,
+        command: impl FnOnce(&SshTarget, u16) -> Command,
+    ) -> std::io::Result<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let local_port = listener.local_addr()?.port();
         drop(listener);
 
-        let args = build_ssh_forward_args(&target, local_port);
-        let mut cmd = Command::new("ssh");
-        cmd.args(&args)
-            .stdin(Stdio::null())
+        let mut cmd = tokio::process::Command::from(command(&target, local_port));
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+            .kill_on_drop(true);
 
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
+        let stderr = {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let (reader, writer) = diagnostic_pipe().await?;
             cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+            cmd.stderr(Stdio::from(writer));
+            reader
+        };
+        #[cfg(not(windows))]
+        cmd.stderr(Stdio::piped());
 
         let child = cmd.spawn()?;
+        #[cfg(not(windows))]
+        let mut child = child;
+        // The Windows command owns the parent's copy of the writer.
+        drop(cmd);
+        #[cfg(not(windows))]
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| std::io::Error::other("ssh tunnel stderr was not captured"))?;
+        let (diagnostics, stderr_task) = drain_stderr(stderr);
         let mut tunnel = Self {
             child,
+            diagnostics,
+            stderr_task,
             local_endpoint: PathBuf::from(format!("tcp://127.0.0.1:{local_port}")),
             target,
         };
 
-        let deadline = tokio::time::Instant::now() + TUNNEL_READY_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            match tunnel.child.try_wait() {
-                Ok(Some(status)) => {
-                    let stderr = read_child_stderr(&mut tunnel.child);
-                    let detail = if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {stderr}")
-                    };
-                    return Err(std::io::Error::other(format!(
-                        "ssh tunnel to {} exited early ({status}){detail}",
-                        tunnel.target.display_label()
-                    )));
+            if let Some(status) = tunnel.child.try_wait()? {
+                let detail = tunnel.startup_diagnostic().await;
+                return Err(std::io::Error::other(format!(
+                    "ssh tunnel to {} exited early ({status}){detail}",
+                    tunnel.target.display_label()
+                )));
+            }
+            match tokio::time::timeout_at(
+                deadline,
+                tokio::net::TcpStream::connect(("127.0.0.1", local_port)),
+            )
+            .await
+            {
+                Ok(Ok(_)) => return Ok(tunnel),
+                Err(_) => break,
+                Ok(Err(_)) if tokio::time::Instant::now() >= deadline => break,
+                Ok(Err(_)) => {
+                    tokio::time::sleep_until(
+                        (tokio::time::Instant::now() + TUNNEL_POLL_INTERVAL).min(deadline),
+                    )
+                    .await;
                 }
-                Ok(None) => {}
-                Err(err) => return Err(err),
             }
+        }
 
-            if let Ok(stream) = tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await {
-                drop(stream);
-                return Ok(tunnel);
-            }
+        let _ = tunnel.child.start_kill();
+        let detail = tunnel.startup_diagnostic().await;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "timed out waiting for ssh tunnel to {}{detail}",
+                tunnel.target.display_label()
+            ),
+        ))
+    }
 
-            if tokio::time::Instant::now() >= deadline {
-                let _ = tunnel.child.kill();
-                let _ = tunnel.child.wait();
-                let stderr = read_child_stderr(&mut tunnel.child);
-                let detail = if stderr.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {stderr}")
-                };
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "timed out waiting for ssh tunnel to {}{detail}",
-                        tunnel.target.display_label()
-                    ),
-                ));
-            }
-
-            tokio::time::sleep(TUNNEL_POLL_INTERVAL).await;
+    async fn startup_diagnostic(&mut self) -> String {
+        // Gather any bytes already in the pipe. A child or proxy can leave a
+        // descendant holding stderr open, so EOF is never required.
+        let _ = tokio::time::timeout(DIAGNOSTIC_FLUSH_TIMEOUT, &mut self.stderr_task).await;
+        let bytes: Vec<_> = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        let text = String::from_utf8_lossy(&bytes);
+        if text.trim().is_empty() {
+            String::new()
+        } else {
+            format!(": {}", text.trim())
         }
     }
 
@@ -300,23 +347,187 @@ impl SshTunnel {
 
 impl Drop for SshTunnel {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stderr_task.abort();
+        // Tokio reaps the killed child without waiting in the caller's thread.
+        let _ = self.child.start_kill();
     }
 }
 
-fn read_child_stderr(child: &mut Child) -> String {
-    let Some(mut stderr) = child.stderr.take() else {
-        return String::new();
-    };
-    let mut buf = String::new();
-    let _ = stderr.read_to_string(&mut buf);
-    buf.trim().to_string()
+fn drain_stderr(
+    mut stderr: impl AsyncRead + Send + Unpin + 'static,
+) -> (DiagnosticTail, JoinHandle<()>) {
+    let tail = Arc::new(Mutex::new(VecDeque::with_capacity(DIAGNOSTIC_TAIL_LIMIT)));
+    let shared = tail.clone();
+    let task = tokio::spawn(async move {
+        let mut chunk = [0; 4096];
+        loop {
+            let received = match stderr.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(received) => received,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let mut tail = shared.lock().unwrap_or_else(|err| err.into_inner());
+            let discard = (tail.len() + received).saturating_sub(DIAGNOSTIC_TAIL_LIMIT);
+            tail.drain(..discard);
+            tail.extend(&chunk[..received]);
+        }
+    });
+    (tail, task)
+}
+
+#[cfg(windows)]
+async fn diagnostic_pipe() -> std::io::Result<(
+    tokio::net::windows::named_pipe::NamedPipeServer,
+    std::fs::File,
+)> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    // A standard Windows child pipe uses a blocking Tokio read that cannot be
+    // canceled while a descendant keeps a writer. An overlapped named pipe
+    // lets aborting the drain release the reader without a waiting thread.
+    let name = format!(r"\\.\pipe\daedalus-ssh-stderr-{}", uuid::Uuid::new_v4());
+    let reader = ServerOptions::new()
+        .access_inbound(true)
+        .access_outbound(false)
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&name)?;
+    let writer = std::fs::OpenOptions::new().write(true).open(&name)?;
+    reader.connect().await?;
+    Ok((reader, writer))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FIXTURE_MODE: &str = "DAEDALUS_TEST_SSH_MODE";
+    const FIXTURE_PORT: &str = "DAEDALUS_TEST_SSH_PORT";
+
+    fn fake_ssh(mode: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "remote::tests::fake_ssh_subprocess",
+            "--nocapture",
+        ])
+        .env(FIXTURE_MODE, mode);
+        cmd
+    }
+
+    #[test]
+    fn fake_ssh_subprocess() {
+        use std::io::{Read, Write};
+        let Ok(mode) = std::env::var(FIXTURE_MODE) else {
+            return;
+        };
+        let mut stderr = std::io::stderr().lock();
+        match mode.as_str() {
+            "forward" => {
+                let port: u16 = std::env::var(FIXTURE_PORT).unwrap().parse().unwrap();
+                let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+                drop(listener.accept().unwrap());
+                let (mut forwarded, _) = listener.accept().unwrap();
+                stderr.write_all(&[b'x'; 256 * 1024]).unwrap();
+                forwarded.write_all(b"forwarded").unwrap();
+                // Keep the child alive for the tunnel owner to stop.
+                let _ = forwarded.read(&mut [0]);
+            }
+            "failure" => {
+                stderr.write_all(b"obsolete diagnostic\n").unwrap();
+                stderr.write_all(&[b'x'; 256 * 1024]).unwrap();
+                stderr.write_all(b"\nfixture startup failure\n").unwrap();
+                std::process::exit(17);
+            }
+            "failure-with-helper" => {
+                let _helper = fake_ssh("hold-pipe").spawn().unwrap();
+                stderr
+                    .write_all(b"fixture failure with inherited stderr\n")
+                    .unwrap();
+                std::process::exit(17);
+            }
+            "hold-pipe" => std::thread::sleep(Duration::from_secs(2)),
+            other => panic!("unexpected fixture mode {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn verbose_ssh_continues_forwarding_after_readiness() {
+        use tokio::io::AsyncReadExt;
+        let tunnel = SshTunnel::start_with_command(
+            SshTarget::parse("ssh://fixture").unwrap(),
+            Duration::from_secs(3),
+            |_, port| {
+                let mut cmd = fake_ssh("forward");
+                cmd.env(FIXTURE_PORT, port.to_string());
+                cmd
+            },
+        )
+        .await
+        .unwrap();
+        let addr = tunnel
+            .local_endpoint()
+            .to_str()
+            .unwrap()
+            .strip_prefix("tcp://")
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut reply = [0; 9];
+        tokio::time::timeout(Duration::from_secs(1), stream.read_exact(&mut reply))
+            .await
+            .expect("verbose SSH must keep forwarding")
+            .unwrap();
+        assert_eq!(&reply, b"forwarded");
+        drop(tunnel);
+        match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut [0]))
+            .await
+            .expect("the local tunnel child must stop after drop")
+        {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("expected a closed forward after drop, got {result:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn ssh_startup_failure_keeps_only_a_bounded_diagnostic_tail() {
+        let error = SshTunnel::start_with_command(
+            SshTarget::parse("ssh://fixture").unwrap(),
+            Duration::from_secs(1),
+            |_, _| fake_ssh("failure"),
+        )
+        .await
+        .err()
+        .expect("the fixture exits with an error");
+        let message = error.to_string();
+        assert!(message.contains("exited early") && message.contains("fixture startup failure"));
+        assert!(!message.contains("obsolete diagnostic"));
+        assert!(message.len() <= 20 * 1024);
+    }
+
+    #[tokio::test]
+    async fn ssh_startup_error_does_not_wait_for_inherited_stderr_eof() {
+        let start = std::time::Instant::now();
+        let error = SshTunnel::start_with_command(
+            SshTarget::parse("ssh://fixture").unwrap(),
+            Duration::from_secs(2),
+            |_, _| fake_ssh("failure-with-helper"),
+        )
+        .await
+        .err()
+        .expect("the fixture exits with an error");
+        assert!(
+            error
+                .to_string()
+                .contains("fixture failure with inherited stderr")
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "elapsed={:?}",
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn parses_valid_ssh_targets() {
