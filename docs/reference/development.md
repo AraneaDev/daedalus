@@ -65,6 +65,22 @@ and removes its scratch directory when it exits. Set `CARGO_TARGET_DIR` to reuse
 build cache between runs. See the [Agent Board interaction contract](agent-board.md) for shared
 coordination behaviors and fixture scenarios.
 
+After changing the typed action catalog, regenerate its reference from the current CLI build:
+
+```sh
+target/debug/daedalus-ctl rpc list --version 2 \
+    | python3 scripts/generate_action_reference.py > docs/reference/actions.md
+```
+
+To check the published documentation locally, build it and validate its rendered links and
+heading fragments:
+
+```sh
+npm --prefix docs ci
+npm --prefix docs run build
+python3 scripts/check_docs_links.py docs/.vitepress/dist
+```
+
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:
 
 ```sh

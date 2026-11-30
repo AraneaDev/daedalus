@@ -5090,6 +5090,52 @@ async fn client_local_ipc_routes_privately_and_reconciles_disconnect() {
         ResponsePayload::LocalClient(ClientReply::Prompt(None))
     );
     assert!(send_rpc_result(&mut replacement, 3, finish).await.is_err());
+
+    let save_request = ActionRequest::PickSave {
+        kind: DocumentKind::Workspace,
+        basename: "workspace.toml".into(),
+        text: "version = 1\nname = 'Saved workspace'\n".into(),
+    };
+    let save = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: Some(session_id),
+        request: save_request.clone(),
+    };
+    let ActionValue::ClientReceipt(save_receipt) = execute(&mut requester, save).await.unwrap()
+    else {
+        panic!("save receipt")
+    };
+    let poll = ClientMessage::LocalClient(ClientCommand::Poll);
+    assert_eq!(
+        send_rpc(&mut other, 5, poll.clone()).await,
+        ResponsePayload::LocalClient(ClientReply::Prompt(None))
+    );
+    let ResponsePayload::LocalClient(ClientReply::Prompt(Some(save_prompt))) =
+        send_rpc(&mut replacement, 5, poll).await
+    else {
+        panic!("save prompt")
+    };
+    assert_eq!(save_prompt.request, save_request);
+    let approval_id = save_prompt.approval_id;
+    send_rpc(
+        &mut replacement,
+        6,
+        ClientMessage::LocalClient(ClientCommand::Begin { approval_id }),
+    )
+    .await;
+    send_rpc(
+        &mut replacement,
+        7,
+        ClientMessage::LocalClient(ClientCommand::Finish {
+            approval_id,
+            outcome: Completion::Completed(Output::Done),
+        }),
+    )
+    .await;
+    assert_eq!(
+        execute(&mut requester, status(save_receipt)).await.unwrap(),
+        ActionValue::ClientStatus(Status::Completed(Output::Done))
+    );
     shutdown.send(()).unwrap();
     task.await.unwrap().unwrap();
 }

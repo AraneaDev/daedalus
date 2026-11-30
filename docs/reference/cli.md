@@ -43,6 +43,8 @@ daemon epoch returns the original result, epoch, and cursor while the reply is r
 Replaying a plan claim also requires the original attempt to still be active. The daemon
 keeps a bounded window of completed replies. If a reply expires, the same ID returns an
 error and the action stays consumed. Inspect the current state before starting a new action.
+For a managed plan whose writer stopped responding, follow the
+[writer recovery steps](../guide/agent-coordination.md#recover-an-interrupted-writer).
 
 Use `daedalus-ctl workspace create NAME --dir PATH --provision` to start the default
 terminals as part of workspace creation. The form without `--provision` leaves terminal

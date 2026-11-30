@@ -2,8 +2,8 @@ use daedalus_proto::actions::{ActionEventPage, ActionRequest, ActionResult, Clie
 use daedalus_proto::actions_v2::{self, ActionCall, EventCursor, EventPage};
 use daedalus_proto::transport::IpcListener;
 use daedalus_proto::{
-    ClientMessage, PaneId, PongInfo, ProtoError, Request, ResponsePayload, ServerMessage,
-    read_frame, write_frame,
+    ClientMessage, PaneId, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload,
+    ServerMessage, WorkspaceId, read_frame, write_frame,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -221,6 +221,59 @@ async fn v2_mutations_require_a_request_id_and_reconcile_a_lost_acknowledgement(
             )
             .await,
             code,
+        );
+    }
+}
+
+#[tokio::test]
+async fn typed_workspace_close_warns_on_temporary_persistence_without_changing_json() {
+    let workspace_id = WorkspaceId::new();
+    let request = actions_v2::ActionRequest::CloseWorkspace {
+        workspace_id,
+        compose_down: false,
+        remove_worktree: false,
+        force_remove_worktree: false,
+    };
+    let action_id = request.id().to_owned();
+    let call = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: None,
+        request,
+    };
+    let input = serde_json::to_string(&call).unwrap();
+    let execute = ClientMessage::ExecuteActionV2(Box::new(call));
+    let reply = actions_v2::ActionReply {
+        result: ResponsePayload::Ok.into(),
+        cursor: EventCursor {
+            epoch: Uuid::new_v4(),
+            sequence: 4,
+        },
+    };
+    let degraded = PersistenceHealth::TemporarySnapshotRejected;
+    for health in [Some(degraded), Some(PersistenceHealth::Durable), None] {
+        let output = run(
+            &input,
+            vec![
+                answer(
+                    ClientMessage::Ping,
+                    Ok(ResponsePayload::Pong(PongInfo {
+                        action_v2_ids: vec![action_id.clone()],
+                        persistence_health: health,
+                        ..PongInfo::default()
+                    })),
+                ),
+                answer(
+                    execute.clone(),
+                    Ok(ResponsePayload::ActionV2(Box::new(reply.clone()))),
+                ),
+            ],
+        )
+        .await;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(stdout(&output), serde_json::to_value(&reply).unwrap());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            health.and_then(PersistenceHealth::warning).unwrap_or("")
         );
     }
 }

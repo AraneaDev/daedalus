@@ -42,3 +42,15 @@ configuration you want to keep with the repository.
 Store and daemon fixtures cover cold reads, revision precedence, failed writes, and restart.
 The Linux quality gate also checks that viable mutants in the selected read and revision
 logic are caught.
+
+## Managed plan write holds
+
+Managed plans serialize approved write attempts within a workspace. A disconnected pane or
+restarted daemon can leave a writer running, so the plan keeps the write hold until recovery
+is confirmed for that attempt. Unresolved holds can survive cancellation and continue to
+block managed write claims in subsequent plans until recovery.
+
+The hold is a scheduling guard. An operator verifies the old process has stopped before
+releasing it. The [Agent Board contract](agent-board.md) describes the interaction, and the
+[agent coordination guide](../guide/agent-coordination.md#recover-an-interrupted-writer)
+describes the operator steps.
