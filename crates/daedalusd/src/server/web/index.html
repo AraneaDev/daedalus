@@ -204,15 +204,15 @@
               <div id="board-task-list"></div>
             </section>
             <section id="board-participants" aria-label="Participants" hidden>
-              <div class="controls">
-                <label for="board-approval-mode">Approval mode</label>
-                <select id="board-approval-mode">
-                  <option value="require_approval">Require approval</option>
-                  <option value="auto_start">Direct dispatch</option>
-                </select>
-                <button id="save-approval-mode" type="button" data-agent-action="agent.set_approval_mode">Save approval mode</button>
+              <div class="board-policy" role="group" aria-labelledby="board-policy-heading">
+                <h2 id="board-policy-heading">Approval policy</h2>
+                <div class="board-policy-choices">
+                  <button type="button" data-board-policy="require_approval" aria-pressed="false" disabled>Require approval</button>
+                  <button type="button" data-board-policy="auto_start" aria-pressed="false" disabled>Direct dispatch</button>
+                </div>
+                <button id="save-approval-mode" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
               </div>
-              <div id="board-agent-list" class="product-list"></div>
+              <div id="board-agent-list"></div>
               <form id="agent-join-form" data-agent-action="agent.join">
                 <h2>Register participant</h2>
                 <p id="join-agent-hint"></p>
@@ -225,14 +225,16 @@
             </section>
             <section id="board-inbox" aria-label="Inbox" hidden>
               <div class="controls">
-                <label for="inbox-participant">Inbox participant</label>
-                <select id="inbox-participant"></select>
-                <button id="refresh-inbox" type="button" data-agent-action="agent.inbox">Check for new messages</button>
                 <button id="send-agent-message" type="button" data-agent-action="agent.send">Send a message</button>
               </div>
-              <p id="inbox-status" role="status"></p>
-              <ul id="inbox-tasks"></ul>
-              <ol id="inbox-list"></ol>
+              <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
+              <div id="inbox-thread" class="board-thread-heading" hidden>
+                <h2 id="inbox-thread-heading" tabindex="-1"></h2>
+                <button id="refresh-inbox" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+              </div>
+              <p id="inbox-status" class="board-meta" role="status"></p>
+              <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
+              <ol id="inbox-list" aria-label="Inbox messages"></ol>
             </section>
             <section id="board-activity" aria-label="Activity" hidden>
               <button id="refresh-timeline" type="button" data-agent-action="agent.timeline">Check for new events</button>
@@ -324,19 +326,23 @@
 
   <dialog id="setup-review" aria-labelledby="review-heading">
     <h2 id="review-heading">Review setup</h2>
-    <p id="review-context" class="mono"></p>
+    <p id="review-context"></p>
     <form id="review-form">
-      <div id="review-fields"></div>
-      <div class="controls">
-        <button id="add-assignment" type="button">Add assignment</button>
-        <button id="check-tools" type="button" data-agent-action="setup.inspect">Check executables</button>
+      <div id="review-draft">
+        <div id="review-fields"></div>
+        <div id="review-edit-actions" class="controls">
+          <button id="add-assignment" type="button">Add assignment</button>
+        </div>
+        <div id="setup-installers" class="button-list"></div>
       </div>
-      <div id="setup-installers" class="button-list"></div>
-      <p id="review-status" role="status"></p>
-      <ul id="launch-outcomes" hidden></ul>
+      <div id="review-feedback">
+        <p id="review-status" role="status"></p>
+        <ul id="launch-outcomes" hidden></ul>
+      </div>
       <div class="dialog-actions">
         <button type="button" data-close>Cancel</button>
         <button id="review-back" type="button">Back</button>
+        <button id="check-tools" type="button" data-agent-action="setup.inspect">Check executables</button>
         <button id="load-baseline" type="button" hidden>Load current setup</button>
         <button id="retry-launches" type="button" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>
         <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden>Launch saved selections</button>
@@ -346,7 +352,11 @@
   </dialog>
 
   <dialog id="workspace-menu" aria-labelledby="workspace-menu-heading">
-    <header><h2 id="workspace-menu-heading">Workspace actions</h2><button type="button" data-close>Close</button></header>
+    <header><h2 id="workspace-menu-heading">Workspace actions</h2><button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close" title="Close"></button></header>
+    <section id="workspace-saved-runners" aria-labelledby="saved-runners-heading">
+      <h3 id="saved-runners-heading">Saved runners</h3>
+      <div id="saved-runners" class="button-list"></div>
+    </section>
     <div class="button-list">
       <button id="open-setup" type="button" data-agent-action="setup.inspect">Review saved setup</button>
       <button id="provision" type="button" data-agent-action="workspace.provision">Start default terminals</button>
@@ -355,7 +365,6 @@
       <button id="workspace-diagnostics" type="button" data-agent-action="workspace.inspect">Diagnostics</button>
       <button id="close-workspace" type="button" class="danger" data-agent-action="workspace.close">Close workspace</button>
     </div>
-    <div id="saved-runners" class="button-list"></div>
     <div id="manifest-actions" class="button-list"></div>
   </dialog>
 
@@ -406,13 +415,15 @@
   </dialog>
 
   <dialog id="pane-dialog" aria-labelledby="pane-dialog-heading">
-    <h2 id="pane-dialog-heading">Add terminal</h2>
+    <h2 id="pane-dialog-heading" class="dialog-icon" data-icon="launch">Add terminal</h2>
     <form id="pane-form" data-agent-action="terminal.spawn">
-      <label for="pane-role">Role</label>
-      <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+      <div class="workspace-composer-field">
+        <label for="pane-role">Role</label>
+        <select id="pane-role"><option value="agent">Agent</option><option value="service">Service</option><option value="runner">Runner</option></select>
+      </div>
       <label for="pane-preset">Launch preset</label>
-      <select id="pane-preset">
-        <option value="shell">Default shell</option><option value="codex">Codex</option>
+      <select id="pane-preset" size="5">
+        <option value="shell" selected>Default shell</option><option value="codex">Codex</option>
         <option value="claude">Claude</option><option value="agy">Antigravity</option>
         <option value="custom">Custom command</option>
       </select>
@@ -434,7 +445,10 @@
   </dialog>
 
   <dialog id="terminal-menu" aria-labelledby="terminal-menu-heading">
-    <header><h2 id="terminal-menu-heading">Terminal actions</h2><button type="button" data-close>Close</button></header>
+    <header>
+      <h2 id="terminal-menu-heading">Terminal actions</h2>
+      <button type="button" class="dialog-icon" data-icon="close" aria-label="Close" title="Close" data-close></button>
+    </header>
     <div class="button-list">
       <button id="interrupt" type="button" data-agent-action="terminal.send_bytes">Interrupt process</button>
       <button id="copy-selection" type="button">Copy selection</button>
@@ -490,9 +504,9 @@
     </form>
   </dialog>
 
-  <dialog id="confirm-close" aria-labelledby="confirm-heading" data-testid="close-terminal-dialog">
-    <h2 id="confirm-heading">Close terminal?</h2>
-    <p>The daemon will stop this terminal’s process.</p>
+  <dialog id="confirm-close" aria-labelledby="confirm-heading" aria-describedby="close-pane-summary" data-testid="close-terminal-dialog">
+    <h2 id="confirm-heading" class="dialog-icon" data-icon="close">Close terminal?</h2>
+    <p id="close-pane-summary">The daemon will stop this terminal’s process.</p>
     <p id="close-pane-status" role="status"></p>
     <div class="dialog-actions">
       <button type="button" autofocus data-close>Cancel</button>

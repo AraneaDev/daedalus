@@ -54,13 +54,15 @@ function showAgentBoard(focus = true) {
   byId("board-lead").textContent = "";
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
-  for (const id of ["dispatch-task", "save-approval-mode", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
-  for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
+  for (const id of ["dispatch-task", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
+  for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
     const list = byId(id);
     list.replaceChildren();
     delete list.dataset.signature;
   }
-  fillSelect(byId("inbox-participant"), []);
+  renderApprovalPolicy(view);
+  byId("inbox-thread").hidden = true;
+  byId("inbox-status").textContent = "";
   fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
   resetAgentPicker("join-agent-pane");
   fillSelect(byId("join-agent-pane"), []);
@@ -592,62 +594,99 @@ on("join-agent-pane", "change", () => {
   if (boardView && isCurrentBoard(boardView)) renderJoinPicker(boardView);
 });
 function renderMembers(view) {
-  const { participants, mode } = view.state;
-  if (!view.modeChanged) setValue("board-approval-mode", mode);
-  byId("save-approval-mode").disabled = valueOf("board-approval-mode") === mode;
+  const { participants } = view.state;
+  renderApprovalPolicy(view);
   stableList(byId("board-agent-list"), JSON.stringify([participants, view.state.orchestrator, view.state.tasks, view.state.proposals]), () =>
     participants.length ? participants.map((entry) => {
       const { name, pane, online } = entry;
       const card = element("article");
+      card.className = "board-participant";
       card.dataset.focusGroup = name;
-      card.append(element("h3", name), element("p", (online ? "Online" : "Offline") +
+      const heading = element("header");
+      heading.append(element("h3", name), element("p", (online ? "Online" : "Offline") +
         (view.state.orchestrator === name ? " · Orchestrator" : "")));
+      card.append(heading);
       const controls = element("div");
       controls.className = "controls";
+      controls.append(inboxOpener(view, name, true));
       if (online) {
         if (view.state.orchestrator !== name) {
-          controls.append(button("Make " + name + " orchestrator", () =>
+          const lead = button("Set orchestrator", () =>
             void writeBoard(view, "agent.select_orchestrator", () => {
               requireBoard(member(view, name)?.online, "This participant is offline.");
               return { name };
-            }, () => "Orchestrator selected."), "agent.select_orchestrator"));
+            }, () => "Orchestrator selected."), "agent.select_orchestrator");
+          lead.setAttribute("aria-label", "Make " + name + " orchestrator");
+          controls.append(lead);
         }
-        controls.append(button("Focus " + name + " terminal", () => leaveAgentBoard(pane), "terminal.snapshot"));
+        const terminal = button("Open terminal", () => leaveAgentBoard(pane), "terminal.snapshot");
+        terminal.setAttribute("aria-label", "Focus " + name + " terminal");
+        controls.append(terminal);
       } else {
         const reconnect = button("Reconnect participant", () => openReconnect(view, entry), "agent.join");
         reconnect.setAttribute("aria-label", "Reconnect participant · " + name);
         controls.append(reconnect);
       }
-      const leave = button("Remove participant " + name, () => void writeBoard(view, "agent.leave", () => {
+      const leave = button("Leave participant", () => void writeBoard(view, "agent.leave", () => {
         requireBoard(member(view, name) && !hasAssignments(view, name), "Finish or cancel this participant’s assignments before removing them.");
         return { name };
       }, () => "Participant removed."), "agent.leave");
+      leave.setAttribute("aria-label", "Remove participant " + name);
       leave.disabled = hasAssignments(view, name);
       controls.append(leave);
       card.append(controls);
       return card;
     }) : [element("p", "No participants are registered.")]);
   renderJoinPicker(view);
-  const oldSelection = valueOf("inbox-participant");
-  fillSelect(byId("inbox-participant"), participantOptions(participants), view.inboxSelection);
-  view.inboxSelection = valueOf("inbox-participant");
-  byId("refresh-inbox").disabled = !view.inboxSelection;
   byId("send-agent-message").disabled = !onlineMembers(view).length;
-  if (view.section === "inbox" && oldSelection !== view.inboxSelection) renderInbox(view);
+  const previousInbox = view.inboxSelection;
+  if (!member(view, previousInbox)) {
+    view.inboxSelection = participants[0]?.name ?? "";
+    view.inboxRequest = null;
+  }
+  renderInboxChooser(view);
+  if (view.section === "inbox" && previousInbox !== view.inboxSelection) renderInbox(view);
 }
 function hasAssignments(view, name) {
   return [...view.state.proposals, ...view.state.tasks].some(({ to }) => to === name);
 }
-on("board-approval-mode", "change", () => {
-  const view = boardView;
-  view.modeChanged = valueOf("board-approval-mode") !== view.state?.mode;
-  byId("save-approval-mode").disabled = !view.modeChanged;
-});
+const boardPolicyOptions = [...document.querySelectorAll("[data-board-policy]")];
+function renderApprovalPolicy(view) {
+  const current = view.state?.mode;
+  if (view.policyDraft?.mode === current) view.policyDraft = null;
+  const draft = view.policyDraft;
+  const save = byId("save-approval-mode");
+  const returnFocus = document.activeElement === save && !draft;
+  for (const button of boardPolicyOptions) {
+    const mode = button.dataset.boardPolicy;
+    button.disabled = !current;
+    button.setAttribute("aria-pressed", String(mode === (draft?.mode ?? current)));
+    if (mode === current) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  }
+  save.hidden = !draft;
+  if (returnFocus) boardPolicyOptions.find((button) => button.dataset.boardPolicy === current)?.focus();
+}
+for (const button of boardPolicyOptions) {
+  button.addEventListener("click", () => {
+    const view = boardView;
+    if (!view || !isCurrentBoard(view) || !view.state || view.writing) return;
+    const mode = button.dataset.boardPolicy;
+    const reviewed = view.state.mode;
+    view.policyDraft = mode === reviewed ? null : { mode, reviewed };
+    renderApprovalPolicy(view);
+  });
+}
 on("save-approval-mode", "click", () => {
   const view = boardView;
-  const mode = valueOf("board-approval-mode");
-  void writeBoard(view, "agent.set_approval_mode", () => ({ mode }), () => {
-    if (valueOf("board-approval-mode") === mode) view.modeChanged = false;
+  const draft = view?.policyDraft;
+  if (!draft) return;
+  void writeBoard(view, "agent.set_approval_mode", () => {
+    requireBoard(view.policyDraft === draft && view.state.mode === draft.reviewed,
+      "The approval policy changed. Review the current policy before saving.");
+    return { mode: draft.mode };
+  }, () => {
+    if (view.policyDraft === draft) view.policyDraft = null;
     return "Approval mode updated.";
   });
 });
@@ -904,9 +943,47 @@ function describeAgentEvent(event) {
     default: return "Agent Board updated";
   }
 }
+function inboxOpener(view, name, fromParticipants = false) {
+  const open = button("Open inbox", () => openInbox(view, name, fromParticipants), "agent.inbox");
+  open.setAttribute("aria-label", "Open inbox · " + name);
+  return open;
+}
+
+function openInbox(view, name, fromParticipants) {
+  if (!isCurrentBoard(view) || !member(view, name)) return;
+  if (view.inboxSelection !== name) {
+    view.inboxSelection = name;
+    view.inboxRequest = null;
+  }
+  writeBrowserPreference("inbox." + view.workspace, name);
+  if (fromParticipants) selectBoardSection(view, "inbox", false);
+  renderInboxChooser(view);
+  void readInbox(view);
+  if (fromParticipants) byId("inbox-thread-heading").focus();
+}
+
+function renderInboxChooser(view) {
+  const names = boardParticipants(view).map(({ name }) => name);
+  const list = byId("inbox-chooser");
+  stableList(list, JSON.stringify(names), () => names.map((name) => {
+    const row = element("li");
+    row.dataset.focusGroup = name;
+    row.append(element("span", name), inboxOpener(view, name));
+    return row;
+  }), "button");
+  for (const row of list.children) {
+    const open = row.querySelector("button");
+    if (row.dataset.focusGroup === view.inboxSelection) open.setAttribute("aria-current", "true");
+    else open.removeAttribute("aria-current");
+  }
+}
+
 function renderInbox(view) {
   const inbox = view.inbox.get(view.inboxSelection);
-  byId("inbox-list").replaceChildren(...(inbox?.page.events ?? []).map((event) => element("li", describeAgentEvent(event))));
+  byId("inbox-thread").hidden = !view.inboxSelection;
+  byId("inbox-thread-heading").textContent = view.inboxSelection ? "Inbox for " + view.inboxSelection : "";
+  byId("refresh-inbox").disabled = !view.inboxSelection;
+  byId("inbox-list").replaceChildren(...(inbox?.page.events ?? []).slice().reverse().map((event) => element("li", describeAgentEvent(event))));
   byId("inbox-tasks").replaceChildren(...(inbox?.tasks ?? []).map(({ goal, claimed }) =>
     element("li", goal + " · " + (claimed ? "In progress" : "Queued"))));
   byId("inbox-status").textContent = !view.inboxSelection ? "Select a registered participant to open an inbox." :
@@ -946,13 +1023,6 @@ async function readInbox(view) {
   }
 }
 on("refresh-inbox", "click", () => void readInbox(boardView));
-on("inbox-participant", "change", () => {
-  const view = boardView;
-  view.inboxSelection = valueOf("inbox-participant");
-  view.inboxRequest = null;
-  writeBrowserPreference("inbox." + view.workspace, view.inboxSelection);
-  void readInbox(view);
-});
 
 function resultLabel(event) {
   return (event.outcome === "blocked" ? "Blocked" : "Completed") + " · " + event.name;

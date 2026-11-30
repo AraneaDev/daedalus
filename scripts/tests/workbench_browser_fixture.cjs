@@ -2447,11 +2447,21 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   const scripts = await page.locator("script[defer][src]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("src")));
   assert(scripts.indexOf("/workbench-setup.js") > scripts.indexOf("/workbench.js"));
   assert.equal(await page.evaluate(() => window.setupReadyAtFirstFetch), true);
+  await page.setViewportSize({ width: 1200, height: 820 });
   await page.getByTestId("open-commands").click();
   await page.getByTestId("command-palette").getByRole("button", { name: "New workspace", exact: true }).click();
   await page.getByRole("dialog", { name: "New workspace" }).getByRole("button", { name: "Fixture project" }).click();
   await page.getByRole("button", { name: "Review setup" }).click();
   const review = page.getByRole("dialog", { name: "Review setup" });
+  await review.waitFor();
+  const bounds = await review.boundingBox();
+  assert.equal(bounds.width, 700);
+  assert(bounds.height <= 500);
+  assert.equal((await review.getByRole("button", { name: "Save and launch" }).boundingBox()).height, 36);
+  assert(await review.locator("#review-draft").evaluate((node) => node.scrollHeight > node.clientHeight));
+  const command = await review.getByLabel("Development server executable", { exact: true }).boundingBox();
+  const launch = await review.getByLabel("Start development server", { exact: true }).boundingBox();
+  assert(Math.abs(command.y + command.height / 2 - launch.y - launch.height / 2) <= 3);
   assert.equal(await review.getByLabel("Development server argument 1", { exact: true }).inputValue(), "--address");
   assert.equal(await review.getByLabel("Development server argument 2", { exact: true }).inputValue(), "one two");
   await review.getByLabel("Start tests").check();
@@ -3162,6 +3172,7 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   await revisionReview.click();
   const goalPlan = board.getByRole("region", { name: "Goal plan" });
   await goalPlan.getByRole("button", { name: "Approve revision 4" }).waitFor();
+  await goalPlan.getByRole("button", { name: "Task details · Build release", exact: true }).click();
   await goalPlan.getByText("Release checks pass", { exact: true }).waitFor();
   await goalPlan.getByRole("button", { name: "Hide plan details" }).click();
   assert(await revisionReview.evaluate((button) => button === document.activeElement));
@@ -3672,10 +3683,15 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   assert(await planDetails.evaluate((button) => button === document.activeElement));
   await planDetails.click();
   await board.getByRole("button", { name: "Review revision 1", exact: true }).click();
+  const buildDetails = board.getByRole("button", { name: "Task details · Build patch", exact: true });
+  const reviewDetails = board.getByRole("button", { name: "Task details · Review patch", exact: true });
+  await buildDetails.click();
   await board.getByText("Patch commit", { exact: true }).waitFor();
+  await reviewDetails.click();
   await board.getByText("Record verdict", { exact: true }).waitFor();
-  assert.equal(await board.getByText("Read-only", { exact: false }).count(), 1);
-  assert.equal(await board.getByText("Write", { exact: true }).count(), 1);
+  assert.match(await reviewDetails.textContent(), /^Read-only/);
+  assert.match(await buildDetails.textContent(), /^Write/);
+  assert.equal(await board.getByText("Patch commit", { exact: true }).count(), 0);
   await board.getByRole("button", { name: "Send back" }).click();
   const feedback = board.getByRole("region", { name: "Send back revision 1", exact: true });
   await feedback.getByLabel("Feedback").fill("Include a second check");
@@ -3688,6 +3704,8 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
     { ...build, spec: { ...build.spec, done_when: "Both checks pass" } }, review,
   ] };
   await board.getByRole("button", { name: "Approve revision 2" }).click();
+  await board.getByRole("button", { name: "Approve revision 3" }).waitFor();
+  await buildDetails.click();
   await board.getByText("Both checks pass", { exact: true }).waitFor();
   assert.equal(state.plans.active.approval, null);
   await board.getByRole("button", { name: "Approve revision 3" }).click();
@@ -3732,10 +3750,14 @@ test("Agent Board retains task details and requires confirmation to recover an u
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "View plan details" }).click();
+  await board.getByRole("region", { name: "Goal details", exact: true }).waitFor({ timeout: 1000 });
+  assert.equal(await board.getByLabel("Participant filter").isVisible(), false);
   assert.equal(await board.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth), true);
   const details = board.getByRole("button", { name: "Task details · Build patch" });
   await details.focus();
   await page.keyboard.press("Enter");
+  assert.equal(await details.getAttribute("aria-expanded"), "true");
+  assert.equal(await board.getByRole("region", { name: "Task details · Build patch", exact: true }).count(), 1);
   assert.equal(await details.evaluate((control) => document.activeElement === control), true);
   await board.getByRole("heading", { name: "Prerequisite results" }).waitFor();
   await board.getByText("abcdef1", { exact: true }).waitFor();
@@ -4270,6 +4292,25 @@ test("split divider geometry and writes stay with their workspace during a confl
   await width(65);
 });
 
+test("Agent Board approval policy buttons do not overwrite a changed baseline", async (t) => {
+  const { page, calls, state } = await start(t);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const policy = board.getByRole("group", { name: "Approval policy" });
+  const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
+  await direct.press("Enter");
+  assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  state.agentBeforeRequest = (request) => {
+    if (request.action === "agent.board") state.board.mode = "auto_start";
+  };
+  await policy.getByRole("button", { name: "Save approval mode" }).press("Enter");
+  await board.getByText("The approval policy changed. Review the current policy before saving.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
+  assert.equal(await direct.getAttribute("aria-current"), "true");
+  assert(await direct.evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board permits custom registration and reads persisted inbox and timeline events", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls } = await start(t, workspace);
@@ -4286,11 +4327,20 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await board.getByRole("heading", { name: "reviewer" }).waitFor();
   await board.getByRole("button", { name: "Make custom-lead orchestrator" }).click();
   await board.getByText("Orchestrator selected.").waitFor();
-  await board.getByLabel("Approval mode").selectOption("auto_start");
+  const approval = board.getByRole("group", { name: "Approval policy" });
+  const direct = approval.getByRole("button", { name: "Direct dispatch", exact: true });
+  await direct.press("Enter");
+  assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   await board.getByRole("button", { name: "Save approval mode" }).click();
   await board.getByText("Approval mode updated.").waitFor();
-  await board.getByRole("button", { name: "Inbox", exact: true }).click();
-  await board.getByLabel("Inbox participant").selectOption("reviewer");
+  assert.equal(await direct.getAttribute("aria-current"), "true");
+  await board.getByRole("button", { name: "Open inbox · reviewer", exact: true }).press("Enter");
+  const thread = board.getByRole("heading", { name: "Inbox for reviewer", exact: true });
+  await thread.waitFor();
+  assert(await thread.evaluate((node) => node === document.activeElement));
+  assert.equal(await board.getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("button", { name: "Open inbox · reviewer", exact: true }).getAttribute("aria-current"), "true");
   await board.getByRole("button", { name: "Send a message" }).click();
   const message = board.getByRole("region", { name: "Send a message" });
   await message.getByLabel("Message", { exact: true }).fill("Review findings");
@@ -4844,14 +4894,16 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Inbox", exact: true }).click();
   await board.getByText(/Loading lead/).waitFor();
-  const recipient = board.getByLabel("Inbox participant");
-  await recipient.selectOption("worker");
+  const recipient = board.getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("button", { name: "Open inbox · worker", exact: true });
+  await recipient.press("Enter");
   await board.getByText(/Worker only/).waitFor();
   const leadResponse = page.waitForResponse((response) => response.url().endsWith("/agent.inbox") &&
     response.request().postDataJSON()?.request.name === "lead");
   releaseInbox();
   await leadResponse;
-  assert.equal(await recipient.inputValue(), "worker");
+  assert.equal(await recipient.getAttribute("aria-current"), "true");
+  assert(await recipient.evaluate((node) => node === document.activeElement));
   assert.equal(await board.getByText(/Lead only/).count(), 0);
 
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
@@ -4870,7 +4922,7 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   assert.equal(await board.getByText("Task proposed for approval.", { exact: true }).count(), 0);
   await board.getByLabel("Switch workspace").selectOption(workspace.id);
   await board.getByText(/Worker only/).waitFor();
-  assert.equal(await recipient.inputValue(), "worker");
+  assert.equal(await recipient.getAttribute("aria-current"), "true");
 });
 
 test("Agent Board keeps a newer draft when an earlier cancellation or claim is confirmed", async (t) => {
@@ -4996,8 +5048,14 @@ test("review launches an installer and workspace actions launch a saved runner a
   const { page, calls, state } = await start(t, workspace);
   state.inspection = { ...inspection, dependency_install: ["sh", "-c", "install fixture"] };
   const actions = page.getByRole("button", { name: "Workspace actions" });
+  await page.setViewportSize({ width: 1200, height: 820 });
   await actions.click();
-  await page.getByRole("button", { name: "Run saved tests · Unit tests" }).click();
+  const menu = page.getByRole("dialog", { name: "Workspace actions" });
+  const savedRunner = menu.getByRole("region", { name: "Saved runners" }).getByRole("button", { name: "Run saved tests · Unit tests" });
+  await savedRunner.waitFor();
+  assert.equal((await menu.boundingBox()).width, 380);
+  assert.equal((await savedRunner.boundingBox()).height, 36);
+  await savedRunner.press("Enter");
   await page.getByText("Saved tests started.").waitFor();
   await page.getByRole("button", { name: "Runner", exact: true }).waitFor();
   await actions.click();
@@ -5021,6 +5079,39 @@ test("review launches an installer and workspace actions launch a saved runner a
   assert.deepEqual(calls.find(({ request }) => request.action === "setup.install").request, {
     action: "setup.install", workspace_id: fixture.workspace, argv: ["sh", "-c", "install fixture"], cols: 120, rows: 40,
   });
+});
+
+test("terminal launch, actions, and close use compact picker and confirmation chrome", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const add = page.getByRole("button", { name: "Add terminal", exact: true });
+  await add.press("Enter");
+  const launch = page.getByRole("dialog", { name: "Add terminal" });
+  assert.equal((await launch.boundingBox()).width, 380);
+  const presets = launch.getByRole("listbox", { name: "Launch preset" });
+  assert.equal(await presets.inputValue(), "shell");
+  await presets.selectOption("custom");
+  await launch.getByLabel("Executable").fill("test");
+  await launch.getByText("Advanced launch options").click();
+  await launch.getByLabel("Shell path on daemon host").waitFor();
+  await page.keyboard.press("Escape");
+  assert(await add.evaluate((node) => node === document.activeElement));
+
+  const tools = page.getByRole("button", { name: "Terminal actions" });
+  await tools.press("Enter");
+  const menu = page.getByRole("dialog", { name: "Terminal actions" });
+  assert.equal((await menu.boundingBox()).width, 380);
+  await menu.getByRole("button", { name: "Close terminal", exact: true }).press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Close terminal?" });
+  assert.deepEqual(await confirm.evaluate((node) => [node.offsetWidth, node.offsetHeight]), [440, 272]);
+  const cancel = confirm.getByRole("button", { name: "Cancel" });
+  assert(await cancel.evaluate((node) => node === document.activeElement));
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert((await confirm.boundingBox()).width <= 296);
+  assert((await cancel.boundingBox()).height >= 44);
+  await page.keyboard.press("Escape");
+  assert(await tools.evaluate((node) => node === document.activeElement));
+  assert(!calls.some(({ request }) => ["terminal.spawn", "terminal.close"].includes(request.action)));
 });
 
 test("terminal controls spawn and replace panes, load a snapshot and render workspace PNG pixels", async (t) => {

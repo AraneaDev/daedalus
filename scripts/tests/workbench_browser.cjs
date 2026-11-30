@@ -423,6 +423,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   await attention(board).getByRole("button", { name: "Review revision", exact: true }).click();
   const reviewToggle = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await reviewToggle.evaluate((button) => button === document.activeElement));
+  await board.getByRole("button", { name: "Task details · Build patch", exact: true }).click();
   await board.getByText("Commit and test summary", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Approve revision 1" }).click();
   await board.getByText("Revision 1 approved.").waitFor();
