@@ -1,7 +1,9 @@
 use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
 use super::workspace::{emit_spawned_pane, load_workspace};
-use super::{AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, UiEvent, UiEventSink};
+use super::{
+    AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink,
+};
 use crate::assignments::{self, Assignment};
 use crate::state::AgentPreset;
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue, SetupLaunch};
@@ -85,8 +87,8 @@ pub(super) async fn launch_assignment(
     workspace_id: WorkspaceId,
     assignment: Assignment,
     launch: AssignmentLaunch,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    navigation: u64,
 ) -> Result<(), RpcError> {
     let agent_preset = if assignment.role == PaneRole::Agent {
         assignment
@@ -140,11 +142,12 @@ pub(super) async fn launch_assignment(
         spawn(conn, workspace_id, assignment.role, command, cols, rows).await?
     };
     let pane_id = summary.id;
-    emit_spawned_pane(conn, sink, summary, agent_preset, false);
+    emit_spawned_pane(conn, sink, summary, agent_preset, PaneSelection::Preserve);
     sink.emit(UiEvent::AssignmentStarted {
         workspace_id,
         pane_id,
         assignment,
+        navigation,
     });
     snapshot(conn, sink, pane_id).await
 }
@@ -282,6 +285,7 @@ pub(super) async fn apply(
     entries: Vec<Assignment>,
     launch: Vec<String>,
     expected: ProjectSetupBaseline,
+    navigation: u64,
 ) -> Result<(), RpcError> {
     if conn.supports("setup.save_and_launch") {
         let action = ActionRequest::SaveAndLaunch {
@@ -292,7 +296,7 @@ pub(super) async fn apply(
             cols: DEFAULT_PANE_COLS,
             rows: DEFAULT_PANE_ROWS,
         };
-        return apply_action(conn, sink, workspace_id, entries, action).await;
+        return apply_action(conn, sink, workspace_id, entries, action, navigation).await;
     }
     let stored = if conn.capabilities.project_setup_supported {
         store_on_daemon(conn, workspace_id, &entries, expected).await?
@@ -324,6 +328,7 @@ pub(super) async fn apply(
         entries
             .into_iter()
             .filter(|entry| launch.contains(&entry.id)),
+        navigation,
     )
     .await
 }
@@ -332,6 +337,7 @@ pub(super) async fn launch_stored(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
+    navigation: u64,
 ) -> Result<(), RpcError> {
     // Read the reviewed baseline immediately before launch, in case settings changed.
     let result = match load_workspace(conn, workspace_id).await {
@@ -362,7 +368,7 @@ pub(super) async fn launch_stored(
                 cols: DEFAULT_PANE_COLS,
                 rows: DEFAULT_PANE_ROWS,
             };
-            apply_action(conn, sink, workspace_id, entries, action).await
+            apply_action(conn, sink, workspace_id, entries, action, navigation).await
         }
         Ok(entries) => {
             launch_entries(
@@ -372,6 +378,7 @@ pub(super) async fn launch_stored(
                 entries
                     .into_iter()
                     .filter(|entry| entry.role == PaneRole::Agent),
+                navigation,
             )
             .await
         }
@@ -391,6 +398,7 @@ async fn apply_action(
     workspace_id: WorkspaceId,
     entries: Vec<Assignment>,
     action: ActionRequest,
+    navigation: u64,
 ) -> Result<(), RpcError> {
     let id = action.id();
     let result = match conn.action(action).await {
@@ -413,7 +421,7 @@ async fn apply_action(
         }
         Err(error) => return Err(error),
     };
-    publish_setup_result(conn, sink, workspace_id, entries, result).await
+    publish_setup_result(conn, sink, workspace_id, entries, result, navigation).await
 }
 
 async fn publish_setup_result(
@@ -422,6 +430,7 @@ async fn publish_setup_result(
     workspace_id: WorkspaceId,
     entries: Vec<Assignment>,
     result: SetupLaunch,
+    navigation: u64,
 ) -> Result<(), RpcError> {
     if !result.committed {
         sink.emit(UiEvent::SetupApplied {
@@ -441,11 +450,12 @@ async fn publish_setup_result(
         match outcome.pane {
             Some(summary) => {
                 let pane_id = summary.id;
-                emit_spawned_pane(conn, sink, summary, None, false);
+                emit_spawned_pane(conn, sink, summary, None, PaneSelection::Preserve);
                 sink.emit(UiEvent::AssignmentStarted {
                     workspace_id,
                     pane_id,
                     assignment: assignment.clone(),
+                    navigation,
                 });
                 snapshot(conn, sink, pane_id).await?;
             }
@@ -473,6 +483,7 @@ async fn launch_entries(
     sink: &Arc<dyn UiEventSink>,
     workspace_id: WorkspaceId,
     entries: impl IntoIterator<Item = Assignment>,
+    navigation: u64,
 ) -> Result<(), RpcError> {
     let mut failures = Vec::new();
     for entry in entries {
@@ -489,8 +500,8 @@ async fn launch_entries(
             workspace_id,
             entry,
             launch,
-            DEFAULT_PANE_COLS,
-            DEFAULT_PANE_ROWS,
+            (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS),
+            navigation,
         )
         .await
         {
@@ -553,7 +564,7 @@ pub(super) async fn install(
     match result {
         Ok(summary) => {
             let pane_id = summary.id;
-            emit_spawned_pane(conn, sink, summary, None, false);
+            emit_spawned_pane(conn, sink, summary, None, PaneSelection::Unspecified);
             sink.emit(UiEvent::SetupInstallerStarted {
                 workspace_id,
                 pane_id,
@@ -656,6 +667,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             expected.clone(),
+            0,
         );
         let check = async {
             let request: Request = read_frame(&mut peer).await.unwrap().unwrap();

@@ -10,7 +10,9 @@ use daedalus_proto::{
 };
 #[cfg(unix)]
 use daedalus_proto::{GridSnapshot, PaneId, ServerEvent};
-use daedalus_ui::bridge::{BridgeConfig, DaemonBridge, UiCommand, UiEvent, UiEventSink};
+use daedalus_ui::bridge::{
+    BridgeConfig, DaemonBridge, PaneSelection, UiCommand, UiEvent, UiEventSink,
+};
 use daedalus_ui::state::AgentPreset;
 use daedalusd::server::DaemonServer;
 use daedalusd::supervisor::{IsolationMode, Supervisor};
@@ -223,9 +225,9 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
                 } => {
                     if summary.role == PaneRole::Agent {
                         assert_eq!(summary.launch_preset.as_deref(), Some("shell"));
-                        assert!(select_tab);
+                        assert_eq!(select_tab, PaneSelection::Select);
                     } else {
-                        assert!(!select_tab);
+                        assert_eq!(select_tab, PaneSelection::Unspecified);
                     }
                     panes_by_role.insert(summary.role, summary.id);
                 }
@@ -245,6 +247,7 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
         preset: AgentPreset::Shell,
         cols: 80,
         rows: 24,
+        navigation: 11,
     }));
     let additional_agent = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -255,7 +258,7 @@ async fn daemon_bridge_bootstraps_three_panes_and_forwards_runner_failure_to_age
             {
                 assert_eq!(summary.role, PaneRole::Agent);
                 assert_eq!(summary.launch_preset.as_deref(), Some("shell"));
-                assert!(select_tab);
+                assert_eq!(select_tab, PaneSelection::IfCurrent(11));
                 break summary.id;
             }
         }
@@ -1484,7 +1487,8 @@ command = ["sh", "-c", "touch unexpected-manifest-launch"]
                     assignment: assignment.clone(),
                     launch: daedalus_ui::bridge::AssignmentLaunch::Direct,
                     cols: 80,
-                    rows: 24
+                    rows: 24,
+                    navigation: 7,
                 }));
                 let mut spawned = None;
                 loop {
@@ -1497,7 +1501,9 @@ command = ["sh", "-c", "touch unexpected-manifest-launch"]
                             workspace_id,
                             pane_id,
                             assignment: actual,
+                            navigation,
                         } => {
+                            assert_eq!(navigation, 7);
                             assert_eq!(workspace_id, ws.id);
                             assert_eq!(actual, assignment);
                             assert_eq!(spawned, Some(pane_id));
@@ -1741,7 +1747,8 @@ async fn wizard_inspects_installs_and_launches_only_selected_roles() {
             workspace_id: ws,
             assignments: entries.clone(),
             launch: vec!["serve".into()],
-            expected: ProjectSetupBaseline::default()
+            expected: ProjectSetupBaseline::default(),
+            navigation: 5,
         }));
         loop {
             match events.recv().await.unwrap() {
@@ -1753,7 +1760,10 @@ async fn wizard_inspects_installs_and_launches_only_selected_roles() {
                 _ => {}
             }
         }
-        assert!(bridge.send(UiCommand::LaunchStoredSetup(ws)));
+        assert!(bridge.send(UiCommand::LaunchStoredSetup {
+            workspace_id: ws,
+            navigation: 6
+        }));
         let mut reopened = Vec::new();
         loop {
             match events.recv().await.unwrap() {
@@ -1774,6 +1784,7 @@ async fn wizard_inspects_installs_and_launches_only_selected_roles() {
             expected: ProjectSetupBaseline {
                 assignments: Some(changed),
             },
+            navigation: 7,
         }));
         let mut started = Vec::new();
         loop {
@@ -1991,6 +2002,120 @@ async fn held_widget_preview_does_not_delay_typing_or_paste() {
         .unwrap();
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn held_worktree_discovery_does_not_delay_terminal_input() {
+    use daedalus_proto::PaneId;
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, request: &Request, value: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(value),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    const TOKEN: &str = "discovery-test-token";
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                bootstrap_explicit_dir: false,
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(TOKEN.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut main, _) = listener.accept().await.unwrap();
+            let auth = ClientMessage::Authenticate { token: TOKEN.into() };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (
+                    ClientMessage::Ping,
+                    ResponsePayload::Pong(daedalus_proto::PongInfo {
+                        version: "test".into(),
+                        action_v2_ids: if typed {
+                            vec!["worktree.list".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    ClientMessage::Subscribe { pane_ids: None, project_setup_events: false },
+                    ResponsePayload::Ok,
+                ),
+                (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+            ] {
+                let request: Request = read_frame(&mut main).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut main, &request, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+
+            let repo_dir = std::path::PathBuf::from("sample-worktree");
+            assert!(bridge.send(UiCommand::DiscoverWorktrees { session: 4, repo_dir: repo_dir.clone() }));
+            let (mut background, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut main) => {
+                    panic!("worktree discovery occupied the terminal connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut background).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut background, &request, ResponsePayload::Ok).await;
+            let discovery: Request = read_frame(&mut background).await.unwrap().unwrap();
+            if typed {
+                let ClientMessage::ExecuteActionV2(ref call) = discovery.payload else {
+                    panic!("expected typed worktree discovery");
+                };
+                assert_eq!(call.request, ActionRequest::DiscoverWorktrees { repo_dir });
+            } else {
+                assert_eq!(discovery.payload, ClientMessage::DiscoverWorktrees { repo_dir });
+            }
+
+            let pane_id = PaneId::new();
+            let data = b"next input\n".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut main).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+            reply(&mut main, &input, ResponsePayload::Ok).await;
+
+            let worktrees = ResponsePayload::Worktrees(vec![]);
+            let response = if typed {
+                ResponsePayload::ActionV2(Box::new(ActionReply {
+                    result: worktrees.into(),
+                    cursor: EventCursor { epoch: uuid::Uuid::new_v4(), sequence: 0 },
+                }))
+            } else {
+                worktrees
+            };
+            reply(&mut background, &discovery, response).await;
+            loop {
+                if let UiEvent::WorktreesDiscovered { session, result } = events.recv().await.unwrap() {
+                    assert_eq!(session, 4);
+                    assert!(result.unwrap().is_empty());
+                    break;
+                }
+            }
+            tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        })
+        .await
+        .expect("worktree discovery delayed terminal input");
+    }
 }
 
 #[tokio::test]

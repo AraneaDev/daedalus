@@ -161,8 +161,12 @@ pub enum UiCommand {
         assignments: Vec<crate::assignments::Assignment>,
         launch: Vec<String>,
         expected: daedalus_proto::ProjectSetupBaseline,
+        navigation: u64,
     },
-    LaunchStoredSetup(WorkspaceId),
+    LaunchStoredSetup {
+        workspace_id: WorkspaceId,
+        navigation: u64,
+    },
     InstallSetupTool {
         workspace_id: WorkspaceId,
         argv: Vec<String>,
@@ -234,12 +238,14 @@ pub enum UiCommand {
         launch: AssignmentLaunch,
         cols: u16,
         rows: u16,
+        navigation: u64,
     },
     AddAgent {
         workspace_id: WorkspaceId,
         preset: AgentPreset,
         cols: u16,
         rows: u16,
+        navigation: u64,
     },
     ReplaceAgentPreset {
         workspace_id: WorkspaceId,
@@ -247,6 +253,7 @@ pub enum UiCommand {
         preset: AgentPreset,
         cols: u16,
         rows: u16,
+        navigation: u64,
     },
     RunWorkspaceAction {
         workspace_id: WorkspaceId,
@@ -304,6 +311,14 @@ pub struct DiagnosticReport {
     pub isolation: String,
     pub workspace: Option<Box<daedalus_proto::actions_v2::WorkspaceInspection>>,
     pub session: Option<daedalus_proto::actions_v2::SessionInspection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSelection {
+    Unspecified,
+    Preserve,
+    Select,
+    IfCurrent(u64),
 }
 
 /// Events emitted by `DaemonBridge` back to the UI thread.
@@ -431,12 +446,13 @@ pub enum UiEvent {
     },
     PaneSpawned {
         summary: PaneSummary,
-        select_tab: bool,
+        select_tab: PaneSelection,
     },
     AssignmentStarted {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
         assignment: crate::assignments::Assignment,
+        navigation: u64,
     },
     PaneClosed {
         pane_id: PaneId,
@@ -702,6 +718,7 @@ async fn session_loop(
     let mut agent_board = JoinSet::new();
     let mut action_feed = JoinSet::new();
     let mut recents = JoinSet::new();
+    let mut worktrees = JoinSet::new();
     let mut images = JoinSet::new();
     let mut next_image: Option<image_requests::ImageRequest> = None;
     let mut refresh_recents =
@@ -746,6 +763,11 @@ async fn session_loop(
                 if let Some(event) = event { sink.emit(event); }
             },
             Some(Ok(event)) = action_feed.join_next(), if !action_feed.is_empty() => sink.emit(event),
+            Some(result) = worktrees.join_next(), if !worktrees.is_empty() => {
+                if let Ok(event) = result {
+                    sink.emit(event);
+                }
+            }
             Some(result) = images.join_next(), if !images.is_empty() => {
                 match result {
                     Ok(event) => sink.emit(event),
@@ -780,6 +802,28 @@ async fn session_loop(
                 }
                 if matches!(cmd, UiCommand::RefreshRecentProjects) {
                     refresh_recents = conn.capabilities.recent_projects_supported || conn.supports("workspace.recent");
+                    continue;
+                }
+                if let UiCommand::DiscoverWorktrees { session, repo_dir } = cmd {
+                    worktrees.abort_all();
+                    let request = conn.prepare_background(ClientMessage::DiscoverWorktrees { repo_dir });
+                    let endpoint = endpoint.to_owned();
+                    let auth_token = auth_token.map(str::to_owned);
+                    worktrees.spawn(async move {
+                        let operation = background_rpc::request(
+                            &endpoint,
+                            auth_token.as_deref(),
+                            "worktree discovery",
+                            request,
+                        );
+                        let result = match tokio::time::timeout(Duration::from_secs(10), operation).await {
+                            Ok(Ok(ResponsePayload::Worktrees(worktrees))) => Ok(worktrees),
+                            Ok(Ok(_)) => Err("Unexpected reply when listing worktrees.".into()),
+                            Ok(Err(error)) => Err(error),
+                            Err(_) => Err("Worktree discovery timed out.".into()),
+                        };
+                        UiEvent::WorktreesDiscovered { session, result }
+                    });
                     continue;
                 }
                 if let UiCommand::PreviewImage { workspace_id, pane_id, token, path } = cmd {
@@ -904,11 +948,24 @@ async fn handle_command(
             assignments,
             launch,
             expected,
+            navigation,
         } => {
-            setup::apply(conn, sink, workspace_id, assignments, launch, expected).await?;
+            setup::apply(
+                conn,
+                sink,
+                workspace_id,
+                assignments,
+                launch,
+                expected,
+                navigation,
+            )
+            .await?;
         }
-        UiCommand::LaunchStoredSetup(workspace_id) => {
-            setup::launch_stored(conn, sink, workspace_id).await?;
+        UiCommand::LaunchStoredSetup {
+            workspace_id,
+            navigation,
+        } => {
+            setup::launch_stored(conn, sink, workspace_id, navigation).await?;
         }
         UiCommand::InstallSetupTool { workspace_id, argv } => {
             setup::install(conn, sink, workspace_id, argv).await?;
@@ -1079,17 +1136,8 @@ async fn handle_command(
             )
             .await?;
         }
-        UiCommand::DiscoverWorktrees { session, repo_dir } => {
-            let result = match conn
-                .call(ClientMessage::DiscoverWorktrees { repo_dir })
-                .await
-            {
-                Ok(ResponsePayload::Worktrees(worktrees)) => Ok(worktrees),
-                Ok(_) => Err("Unexpected reply when listing worktrees.".into()),
-                Err(RpcError::Proto(error)) => Err(error.to_string()),
-                Err(error) => return Err(error),
-            };
-            sink.emit(UiEvent::WorktreesDiscovered { session, result });
+        UiCommand::DiscoverWorktrees { .. } => {
+            unreachable!("worktree discovery uses a separate session lane")
         }
         UiCommand::CreateWorktreeWorkspace {
             repo_dir,
@@ -1133,17 +1181,27 @@ async fn handle_command(
             launch,
             cols,
             rows,
+            navigation,
         } => {
-            setup::launch_assignment(conn, sink, workspace_id, assignment, launch, cols, rows)
-                .await?;
+            setup::launch_assignment(
+                conn,
+                sink,
+                workspace_id,
+                assignment,
+                launch,
+                (cols, rows),
+                navigation,
+            )
+            .await?;
         }
         UiCommand::AddAgent {
             workspace_id,
             preset,
             cols,
             rows,
+            navigation,
         } => {
-            workspace::add_agent(conn, sink, workspace_id, preset, cols, rows).await?;
+            workspace::add_agent(conn, sink, workspace_id, preset, cols, rows, navigation).await?;
         }
         UiCommand::ReplaceAgentPreset {
             workspace_id,
@@ -1151,8 +1209,18 @@ async fn handle_command(
             preset,
             cols,
             rows,
+            navigation,
         } => {
-            replace_agent_preset(conn, sink, workspace_id, old_pane_id, preset, cols, rows).await?;
+            replace_agent_preset(
+                conn,
+                sink,
+                workspace_id,
+                old_pane_id,
+                preset,
+                (cols, rows),
+                navigation,
+            )
+            .await?;
         }
         UiCommand::PreviewImage { .. } => {}
         UiCommand::RunWorkspaceAction {

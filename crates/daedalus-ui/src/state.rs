@@ -153,6 +153,7 @@ pub struct AppState {
     pub focused_role: PaneRole,
     workspace_focus: HashMap<WorkspaceId, PaneRole>,
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
+    terminal_navigation: u64,
     pub image_preview: Option<(PaneId, daedalus_proto::rpc::ImagePreview)>,
     pub pending_image_preview: Option<(PaneId, uuid::Uuid)>,
     pub terminal_resize_ownership: bool,
@@ -263,6 +264,7 @@ impl AppState {
             sidebar_first: 0,
             workspace_focus: HashMap::new(),
             selected_panes: HashMap::new(),
+            terminal_navigation: 0,
             zoomed: true,
             remote_host: None,
             failure_recipients: None,
@@ -293,6 +295,7 @@ impl AppState {
 
     /// Toggles the scrollback search overlay for `pane_id`, closing modals if opening.
     pub fn toggle_search(&mut self, pane_id: PaneId) {
+        self.advance_terminal_navigation();
         if self
             .search
             .as_ref()
@@ -309,6 +312,7 @@ impl AppState {
     }
 
     pub fn focus_clicked_pane(&mut self, role: PaneRole) {
+        self.advance_terminal_navigation();
         if self
             .search
             .as_ref()
@@ -401,6 +405,9 @@ impl AppState {
         self.close_modal.close();
         self.action_palette.close();
         self.picker.open_with(preset);
+        self.picker.target = self
+            .active_workspace_id
+            .map(|id| (id, self.pane_id_for_role(PaneRole::Agent)));
     }
 
     /// Opens the Git worktree creator modal while ensuring other modals are closed.
@@ -409,6 +416,12 @@ impl AppState {
         self.picker.close();
         self.close_modal.close();
         self.worktree_modal.open();
+    }
+
+    fn retire_workspace_navigation(&mut self) {
+        self.picker.close();
+        self.worktree_modal.close();
+        self.advance_terminal_navigation();
     }
 
     /// Toggles the Git worktree creator modal, closing other modals if opening.
@@ -494,6 +507,7 @@ impl AppState {
         if let Some(previous) = self.active_workspace_id {
             self.workspace_focus.insert(previous, self.focused_role);
         }
+        self.retire_workspace_navigation();
         self.focused_role = self
             .workspace_focus
             .get(&id)
@@ -511,6 +525,7 @@ impl AppState {
 
     /// Repeating a role shortcut visits each live terminal assigned to that role.
     pub fn focus_role_shortcut(&mut self, role: PaneRole) {
+        self.advance_terminal_navigation();
         if self.focused_role == role
             && let Some(ws) = self.active_workspace()
             && let Some(current) = self.pane_id_for_role(role)
@@ -660,7 +675,10 @@ impl AppState {
     }
 
     pub fn pane_id_for_role(&self, role: PaneRole) -> Option<PaneId> {
-        let ws = self.active_workspace()?;
+        self.pane_id_in_workspace(self.active_workspace()?, role)
+    }
+
+    fn pane_id_in_workspace(&self, ws: &WorkspaceView, role: PaneRole) -> Option<PaneId> {
         if let Some(id) = self.selected_panes.get(&(ws.id, role))
             && self
                 .workspace_panes(ws)
@@ -793,7 +811,7 @@ impl AppState {
             }
         }
         if let Some((workspace, role, pane)) = adjacent {
-            self.select_session(workspace, role, pane);
+            self.select_session_automatically(workspace, role, pane);
         } else if focused {
             self.focus_available_session();
         }
@@ -814,6 +832,25 @@ impl AppState {
     }
 
     pub fn select_session(&mut self, workspace: WorkspaceId, role: PaneRole, pane: PaneId) {
+        self.advance_terminal_navigation();
+        self.select_session_automatically(workspace, role, pane);
+    }
+
+    pub fn advance_terminal_navigation(&mut self) -> u64 {
+        self.terminal_navigation = self.terminal_navigation.wrapping_add(1);
+        self.terminal_navigation
+    }
+
+    pub fn launch_selection_is_current(&self, workspace: WorkspaceId, navigation: u64) -> bool {
+        self.active_workspace_id == Some(workspace) && self.terminal_navigation == navigation
+    }
+
+    pub fn select_session_automatically(
+        &mut self,
+        workspace: WorkspaceId,
+        role: PaneRole,
+        pane: PaneId,
+    ) {
         self.select_role_pane(workspace, role, pane);
         if self.active_workspace_id == Some(workspace) {
             self.focused_role = role;
@@ -939,6 +976,9 @@ impl AppState {
             (PaneRole::Runner, FocusDirection::Up) => PaneRole::Service,
             (role, _) => role,
         };
+        if next != self.focused_role {
+            self.advance_terminal_navigation();
+        }
         self.focused_role = next;
         next
     }

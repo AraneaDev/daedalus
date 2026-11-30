@@ -161,6 +161,9 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::SearchCancel => {
+                if self.state.search.is_some() {
+                    self.state.advance_terminal_navigation();
+                }
                 self.state.close_search();
                 self.request_redraw();
             }

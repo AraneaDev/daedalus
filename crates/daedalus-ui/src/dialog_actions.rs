@@ -16,7 +16,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_worktree_modal(&mut self) {
+        let repository = self
+            .state
+            .active_workspace()
+            .map(|workspace| workspace.root_dir.clone())
+            .unwrap_or_else(|| self.folder_suggestion());
         self.state.open_worktree_modal();
+        self.state.worktree_modal.repository = Some(repository);
         self.discover_worktrees();
         self.request_redraw();
     }
@@ -28,7 +34,9 @@ impl DaedalusApp {
         {
             return;
         }
-        let repo_dir = self.worktree_repo_dir();
+        let Some(repo_dir) = self.state.worktree_modal.repository.clone() else {
+            return;
+        };
         let session = self.state.worktree_modal.session();
         if self.send_command(UiCommand::DiscoverWorktrees { session, repo_dir }) {
             let modal = &mut self.state.worktree_modal;
@@ -39,15 +47,8 @@ impl DaedalusApp {
         }
     }
 
-    fn worktree_repo_dir(&self) -> std::path::PathBuf {
-        self.state
-            .active_workspace()
-            .map(|workspace| workspace.root_dir.clone())
-            .unwrap_or_else(|| self.folder_suggestion())
-    }
-
     fn open_existing_worktree(&mut self) {
-        if self.state.connection != ConnectionState::Connected {
+        if self.state.connection != ConnectionState::Connected || !self.state.worktree_modal.open {
             return;
         }
         let Some(worktree) = self.state.worktree_modal.selected_worktree() else {
@@ -118,11 +119,13 @@ impl DaedalusApp {
         if self.state.connection != ConnectionState::Connected {
             return;
         }
+        let Some(repo_dir) = self.state.worktree_modal.repository.clone() else {
+            return;
+        };
         let Some(branch) = self.state.worktree_modal.branch_for_submit() else {
             self.request_redraw();
             return;
         };
-        let repo_dir = self.worktree_repo_dir();
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             repo_dir,
             branch,
@@ -134,16 +137,26 @@ impl DaedalusApp {
     }
 
     pub(super) fn apply_agent_preset(&mut self, preset: AgentPreset, add: bool) {
+        if !self.state.picker.open {
+            return;
+        }
+        let target = self.state.picker.target;
         self.state.picker.close();
-        let Some(workspace_id) = self.state.active_workspace_id else {
+        let Some((workspace_id, old_pane_id)) =
+            target.filter(|(id, _)| self.state.active_workspace_id == Some(*id))
+        else {
             self.show_toast("Open a workspace to launch an agent.", true);
             return;
         };
-        let old_pane_id = self.state.pane_id_for_role(PaneRole::Agent);
+        if !add && self.state.pane_id_for_role(PaneRole::Agent) != old_pane_id {
+            self.show_toast("The agent terminal changed. Open the picker again.", true);
+            return;
+        }
         let (cols, rows) = self
             .compute_current_layout()
             .and_then(|layout| layout.pane(PaneRole::Agent).map(|p| (p.cols, p.rows)))
             .unwrap_or((FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
+        let navigation = self.state.advance_terminal_navigation();
 
         self.send_command(if add {
             UiCommand::AddAgent {
@@ -151,6 +164,7 @@ impl DaedalusApp {
                 preset,
                 cols,
                 rows,
+                navigation,
             }
         } else {
             UiCommand::ReplaceAgentPreset {
@@ -159,6 +173,7 @@ impl DaedalusApp {
                 preset,
                 cols,
                 rows,
+                navigation,
             }
         });
         self.state.focused_role = PaneRole::Agent;

@@ -78,7 +78,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
             &sink,
             summary,
             Some(AgentPreset::Claude),
-            false,
+            super::PaneSelection::Unspecified,
         );
         let UiEvent::PaneSpawned {
             summary,
@@ -87,7 +87,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
         else {
             panic!("expected pane registration");
         };
-        assert!(!select_tab);
+        assert_eq!(select_tab, super::PaneSelection::Unspecified);
         assert_eq!(summary.launch_preset.as_deref(), expected);
     }
     conn.close().await;
@@ -298,6 +298,7 @@ async fn old_daemon_gets_no_new_requests() {
             vec![assignment("")],
             vec![],
             Default::default(),
+            0,
         ),
     )
     .await
@@ -404,6 +405,7 @@ async fn apply_stores_setup_on_daemon_when_supported() {
             entries.clone(),
             vec![],
             Default::default(),
+            0,
         ),
     )
     .await
@@ -470,6 +472,7 @@ async fn invalid_setup_on_new_daemon_is_rejected_locally() {
             invalid.clone(),
             vec![],
             Default::default(),
+            0,
         ),
     )
     .await
@@ -593,7 +596,15 @@ async fn saved_runner_launch_negotiates_identity_without_changing_ad_hoc_launch(
         let entry = assignment("Runner");
         let result = tokio::time::timeout(
             WAIT,
-            setup::launch_assignment(&conn, &sink, workspace_id, entry.clone(), launch, 80, 24),
+            setup::launch_assignment(
+                &conn,
+                &sink,
+                workspace_id,
+                entry.clone(),
+                launch,
+                (80, 24),
+                0,
+            ),
         )
         .await
         .unwrap();
@@ -635,8 +646,8 @@ async fn saved_shell_preset_uses_default_shell_while_literal_command_keeps_argv(
                 workspace_id,
                 entry.clone(),
                 AssignmentLaunch::Direct,
-                80,
-                24,
+                (80, 24),
+                0,
             )
             .await
             .is_err()

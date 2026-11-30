@@ -1,6 +1,6 @@
 use super::*;
 use daedalus_proto::{PaneStatus, PaneSummary, SetupInspection, WorkspaceInfo};
-use daedalus_ui::bridge::WorkbenchOperation;
+use daedalus_ui::bridge::{PaneSelection, WorkbenchOperation};
 use daedalus_ui::setup_review::SetupAction;
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 use std::sync::mpsc::{Receiver, channel};
@@ -835,7 +835,7 @@ fn dormant_workspaces_spawn_once_and_failure_forwarding_revalidates_agent_choice
     second.launch_preset = Some("claude".into());
     w.app.handle_daemon_event(UiEvent::PaneSpawned {
         summary: second,
-        select_tab: true,
+        select_tab: PaneSelection::Select,
     });
     w.app.handle_ui_action(UiAction::ForwardFailureToAgent);
     let choices = w.app.state.failure_recipients.take().unwrap();
@@ -903,14 +903,25 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
         entry.id.clone(),
     ));
     assert!(!w.app.state.settings.open);
-    assert!(
-        matches!(w.command(), UiCommand::LaunchAssignment { workspace_id, assignment, cols, rows, ..}
-            if workspace_id == id && assignment == entry && (cols, rows) == (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS))
-    );
+    let UiCommand::LaunchAssignment {
+        workspace_id,
+        assignment,
+        cols,
+        rows,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("expected runner launch");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(assignment, entry);
+    assert_eq!((cols, rows), (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
     w.app.handle_daemon_event(UiEvent::AssignmentStarted {
         workspace_id: id,
         pane_id: runner,
         assignment: entry.clone(),
+        navigation,
     });
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     assert_eq!(assignments::load_bindings(id).unwrap()[&runner], entry.id);
@@ -2314,7 +2325,7 @@ fn reopen_with_setup_creates_and_launches_agents_only() {
     // The setup only arrives on the workspace the daemon creates.
     let ws = reopen_first(&mut w, Some(stored_setup()));
     assert!(!w.app.state.workspace_form.open);
-    let UiCommand::LaunchStoredSetup(workspace_id) = w.command() else {
+    let UiCommand::LaunchStoredSetup { workspace_id, .. } = w.command() else {
         panic!("expected a launch without saving setup")
     };
     assert_eq!(workspace_id, ws.id);
@@ -2414,7 +2425,7 @@ fn reopen_failures_are_reported_where_the_user_is() {
         session,
         workspace: ws.clone(),
     });
-    assert!(matches!(w.command(), UiCommand::LaunchStoredSetup(_)));
+    assert!(matches!(w.command(), UiCommand::LaunchStoredSetup { .. }));
     w.app.handle_daemon_event(UiEvent::SetupApplied {
         workspace_id: ws.id,
         error: Some("agent missing".into()),
@@ -2462,8 +2473,8 @@ fn dismissed_reopen_still_applies_the_stored_setup() {
     start_screen_with_recent(&mut w, true);
     let ws = reopen_dismissed_then_form_reopened(&mut w, Some(stored_setup()));
     let applied = std::iter::from_fn(|| w.commands.try_recv().ok())
-        .find(|command| matches!(command, UiCommand::LaunchStoredSetup(_)));
-    let Some(UiCommand::LaunchStoredSetup(workspace_id)) = applied else {
+        .find(|command| matches!(command, UiCommand::LaunchStoredSetup { .. }));
+    let Some(UiCommand::LaunchStoredSetup { workspace_id, .. }) = applied else {
         panic!("the created workspace must get its setup")
     };
     assert_eq!(workspace_id, ws.id);
@@ -2918,6 +2929,7 @@ fn cargo_bar_runs_on_the_selected_workspace_without_taking_agent_focus() {
         let UiCommand::LaunchAssignment {
             workspace_id,
             assignment,
+            navigation,
             ..
         } = w.command()
         else {
@@ -2932,12 +2944,13 @@ fn cargo_bar_runs_on_the_selected_workspace_without_taking_agent_focus() {
         let pane = runner.id;
         w.app.handle_daemon_event(UiEvent::PaneSpawned {
             summary: runner,
-            select_tab: false,
+            select_tab: PaneSelection::Preserve,
         });
         w.app.handle_daemon_event(UiEvent::AssignmentStarted {
             workspace_id: id,
             pane_id: pane,
             assignment,
+            navigation,
         });
 
         assert_eq!(w.app.state.focused_pane_id(), Some(agent));

@@ -313,9 +313,13 @@ impl DaedalusApp {
                     assignments,
                     launch,
                     expected,
+                    navigation: self.state.advance_terminal_navigation(),
                 }
             }
-            SetupStep::LaunchStored => UiCommand::LaunchStoredSetup(workspace_id),
+            SetupStep::LaunchStored => UiCommand::LaunchStoredSetup {
+                workspace_id,
+                navigation: self.state.advance_terminal_navigation(),
+            },
         };
         self.setup.awaiting_mutation = self.setup_send(cmd, "Preparing workspace…");
     }

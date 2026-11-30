@@ -1,7 +1,7 @@
 use super::{DaedalusApp, play_notification_ping};
 use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
-    bridge::{UiCommand, UiEvent},
+    bridge::{PaneSelection, UiCommand, UiEvent},
     state::ConnectionState,
 };
 
@@ -347,14 +347,28 @@ impl DaedalusApp {
                 summary,
                 select_tab,
             } => {
-                self.state.register_pane(summary, select_tab);
+                match select_tab {
+                    PaneSelection::Unspecified => self.state.register_pane(summary, false),
+                    PaneSelection::Select => self.state.register_pane(summary, true),
+                    PaneSelection::IfCurrent(navigation)
+                        if self
+                            .state
+                            .launch_selection_is_current(summary.workspace_id, navigation) =>
+                    {
+                        self.state.register_pane(summary, true);
+                    }
+                    PaneSelection::Preserve | PaneSelection::IfCurrent(_) => {
+                        self.state.register_pane_preserving_tab(summary);
+                    }
+                }
                 self.schedule_resize_flush();
             }
             UiEvent::AssignmentStarted {
                 workspace_id,
                 pane_id,
                 assignment,
-            } => self.assignment_started(workspace_id, pane_id, assignment),
+                navigation,
+            } => self.assignment_started(workspace_id, pane_id, assignment, navigation),
             UiEvent::PaneClosed { pane_id } => {
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);

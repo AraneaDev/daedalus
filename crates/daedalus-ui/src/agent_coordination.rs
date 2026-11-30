@@ -2,7 +2,9 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Event, EventPage, Reply, Request};
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, Details, Editor, EditorKind, Field, Tab};
+use daedalus_ui::agent_board::{
+    self, Action, BoardLayout, Details, Editor, EditorKind, Field, Tab,
+};
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
@@ -378,13 +380,18 @@ impl DaedalusApp {
     }
 
     pub(super) fn activate_agent_board(&mut self, action: Action) {
-        let visible = agent_board::is_visible(&self.state);
         let page = if matches!(action, Action::Page(_)) {
             self.compute_current_layout()
                 .and_then(|layout| layout.agent_board)
+                .map(|board| (board.first, board.max_first))
         } else {
             None
         };
+        self.activate_agent_board_with_page(action, page);
+    }
+
+    fn activate_agent_board_with_page(&mut self, action: Action, page: Option<(usize, usize)>) {
+        let visible = agent_board::is_visible(&self.state);
         let workspace = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
         match action {
@@ -595,8 +602,7 @@ impl DaedalusApp {
             }
             Action::FollowUp(sequence) => self.open_task_follow_up(sequence),
             Action::Page(steps) => {
-                let (first, max_first) =
-                    page.map_or((0, 0), |board| (board.first, board.max_first));
+                let (first, max_first) = page.unwrap_or_default();
                 panel.first = first.saturating_add_signed(steps).min(max_first);
                 if !matches!(panel.focused, Some(Action::Page(_))) {
                     panel.focused = Some(
@@ -678,17 +684,20 @@ impl DaedalusApp {
             .focused
             .clone()
             .unwrap_or(Action::Toggle);
-        let current = self
+        let board = self
             .compute_current_layout()
-            .and_then(|layout| layout.agent_board)
+            .and_then(|layout| layout.agent_board);
+        let current = board
+            .as_ref()
             .and_then(|board| {
-                let mut actions = board.items.into_iter().filter_map(|item| item.action);
+                let mut actions = board.items.iter().filter_map(|item| item.action.as_ref());
                 let first = actions.next()?;
-                let still_visible = first == requested || actions.any(|action| action == requested);
+                let still_visible =
+                    first == &requested || actions.any(|action| action == &requested);
                 Some(if still_visible {
                     requested.clone()
                 } else {
-                    first
+                    first.clone()
                 })
             })
             .unwrap_or(requested);
@@ -715,6 +724,7 @@ impl DaedalusApp {
                 Key::Named(NamedKey::Enter) if !repeat => self.activate_agent_board(Action::Submit),
                 Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                     self.move_agent_board_focus(
+                        board.as_ref(),
                         current,
                         self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
                     );
@@ -731,47 +741,61 @@ impl DaedalusApp {
         }
         match key {
             Key::Named(NamedKey::Enter | NamedKey::Space) if !repeat => {
-                self.activate_agent_board(current)
+                let page = board.as_ref().map(|board| (board.first, board.max_first));
+                self.activate_agent_board_with_page(current, page)
             }
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let reverse = self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp);
-                self.move_agent_board_focus(current, reverse);
+                self.move_agent_board_focus(board.as_ref(), current, reverse);
             }
             _ => {}
         }
         true
     }
 
-    fn move_agent_board_focus(&mut self, current: Action, reverse: bool) {
-        let choices: Vec<_> = self
-            .compute_current_layout()
-            .and_then(|layout| layout.agent_board)
-            .into_iter()
-            .flat_map(|board| board.items)
-            .filter_map(|item| item.action)
+    fn move_agent_board_focus(
+        &mut self,
+        board: Option<&BoardLayout>,
+        current: Action,
+        reverse: bool,
+    ) {
+        let Some(board) = board else { return };
+        let choices: Vec<_> = board
+            .items
+            .iter()
+            .filter_map(|item| item.action.as_ref())
             .collect();
         if choices.is_empty() {
             return;
         }
         let index = choices
             .iter()
-            .position(|action| *action == current)
+            .position(|action| *action == &current)
             .unwrap_or(0);
         let next = if reverse {
             (index + choices.len() - 1) % choices.len()
         } else {
             (index + 1) % choices.len()
         };
-        self.focus_agent_board(choices[next].clone());
+        self.focus_agent_board_with_anchor(choices[next].clone(), Some(board.first));
     }
 
     pub(super) fn focus_agent_board(&mut self, action: Action) {
-        if matches!(self.state.agent_board.focused, Some(Action::Attention(_)))
-            && let Some(board) = self
-                .compute_current_layout()
+        let anchor = if matches!(self.state.agent_board.focused, Some(Action::Attention(_))) {
+            self.compute_current_layout()
                 .and_then(|layout| layout.agent_board)
+                .map(|board| board.first)
+        } else {
+            None
+        };
+        self.focus_agent_board_with_anchor(action, anchor);
+    }
+
+    fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<usize>) {
+        if matches!(self.state.agent_board.focused, Some(Action::Attention(_)))
+            && let Some(first) = anchor
         {
-            self.state.agent_board.first = board.first;
+            self.state.agent_board.first = first;
         }
         if matches!(action, Action::Field(..)) {
             self.activate_agent_board(action);

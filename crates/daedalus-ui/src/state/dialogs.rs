@@ -159,6 +159,7 @@ impl ActionPaletteState {
 pub struct PickerState {
     pub open: bool,
     pub selected_index: usize,
+    pub target: Option<(daedalus_proto::WorkspaceId, Option<daedalus_proto::PaneId>)>,
     session: u64,
 }
 
@@ -188,6 +189,7 @@ impl PickerState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.target = None;
     }
 
     pub fn move_up(&mut self) {
@@ -214,6 +216,7 @@ pub struct WorktreeModalState {
     session: u64,
     pub open: bool,
     pub branch_input: String,
+    pub repository: Option<std::path::PathBuf>,
     show_missing_branch: bool,
     pub worktrees: Vec<daedalus_proto::GitWorktreeInfo>,
     pub discovery_pending: bool,
@@ -273,6 +276,8 @@ impl WorktreeModalState {
         self.open = false;
         self.branch_input.clear();
         self.show_missing_branch = false;
+        self.repository = None;
+        self.discovery_pending = false;
     }
 
     pub fn toggle(&mut self) {

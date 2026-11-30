@@ -62,7 +62,9 @@ impl AppState {
             self.failure_recipients = None;
             self.action_palette.close();
             self.agent_board.scope.retire();
-            self.active_workspace_id = None;
+            if self.active_workspace_id.take().is_some() {
+                self.retire_workspace_navigation();
+            }
             self.focused_role = PaneRole::Agent;
             if let Some(ws) = self.workspaces.first() {
                 self.select_workspace(ws.id);
@@ -82,6 +84,7 @@ impl AppState {
             self.workspaces.push(ws);
         }
         if self.active_workspace_id.is_none() {
+            self.retire_workspace_navigation();
             self.active_workspace_id = Some(ws_id);
         }
     }
@@ -133,5 +136,20 @@ impl AppState {
             self.select_role_pane(summary.workspace_id, summary.role, summary.id);
         }
         self.cache_pane(summary);
+    }
+
+    pub fn register_pane_preserving_tab(&mut self, summary: PaneSummary) {
+        let workspace = summary.workspace_id;
+        let role = summary.role;
+        if let Some(previous) = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.id == workspace)
+            .and_then(|ws| self.pane_id_in_workspace(ws, role))
+        {
+            // Remember the implicit last pane before a new pane changes that fallback.
+            self.select_role_pane(workspace, role, previous);
+        }
+        self.register_pane(summary, false);
     }
 }
