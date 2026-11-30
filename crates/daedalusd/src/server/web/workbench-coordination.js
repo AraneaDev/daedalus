@@ -352,7 +352,7 @@ function activityRow(entry) {
   }
   return item;
 }
-function applyJournalSelection() {
+async function applyJournalSelection() {
   const selected = journalSelection;
   const grid = terminal.grid;
   if (!selected || !grid || selected.target !== paneId) return;
@@ -366,6 +366,16 @@ function applyJournalSelection() {
     announce("The terminal no longer retains that output.", true);
     return;
   }
-  void showTerminalRow(selected.row);
+  const showing = showTerminalRow(selected.row);
+  const request = terminal.historyRequest;
+  await showing;
+  if (paneId !== selected.target || request !== terminal.historyRequest ||
+      terminal.grid?.history_generation !== selected.history) return;
+  const row = screen.querySelector('[data-row="' + selected.row + '"]');
+  if (row) {
+    const bounds = row.getBoundingClientRect();
+    viewport.scrollTop += bounds.top - viewport.getBoundingClientRect().top -
+      (viewport.clientHeight - bounds.height) / 2;
+  }
 }
 document.addEventListener("workbench:grid", applyJournalSelection);

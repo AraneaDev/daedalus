@@ -826,6 +826,11 @@ test("Activity opens the retained row inside a bounded page of a tall terminal",
   await poll(() => Boolean(history()));
   assert.deepEqual([history().offset_from_bottom, history().count], [300, 200]);
   await output.getByText("Row 399", { exact: true }).waitFor({ state: "attached" });
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector("#terminal-viewport").getBoundingClientRect();
+    const row = document.querySelector('#screen [data-row="399"]').getBoundingClientRect();
+    return row.top >= viewport.top && row.bottom <= viewport.bottom;
+  });
 });
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
