@@ -59,7 +59,9 @@ impl ActionCall {
 
 /// Keep the serialized discriminant, advertised ID and mutation classification together.
 macro_rules! define_actions {
-    ($( $variant:ident $({ $( $field:ident : $field_type:ty ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
+    (@shape $field_type:ty) => { <$field_type>::shape() };
+    (@shape $field_type:ty => $field_shape:path) => { $field_shape() };
+    ($( $variant:ident $({ $( $field:ident : $field_type:ty $(=> $field_shape:path)? ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
         #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(tag = "action", deny_unknown_fields)]
         pub enum ActionRequest {
@@ -97,7 +99,7 @@ macro_rules! define_actions {
                     Some("action".into()),
                     $($((!<$field_type>::OPTIONAL).then(|| stringify!($field).into()),)*)?
                 ].into_iter().flatten().collect();
-                $($(properties.insert(stringify!($field).into(), <$field_type>::shape());)*)?
+                $($(properties.insert(stringify!($field).into(), define_actions!(@shape $field_type $(=> $field_shape)?));)*)?
                 schema::definition($id, $mutates, schema::object(properties.into(), required))
             }),*])
         }
@@ -140,17 +142,17 @@ define_actions! {
     DiscoverWorktrees { repo_dir: PathBuf } => "worktree.list", false;
     CreateWorktree { repo_dir: PathBuf, branch: String, intent: BranchIntent, options: PaneProvisionOptions } => "worktree.create", true;
     InspectSetup { root_dir: PathBuf, executables: Vec<String> } => "setup.inspect", false;
-    SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16, rows: u16 } => "setup.save_and_launch", true;
-    LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16, rows: u16 } => "setup.launch_reviewed", true;
+    SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.save_and_launch", true;
+    LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.launch_reviewed", true;
     LaunchRunner { workspace_id: WorkspaceId, expected: Assignment, cols: u16, rows: u16 } => "setup.launch_runner", true;
-    Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16, rows: u16 } => "setup.install", true;
-    SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16, rows: u16, env: HashMap<String,String> } => "terminal.spawn", true;
-    ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16, rows: u16 } => "terminal.replace_agent", true;
+    Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.install", true;
+    SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows, env: HashMap<String,String> } => "terminal.spawn", true;
+    ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.replace_agent", true;
     ClosePane { pane_id: PaneId } => "terminal.close", true;
     TerminalInput { pane_id: PaneId, text: String, submit: bool } => "terminal.input", true;
     TerminalBytes { pane_id: PaneId, data: Vec<u8> } => "terminal.send_bytes", true;
     TerminalPaste { pane_id: PaneId, text: String } => "terminal.paste", true;
-    TerminalResize { pane_id: PaneId, cols: u16, rows: u16 } => "terminal.resize", true;
+    TerminalResize { pane_id: PaneId, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.resize", true;
     TakeResizeOwnership { pane_id: PaneId } => "terminal.take_resize_ownership", true;
     TerminalSnapshot { pane_id: PaneId } => "terminal.snapshot", false;
     TerminalUpdates { pane_id: PaneId, after: Option<u64> } => "terminal.updates", false;
@@ -173,7 +175,7 @@ define_actions! {
     WidgetResults { workspace_id: WorkspaceId } => "widget.results", false;
     WidgetRefresh { workspace_id: WorkspaceId, widget: String } => "widget.refresh", true;
     WidgetInvoke { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: String } => "widget.invoke", true;
-    WidgetActivate { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: Option<String>, cols: u16, rows: u16 } => "widget.activate", true;
+    WidgetActivate { workspace_id: WorkspaceId, widget: String, revision: u64, action_id: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "widget.activate", true;
     ListTemplates {} => "widget.template.list", false;
     UpdateTemplates { revision: u64, templates: Vec<WidgetTemplate> } => "widget.template.update", true;
     DecodeTemplate { text: String } => "widget.template.decode", false;

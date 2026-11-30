@@ -1044,7 +1044,7 @@ async fn live_http_rejects_mismatched_and_oversized_action_bodies_before_mutatin
 #[tokio::test]
 async fn client_local_http_registration_receipts_and_journal_are_isolated() {
     use daedalus_proto::actions_v2::client_local::{
-        ClientCommand, ClientReply, Completion, Output, Receipt, Status,
+        ClientCommand, ClientReply, ClientType, Completion, Output, Receipt, Status,
     };
     use daedalus_proto::actions_v2::{ActionReply, ActionValue, EventPage};
     let web = LiveWorkbench::start().await;
@@ -1090,14 +1090,40 @@ async fn client_local_http_registration_receipts_and_journal_are_isolated() {
         StatusCode::FORBIDDEN
     );
     let tab: Value = json_ok(post(register, &web.bearer, registration.to_string()).await);
+    let second_session = Uuid::new_v4();
     let second_tab: Value = json_ok(
         post(
             register,
             &web.bearer,
-            json!({"session_id": Uuid::new_v4(), "clipboard": true}).to_string(),
+            json!({"session_id": second_session, "clipboard": true}).to_string(),
         )
         .await,
     );
+    let listing = ActionCall {
+        session_id: None,
+        request_id: None,
+        request: V2Request::ListClientSessions {},
+    };
+    let ActionReply {
+        result: ActionValue::ClientSessions(sessions),
+        ..
+    } = json_ok(web.call(&listing, "Bearer automation-key").await)
+    else {
+        panic!("client session list")
+    };
+    let mut expected_sessions = [session, second_session];
+    expected_sessions.sort_unstable();
+    assert_eq!(sessions.len(), expected_sessions.len());
+    for (entry, expected) in sessions.iter().zip(expected_sessions) {
+        assert_eq!(entry.session_id, expected);
+        assert_eq!(entry.client_type, ClientType::Browser);
+        assert!(
+            entry
+                .capabilities
+                .iter()
+                .any(|id| id == "clipboard.write_text")
+        );
+    }
     let owner = format!("Bearer {}", tab["credential"].as_str().unwrap());
     let wrong_owner = format!("Bearer {}", second_tab["credential"].as_str().unwrap());
     let initial: EventPage = json_ok(web.get("/api/v2/events").await);

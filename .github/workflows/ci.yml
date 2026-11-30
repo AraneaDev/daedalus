@@ -110,6 +110,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Install source checkers
         run: |
           python3 -m venv "$RUNNER_TEMP/quality-env"

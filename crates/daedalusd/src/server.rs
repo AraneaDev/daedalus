@@ -1,6 +1,8 @@
 mod action_auth;
 mod actions;
 mod legacy_actions;
+#[cfg(unix)]
+mod runtime_directory;
 mod subscription;
 mod task_exit;
 mod web;
@@ -119,6 +121,12 @@ impl DaemonServer {
             ExternalHookServer::validate_endpoint(events_path)?;
         }
         let auth_token = auth_token.filter(|token| !token.is_empty());
+        #[cfg(unix)]
+        runtime_directory::prepare_if_managed(
+            &runtime_dir,
+            &endpoint,
+            events_socket_path.as_deref(),
+        )?;
         std::fs::create_dir_all(&runtime_dir)?;
 
         let shell_integration = ShellIntegration::prepare(&runtime_dir)?;

@@ -21,10 +21,18 @@ pub(crate) enum RepoLink {
 
 const DISK_CACHE_CAPACITY: usize = 128;
 
+#[derive(PartialEq, Eq)]
+enum WorkspaceRead {
+    Foreground,
+    Scheduled,
+}
+
 #[derive(Default)]
 struct Memory {
     workspaces: HashMap<WorkspaceId, Arc<WorkbenchState>>,
     insertion_order: VecDeque<WorkspaceId>,
+    missing_workspaces: HashSet<WorkspaceId>,
+    missing_insertion_order: VecDeque<WorkspaceId>,
     library: Option<Arc<WidgetLibrary>>,
     #[cfg(test)]
     workspace_reads: usize,
@@ -39,6 +47,24 @@ impl Memory {
     fn forget(&mut self, id: WorkspaceId) {
         self.workspaces.remove(&id);
         self.insertion_order.retain(|entry| *entry != id);
+        self.forget_missing(id);
+    }
+
+    fn forget_missing(&mut self, id: WorkspaceId) {
+        if self.missing_workspaces.remove(&id) {
+            self.missing_insertion_order.retain(|entry| *entry != id);
+        }
+    }
+
+    fn remember_missing(&mut self, id: WorkspaceId) {
+        // Give absent files their own budget so they cannot evict saved documents.
+        if self.missing_insertion_order.len() == DISK_CACHE_CAPACITY
+            && let Some(oldest) = self.missing_insertion_order.pop_front()
+        {
+            self.missing_workspaces.remove(&oldest);
+        }
+        self.missing_insertion_order.push_back(id);
+        self.missing_workspaces.insert(id);
     }
 }
 
@@ -89,15 +115,39 @@ impl WorkbenchStore {
         setup: Option<PersistedWorkspaceSetup>,
         is_open: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<WorkbenchState, ProtoError> {
+        let state = self
+            .read_open_workspace(id, setup, is_open, WorkspaceRead::Foreground)
+            .await?;
+        Ok(state.unwrap_or(WorkbenchState {
+            revision: 0,
+            document: initial,
+            repo_baseline: None,
+        }))
+    }
+
+    pub async fn scheduled_workspace(
+        &self,
+        id: WorkspaceId,
+        setup: Option<PersistedWorkspaceSetup>,
+        is_open: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<Option<WorkbenchState>, ProtoError> {
+        self.read_open_workspace(id, setup, is_open, WorkspaceRead::Scheduled)
+            .await
+    }
+
+    async fn read_open_workspace(
+        &self,
+        id: WorkspaceId,
+        setup: Option<PersistedWorkspaceSetup>,
+        is_open: impl FnOnce() -> bool + Send + 'static,
+        mode: WorkspaceRead,
+    ) -> Result<Option<WorkbenchState>, ProtoError> {
         self.access(StorageKey::Workspace(id), move |store| {
+            // Check membership under the key gate so close always wins eviction.
             if !is_open() {
                 return Err(ProtoError::WorkspaceNotFound(id));
             }
-            Ok(store.read_workspace(id, setup)?.unwrap_or(WorkbenchState {
-                revision: 0,
-                document: initial,
-                repo_baseline: None,
-            }))
+            store.read_workspace(id, setup, mode)
         })
         .await
     }
@@ -111,7 +161,7 @@ impl WorkbenchStore {
         setup: Option<PersistedWorkspaceSetup>,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
         self.access(StorageKey::Workspace(id), move |store| {
-            let current = store.read_workspace(id, setup)?;
+            let current = store.read_workspace(id, setup, WorkspaceRead::Foreground)?;
             let actual = current.as_ref().map_or(0, |state| state.revision);
             if revision.is_some_and(|expected| actual != expected)
                 || revision.is_none() && actual != 0
@@ -256,6 +306,11 @@ impl WorkbenchStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn cold_workspace_reads(&self) -> usize {
+        self.lock_memory().unwrap().workspace_reads
+    }
+
     fn lock_memory(&self) -> Result<MutexGuard<'_, Memory>, ProtoError> {
         self.memory
             .lock()
@@ -276,6 +331,7 @@ impl WorkbenchStore {
     fn remember(&self, id: WorkspaceId, state: &WorkbenchState) -> Result<(), ProtoError> {
         let cached = Arc::new(state.clone());
         let mut memory = self.lock_memory()?;
+        memory.forget_missing(id);
         // Without a directory the map itself is the authoritative store.
         if self.directory.is_some() && !memory.workspaces.contains_key(&id) {
             if memory.insertion_order.len() == DISK_CACHE_CAPACITY
@@ -293,18 +349,29 @@ impl WorkbenchStore {
         &self,
         id: WorkspaceId,
         setup: Option<PersistedWorkspaceSetup>,
+        mode: WorkspaceRead,
     ) -> Result<Option<WorkbenchState>, ProtoError> {
-        let cached = self.lock_memory()?.workspaces.get(&id).cloned();
-        #[cfg(test)]
-        if cached.is_none() && self.directory.is_some() {
-            self.lock_memory()?.record_cold_workspace_read();
-        }
+        let cached = {
+            let memory = self.lock_memory()?;
+            // Foreground reads and writes still check for newly created files.
+            if mode == WorkspaceRead::Scheduled && memory.missing_workspaces.contains(&id) {
+                return Ok(None);
+            }
+            memory.workspaces.get(&id).cloned()
+        };
         let mut state = if let Some(state) = cached {
             Some((*state).clone())
         } else {
-            let state = load_json(self.workspace_path(id).as_deref())?;
+            let Some(path) = self.workspace_path(id) else {
+                return Ok(None);
+            };
+            #[cfg(test)]
+            self.lock_memory()?.record_cold_workspace_read();
+            let state = load_json(Some(&path))?;
             if let Some(raw) = &state {
                 self.remember(id, raw)?;
+            } else if mode == WorkspaceRead::Scheduled {
+                self.lock_memory()?.remember_missing(id);
             }
             state
         };
@@ -515,6 +582,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduled_workbench_misses_keep_saved_documents_warm() {
+        let root = tempfile::tempdir().unwrap();
+        let store = WorkbenchStore::new(Some(root.path().into()));
+        let saved = WorkspaceId::new();
+        let raw = WorkbenchState {
+            revision: 2,
+            document: WorkspaceDocument::new("Saved".into()),
+            repo_baseline: None,
+        };
+        write_json_atomic(&store.workspace_path(saved).unwrap(), &raw).unwrap();
+        assert_eq!(
+            store
+                .scheduled_workspace(saved, None, || true)
+                .await
+                .unwrap(),
+            Some(raw.clone())
+        );
+
+        for _ in 0..DISK_CACHE_CAPACITY {
+            assert_eq!(
+                store
+                    .scheduled_workspace(WorkspaceId::new(), None, || true)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+
+        let reads = store.cold_workspace_reads();
+        assert_eq!(
+            store
+                .scheduled_workspace(saved, None, || true)
+                .await
+                .unwrap(),
+            Some(raw)
+        );
+        assert_eq!(store.cold_workspace_reads(), reads);
+    }
+
+    #[tokio::test]
+    async fn foreground_workbench_read_rechecks_a_scheduled_miss() {
+        let root = tempfile::tempdir().unwrap();
+        let store = WorkbenchStore::new(Some(root.path().into()));
+        let id = WorkspaceId::new();
+        for _ in 0..3 {
+            assert_eq!(
+                store.scheduled_workspace(id, None, || true).await.unwrap(),
+                None
+            );
+        }
+        assert_eq!(store.cold_workspace_reads(), 1);
+
+        let raw = WorkbenchState {
+            revision: 7,
+            document: WorkspaceDocument::new("Added file".into()),
+            repo_baseline: None,
+        };
+        write_json_atomic(&store.workspace_path(id).unwrap(), &raw).unwrap();
+
+        let initial = WorkspaceDocument::new("Initial".into());
+        assert_eq!(
+            store.workspace(id, initial, None, || true).await.unwrap(),
+            raw
+        );
+        assert_eq!(
+            store.scheduled_workspace(id, None, || true).await.unwrap(),
+            Some(raw)
+        );
+        assert_eq!(store.cold_workspace_reads(), 2);
+    }
+
+    #[tokio::test]
+    async fn scheduled_workbench_read_retries_invalid_saved_data() {
+        let root = tempfile::tempdir().unwrap();
+        let store = WorkbenchStore::new(Some(root.path().into()));
+        let id = WorkspaceId::new();
+        let path = store.workspace_path(id).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        assert!(matches!(
+            store.scheduled_workspace(id, None, || true).await,
+            Err(ProtoError::IoError(_))
+        ));
+
+        let raw = WorkbenchState {
+            revision: 3,
+            document: WorkspaceDocument::new("Repaired file".into()),
+            repo_baseline: None,
+        };
+        write_json_atomic(&path, &raw).unwrap();
+        assert_eq!(
+            store.scheduled_workspace(id, None, || true).await.unwrap(),
+            Some(raw)
+        );
+        assert_eq!(store.cold_workspace_reads(), 2);
+    }
+
+    #[tokio::test]
     async fn restored_workbench_cache_discards_stale_scheduler_reads_on_close() {
         use crate::workbench::scheduler::WidgetCommands;
         let root = tempfile::tempdir().unwrap();
@@ -528,19 +692,15 @@ mod tests {
         let path = store.workspace_path(id).unwrap();
         write_json_atomic(&path, &raw).unwrap();
         let registration = Arc::new(WidgetCommands::default());
-        store
-            .workspace(id, raw.document.clone(), None, || true)
-            .await
-            .unwrap();
+        store.scheduled_workspace(id, None, || true).await.unwrap();
         let pending = {
             let store = store.clone();
             let snapshot = registration.clone();
-            let initial = raw.document.clone();
             let (resume, paused) = tokio::sync::oneshot::channel();
             let reader = tokio::spawn(async move {
                 paused.await.unwrap();
                 store
-                    .workspace(id, initial, None, move || snapshot.is_open())
+                    .scheduled_workspace(id, None, move || snapshot.is_open())
                     .await
             });
             (resume, reader)
@@ -618,7 +778,7 @@ mod tests {
                     }],
                 };
                 let observed = store
-                    .read_workspace(id, Some(setup.clone()))
+                    .read_workspace(id, Some(setup.clone()), WorkspaceRead::Foreground)
                     .unwrap()
                     .unwrap();
                 if revision > raw.revision {
@@ -628,7 +788,12 @@ mod tests {
                     assert_eq!(observed, raw);
                 }
             }
-            assert_eq!(store.read_workspace(id, None).unwrap(), Some(raw.clone()));
+            assert_eq!(
+                store
+                    .read_workspace(id, None, WorkspaceRead::Foreground)
+                    .unwrap(),
+                Some(raw.clone())
+            );
             assert_eq!(store.memory.lock().unwrap().workspace_reads, 1);
         }
         std::fs::remove_file(&path).unwrap();
@@ -641,7 +806,12 @@ mod tests {
                 .await,
             Err(ProtoError::IoError(_))
         ));
-        assert_eq!(store.read_workspace(id, None).unwrap(), Some(raw));
+        assert_eq!(
+            store
+                .read_workspace(id, None, WorkspaceRead::Foreground)
+                .unwrap(),
+            Some(raw)
+        );
         assert_eq!(store.memory.lock().unwrap().workspace_reads, 1);
     }
 }

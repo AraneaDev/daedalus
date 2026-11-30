@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 pub(super) fn should_auto_spawn_daemon(
     auto_spawn_daemon: bool,
@@ -68,18 +68,26 @@ fn resolve_daemon_binary(current_exe: Option<&Path>) -> PathBuf {
 pub(super) fn spawn_daemon_detached(
     socket_path: &Path,
     auth_token: Option<&str>,
-) -> std::io::Result<PathBuf> {
+) -> std::io::Result<(PathBuf, Child)> {
     let exe = std::env::current_exe().ok();
     let bin = resolve_daemon_binary(exe.as_deref());
-    let _child = spawn_daemon_at(&bin, socket_path, auth_token)?;
-    Ok(bin)
+    let child = spawn_daemon_at(&bin, socket_path, auth_token)?;
+    Ok((bin, child))
+}
+
+pub(super) fn daemon_startup_error(daemon: &mut Option<Child>) -> Option<String> {
+    let status = daemon.as_mut()?.try_wait().ok().flatten()?;
+    *daemon = None;
+    Some(format!(
+        "daedalusd exited before the workbench could connect ({status}). Start it in a terminal for details."
+    ))
 }
 
 fn spawn_daemon_at(
     bin: &Path,
     socket_path: &Path,
     auth_token: Option<&str>,
-) -> std::io::Result<std::process::Child> {
+) -> std::io::Result<Child> {
     let mut cmd = Command::new(bin);
     if let Some(token) = auth_token {
         cmd.env("DAEDALUS_AUTH_TOKEN", token);
@@ -221,5 +229,17 @@ printf started > \"$2\"
                 .kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_daemon_startup_error_is_reported_once() {
+        let mut child = Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+        let mut daemon = Some(child);
+        let error = daemon_startup_error(&mut daemon).unwrap();
+        assert!(error.contains("exited before the workbench could connect"));
+        assert!(error.contains('7'));
+        assert!(daemon_startup_error(&mut daemon).is_none());
     }
 }

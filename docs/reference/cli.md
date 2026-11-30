@@ -53,7 +53,8 @@ or `setup.launch_reviewed` to retry assignments from a saved setup baseline. The
 is still available with `daedalus-ctl rpc list`, and plain v1 action objects remain accepted.
 
 Legacy `pane spawn` and `pane resize` allow tall or wide terminals with up to
-262,144 visible cells. Typed actions accept up to 320 columns and 120 rows.
+262,144 visible cells, as does `setup.launch_runner`. The other typed actions that
+set terminal dimensions accept 1–320 columns and 1–120 rows.
 
 ## Loopback HTTP API
 

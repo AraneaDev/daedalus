@@ -1133,6 +1133,13 @@ impl DaedalusApp {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    // SAFETY: startup is still single-threaded. Clap has copied the credential for
+    // RPC authentication and the daemon launch before any desktop helpers start.
+    unsafe {
+        std::env::remove_var("DAEDALUS_AUTH_TOKEN");
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -1142,7 +1149,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let args = Args::parse();
     let ui_config = UiConfig::load(args.config.as_deref());
     let default_agent = args.agent.unwrap_or(ui_config.default_agent);
     let socket_path = args.socket.unwrap_or_else(default_socket_path);

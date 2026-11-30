@@ -30,7 +30,9 @@ use daedalus_proto::{
     PaneSummary, PortMapping, ProtoError, ResponsePayload, SearchMatch, ServerEvent, WorkspaceId,
     WorkspaceInfo, WorkspaceManifest,
 };
-use launch::{connect_endpoint, should_auto_spawn_daemon, spawn_daemon_detached};
+use launch::{
+    connect_endpoint, daemon_startup_error, should_auto_spawn_daemon, spawn_daemon_detached,
+};
 use rpc::{RpcConnection, RpcError};
 use session_init::initialize_session;
 use tokio::sync::{mpsc, watch};
@@ -657,12 +659,14 @@ async fn run_bridge(
     let resize_claims = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut backoff = INITIAL_BACKOFF;
     let mut spawn_attempted = false;
+    let mut starting_daemon = None;
 
     loop {
         match connect_endpoint(&config.socket_path).await {
             Ok((stream, tunnel)) => {
                 backoff = INITIAL_BACKOFF;
                 spawn_attempted = false;
+                starting_daemon = None;
                 let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
                 conn.session_id = session_id;
                 conn.resize_claims = Arc::clone(&resize_claims);
@@ -728,6 +732,13 @@ async fn run_bridge(
                     error = %err,
                     "unable to connect to daedalusd"
                 );
+                if let Some(message) = daemon_startup_error(&mut starting_daemon) {
+                    warn!("{message}");
+                    sink.emit(UiEvent::Toast {
+                        message,
+                        is_error: true,
+                    });
+                }
                 if should_auto_spawn_daemon(
                     config.auto_spawn_daemon,
                     spawn_attempted,
@@ -735,7 +746,8 @@ async fn run_bridge(
                 ) {
                     spawn_attempted = true;
                     match spawn_daemon_detached(&config.socket_path, config.auth_token.as_deref()) {
-                        Ok(bin) => {
+                        Ok((bin, child)) => {
+                            starting_daemon = Some(child);
                             info!(
                                 binary = %bin.display(),
                                 socket = %config.socket_path.display(),

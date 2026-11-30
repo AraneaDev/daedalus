@@ -1,8 +1,9 @@
 use super::{DefaultPanes, Registry};
 use crate::pane_actor::PaneHandle;
 use daedalus_proto::actions::{
-    ActionEventPage, ActionOrigin, ActionRequest, ActionResult, PaneProvisionOptions,
-    PaneProvisionOutcome, ProvisionState,
+    ActionEventPage, ActionOrigin, ActionRequest, ActionResult, MAX_TERMINAL_COLS,
+    MAX_TERMINAL_ROWS, MIN_TERMINAL_DIMENSION, PaneProvisionOptions, PaneProvisionOutcome,
+    ProvisionState,
 };
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
 
@@ -227,12 +228,15 @@ impl Registry {
 }
 
 pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), ProtoError> {
-    if (1..=320).contains(&cols) && (1..=120).contains(&rows) {
+    if (MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_COLS).contains(&cols)
+        && (MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_ROWS).contains(&rows)
+    {
         Ok(())
     } else {
-        Err(ProtoError::InvalidRequest(
-            "Terminal dimensions must be within 1–320 columns and 1–120 rows.".into(),
-        ))
+        Err(ProtoError::InvalidRequest(format!(
+            "Terminal dimensions must be within {MIN_TERMINAL_DIMENSION}–{MAX_TERMINAL_COLS} \
+             columns and {MIN_TERMINAL_DIMENSION}–{MAX_TERMINAL_ROWS} rows."
+        )))
     }
 }
 

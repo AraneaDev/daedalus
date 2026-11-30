@@ -13,6 +13,18 @@ clients. The installed Windows smoke exercises the authenticated transport and w
 reconnection. A direct TCP token authenticates connections. Use SSH when the transport
 itself must be protected on an untrusted network.
 
+## Managed Unix runtime directory
+
+The daemon creates its managed socket and shell-assets directory with mode `0700` on Unix.
+It checks ownership, directory type, and the parent path before writing shell assets or
+binding managed sockets. It tightens a trusted older directory to mode `0700` when other
+users lack write access to it or cannot traverse its immediate parent.
+
+If the startup error asks you to move an existing path aside, stop the daemon and move the
+path named in the error before starting it again. If the error identifies an unsafe parent,
+correct its ownership or permissions, or configure a trusted location. Use `--runtime-dir`,
+`--socket`, and `--events-socket` to specify custom paths.
+
 ## Unreadable workspace snapshots
 
 The daemon preserves the original bytes of a rejected startup snapshot. Workspace creation
@@ -46,11 +58,12 @@ logic are caught.
 ## Managed plan write holds
 
 Managed plans serialize approved write attempts within a workspace. A disconnected pane or
-restarted daemon can leave a writer running, so the plan keeps the write hold until recovery
-is confirmed for that attempt. Unresolved holds can survive cancellation and continue to
-block managed write claims in subsequent plans until recovery.
+restarted daemon can leave a writer running, so the plan keeps the write hold until the
+daemon verifies the stop or an operator confirms it. Unresolved holds can survive cancellation
+and block managed write claims in subsequent plans until recovery.
 
-The hold is a scheduling guard. An operator verifies the old process has stopped before
-releasing it. The [Agent Board contract](agent-board.md) describes the interaction, and the
+The hold is a scheduling guard. When the daemon asks for confirmation, verify that the old
+process has stopped before releasing the hold. The [Agent Board contract](agent-board.md)
+describes the interaction, and the
 [agent coordination guide](../guide/agent-coordination.md#recover-an-interrupted-writer)
 describes the operator steps.

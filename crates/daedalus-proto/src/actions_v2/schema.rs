@@ -1,6 +1,9 @@
 use super::client_local::{self, DocumentKind, Receipt};
 use super::{BranchIntent, EventCursor, SettingsScope};
-use crate::actions::{ActionDefinition, DefaultAgent, PaneProvisionOptions};
+use crate::actions::{
+    ActionDefinition, DefaultAgent, MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, MIN_TERMINAL_DIMENSION,
+    PaneProvisionOptions,
+};
 use crate::{
     ActivityCursor, ActivityPage,
     agent_bus::{ApprovalMode, Outcome},
@@ -25,6 +28,14 @@ pub(super) trait Shape {
 pub(super) fn object(properties: Value, required: Vec<String>) -> Value {
     json!({"type": "object", "additionalProperties": false,
         "properties": properties, "required": required})
+}
+
+pub(super) fn terminal_cols() -> Value {
+    json!({"type": "integer", "minimum": MIN_TERMINAL_DIMENSION, "maximum": MAX_TERMINAL_COLS})
+}
+
+pub(super) fn terminal_rows() -> Value {
+    json!({"type": "integer", "minimum": MIN_TERMINAL_DIMENSION, "maximum": MAX_TERMINAL_ROWS})
 }
 
 fn fields(properties: Value) -> Value {
@@ -120,8 +131,8 @@ shape!(
     PaneProvisionOptions,
     fields(json!({
         "agent": DefaultAgent::shape(),
-        "cols": {"type": "integer", "minimum": 1, "maximum": 320},
-        "rows": {"type": "integer", "minimum": 1, "maximum": 120},
+        "cols": terminal_cols(),
+        "rows": terminal_rows(),
         "launch_project_commands": bool::shape()
     }))
 );

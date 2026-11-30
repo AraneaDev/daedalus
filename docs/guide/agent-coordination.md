@@ -141,15 +141,22 @@ scheduling. Agents still need to follow them in their own terminals.
 
 If a writer goes offline or the daemon restarts, the plan can retain a write hold.
 Cancelling the plan closes its coordination record and can leave that hold in place.
-If **Needs you** asks you to verify a stop, close the old writer's Daedalus pane if it
-still exists. Verify that the writer and any remaining child processes have stopped
-before confirming. Once the hold clears, another writer can claim work.
+If **Needs you** shows a write hold and the old writer's pane still exists, open that
+terminal and close it. Check the board again. The daemon can clear a hold when it verifies
+the stop. If it still asks for confirmation, verify that the writer and any remaining
+child processes have stopped before confirming.
 
-On the CLI, use the current attempt ID to recover a task in an active plan. Use the old
-pane ID to clear a retained hold from a cancelled plan after verifying the stop.
+For an active task in the desktop app, open **Review recovery**, choose the same assignee
+or a teammate, and select **Retry task** or **Reassign task**. For a cancelled plan with a
+remaining hold, open **Review stop confirmation** and select **Resume write scheduling**
+after verifying the stop.
+
+On the CLI, use the current attempt ID to recover a task in an active plan. Add
+`--confirm-stopped` only if the daemon needs confirmation and you have verified the stop.
+Use the old pane ID to clear a cancelled writer's hold if it remains after you verify the stop.
 
 ```sh
-daedalus-ctl agent plan recover PLAN_ID TASK_ID ATTEMPT_ID --confirm-stopped
+daedalus-ctl agent plan recover PLAN_ID TASK_ID ATTEMPT_ID
 daedalus-ctl agent plan confirm-stopped PANE_ID
 ```
 
