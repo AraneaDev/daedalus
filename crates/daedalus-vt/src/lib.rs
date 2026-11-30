@@ -73,6 +73,8 @@ pub trait VtEngine: Send {
     fn snapshot(&self, pane_id: PaneId, seq: u64) -> GridSnapshot;
     fn terminal_modes(&self) -> TerminalModes;
     fn scrollback_len(&self) -> usize;
+    /// Returns up to `count` rows ending at the requested offset, clamped so
+    /// a page smaller than the viewport can still reach the oldest history.
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow>;
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch>;
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta>;
@@ -517,6 +519,33 @@ mod tests {
             row_texts(vt.scrollback_window(999, 3)),
             vec!["line0", "line1", "line2"]
         );
+    }
+
+    #[test]
+    fn bounded_scrollback_window_reaches_oldest_rows_of_tall_viewport() {
+        let config = VtConfig {
+            cols: 12,
+            rows: 300,
+            scrollback_limit: 100,
+        };
+
+        fn exercise(mut vt: Box<dyn VtEngine>) {
+            let output = (0..400)
+                .map(|row| format!("line-{row:03}"))
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            vt.feed(output.as_bytes());
+            assert_eq!(vt.scrollback_len(), 100);
+            let oldest = vt.search("line-000", true)[0].abs_row;
+            let window = vt.scrollback_window(200, 200);
+            assert_eq!(window.len(), 200);
+            assert_eq!(window[0].abs_row, oldest);
+            assert_eq!(vt.scrollback_window(999, 200), window);
+        }
+
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
     }
 
     #[test]

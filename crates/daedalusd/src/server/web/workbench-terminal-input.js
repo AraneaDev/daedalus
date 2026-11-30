@@ -2,7 +2,7 @@
 
 function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
-  execute, announce, pollTerminal, followLive, showHistory, metrics,
+  execute, announce, pollTerminal, followLive, showHistory, historyPageSize, metrics,
   openSearch, focusTerminalCapture, selectedTerminalText, writeClipboard,
 }) {
   const encoder = new TextEncoder();
@@ -157,7 +157,7 @@ function createTerminalInput({
     if (event.metaKey || (shortcut && control === "v") || (event.shiftKey && event.key === "Tab")) return;
     if (event.shiftKey && ["PageUp", "PageDown"].includes(event.key)) {
       event.preventDefault();
-      void showHistory(historyOffset() + (event.key === "PageUp" ? 1 : -1) * (currentGrid()?.rows ?? 0));
+      void showHistory(historyOffset() + (event.key === "PageUp" ? 1 : -1) * historyPageSize());
       return;
     }
     const data = keySequence(event);
@@ -249,8 +249,7 @@ function createTerminalInput({
     if (mouseModes() && !event.shiftKey) event.preventDefault();
   });
   viewport.addEventListener("wheel", (event) => {
-    const grid = currentGrid();
-    if (!grid || event.deltaY === 0 || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    if (!currentGrid() || event.deltaY === 0 || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     const modes = mouseModes();
     if (modes && !event.shiftKey && mouseReport(event, event.deltaY < 0 ? 64 : 65, "wheel")) {
       event.preventDefault();
@@ -261,7 +260,7 @@ function createTerminalInput({
     if (!historyOffset() && event.deltaY > 0) return;
     event.preventDefault();
     const magnitude = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.ceil(Math.abs(event.deltaY) / metrics().line) : Math.abs(event.deltaY);
-    void showHistory(historyOffset() + Math.min(grid.rows, Math.max(1, magnitude)) * -Math.sign(event.deltaY));
+    void showHistory(historyOffset() + Math.min(historyPageSize(), Math.max(1, magnitude)) * -Math.sign(event.deltaY));
   }, { passive: false });
 
   async function copyText(text) {

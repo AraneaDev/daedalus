@@ -150,7 +150,8 @@ impl VtEngine for GhosttyVt {
     }
 
     fn scrollback_window(&self, offset_from_bottom: usize, count: usize) -> Vec<GridRow> {
-        let end = self.total() - offset_from_bottom.min(self.scrollback_len());
+        let oldest_page = self.scrollback_len() + usize::from(self.info.rows).saturating_sub(count);
+        let end = self.total() - offset_from_bottom.min(oldest_page);
         let start = end.saturating_sub(count).max(self.first_visible_history());
         (start..end)
             .enumerate()

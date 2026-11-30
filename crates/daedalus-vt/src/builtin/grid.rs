@@ -557,7 +557,8 @@ impl Grid {
             return Vec::new();
         }
         let total = self.scrollback.len() + self.viewport.len();
-        let clamped_offset = offset_from_bottom.min(self.scrollback.len());
+        let oldest_page = self.scrollback.len() + self.viewport.len().saturating_sub(count);
+        let clamped_offset = offset_from_bottom.min(oldest_page);
         let end = total.saturating_sub(clamped_offset);
         let start = end.saturating_sub(count);
         let mut out = Vec::with_capacity(end.saturating_sub(start));

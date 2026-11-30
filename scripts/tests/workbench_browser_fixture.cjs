@@ -68,6 +68,10 @@ async function start(t, workspace = userWorkspace, configurePage) {
   const paneOutput = new Map([
     [spawnedPane, "Started runner output"], [replacementPane, "Replacement output"], [installerPane, "Installer output"],
   ]);
+  const numberedRows = (start, end) => Array.from({ length: end - start }, (_, index) => {
+    const abs = start + index;
+    return row(abs === state.tallTerminal.match ? "Needle" : "Row " + abs, index, abs);
+  });
   const addPane = (id, role, { cols, rows }) => {
     const pane = { ...userWorkspace.panes[0], id, role, cols, rows, cwd: state.workspace.root_dir };
     state.workspace = { ...state.workspace, panes: [...state.workspace.panes, pane] };
@@ -447,6 +451,15 @@ async function start(t, workspace = userWorkspace, configurePage) {
       }
       case "terminal.updates": {
         const value = { ...fixture.terminal.result.value, resize_owner: state.owner };
+        if (state.tallTerminal) {
+          const { rows, scrollback } = state.tallTerminal;
+          if (data.after == null) value.snapshot = {
+            ...snapshot, pane_id: data.pane_id, rows, scrollback_len: scrollback,
+            rows_data: numberedRows(scrollback, scrollback + rows),
+          };
+          result = { type: "terminal", value };
+          break;
+        }
         const output = paneOutput.get(data.pane_id);
         const activeSnapshot = {
           ...snapshot, pane_id: data.pane_id,
@@ -475,11 +488,25 @@ async function start(t, workspace = userWorkspace, configurePage) {
         result = { type: "resize_owner", value: { owner: state.owner } };
         break;
       case "terminal.search":
+        if (state.tallTerminal) {
+          const { scrollback, match } = state.tallTerminal;
+          result = rpc("SearchMatches", { pane_id: data.pane_id, total_scrollback: scrollback,
+            matches: [{ abs_row: match, start_col: 0, end_col: 6 }] });
+          break;
+        }
         result = rpc("SearchMatches", { pane_id: fixture.pane, total_scrollback: 12, matches: [
           { abs_row: 3, start_col: 0, end_col: 7 }, { abs_row: 13, start_col: 0, end_col: 7 },
         ] });
         break;
       case "terminal.scrollback":
+        if (state.tallTerminal) {
+          const { rows, scrollback } = state.tallTerminal;
+          const limit = scrollback + Math.max(0, rows - data.count);
+          const end = scrollback + rows - Math.min(data.offset_from_bottom, limit);
+          result = rpc("ScrollbackRows", { pane_id: data.pane_id, total_scrollback: scrollback,
+            rows: numberedRows(Math.max(0, end - data.count), end) });
+          break;
+        }
         result = rpc("ScrollbackRows", {
           pane_id: fixture.pane, total_scrollback: 12,
           rows: [row("Earlier row", 0, 3), row("Older output", 1, 4), row("", 2, 5), row("", 3, 6)],
@@ -520,7 +547,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await configurePage?.(page);
+  await configurePage?.(page, state);
   await page.goto("http://127.0.0.1:" + server.address().port + "/#" + token);
   return { page, calls, state, errors };
 }
@@ -691,6 +718,68 @@ test("terminal search moves between history and live rows without sending input"
   assert.equal(calls.find(({ request }) => request.action === "terminal.search").request.case_sensitive, true);
   const history = calls.find(({ request }) => request.action === "terminal.scrollback");
   assert(history.request.offset_from_bottom > 0 && history.request.count <= 200);
+});
+
+test("browser history pages and scrolls without gaps in a tall terminal", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 240, scrollback: 600 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 600", { exact: true }).waitFor({ state: "attached" });
+  const history = () => calls.filter(({ request }) => request.action === "terminal.scrollback").map(({ request }) => request);
+
+  await page.getByRole("button", { name: "Older output" }).click();
+  await poll(() => history().length === 1);
+  assert.deepEqual([history()[0].offset_from_bottom, history()[0].count], [200, 200]);
+  await output.getByText("Row 440", { exact: true }).waitFor({ state: "attached" });
+  await output.getByText("Row 639", { exact: true }).waitFor({ state: "attached" });
+
+  await page.getByRole("textbox", { name: "Interactive terminal" }).press("Shift+PageUp");
+  await poll(() => history().length === 2);
+  assert.deepEqual([history()[1].offset_from_bottom, history()[1].count], [400, 200]);
+  await output.getByText("Row 240", { exact: true }).waitFor({ state: "attached" });
+  await output.getByText("Row 439", { exact: true }).waitFor({ state: "attached" });
+
+  const viewport = page.locator("#terminal-viewport");
+  await viewport.evaluate((node) => { node.scrollTop = 0; });
+  await viewport.dispatchEvent("wheel", { deltaY: -8000, deltaMode: 0, cancelable: true });
+  await poll(() => history().length === 3);
+  assert.deepEqual([history()[2].offset_from_bottom, history()[2].count], [600, 200]);
+  await output.getByText("Row 40", { exact: true }).waitFor({ state: "attached" });
+  await output.getByText("Row 239", { exact: true }).waitFor({ state: "attached" });
+});
+
+test("browser history reaches the oldest retained output below a taller live grid", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 300, scrollback: 100 };
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 100", { exact: true }).waitFor({ state: "attached" });
+  const older = page.getByRole("button", { name: "Older output" });
+  await older.click();
+  const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
+  await poll(() => Boolean(history()));
+  assert.deepEqual([history().offset_from_bottom, history().count], [200, 200]);
+  await output.getByText("Row 0", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await older.isDisabled(), true);
+  await page.getByRole("button", { name: "Live output" }).click();
+  await output.getByText("Row 399", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await older.isEnabled(), true);
+});
+
+test("browser history centers a search match inside the bounded page of a tall terminal", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tallTerminal = { rows: 400, scrollback: 350, match: 240 };
+  });
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByLabel("Find terminal text").fill("Needle");
+  await page.getByRole("button", { name: "Search terminal" }).click();
+  const history = () => calls.find(({ request }) => request.action === "terminal.scrollback")?.request;
+  await poll(() => Boolean(history()));
+  assert.deepEqual([history().offset_from_bottom, history().count], [409, 200]);
+  const match = page.getByTestId("terminal-output").locator(".terminal-match");
+  await match.waitFor({ state: "attached" });
+  assert.equal(await match.textContent(), "Needle");
 });
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
