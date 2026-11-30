@@ -398,6 +398,7 @@ foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé fold
         let dir = TempDir::new().unwrap();
         let fake_home = dir.path().join("home");
         fs::create_dir_all(&fake_home).unwrap();
+        fs::write(fake_home.join(".hushlogin"), "").unwrap();
         let is_zsh = shell.ends_with("zsh");
         fs::write(
             fake_home.join(if is_zsh { ".zshrc" } else { ".bashrc" }),
@@ -490,6 +491,13 @@ foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé fold
         use daedalus_vt::SemanticEvent::{self, CommandExecuted, CommandFinished};
 
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+        // Bash Readline can restart input after an empty Ctrl-C without
+        // redisplaying PS1 or running PROMPT_COMMAND.
+        let after_empty_interrupt: &[u8] = if shell.ends_with("bash") {
+            b"\x1b[?2004h"
+        } else {
+            PROMPT_END
+        };
         let (events, _) = run_interactive_shell(
             shell,
             rc,
@@ -498,12 +506,12 @@ foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé fold
                 (PROMPT_END, 2, b"\n"),
                 (PROMPT_END, 3, b"\x03"),
                 (
-                    PROMPT_END,
+                    after_empty_interrupt,
                     4,
                     b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
                 ),
                 (b"READY\r\n", 1, b"\x03"),
-                (PROMPT_END, 5, b""),
+                (b"\x1b]133;D;130\x07", 1, b""),
             ],
         );
         let commands: Vec<_> = events
@@ -519,19 +527,21 @@ foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé fold
                 &CommandFinished { exit_code: 130 },
             ]
         );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
-                .count(),
-            5
-        );
+        let prompts = events
+            .iter()
+            .filter(|event| matches!(event, SemanticEvent::PromptStart))
+            .count();
+        let cwd_reports = events
+            .iter()
+            .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+            .count();
+        assert!(prompts >= 3 && cwd_reports >= prompts);
     }
 
     #[cfg(unix)]
     #[test]
     fn bash_finish_markers_require_an_executed_command() {
-        assert_shell_pairs_command_markers("/bin/bash", "");
+        assert_shell_pairs_command_markers("/bin/bash", "bind 'set enable-bracketed-paste on'\n");
     }
 
     #[cfg(unix)]
