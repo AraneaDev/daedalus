@@ -213,6 +213,18 @@ class Workbench:
         )
         self.click(*center)
 
+    def activate_button(self, label):
+        def activated():
+            for node in self.a11y.find_all(self.tree, label):
+                if self.a11y.center(node, button=True):
+                    reply = self.a11y.call(
+                        node, "org.a11y.atspi.Action.DoAction", "int32:0"
+                    )
+                    return "boolean true" in reply
+            return False
+
+        until(f"accessibility click on {label}", activated)
+
     def close(self, process):
         event = protocol.event.ClientMessage(
             window=self.window,
@@ -714,7 +726,9 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Tasks")
 
     def dispatch(action, goal):
-        ui.click_control(action)
+        ui.wait_focus("Tasks")
+        # New goal shares the status row on Tasks and shifts the dispatch button.
+        ui.activate_button(action)
         ui.click_control(f"Recipient · {worker['name']}")
         edit("Goal", goal)
         edit("Done when", "checks pass")

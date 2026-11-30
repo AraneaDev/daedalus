@@ -4,7 +4,7 @@ use daedalus_proto::actions_v2::client_local::{
     ClientCommand, ClientReply, ClientSession, ClientType, Completion, MAX_TEXT_BYTES, Output,
     Prompt, Receipt, Status, valid_basename,
 };
-use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
+use daedalus_proto::actions_v2::{ActionCall, ActionKind, ActionRequest, ActionValue};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ const APPROVAL_TTL: Duration = Duration::from_secs(60);
 const RESULT_TTL: Duration = Duration::from_secs(300);
 const BROWSER_LEASE: Duration = Duration::from_secs(90);
 
-type CommandResult = (ClientReply, Option<(&'static str, ActionOrigin)>);
+type CommandResult = (ClientReply, Option<(ActionKind, ActionOrigin)>);
 
 #[derive(Clone, Default)]
 pub(crate) struct ClientLocal(Arc<Mutex<State>>);
@@ -41,7 +41,7 @@ struct Request {
     receipt: Receipt,
     fingerprint: [u8; 32],
     origin: ActionOrigin,
-    action: &'static str,
+    action: ActionKind,
     payload: Option<ActionRequest>,
     status: Status,
     deadline: Instant,
@@ -269,12 +269,17 @@ impl State {
                 "This request_id is already in use by a different client request.",
             ));
         }
-        let action = call.request.id();
+        let action = call.request.kind();
         let target = self
             .sessions
             .get(&session)
             .ok_or_else(|| invalid("The target client is disconnected."))?;
-        if !target.info.capabilities.iter().any(|entry| entry == action) {
+        if !target
+            .info
+            .capabilities
+            .iter()
+            .any(|entry| entry == action.id())
+        {
             return Err(invalid(
                 "The target client does not support this operation.",
             ));
@@ -372,17 +377,15 @@ fn validate_input(request: &ActionRequest) -> Result<(), ProtoError> {
     }
 }
 
-fn validate_output(action: &str, browser: bool, output: &Output) -> Result<(), ProtoError> {
+fn validate_output(action: ActionKind, browser: bool, output: &Output) -> Result<(), ProtoError> {
+    use ActionKind::*;
     let valid = match (action, output) {
-        ("clipboard.read_text", Output::ClipboardText { text }) => text.len() <= MAX_TEXT_BYTES,
-        ("file.pick_open", Output::SelectedFile { basename, text }) => {
+        (ClipboardReadText, Output::ClipboardText { text }) => text.len() <= MAX_TEXT_BYTES,
+        (PickOpen, Output::SelectedFile { basename, text }) => {
             valid_basename(basename) && text.len() <= MAX_TEXT_BYTES
         }
-        (
-            "clipboard.write_text" | "app.open_url" | "app.open_editor" | "file.pick_save",
-            Output::Done,
-        ) => true,
-        ("file.pick_save", Output::DownloadStarted) => browser,
+        (ClipboardWriteText | OpenUrl | OpenEditor | PickSave, Output::Done) => true,
+        (PickSave, Output::DownloadStarted) => browser,
         _ => false,
     };
     if valid {
@@ -500,7 +503,7 @@ mod tests {
                 .command(owner.owner, false, command("private".into()))
                 .unwrap()
                 .1,
-            Some(("clipboard.read_text", origin))
+            Some((ActionKind::ClipboardReadText, origin))
         );
         assert!(
             local

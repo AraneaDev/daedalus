@@ -49,7 +49,7 @@ impl ActionCall {
             .iter()
             .find(|entry| entry.id == call.request.id());
         if definition.is_some_and(|entry| schema::accepts(&entry.input_schema, &value))
-            && (!client_local::is_operation(call.request.id())
+            && (!call.request.kind().is_client_local()
                 || (call.session_id.is_some_and(|id| !id.is_nil())
                     && call.request_id.is_some_and(|id| !id.is_nil())))
         {
@@ -73,9 +73,15 @@ macro_rules! define_actions {
             $(#[serde(rename = $id)] $variant $({ $( $field : $field_type ),* })?,)*
         }
 
+        /// Identity of a v2 action independent of its request fields.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ActionKind {
+            $($variant,)*
+        }
+
         impl std::fmt::Debug for ActionRequest {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                if client_local::is_operation(self.id()) || matches!(self.id(), "client.request.status" | "agent.plan.apply") {
+                if self.kind().is_client_local() || matches!(self.kind(), ActionKind::ClientRequestStatus | ActionKind::AgentPlanApply) {
                     return formatter.debug_struct("ActionRequest").field("action", &self.id()).finish_non_exhaustive();
                 }
                 match self {
@@ -105,20 +111,43 @@ macro_rules! define_actions {
                     $($((!<$field_type>::OPTIONAL).then(|| stringify!($field).into()),)*)?
                 ].into_iter().flatten().collect();
                 $($(properties.insert(stringify!($field).into(), define_actions!(@shape $field_type $(=> $field_shape)?));)*)?
-                schema::definition($id, $mutates, schema::object(properties.into(), required))
+                schema::definition(ActionKind::$variant, schema::object(properties.into(), required))
             }),*])
         }
 
         impl ActionRequest {
-            pub const fn id(&self) -> &'static str {
+            pub const fn kind(&self) -> ActionKind {
                 match self {
-                    $(Self::$variant $({ $( $field: _, )* })? => $id,)*
+                    $(Self::$variant $({ $( $field: _, )* })? => ActionKind::$variant,)*
                 }
             }
 
+            pub const fn id(&self) -> &'static str {
+                self.kind().id()
+            }
+
             pub const fn mutates(&self) -> bool {
+                self.kind().mutates()
+            }
+        }
+
+        impl ActionKind {
+            pub fn from_id(id: &str) -> Option<Self> {
+                match id {
+                    $($id => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+
+            pub const fn id(self) -> &'static str {
                 match self {
-                    $(Self::$variant $({ $( $field: _, )* })? => $mutates,)*
+                    $(Self::$variant => $id,)*
+                }
+            }
+
+            pub const fn mutates(self) -> bool {
+                match self {
+                    $(Self::$variant => $mutates,)*
                 }
             }
         }
@@ -214,6 +243,20 @@ define_actions! {
     ClearStatus { workspace_id: WorkspaceId, source: Option<String> } => "status.clear", true;
     SetAgentStatus { pane_id: PaneId, state: AgentState } => "status.set_agent", true;
     ReadActivity { workspace_id: WorkspaceId, after: Option<ActivityCursor> } => "workspace.activity", false;
+}
+
+impl ActionKind {
+    pub const fn is_client_local(self) -> bool {
+        matches!(
+            self,
+            Self::ClipboardReadText
+                | Self::ClipboardWriteText
+                | Self::PickOpen
+                | Self::PickSave
+                | Self::OpenUrl
+                | Self::OpenEditor
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,9 +427,32 @@ mod tests {
 
     #[test]
     fn workbench_replies_describe_fields_emitted_even_when_defaulted() {
-        use crate::workbench::{WidgetResult, WorkbenchState};
+        use crate::workbench::{
+            CommandOutput, NamedSource, PaneWidgets, WidgetDefinition, WidgetResult, WidgetSource,
+            WidgetTemplate, WorkbenchState, WorkspaceCommand,
+        };
 
-        let document = WorkspaceDocument::new("Fixture".into());
+        let mut document = WorkspaceDocument::new("Fixture".into());
+        document.pane_widgets = Some(PaneWidgets::default());
+        document.templates.push(WidgetTemplate {
+            id: "fixture".into(),
+            name: "Fixture widget".into(),
+            definition: WidgetDefinition {
+                sources: vec![NamedSource {
+                    id: "fixture".into(),
+                    source: WidgetSource::Command {
+                        command: WorkspaceCommand {
+                            argv: vec!["printf".into(), "ready".into()],
+                            env: vec![],
+                            timeout_seconds: None,
+                        },
+                        refresh: Default::default(),
+                        output: CommandOutput::Text { contains: None },
+                    },
+                }],
+                ..WidgetDefinition::default()
+            },
+        });
         let state = WorkbenchState {
             revision: 1,
             document,
@@ -397,19 +463,39 @@ mod tests {
             ResponsePayload::Workbench(state.clone()),
             ResponsePayload::WorkbenchConflict(state),
         ] {
-            let mut value = wire_reply(reply.into());
-            assert!(schema::accepts(schema, &value));
-            let reply = value["result"]["value"]
-                .as_object_mut()
-                .unwrap()
-                .values_mut()
-                .next()
-                .unwrap();
-            reply["document"]
-                .as_object_mut()
-                .unwrap()
-                .remove("assignments");
-            assert!(!schema::accepts(schema, &value));
+            let value = wire_reply(reply.into());
+            assert!(reply_matches_schema(schema, &value));
+            for (path, field) in [
+                ("/document", "assignments"),
+                ("/document/pane_widgets", "service"),
+                ("/document/pane_widgets/service", "preset"),
+                ("/document/templates/0/definition", "sources"),
+                ("/document/templates/0/definition/display", "summary"),
+                ("/document/templates/0/definition/sources/0", "refresh"),
+                ("/document/templates/0/definition/sources/0/command", "env"),
+                (
+                    "/document/templates/0/definition/sources/0/output",
+                    "contains",
+                ),
+            ] {
+                let mut malformed = value.clone();
+                let reply = malformed["result"]["value"]
+                    .as_object_mut()
+                    .unwrap()
+                    .values_mut()
+                    .next()
+                    .unwrap();
+                assert!(
+                    reply
+                        .pointer_mut(path)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(field)
+                        .is_some()
+                );
+                assert!(!reply_matches_schema(schema, &malformed), "{path}/{field}");
+            }
         }
 
         let schema = reply_schema("widget.preview");
@@ -433,7 +519,10 @@ mod tests {
             "request_id": Uuid::new_v4(),
             "request": {
                 "action": "settings.update", "workspace_id": WorkspaceId::new(),
-                "revision": 1, "document": {"version": 1, "name": "Fixture"}
+                "revision": 1, "document": {
+                    "version": 1, "name": "Fixture", "pane_widgets": {},
+                    "templates": [{"id": "fixture", "name": "Fixture widget", "definition": {}}]
+                }
             }
         });
         assert!(ActionCall::from_json(request.to_string().as_bytes()).is_ok());

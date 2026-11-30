@@ -1219,7 +1219,7 @@ function observePersistence({ session, epoch, sequence }) {
   const health = session.persistence_health;
   if (health === "TemporarySnapshotRejected") {
     updateConnectionNotice("persistence-status", persistenceDescriptions[health]);
-  } else if (health === "Durable" || health === "NotConfigured") {
+  } else if (health === undefined || health === "Durable" || health === "NotConfigured") {
     updateConnectionNotice("persistence-status", "");
   }
 }

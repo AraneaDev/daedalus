@@ -1,5 +1,5 @@
-use super::client_local::{self, DocumentKind, Receipt};
-use super::{BranchIntent, EventCursor, SettingsScope};
+use super::client_local::{DocumentKind, Receipt};
+use super::{ActionKind, BranchIntent, EventCursor, SettingsScope};
 use crate::actions::{
     ActionDefinition, DefaultAgent, MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, MIN_TERMINAL_DIMENSION,
     PaneProvisionOptions,
@@ -22,6 +22,9 @@ use uuid::Uuid;
 
 pub(super) trait Shape {
     fn shape() -> Value;
+    fn reply_shape() -> Value {
+        Self::shape()
+    }
     const OPTIONAL: bool = false;
 }
 
@@ -44,6 +47,16 @@ fn fields(properties: Value) -> Value {
 }
 
 macro_rules! shape {
+    ($ty:ty, $value:expr, reply $reply:expr) => {
+        impl Shape for $ty {
+            fn shape() -> serde_json::Value {
+                $value
+            }
+            fn reply_shape() -> serde_json::Value {
+                $reply
+            }
+        }
+    };
     ($ty:ty, $value:expr) => {
         impl Shape for $ty {
             fn shape() -> serde_json::Value {
@@ -53,14 +66,25 @@ macro_rules! shape {
     };
 }
 
+// Defaulted fields may be absent from requests and are always emitted in replies.
 macro_rules! record {
-    ($ty:ty { $($field:ident: $kind:ty),* $(,)? } $(optional { $($optional:ident: $optional_kind:ty),* $(,)? })?) => {
+    ($ty:ty { $($field:ident: $kind:ty),* $(,)? }
+        $(defaulted { $($defaulted:ident: $defaulted_kind:ty),* $(,)? })?
+        $(optional { $($optional:ident: $optional_kind:ty),* $(,)? })?) => {
         shape!($ty, object(
             json!({
                 $(stringify!($field): <$kind>::shape(),)*
+                $($(stringify!($defaulted): <$defaulted_kind>::shape(),)*)?
                 $($(stringify!($optional): <$optional_kind>::shape(),)*)?
             }),
             vec![$(stringify!($field).into()),*]
+        ), reply object(
+            json!({
+                $(stringify!($field): <$kind>::reply_shape(),)*
+                $($(stringify!($defaulted): <$defaulted_kind>::reply_shape(),)*)?
+                $($(stringify!($optional): <$optional_kind>::reply_shape(),)*)?
+            }),
+            vec![$(stringify!($field).into(),)* $($(stringify!($defaulted).into(),)*)?]
         ));
     };
 }
@@ -141,6 +165,10 @@ impl<T: Shape> Shape for Vec<T> {
     fn shape() -> Value {
         json!({"type": "array", "items": T::shape()})
     }
+
+    fn reply_shape() -> Value {
+        json!({"type": "array", "items": T::reply_shape()})
+    }
 }
 
 impl<T: Shape> Shape for Option<T> {
@@ -148,6 +176,10 @@ impl<T: Shape> Shape for Option<T> {
 
     fn shape() -> Value {
         json!({"anyOf": [T::shape(), {"type":"null"}]})
+    }
+
+    fn reply_shape() -> Value {
+        json!({"anyOf": [T::reply_shape(), {"type":"null"}]})
     }
 }
 
@@ -168,20 +200,25 @@ shape!(
     fields(json!({"epoch": Uuid::shape(), "sequence": u64::shape()}))
 );
 
-pub(super) fn definition(id: &str, mutates: bool, mut request: Value) -> ActionDefinition {
-    if id == "widget.move" {
+pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefinition {
+    let id = kind.id();
+    let mutates = kind.mutates();
+    if kind == ActionKind::WidgetMove {
         request["properties"]["position"]["minimum"] = json!(1);
     }
     let mut required = vec!["request".into()];
     if mutates {
         required.push("request_id".into());
     }
-    let session_required = client_local::is_operation(id)
-        || matches!(id, "session.inspect" | "terminal.take_resize_ownership");
-    if matches!(id, "clipboard.write_text" | "file.pick_save") {
+    let session_required = kind.is_client_local()
+        || matches!(
+            kind,
+            ActionKind::InspectSession | ActionKind::TakeResizeOwnership
+        );
+    if matches!(kind, ActionKind::ClipboardWriteText | ActionKind::PickSave) {
         request["properties"]["text"]["description"] = json!("UTF-8 text, at most 256 KiB.");
     }
-    if id == "app.open_editor" {
+    if kind == ActionKind::OpenEditor {
         for field in ["line", "column"] {
             request["properties"][field]["anyOf"][0]["minimum"] = json!(1);
         }
@@ -199,104 +236,106 @@ pub(super) fn definition(id: &str, mutates: bool, mut request: Value) -> ActionD
     );
     ActionDefinition {
         id: id.into(),
-        description: description(id).into(),
+        description: description(kind).into(),
         mutates,
         input_schema,
-        output_schema: fields(json!({"result": output(id), "cursor": EventCursor::shape()})),
+        output_schema: fields(json!({"result": output(kind), "cursor": EventCursor::shape()})),
     }
 }
 
-fn description(id: &str) -> &str {
-    match id {
-        "workspace.list" => "List workspaces and their terminals",
-        "workspace.state" => "Inspect a workspace and its terminals",
-        "workspace.inspect" => "Inspect workspace membership, settings revision and board summary",
-        "workspace.create" => "Create a workspace for later terminal provisioning",
-        "client.sessions.list" => {
+fn description(kind: ActionKind) -> &'static str {
+    use ActionKind::*;
+    match kind {
+        WorkspaceList => "List workspaces and their terminals",
+        WorkspaceState => "Inspect a workspace and its terminals",
+        InspectWorkspace => "Inspect workspace membership, settings revision and board summary",
+        CreateWorkspaceOnly => "Create a workspace for later terminal provisioning",
+        ListClientSessions => {
             "List connected desktop windows and browser tabs with their capabilities"
         }
-        "client.request.status" => "Read a client-local request outcome using its private receipt",
-        "clipboard.read_text" => "Request approval to read clipboard text on the selected client",
-        "clipboard.write_text" => "Request approval to write clipboard text on the selected client",
-        "file.pick_open" => "Request approval to choose and read a local TOML file",
-        "file.pick_save" => "Request approval to save TOML through the selected client",
-        "app.open_url" => "Request approval to open an HTTP or HTTPS URL",
-        "app.open_editor" => "Request approval to open a regular local file in the desktop editor",
-        "session.inspect" => "Identify the calling UI session and its attribution",
-        "setup.launch_runner" => "Start a reviewed saved Runner assignment",
-        "workspace.create_and_provision" => "Create a workspace and start default terminals",
-        "workspace.create_manual" => "Create a workspace for reviewed setup",
-        "workspace.provision" => "Provision missing default terminals",
-        "workspace.recent" => "List recent daemon-host projects",
-        "workspace.close" => "Close a workspace with explicit teardown options",
-        "worktree.list" => "Discover worktrees on the daemon host",
-        "worktree.create" => "Open a workspace in a new or existing branch",
-        "setup.inspect" => "Inspect suggested commands and available executables",
-        "setup.save_and_launch" => "Commit a reviewed setup and launch selected assignments",
-        "setup.launch_reviewed" => "Start pending assignments from a reviewed setup",
-        "setup.install" => "Run an installer selected during setup",
-        "terminal.spawn" => "Start a terminal with explicit launch options",
-        "terminal.replace_agent" => "Replace the reviewed Agent terminal",
-        "terminal.close" => "Close a terminal and stop its process",
-        "terminal.input" => "Send text and optionally Enter to the terminal",
-        "terminal.send_bytes" => "Send encoded key or mouse input to the terminal",
-        "terminal.paste" => "Paste text using the PTY's terminal mode",
-        "terminal.resize" => "Resize a terminal controlled by this client session",
-        "terminal.take_resize_ownership" => "Make this session responsible for terminal size",
-        "terminal.snapshot" => "Read the current terminal grid",
-        "terminal.updates" => "Resume grid deltas or recover a fresh snapshot",
-        "terminal.scrollback" => "Read a page of terminal history",
-        "terminal.scrollback_at" => "Read terminal history around a retained row",
-        "terminal.search" => "Find text in viewport and scrollback",
-        "terminal.failure_trace" => "Read a saved runner failure trace",
-        "terminal.forward_failure" => "Paste a runner failure into the selected Agent terminal",
-        "terminal.preview_image" => "Read a preview of a daemon workspace image",
-        "workspace.run_manifest_action" => "Run an action declared in the workspace manifest",
-        "settings.get" => "Read the workbench configuration and current revision",
-        "settings.update" => "Apply a revision-checked settings change",
-        "widget.create" => "Create a widget or instantiate an existing template",
-        "widget.update" => "Update the selected widget",
-        "widget.duplicate" => "Duplicate a widget under a new ID",
-        "widget.remove" => "Remove the selected widget",
-        "widget.move" => "Move a widget to a one-based final position",
-        "widget.pin" => "Pin or unpin the selected widget",
-        "widget.preview" => "Preview the current widget draft",
-        "widget.results" => "Read the workspace's widget results",
-        "widget.refresh" => "Refresh the selected widget",
-        "widget.activate" => "Activate a displayed widget control from a reviewed revision",
-        "widget.invoke" => "Invoke a declared widget action from a reviewed revision",
-        "widget.template.list" => "List the shared widget template library",
-        "widget.template.update" => "Update the template library at the expected revision",
-        "widget.template.decode" => "Validate and decode a portable widget template",
-        "widget.template.encode" => "Encode a portable widget template",
-        "sharing.preview_import" => "Review a workspace import from a document or repository",
-        "sharing.resolve_import" => "Preview conflict resolutions on the reviewed revision",
-        "sharing.apply_import" => "Apply the reviewed workspace import",
-        "sharing.export" => "Export the workspace as a portable document",
-        "sharing.preview_creation" => "Review a new workspace from portable configuration",
-        "sharing.apply_creation" => "Create the workspace from the reviewed configuration",
-        "sharing.repo_status" => "Check the daemon-host repository for a workspace document",
-        "agent.join" => "Register an eligible Agent terminal on the board",
-        "agent.leave" => "Remove a board participant",
-        "agent.select_orchestrator" => "Choose the workspace orchestrator",
-        "agent.list" => "List board participants",
-        "agent.board" => "Read the workspace board",
-        "agent.set_approval_mode" => "Set the dispatch approval policy",
-        "agent.dispatch" => "Propose or dispatch a task",
-        "agent.dispatch_checked" => "Propose or dispatch a task under the reviewed approval policy",
-        "agent.approve" => "Approve a pending proposal",
-        "agent.reject" => "Reject a pending proposal",
-        "agent.claim" => "Claim a pending assigned task",
-        "agent.finish" => "Report an outcome for a claimed task",
-        "agent.cancel" => "Cancel a task",
-        "agent.send" => "Send a message to a participant",
-        "agent.inbox" => "Read a participant's tasks and messages",
-        "agent.timeline" => "Read board events from a sequence cursor",
-        "status.publish" => "Publish a workspace status",
-        "status.clear" => "Clear a workspace status",
-        "status.set_agent" => "Set an Agent terminal's status",
-        "workspace.activity" => "Read the workspace's recent activity",
-        _ => id,
+        ClientRequestStatus => "Read a client-local request outcome using its private receipt",
+        ClipboardReadText => "Request approval to read clipboard text on the selected client",
+        ClipboardWriteText => "Request approval to write clipboard text on the selected client",
+        PickOpen => "Request approval to choose and read a local TOML file",
+        PickSave => "Request approval to save TOML through the selected client",
+        OpenUrl => "Request approval to open an HTTP or HTTPS URL",
+        OpenEditor => "Request approval to open a regular local file in the desktop editor",
+        InspectSession => "Identify the calling UI session and its attribution",
+        LaunchRunner => "Start a reviewed saved Runner assignment",
+        CreateWorkspace => "Create a workspace and start default terminals",
+        CreateManualWorkspace => "Create a workspace for reviewed setup",
+        ProvisionWorkspace => "Provision missing default terminals",
+        RecentProjects => "List recent daemon-host projects",
+        CloseWorkspace => "Close a workspace with explicit teardown options",
+        DiscoverWorktrees => "Discover worktrees on the daemon host",
+        CreateWorktree => "Open a workspace in a new or existing branch",
+        InspectSetup => "Inspect suggested commands and available executables",
+        SaveAndLaunch => "Commit a reviewed setup and launch selected assignments",
+        LaunchReviewed => "Start pending assignments from a reviewed setup",
+        Install => "Run an installer selected during setup",
+        SpawnPane => "Start a terminal with explicit launch options",
+        ReplaceAgent => "Replace the reviewed Agent terminal",
+        ClosePane => "Close a terminal and stop its process",
+        TerminalInput => "Send text and optionally Enter to the terminal",
+        TerminalBytes => "Send encoded key or mouse input to the terminal",
+        TerminalPaste => "Paste text using the PTY's terminal mode",
+        TerminalResize => "Resize a terminal controlled by this client session",
+        TakeResizeOwnership => "Make this session responsible for terminal size",
+        TerminalSnapshot => "Read the current terminal grid",
+        TerminalUpdates => "Resume grid deltas or recover a fresh snapshot",
+        TerminalScrollback => "Read a page of terminal history",
+        TerminalScrollbackAt => "Read terminal history around a retained row",
+        SearchPane => "Find text in viewport and scrollback",
+        FailureTrace => "Read a saved runner failure trace",
+        ForwardFailure => "Paste a runner failure into the selected Agent terminal",
+        PreviewImage => "Read a preview of a daemon workspace image",
+        RunWorkspaceAction => "Run an action declared in the workspace manifest",
+        GetSettings => "Read the workbench configuration and current revision",
+        UpdateSettings => "Apply a revision-checked settings change",
+        WidgetCreate => "Create a widget or instantiate an existing template",
+        WidgetUpdate => "Update the selected widget",
+        WidgetDuplicate => "Duplicate a widget under a new ID",
+        WidgetRemove => "Remove the selected widget",
+        WidgetMove => "Move a widget to a one-based final position",
+        WidgetPin => "Pin or unpin the selected widget",
+        WidgetPreview => "Preview the current widget draft",
+        WidgetResults => "Read the workspace's widget results",
+        WidgetRefresh => "Refresh the selected widget",
+        WidgetActivate => "Activate a displayed widget control from a reviewed revision",
+        WidgetInvoke => "Invoke a declared widget action from a reviewed revision",
+        ListTemplates => "List the shared widget template library",
+        UpdateTemplates => "Update the template library at the expected revision",
+        DecodeTemplate => "Validate and decode a portable widget template",
+        EncodeTemplate => "Encode a portable widget template",
+        PreviewImport => "Review a workspace import from a document or repository",
+        ResolveImport => "Preview conflict resolutions on the reviewed revision",
+        ApplyImport => "Apply the reviewed workspace import",
+        ExportWorkspace => "Export the workspace as a portable document",
+        PreviewCreation => "Review a new workspace from portable configuration",
+        ApplyCreation => "Create the workspace from the reviewed configuration",
+        RepoStatus => "Check the daemon-host repository for a workspace document",
+        AgentJoin => "Register an eligible Agent terminal on the board",
+        AgentLeave => "Remove a board participant",
+        AgentSelectOrchestrator => "Choose the workspace orchestrator",
+        AgentList => "List board participants",
+        AgentBoard => "Read the workspace board",
+        AgentSetApprovalMode => "Set the dispatch approval policy",
+        AgentDispatch => "Propose or dispatch a task",
+        AgentDispatchChecked => "Propose or dispatch a task under the reviewed approval policy",
+        AgentApprove => "Approve a pending proposal",
+        AgentReject => "Reject a pending proposal",
+        AgentClaim => "Claim a pending assigned task",
+        AgentFinish => "Report an outcome for a claimed task",
+        AgentCancel => "Cancel a task",
+        AgentSend => "Send a message to a participant",
+        AgentInbox => "Read a participant's tasks and messages",
+        AgentTimeline => "Read board events from a sequence cursor",
+        PublishStatus => "Publish a workspace status",
+        ClearStatus => "Clear a workspace status",
+        SetAgentStatus => "Set an Agent terminal's status",
+        ReadActivity => "Read the workspace's recent activity",
+        AgentPlanGet => "Read the workspace managed plan",
+        AgentPlanApply => "Apply a managed plan command",
     }
 }
 
@@ -308,11 +347,13 @@ fn rpc(kind: &str, value: Value) -> Value {
     result("rpc", fields(json!({kind: value})))
 }
 
-fn output(id: &str) -> Value {
+fn output(kind: ActionKind) -> Value {
     use crate::types::{
         FailureTrace, GitWorktreeInfo, GridDelta, GridRow, GridSnapshot, PaneSummary, SearchMatch,
         WorkspaceInfo,
     };
+    use ActionKind::*;
+    use coordination::ReplyShape;
     let provision = || {
         fields(json!({
             "workspace_id": WorkspaceId::shape(),
@@ -323,8 +364,9 @@ fn output(id: &str) -> Value {
             }))}
         }))
     };
-    match id {
-        "client.sessions.list" => result(
+    let agent_bus = |shape| rpc("AgentBus", coordination::reply(shape));
+    match kind {
+        ListClientSessions => result(
             "client_sessions",
             json!({
                 "type": "array", "items": fields(json!({
@@ -333,7 +375,7 @@ fn output(id: &str) -> Value {
                 }))
             }),
         ),
-        "client.request.status" => result(
+        ClientRequestStatus => result(
             "client_status",
             json!({"anyOf": [
                 fields(json!({"state": {"enum": ["pending", "running", "declined", "cancelled", "expired", "indeterminate"]}})),
@@ -345,14 +387,16 @@ fn output(id: &str) -> Value {
                 ]}}))
             ]}),
         ),
-        id if client_local::is_operation(id) => result("client_receipt", Uuid::shape()),
-        "workspace.list" => rpc("Workspaces", Vec::<WorkspaceInfo>::shape()),
-        "workspace.recent" => rpc("RecentProjects", Vec::<crate::RecentProject>::shape()),
-        "workspace.state" => rpc("WorkspaceResolved", WorkspaceInfo::shape()),
-        "workspace.create" | "workspace.create_manual" => {
+        ClipboardReadText | ClipboardWriteText | PickOpen | PickSave | OpenUrl | OpenEditor => {
+            result("client_receipt", Uuid::shape())
+        }
+        WorkspaceList => rpc("Workspaces", Vec::<WorkspaceInfo>::shape()),
+        RecentProjects => rpc("RecentProjects", Vec::<crate::RecentProject>::shape()),
+        WorkspaceState => rpc("WorkspaceResolved", WorkspaceInfo::shape()),
+        CreateWorkspaceOnly | CreateManualWorkspace => {
             rpc("WorkspaceCreated", WorkspaceInfo::shape())
         }
-        "workspace.inspect" => result(
+        InspectWorkspace => result(
             "workspace",
             fields(json!({
                 "workspace": WorkspaceInfo::shape(), "workbench_revision": u64::shape(),
@@ -363,7 +407,7 @@ fn output(id: &str) -> Value {
                 }))
             })),
         ),
-        "session.inspect" => result(
+        InspectSession => result(
             "session",
             object(
                 json!({
@@ -374,12 +418,10 @@ fn output(id: &str) -> Value {
                 vec!["session_id".into(), "origin".into()],
             ),
         ),
-        "workspace.create_and_provision" | "workspace.provision" | "worktree.create" => {
-            result("provisioned", provision())
-        }
-        "worktree.list" => rpc("Worktrees", Vec::<GitWorktreeInfo>::shape()),
-        "setup.inspect" => rpc("SetupInspection", crate::SetupInspection::shape()),
-        "setup.save_and_launch" | "setup.launch_reviewed" => result(
+        CreateWorkspace | ProvisionWorkspace | CreateWorktree => result("provisioned", provision()),
+        DiscoverWorktrees => rpc("Worktrees", Vec::<GitWorktreeInfo>::shape()),
+        InspectSetup => rpc("SetupInspection", crate::SetupInspection::shape()),
+        SaveAndLaunch | LaunchReviewed => result(
             "setup",
             fields(json!({
                 "committed": bool::shape(), "baseline": ProjectSetupBaseline::shape(),
@@ -389,23 +431,21 @@ fn output(id: &str) -> Value {
                 }))}
             })),
         ),
-        "terminal.snapshot" => rpc("Snapshot", GridSnapshot::shape()),
-        "terminal.updates" => result(
+        TerminalSnapshot => rpc("Snapshot", GridSnapshot::shape()),
+        TerminalUpdates => result(
             "terminal",
             fields(json!({
                 "snapshot": Option::<GridSnapshot>::shape(), "deltas": Vec::<GridDelta>::shape(), "resize_owner": Option::<Uuid>::shape()
             })),
         ),
-        "terminal.take_resize_ownership" => {
-            result("resize_owner", fields(json!({"owner": Uuid::shape()})))
-        }
-        "terminal.scrollback" => rpc(
+        TakeResizeOwnership => result("resize_owner", fields(json!({"owner": Uuid::shape()}))),
+        TerminalScrollback => rpc(
             "ScrollbackRows",
             fields(json!({
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(), "rows": Vec::<GridRow>::shape()
             })),
         ),
-        "terminal.scrollback_at" => rpc(
+        TerminalScrollbackAt => rpc(
             "ScrollbackAt",
             fields(json!({
                 "pane_id": PaneId::shape(), "history_generation": u64::shape(),
@@ -413,18 +453,16 @@ fn output(id: &str) -> Value {
                 "rows": Vec::<GridRow>::shape()
             })),
         ),
-        "terminal.search" => rpc(
+        SearchPane => rpc(
             "SearchMatches",
             fields(json!({
                 "pane_id": PaneId::shape(), "total_scrollback": usize::shape(),
                 "matches": Vec::<SearchMatch>::shape()
             })),
         ),
-        "terminal.failure_trace" => rpc("FailureTrace", Option::<FailureTrace>::shape()),
-        "terminal.forward_failure" => {
-            result("forwarded", fields(json!({"exit_code": i32::shape()})))
-        }
-        "terminal.preview_image" => rpc(
+        FailureTrace => rpc("FailureTrace", Option::<FailureTrace>::shape()),
+        ForwardFailure => result("forwarded", fields(json!({"exit_code": i32::shape()}))),
+        PreviewImage => rpc(
             "ImagePreview",
             fields(json!({
                 "width": {"type": "integer", "minimum": 1, "maximum": crate::rpc::ImagePreview::MAX_EDGE},
@@ -434,19 +472,13 @@ fn output(id: &str) -> Value {
                     "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
-        "setup.install" | "setup.launch_runner" | "terminal.spawn" | "terminal.replace_agent" => {
+        Install | LaunchRunner | SpawnPane | ReplaceAgent => {
             rpc("PaneSpawned", PaneSummary::shape())
         }
-        "settings.get" => rpc("Workbench", WorkbenchState::shape()),
-        "settings.update"
-        | "widget.create"
-        | "widget.update"
-        | "widget.duplicate"
-        | "widget.remove"
-        | "widget.move"
-        | "widget.pin"
-        | "sharing.apply_import" => {
-            let state = WorkbenchState::shape();
+        GetSettings => rpc("Workbench", WorkbenchState::reply_shape()),
+        UpdateSettings | WidgetCreate | WidgetUpdate | WidgetDuplicate | WidgetRemove
+        | WidgetMove | WidgetPin | ApplyImport => {
+            let state = WorkbenchState::reply_shape();
             result(
                 "rpc",
                 json!({"anyOf": [
@@ -455,12 +487,12 @@ fn output(id: &str) -> Value {
                 ]}),
             )
         }
-        "widget.preview" => rpc("WidgetResult", WidgetResult::shape()),
-        "widget.results" | "widget.refresh" => rpc("WidgetResults", Vec::<WidgetSnapshot>::shape()),
-        "widget.activate" | "widget.invoke" => rpc("WidgetAction", WidgetActionResult::shape()),
-        "widget.template.list" => rpc("WidgetLibrary", WidgetLibrary::shape()),
-        "widget.template.update" => {
-            let library = WidgetLibrary::shape();
+        WidgetPreview => rpc("WidgetResult", WidgetResult::reply_shape()),
+        WidgetResults | WidgetRefresh => rpc("WidgetResults", Vec::<WidgetSnapshot>::reply_shape()),
+        WidgetActivate | WidgetInvoke => rpc("WidgetAction", WidgetActionResult::reply_shape()),
+        ListTemplates => rpc("WidgetLibrary", WidgetLibrary::reply_shape()),
+        UpdateTemplates => {
+            let library = WidgetLibrary::reply_shape();
             result(
                 "rpc",
                 json!({"anyOf": [
@@ -469,33 +501,39 @@ fn output(id: &str) -> Value {
                 ]}),
             )
         }
-        "widget.template.decode" => rpc("WidgetTemplate", WidgetTemplate::shape()),
-        "widget.template.encode" | "sharing.export" => rpc("WorkbenchToml", String::shape()),
-        "sharing.preview_import" | "sharing.resolve_import" => {
-            rpc("WorkspaceImportPreview", WorkspaceImportPreview::shape())
-        }
-        "sharing.preview_creation" => rpc(
-            "WorkspaceCreationPreview",
-            workbench::creation_preview_reply(),
+        DecodeTemplate => rpc("WidgetTemplate", WidgetTemplate::reply_shape()),
+        EncodeTemplate | ExportWorkspace => rpc("WorkbenchToml", String::shape()),
+        PreviewImport | ResolveImport => rpc(
+            "WorkspaceImportPreview",
+            WorkspaceImportPreview::reply_shape(),
         ),
-        "sharing.apply_creation" => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
-        "sharing.repo_status" => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
-        "workspace.activity" => rpc("Activity", ActivityPage::shape()),
-        "agent.plan.get" | "agent.plan.apply" => {
-            rpc("AgentPlan", crate::agent_plan::Reply::shape())
+        PreviewCreation => rpc(
+            "WorkspaceCreationPreview",
+            crate::workbench::WorkspaceCreationPreview::reply_shape(),
+        ),
+        ApplyCreation => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
+        RepoStatus => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
+        ReadActivity => rpc("Activity", ActivityPage::shape()),
+        AgentPlanGet | AgentPlanApply => rpc("AgentPlan", crate::agent_plan::Reply::shape()),
+        AgentList => agent_bus(ReplyShape::Members),
+        AgentBoard => agent_bus(ReplyShape::Board),
+        AgentDispatch | AgentDispatchChecked => agent_bus(ReplyShape::DispatchDecision),
+        AgentApprove => agent_bus(ReplyShape::Dispatched),
+        AgentClaim => agent_bus(ReplyShape::Claimed),
+        AgentInbox => agent_bus(ReplyShape::Inbox),
+        AgentTimeline => agent_bus(ReplyShape::Timeline),
+        AgentJoin
+        | AgentLeave
+        | AgentSelectOrchestrator
+        | AgentSetApprovalMode
+        | AgentReject
+        | AgentFinish
+        | AgentCancel
+        | AgentSend => agent_bus(ReplyShape::Updated),
+        CloseWorkspace | RunWorkspaceAction | ClosePane | TerminalInput | TerminalBytes
+        | TerminalPaste | TerminalResize | PublishStatus | ClearStatus | SetAgentStatus => {
+            result("rpc", json!({"const": "Ok"}))
         }
-        agent if agent.starts_with("agent.") => rpc("AgentBus", coordination::reply(agent)),
-        "workspace.close"
-        | "workspace.run_manifest_action"
-        | "terminal.close"
-        | "terminal.input"
-        | "terminal.send_bytes"
-        | "terminal.paste"
-        | "terminal.resize"
-        | "status.publish"
-        | "status.clear"
-        | "status.set_agent" => result("rpc", json!({"const": "Ok"})),
-        _ => panic!("No published reply schema for {id}"),
     }
 }
 

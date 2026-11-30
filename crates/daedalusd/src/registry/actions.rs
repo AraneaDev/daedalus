@@ -5,6 +5,7 @@ use daedalus_proto::actions::{
     MAX_TERMINAL_ROWS, MIN_TERMINAL_DIMENSION, PaneProvisionOptions, PaneProvisionOutcome,
     ProvisionState,
 };
+use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
 
 impl Registry {
@@ -51,7 +52,15 @@ impl Registry {
             ActionRequest::ProvisionWorkspace { workspace_id, .. } => Some(*workspace_id),
             _ => None,
         };
-        let action = request.id();
+        let action = match &request {
+            ActionRequest::WorkspaceState { .. } => ActionKind::WorkspaceState,
+            ActionRequest::CreateWorkspace { .. } => ActionKind::CreateWorkspace,
+            ActionRequest::ProvisionWorkspace { .. } => ActionKind::ProvisionWorkspace,
+            ActionRequest::ClosePane { .. } => ActionKind::ClosePane,
+            ActionRequest::TerminalSnapshot { .. } => ActionKind::TerminalSnapshot,
+            ActionRequest::TerminalInput { .. } => ActionKind::TerminalInput,
+            ActionRequest::SearchPane { .. } => ActionKind::SearchPane,
+        };
         let result = self.execute_action(request).await?;
         let workspace = match &result {
             ActionResult::WorkspaceCreated { workspace_id, .. } => Some(*workspace_id),
@@ -68,7 +77,10 @@ impl Registry {
             _ => workspace,
         };
         if let Some(id) = workspace {
-            self.action_log.lock().await.record(id, action, origin);
+            self.action_log
+                .lock()
+                .await
+                .record(Some(id), action, origin);
         }
         Ok(result)
     }

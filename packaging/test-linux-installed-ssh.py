@@ -27,7 +27,18 @@ def fixture_user(home):
         os.chown(home, user.pw_uid, user.pw_gid)
         yield user
     finally:
-        subprocess.run(["userdel", name], check=True, timeout=5)
+        # SSH children can still be exiting after the server and CLI have stopped.
+        # userdel reports a busy account with status 8.
+        deadline = time.monotonic() + 5
+        while True:
+            result = subprocess.run(
+                ["userdel", name], stderr=subprocess.PIPE, text=True, timeout=5
+            )
+            if result.returncode != 8 or time.monotonic() >= deadline:
+                sys.stderr.write(result.stderr)
+                result.check_returncode()
+                break
+            time.sleep(0.1)
 
 
 @contextlib.contextmanager

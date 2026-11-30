@@ -250,18 +250,26 @@ async fn typed_workspace_close_warns_on_temporary_persistence_without_changing_j
         },
     };
     let degraded = PersistenceHealth::TemporarySnapshotRejected;
-    for health in [Some(degraded), Some(PersistenceHealth::Durable), None] {
+    let advertised = |health| {
+        answer(
+            ClientMessage::Ping,
+            Ok(ResponsePayload::Pong(PongInfo {
+                action_v2_ids: vec![action_id.clone()],
+                persistence_health: health,
+                ..PongInfo::default()
+            })),
+        )
+    };
+    for health in [
+        Some(degraded),
+        Some(PersistenceHealth::Durable),
+        Some(PersistenceHealth::NotConfigured),
+        None,
+    ] {
         let output = run(
             &input,
             vec![
-                answer(
-                    ClientMessage::Ping,
-                    Ok(ResponsePayload::Pong(PongInfo {
-                        action_v2_ids: vec![action_id.clone()],
-                        persistence_health: health,
-                        ..PongInfo::default()
-                    })),
-                ),
+                advertised(health),
                 answer(
                     execute.clone(),
                     Ok(ResponsePayload::ActionV2(Box::new(reply.clone()))),
@@ -276,6 +284,91 @@ async fn typed_workspace_close_warns_on_temporary_persistence_without_changing_j
             health.and_then(PersistenceHealth::warning).unwrap_or("")
         );
     }
+
+    for (reply, code) in [
+        (
+            Some(Err(ProtoError::WorkspaceNotFound(workspace_id))),
+            "workspace_not_found",
+        ),
+        (None, "ambiguous"),
+    ] {
+        let output = run(
+            &input,
+            vec![advertised(Some(degraded)), (execute.clone(), reply)],
+        )
+        .await;
+        error_code(&output, code);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("action failed"), "{output:?}");
+        assert!(!stderr.contains(degraded.warning().unwrap()), "{output:?}");
+    }
+}
+
+#[tokio::test]
+async fn v1_create_and_provision_warns_only_after_acknowledgement() {
+    use daedalus_proto::actions::{DefaultAgent, PaneProvisionOptions};
+
+    let request = ActionRequest::CreateWorkspace {
+        name: "Fixture".into(),
+        root_dir: std::env::temp_dir(),
+        options: PaneProvisionOptions {
+            agent: DefaultAgent::Shell,
+            cols: 80,
+            rows: 24,
+            launch_project_commands: false,
+        },
+    };
+    let input = serde_json::to_string(&request).unwrap();
+    let execute = ClientMessage::ExecuteActionFrom {
+        request,
+        source: ClientActionSource::Cli,
+    };
+    let workspace_id = WorkspaceId::new();
+    let result = ActionResult::WorkspaceCreated {
+        workspace_id,
+        outcomes: vec![],
+    };
+    let degraded = PersistenceHealth::TemporarySnapshotRejected;
+    let advertised = || {
+        answer(
+            ClientMessage::Ping,
+            Ok(ResponsePayload::Pong(PongInfo {
+                action_api_version: Some(1),
+                persistence_health: Some(degraded),
+                ..PongInfo::default()
+            })),
+        )
+    };
+    let acknowledged = run(
+        &input,
+        vec![
+            advertised(),
+            answer(execute.clone(), Ok(ResponsePayload::Action(result.clone()))),
+        ],
+    )
+    .await;
+    assert!(acknowledged.status.success(), "{acknowledged:?}");
+    assert_eq!(stdout(&acknowledged), json!({"result": result}));
+    assert_eq!(
+        String::from_utf8_lossy(&acknowledged.stderr).trim(),
+        degraded.warning().unwrap()
+    );
+
+    let rejected = run(
+        &input,
+        vec![
+            advertised(),
+            answer(execute, Err(ProtoError::WorkspaceNotFound(workspace_id))),
+        ],
+    )
+    .await;
+    error_code(&rejected, "workspace_not_found");
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(stderr.contains("action failed"), "{rejected:?}");
+    assert!(
+        !stderr.contains(degraded.warning().unwrap()),
+        "{rejected:?}"
+    );
 }
 
 #[tokio::test]

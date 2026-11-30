@@ -23,7 +23,9 @@ class MatrixTest(unittest.TestCase):
         }
 
     def test_missing_action_mapping_fails(self):
-        self.assertEqual(check(self.catalog, [], {}), ["Missing action terminal.close"])
+        self.assertEqual(
+            check(self.catalog, [], {}, set()), ["Missing action terminal.close"]
+        )
 
     def test_missing_surface_scenario_fails(self):
         del self.row["native_test"]
@@ -32,6 +34,7 @@ class MatrixTest(unittest.TestCase):
                 self.catalog,
                 [self.row],
                 {"browser": {"browser closes a terminal"}, "typed": {"typed_close"}},
+                set(),
             ),
             ["terminal.close has no native scenario"],
         )
@@ -43,7 +46,7 @@ class MatrixTest(unittest.TestCase):
             "browser": passing_tests("not ok 1 - browser closes a terminal\n"),
         }
         self.assertEqual(
-            check(self.catalog, [self.row], executed),
+            check(self.catalog, [self.row], executed, set()),
             [
                 "terminal.close native scenario did not pass: native_close",
                 "terminal.close browser scenario did not pass: "
@@ -57,7 +60,27 @@ class MatrixTest(unittest.TestCase):
             "typed": passing_tests("test terminal::typed_close ... ok\n"),
             "browser": passing_tests("ok 1 - browser closes a terminal\n"),
         }
-        self.assertFalse(check(self.catalog, [self.row], executed))
+        self.assertFalse(check(self.catalog, [self.row], executed, set()))
+
+    def test_requires_the_framed_action_in_the_mapped_passing_scenario(self):
+        catalog = {"actions": [{"id": "terminal.resize"}]}
+        row = {**self.row, "action": "terminal.resize", "typed": "terminal.resize"}
+        executed = {
+            "native": {self.row["native_test"]},
+            "browser": {self.row["browser_test"]},
+            "typed": {"typed_close", "different_passing_scenario"},
+        }
+        evidence = {("typed_close", "terminal.resize")}
+        self.assertFalse(check(catalog, [row], executed, evidence))
+        row["typed_test"] = "different_passing_scenario"
+        self.assertEqual(
+            check(catalog, [row], executed, evidence),
+            ["terminal.resize was not exercised by different_passing_scenario"],
+        )
+        self.assertEqual(
+            check(catalog, [row], executed, set()),
+            ["terminal.resize was not exercised by different_passing_scenario"],
+        )
 
     def test_ignores_tap_skip_and_todo_directives(self):
         output = (
@@ -76,6 +99,7 @@ class MatrixTest(unittest.TestCase):
             self.catalog,
             [self.row],
             {"native": typed, "browser": browser, "typed": native},
+            set(),
         )
         self.assertEqual(
             result,

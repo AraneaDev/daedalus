@@ -1,4 +1,4 @@
-use super::{send_rpc_result, test_supervisor};
+use super::{record_framed_action, send_rpc_result, test_supervisor};
 #[cfg(unix)]
 use daedalus_proto::PaneId;
 use daedalus_proto::actions_v2::{
@@ -30,6 +30,7 @@ struct TypedFixture {
     task: tokio::task::JoinHandle<std::io::Result<()>>,
     next_id: u64,
     session: Uuid,
+    evidence_scenario: Option<&'static str>,
 }
 
 impl TypedFixture {
@@ -69,6 +70,7 @@ impl TypedFixture {
             task,
             next_id: 0,
             session: Uuid::new_v4(),
+            evidence_scenario: None,
         }
     }
 
@@ -90,6 +92,9 @@ impl TypedFixture {
         let Reply::ActionV2(reply) = response else {
             panic!("unexpected {action_id} envelope: {response:?}");
         };
+        if let Some(scenario) = self.evidence_scenario {
+            record_framed_action(scenario, action_id);
+        }
         Ok(*reply)
     }
 
@@ -1107,6 +1112,8 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
     use daedalus_proto::{Assignment, ProjectSetupBaseline};
 
     let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario =
+        Some("typed_workbench::typed_setup_runs_the_installer_and_launches_the_reviewed_runner");
     let workspace_id = daemon.workspace().await;
     let installed = spawned(
         daemon
@@ -1135,14 +1142,21 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
         id: "report".into(),
         name: "Run report".into(),
         role: PaneRole::Runner,
-        argv: shell("printf 'Reviewed runner completed\\n'"),
+        argv: shell("printf 'Reviewed runner started\\n'; read -r line"),
     };
+    let deferred = Assignment {
+        id: "check".into(),
+        name: "Run checks".into(),
+        role: PaneRole::Runner,
+        argv: shell("printf 'Deferred checks completed\\n'"),
+    };
+    let assignments = vec![reviewed.clone(), deferred.clone()];
     let ActionValue::Setup(saved) = daemon
         .action(Action::SaveAndLaunch {
             workspace_id,
-            expected: ProjectSetupBaseline { assignments: None },
-            assignments: vec![reviewed.clone()],
-            launch: Vec::new(),
+            expected: ProjectSetupBaseline::default(),
+            assignments: assignments.clone(),
+            launch: vec![reviewed.id.clone()],
             cols: 80,
             rows: 24,
         })
@@ -1152,8 +1166,74 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
         panic!("expected saved setup");
     };
     assert!(saved.committed);
-    assert!(saved.outcomes.is_empty());
-    assert_eq!(saved.baseline.assignments, Some(vec![reviewed.clone()]));
+    assert_eq!(saved.baseline.assignments, Some(assignments));
+    let [first] = saved.outcomes.as_slice() else {
+        panic!("expected one selected assignment, got {:?}", saved.outcomes);
+    };
+    assert_eq!(first.assignment_id, reviewed.id);
+    assert_eq!(first.error_code, None);
+    let first = first.pane.as_ref().expect("saved runner should launch");
+    assert_eq!(
+        (first.workspace_id, first.role, first.cols, first.rows),
+        (workspace_id, PaneRole::Runner, 80, 24)
+    );
+    assert_ne!(first.id, installed.id);
+    daemon
+        .wait_for_text(first.id, "Reviewed runner started")
+        .await;
+
+    let launch_reviewed = |expected| Action::LaunchReviewed {
+        workspace_id,
+        expected,
+        launch: vec![reviewed.id.clone(), deferred.id.clone()],
+        cols: 86,
+        rows: 28,
+    };
+    let ActionValue::Setup(stale) = daemon
+        .action(launch_reviewed(ProjectSetupBaseline::default()))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a setup reply with the current baseline");
+    };
+    assert!(!stale.committed);
+    assert!(stale.outcomes.is_empty());
+    assert_eq!(stale.baseline, saved.baseline);
+    assert_eq!(daemon.state(workspace_id).await.panes.len(), 2);
+
+    let ActionValue::Setup(launched) = daemon
+        .action(launch_reviewed(stale.baseline))
+        .await
+        .unwrap()
+    else {
+        panic!("expected reviewed setup results");
+    };
+    assert!(launched.committed);
+    assert_eq!(launched.baseline, saved.baseline);
+    let [retained, pending] = launched.outcomes.as_slice() else {
+        panic!(
+            "expected two reviewed outcomes, got {:?}",
+            launched.outcomes
+        );
+    };
+    assert_eq!(retained.assignment_id, reviewed.id);
+    assert_eq!(retained.error_code, None);
+    assert_eq!(retained.pane.as_ref().map(|pane| pane.id), Some(first.id));
+    assert_eq!(pending.assignment_id, deferred.id);
+    assert_eq!(pending.error_code, None);
+    let late = pending
+        .pane
+        .as_ref()
+        .expect("deferred runner should launch");
+    assert_eq!(
+        (late.workspace_id, late.role, late.cols, late.rows),
+        (workspace_id, PaneRole::Runner, 86, 28)
+    );
+    daemon
+        .wait_for_text(late.id, "Deferred checks completed")
+        .await;
+    assert_eq!(daemon.state(workspace_id).await.panes.len(), 3);
+
     let launch = |expected| Action::LaunchRunner {
         workspace_id,
         expected,
@@ -1166,14 +1246,18 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
     };
     assert!(matches!(daemon.action(launch(stale)).await,
         Err(ProtoError::InvalidRequest(message)) if message.contains("saved runner changed")));
+    assert_eq!(
+        daemon.rpc(Action::ClosePane { pane_id: first.id }).await,
+        Reply::Ok
+    );
     let runner = spawned(daemon.rpc(launch(reviewed)).await);
     assert_eq!(
         (runner.workspace_id, runner.role, runner.cols, runner.rows),
         (workspace_id, PaneRole::Runner, 83, 25)
     );
-    assert_ne!(runner.id, installed.id);
+    assert_ne!(runner.id, first.id);
     daemon
-        .wait_for_text(runner.id, "Reviewed runner completed")
+        .wait_for_text(runner.id, "Reviewed runner started")
         .await;
     daemon.finish().await;
 }

@@ -13,6 +13,14 @@ RUST_PASS = re.compile(r"^test (.+) \.\.\. ok$", re.MULTILINE)
 TAP_PASS = re.compile(r"^ok \d+ - (.+)$", re.MULTILINE)
 TAP_DIRECTIVE = re.compile(r"\s+#\s+(?:skip|todo)(?:\s|$)", re.IGNORECASE)
 SURFACES = ("native", "browser", "typed")
+FRAMED_ACTIONS = {
+    "app.open_editor",
+    "file.pick_save",
+    "setup.launch_reviewed",
+    "setup.save_and_launch",
+    "terminal.resize",
+    "terminal.take_resize_ownership",
+}
 
 
 def passing_tests(output: str) -> set[str]:
@@ -24,7 +32,10 @@ def passing_tests(output: str) -> set[str]:
 
 
 def check(
-    catalog: dict, rows: list[dict[str, str]], executed: dict[str, set[str]]
+    catalog: dict,
+    rows: list[dict[str, str]],
+    executed: dict[str, set[str]],
+    evidence: set[tuple[str, str]],
 ) -> list[str]:
     expected = {entry["id"] for entry in catalog["actions"]}
     counts = Counter(row["action"] for row in rows)
@@ -51,6 +62,12 @@ def check(
                 failures.append(f"{action} has no {surface} scenario")
             elif test not in executed.get(surface, set()):
                 failures.append(f"{action} {surface} scenario did not pass: {test}")
+            elif (
+                surface == "typed"
+                and action in FRAMED_ACTIONS
+                and (test, action) not in evidence
+            ):
+                failures.append(f"{action} was not exercised by {test}")
     return failures
 
 
@@ -58,6 +75,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("catalog", type=Path)
     parser.add_argument("matrix", type=Path)
+    parser.add_argument("--typed-evidence", type=Path, required=True)
     for surface in SURFACES:
         parser.add_argument(f"--{surface}", type=Path, nargs="+", required=True)
     args = parser.parse_args()
@@ -72,7 +90,12 @@ def main() -> int:
         }
         for surface in SURFACES
     }
-    failures = check(catalog, rows, executed)
+    evidence = set()
+    for trace in args.typed_evidence.glob("*.tsv"):
+        for record in trace.read_text(encoding="utf8").splitlines():
+            scenario, action = record.split("\t")
+            evidence.add((scenario, action))
+    failures = check(catalog, rows, executed, evidence)
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:

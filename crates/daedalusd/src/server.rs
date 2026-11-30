@@ -19,6 +19,7 @@ use crate::runtime_monitor;
 use crate::shell_integration::ShellIntegration;
 use crate::supervisor::Supervisor;
 use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::actions_v2::ActionKind;
 use daedalus_proto::transport::{IpcEndpoint, IpcListener, IpcStream, parse_endpoint};
 use daedalus_proto::{
     ClientMessage, ProtoError, Request, ResponsePayload, ServerMessage, default_events_socket_path,
@@ -489,7 +490,7 @@ async fn dispatch(
             workspace_id,
             request,
         } => {
-            let action = legacy_actions::bus_mutation_id(&request);
+            let action = legacy_actions::bus_mutation_kind(&request);
             let (reply, committed) = registry.agent_bus_tracked(workspace_id, request).await?;
             if committed && let Some(action) = action {
                 registry
@@ -595,7 +596,7 @@ async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(id), "status.set_agent", origin)
+                    .record_action(Some(id), ActionKind::SetAgentStatus, origin)
                     .await;
             }
             Ok(ResponsePayload::Ok)
@@ -610,7 +611,7 @@ async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(id), "status.clear", origin)
+                    .record_action(Some(id), ActionKind::ClearStatus, origin)
                     .await;
             }
             Ok(ResponsePayload::Ok)
@@ -648,7 +649,7 @@ async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(id), "status.publish", origin)
+                    .record_action(Some(id), ActionKind::PublishStatus, origin)
                     .await;
             }
             Ok(ResponsePayload::Ok)
@@ -725,7 +726,11 @@ async fn dispatch(
             let pane = registry.get_pane(pane_id).await?;
             if pane.resize_for(None, cols, rows).await? {
                 registry
-                    .record_action(Some(pane.workspace_id()), "terminal.resize", origin)
+                    .record_action(
+                        Some(pane.workspace_id()),
+                        ActionKind::TerminalResize,
+                        origin,
+                    )
                     .await;
             }
             Ok(ResponsePayload::Ok)
@@ -791,7 +796,7 @@ async fn dispatch(
                 .await?;
             if committed {
                 registry
-                    .record_action(Some(workspace_id), "setup.save_and_launch", origin)
+                    .record_action(Some(workspace_id), ActionKind::SaveAndLaunch, origin)
                     .await;
             }
             Ok(conflict.map_or(ResponsePayload::Ok, ResponsePayload::ProjectSetupConflict))

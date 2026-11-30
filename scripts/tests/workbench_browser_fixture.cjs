@@ -764,6 +764,24 @@ test("a daemon that omits persistence health settles after one session inspectio
   await dialog.getByText("Workbench revision · 12", { exact: true }).waitFor();
 });
 
+test("a daemon that omits persistence health clears the previous epoch's warning", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (_, state) => {
+    state.persistenceHealth = "TemporarySnapshotRejected";
+  });
+  const notice = page.locator("#persistence-status");
+  await notice.getByText("Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.", { exact: true }).waitFor();
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  delete state.persistenceHealth;
+  const current = page.waitForResponse(async (response) => {
+    if (!response.url().endsWith("/session.inspect")) return false;
+    const reply = await response.json();
+    return reply.cursor.epoch === state.daemonCursor.epoch && !Object.hasOwn(reply.result.value, "persistence_health");
+  });
+  await page.evaluate(() => refreshAll());
+  await afterBrowserReply(page, await current);
+  assert.equal(await notice.textContent(), "");
+});
+
 test("an older persistence inspection cannot publish after a healthy reconnect", async (t) => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
