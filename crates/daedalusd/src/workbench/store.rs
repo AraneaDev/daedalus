@@ -351,6 +351,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cold_workspace_read_does_not_block_unrelated_warm_entries() {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::time::Duration;
+
         let root = tempfile::tempdir().unwrap();
         let store = WorkbenchStore::new(Some(root.path().into()));
         let warm = WorkspaceId::new();
@@ -374,12 +377,28 @@ mod tests {
             let initial = initial.clone();
             tokio::spawn(async move { store.workspace(cold, initial, None, || true).await })
         };
-        let writer = tokio::task::spawn_blocking(move || {
-            std::fs::OpenOptions::new().write(true).open(fifo).unwrap()
+        let writer = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                assert!(
+                    !reader.is_finished(),
+                    "cold read completed before opening the pipe"
+                );
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(nix::libc::O_NONBLOCK)
+                    .open(&fifo)
+                {
+                    Ok(writer) => break writer,
+                    Err(error) if error.raw_os_error() == Some(nix::libc::ENXIO) => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Err(error) => panic!("could not open the test pipe: {error}"),
+                }
+            }
         })
         .await
-        .unwrap();
-        let observed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        .expect("cold read should open the test pipe");
+        let observed = tokio::time::timeout(Duration::from_secs(1), async {
             let (workspace, library) = tokio::join!(
                 store.workspace(warm, initial, None, || true),
                 store.library(),
