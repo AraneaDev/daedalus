@@ -31,7 +31,7 @@ struct SavedScreen {
 
 impl StoredRow {
     /// Clear only the halves of wide glyphs that lie outside a replacement range.
-    fn clear_overlapping_glyphs(&mut self, start: usize, end: usize) {
+    fn clear_overlapping_glyphs(&mut self, start: usize, end: usize, background: Color) {
         if start == end {
             return;
         }
@@ -67,11 +67,18 @@ impl StoredRow {
             self.wrap_column = None;
         }
         if start > 0 && self.cells[start].width == 0 {
-            self.cells[start - 1] = Cell::default();
+            self.cells[start - 1] = blank_cell(background);
         }
         if end < self.cells.len() && self.cells[end].width == 0 {
-            self.cells[end] = Cell::default();
+            self.cells[end] = blank_cell(background);
         }
+    }
+}
+
+fn blank_cell(bg: Color) -> Cell {
+    Cell {
+        bg,
+        ..Cell::default()
     }
 }
 
@@ -225,7 +232,7 @@ impl Grid {
         let r = self.cursor_row as usize;
         let col = self.cursor_col as usize;
         let row = &mut self.viewport[r];
-        row.clear_overlapping_glyphs(col, col + width);
+        row.clear_overlapping_glyphs(col, col + width, Color::Default);
         if let Some(url) = self.active_url.as_ref() {
             if let Some(span) = row
                 .links
@@ -375,22 +382,21 @@ impl Grid {
             _ => return,
         };
         let row = &mut self.viewport[r];
-        row.clear_overlapping_glyphs(start, end);
-        row.cells[start..end].fill(Cell::default());
+        row.clear_overlapping_glyphs(start, end, self.pen_bg);
+        row.cells[start..end].fill(blank_cell(self.pen_bg));
         self.dirty[r] = true;
     }
 
     pub fn erase_in_display(&mut self, mode: u16) {
         let r = self.cursor_row as usize;
+        let blank = blank_cell(self.pen_bg);
         match mode {
             0 => {
                 self.erase_in_line(0);
                 for row_idx in (r + 1)..self.viewport.len() {
                     self.viewport[row_idx].links.clear();
                     self.viewport[row_idx].wrap_column = None;
-                    for cell in &mut self.viewport[row_idx].cells {
-                        *cell = Cell::default();
-                    }
+                    self.viewport[row_idx].cells.fill(blank.clone());
                     self.dirty[row_idx] = true;
                 }
             }
@@ -399,9 +405,7 @@ impl Grid {
                 for row_idx in 0..r {
                     self.viewport[row_idx].links.clear();
                     self.viewport[row_idx].wrap_column = None;
-                    for cell in &mut self.viewport[row_idx].cells {
-                        *cell = Cell::default();
-                    }
+                    self.viewport[row_idx].cells.fill(blank.clone());
                     self.dirty[row_idx] = true;
                 }
             }
@@ -415,9 +419,7 @@ impl Grid {
                 for row_idx in 0..self.viewport.len() {
                     self.viewport[row_idx].links.clear();
                     self.viewport[row_idx].wrap_column = None;
-                    for cell in &mut self.viewport[row_idx].cells {
-                        *cell = Cell::default();
-                    }
+                    self.viewport[row_idx].cells.fill(blank.clone());
                     self.dirty[row_idx] = true;
                 }
             }
@@ -670,6 +672,28 @@ impl Grid {
         }
         let joined = lines.join("\n");
         truncate_utf8_tail(joined, MAX_TRACE_BYTES)
+    }
+
+    pub(super) fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        let retained = start_abs_row..=end_abs_row;
+        let mut next_retained = false;
+        let rows = self
+            .viewport
+            .iter()
+            .rev()
+            .chain(self.scrollback.iter().rev())
+            .filter_map(|row| {
+                let joins = next_retained && row.wrap_column.is_some();
+                next_retained = retained.contains(&row.abs_row);
+                next_retained.then(|| {
+                    let end = row.wrap_column.map_or(row.cells.len(), usize::from);
+                    (
+                        joins,
+                        row.cells[..end].iter().map(|cell| cell.text.as_str()),
+                    )
+                })
+            });
+        crate::semantic::failure_output_tail(rows)
     }
 
     pub fn row_text_range(&self, abs_row: u64, start_col: u16, end_col: Option<u16>) -> String {

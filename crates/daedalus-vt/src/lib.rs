@@ -79,6 +79,10 @@ pub trait VtEngine: Send {
     fn search(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch>;
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta>;
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String;
+    /// Captures recent output for a failure trace, preserving logical line breaks.
+    fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        self.slice_plain_text(start_abs_row, end_abs_row)
+    }
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String;
     /// Reads a captured shell input row and adjacent soft-wrapped continuations.
     fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
@@ -480,6 +484,105 @@ mod tests {
         assert_eq!(snapshot.rows_data[1].abs_row, 2);
         assert_eq!(snapshot.rows_data[3].abs_row, 3);
         assert_eq!(terminal.search("new", true).len(), 1);
+    }
+
+    #[test]
+    fn builtin_repeats_the_preceding_graphic_with_its_cell_width() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 20,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"\x1b[9bX\x1b[11b!");
+        assert_eq!(terminal.row_text_from(0, 0), "XXXXXXXXXXXX!");
+        assert_eq!(terminal.cursor().col, 13);
+
+        terminal.feed("\x1b[2;17H\x1b[31m界\x1b[2b".as_bytes());
+        let grid = terminal.snapshot(PaneId::new(), 1);
+        assert_eq!(grid.rows_data[1].cells[16].text, "界");
+        assert_eq!(grid.rows_data[1].cells[18].text, "界");
+        assert_eq!(grid.rows_data[2].cells[0].text, "界");
+        assert_eq!(grid.rows_data[2].cells[0].width, 2);
+        assert_eq!(grid.rows_data[2].cells[0].fg, Color::Indexed(1));
+    }
+
+    #[test]
+    fn builtin_erase_fills_with_current_background() {
+        let mut terminal = BuiltinVt::new(VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 10,
+        });
+        terminal.feed(b"x\x1b[41m\x1b[K");
+        let grid = terminal.snapshot(PaneId::new(), 1);
+        assert_eq!(grid.rows_data[0].cells[0].bg, Color::Default);
+        assert_eq!(grid.rows_data[0].cells[1].bg, Color::Indexed(1));
+        terminal.feed(b"\x1b[42m\x1b[J");
+        let grid = terminal.snapshot(PaneId::new(), 2);
+        assert!(
+            grid.rows_data[1]
+                .cells
+                .iter()
+                .all(|cell| cell.bg == Color::Indexed(2))
+        );
+        terminal.feed(b"\x1b[0m\x1b[2J");
+        let grid = terminal.snapshot(PaneId::new(), 3);
+        assert!(
+            grid.rows_data
+                .iter()
+                .flat_map(|row| &row.cells)
+                .all(|cell| cell.bg == Color::Default)
+        );
+    }
+
+    #[test]
+    fn failure_output_preserves_logical_lines_and_typed_wrap_spaces() {
+        fn exercise(engine: Box<dyn VtEngine>) {
+            let mut tracker = CommandTracker::new(PaneId::new(), engine);
+            tracker.feed(
+                "\x1b]133;B\x07false\r\n\x1b]133;C\x07path/file\r\n\r\nabcd E\r\nABCD界e\r\n\x1b]133;D;1\x07"
+                    .as_bytes(),
+            );
+            let trace = tracker.last_failure_trace().unwrap();
+            assert_eq!(trace.command.as_deref(), Some("false"));
+            assert_eq!(trace.output, "path/file\n\nabcd E\nABCD界e");
+        }
+
+        let config = VtConfig {
+            cols: 5,
+            rows: 10,
+            scrollback_limit: 20,
+        };
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
+    }
+
+    #[test]
+    fn failure_output_keeps_a_bounded_utf8_tail_of_a_long_logical_line() {
+        fn exercise(mut engine: Box<dyn VtEngine>) {
+            let text = "é".repeat(40_000) + "界end";
+            engine.feed(text.as_bytes());
+            let output = engine.failure_output(0, engine.current_abs_row());
+            assert!((MAX_TRACE_BYTES - 3..=MAX_TRACE_BYTES).contains(&output.len()));
+            assert!(output.ends_with("界end"));
+            assert!(
+                output
+                    .strip_suffix("界end")
+                    .unwrap()
+                    .chars()
+                    .all(|c| c == 'é')
+            );
+        }
+
+        let config = VtConfig {
+            cols: 256,
+            rows: 10,
+            scrollback_limit: 400,
+        };
+        exercise(Box::new(BuiltinVt::new(config)));
+        #[cfg(feature = "ghostty-vt")]
+        exercise(Box::new(ghostty::GhosttyVt::new(config)));
     }
 
     #[test]

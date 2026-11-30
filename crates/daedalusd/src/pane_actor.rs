@@ -741,7 +741,7 @@ impl PaneOutput {
                 command: runner.command,
                 exit_code: code,
                 cwd: self.tracker.cwd().cloned().or(runner.cwd),
-                output: engine.slice_plain_text(start, end),
+                output: engine.failure_output(start, end),
                 captured_at_ms: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_millis() as u64),

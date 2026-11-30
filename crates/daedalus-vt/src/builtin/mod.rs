@@ -6,6 +6,7 @@ use daedalus_proto::{
 };
 use grid::Grid;
 use std::path::PathBuf;
+use unicode_width::UnicodeWidthChar;
 use vte::{Params, Parser, Perform};
 
 pub struct BuiltinVt {
@@ -16,6 +17,7 @@ pub struct BuiltinVt {
 struct PerformerState {
     grid: Grid,
     pending_events: Vec<SemanticEvent>,
+    last_graphic: Option<char>,
 }
 
 impl BuiltinVt {
@@ -25,6 +27,7 @@ impl BuiltinVt {
             state: PerformerState {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
                 pending_events: Vec::new(),
+                last_graphic: None,
             },
         }
     }
@@ -74,6 +77,10 @@ impl VtEngine for BuiltinVt {
         self.state.grid.slice_plain_text(start_abs_row, end_abs_row)
     }
 
+    fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        self.state.grid.failure_output(start_abs_row, end_abs_row)
+    }
+
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String {
         self.state.grid.row_text_range(abs_row, start_col, None)
     }
@@ -97,6 +104,9 @@ impl VtEngine for BuiltinVt {
 
 impl Perform for PerformerState {
     fn print(&mut self, c: char) {
+        if c.width().is_some_and(|width| width > 0) {
+            self.last_graphic = Some(c);
+        }
         self.grid.put_char(c);
     }
 
@@ -160,6 +170,14 @@ impl Perform for PerformerState {
             (false, 'D') => self
                 .grid
                 .move_backward(flat.first().copied().unwrap_or(1).max(1)),
+            (false, 'b') if !ignore && intermediates.is_empty() => {
+                if let Some(graphic) = self.last_graphic {
+                    let count = flat.first().copied().unwrap_or(1).max(1);
+                    for _ in 0..count {
+                        self.grid.put_char(graphic);
+                    }
+                }
+            }
             (false, 'G') => {
                 let col = flat.first().copied().unwrap_or(1).max(1) - 1;
                 let row = self.grid.cursor().row;

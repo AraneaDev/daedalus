@@ -52,6 +52,18 @@ impl GhosttyVt {
         self.info.history.saturating_sub(self.limit)
     }
 
+    fn retained_row_range(&self, start_abs_row: u64, end_abs_row: u64) -> std::ops::Range<u64> {
+        let base = self.base();
+        let start = start_abs_row
+            .saturating_sub(base)
+            .max(self.first_visible_history() as u64);
+        let end = end_abs_row
+            .saturating_add(1)
+            .saturating_sub(base)
+            .min(self.total() as u64);
+        start..end
+    }
+
     fn row(&self, y: usize, index: usize) -> GridRow {
         let (wraps, links) = self.terminal.row_links(y as u32, self.info.cols);
         GridRow {
@@ -222,18 +234,10 @@ impl VtEngine for GhosttyVt {
     }
 
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String {
-        let base = self.base();
-        let start = start_abs_row
-            .saturating_sub(base)
-            .max(self.first_visible_history() as u64);
-        let end = end_abs_row
-            .saturating_add(1)
-            .saturating_sub(base)
-            .min(self.total() as u64);
         // Gather from the end to bound allocations on noisy, long-running commands.
         let mut lines = Vec::new();
         let mut len = 0;
-        for y in (start..end).rev() {
+        for y in self.retained_row_range(start_abs_row, end_abs_row).rev() {
             let line = self.row_text(y as usize, 0);
             if lines.is_empty() && line.is_empty() {
                 continue;
@@ -246,6 +250,19 @@ impl VtEngine for GhosttyVt {
         }
         lines.reverse();
         truncate_utf8_tail(lines.join("\n"), MAX_TRACE_BYTES)
+    }
+
+    fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
+        let rows = self.retained_row_range(start_abs_row, end_abs_row);
+        let end_row = rows.end;
+        let rows = rows.rev().map(|row| {
+            let y = row as u32;
+            let (wraps, _) = self.terminal.row_flags(y);
+            let end = self.wrap_column(y, wraps).unwrap_or(self.info.cols);
+            let cells = (0..end).map(move |x| self.terminal.cell(x, y).text);
+            (wraps && row + 1 < end_row, cells)
+        });
+        crate::semantic::failure_output_tail(rows)
     }
 
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String {
