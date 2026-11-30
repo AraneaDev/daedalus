@@ -416,6 +416,8 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
 
   const build = plan(["claim", pending.id, "browser-worker"]).claim;
   assert.equal(build.task.id, "build");
+  await board.getByText("browser-worker has a managed task to finish or recover.", { exact: true }).waitFor();
+  assert.equal(await board.getByRole("button", { name: "Claim next · browser-worker", exact: true }).count(), 0);
   await board.getByRole("list", { name: "Task progress" })
     .getByText("In progress (1)", { exact: true }).waitFor();
   const reconnected = await browser.newPage({ viewport: { width: 390, height: 780 } });
@@ -434,6 +436,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
       { kind: "git_commit", value: commit }, { kind: "test_summary", value: "All 12 tests passed" },
     ] };
     plan(["report", pending.id, "build", build.attempt_id, "browser-worker", "completed"], evidence);
+    await second.getByRole("button", { name: "Claim next · browser-worker", exact: true }).waitFor();
     await second.getByRole("button", { name: "Task details · Review patch" }).click();
     await second.getByText(commit, { exact: true }).waitFor();
     const review = plan(["claim", pending.id, "browser-reviewer"]).claim;

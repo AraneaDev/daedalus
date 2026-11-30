@@ -248,6 +248,60 @@ fn simultaneous_standalone_and_managed_claims_cannot_occupy_the_same_participant
 }
 
 #[test]
+fn standalone_board_reports_managed_occupancy_until_the_attempt_is_released() {
+    let mut f = Fixture::new(None);
+    f.start(vec![task("patch", "builder", TaskAccess::Read, &[])]);
+    f.bus(Request::SetApprovalMode {
+        mode: ApprovalMode::AutoStart,
+    });
+    f.bus(Request::Dispatch {
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Independent".into(),
+        done_when: "Verified".into(),
+        artifacts: vec![],
+    });
+    assert!(f.claim("builder").is_some());
+    let occupancy = |f: &Fixture| serde_json::to_value(f.bus(Request::Board)).unwrap();
+    assert_eq!(
+        occupancy(&f)["managed_busy"],
+        serde_json::json!(["builder"])
+    );
+
+    f.online.remove(&f.builder);
+    let replacement = PaneId::new();
+    f.online.insert(replacement);
+    f.bus(Request::Join {
+        name: "builder".into(),
+        pane: replacement,
+    });
+    assert_eq!(
+        f.board().board.active.unwrap().tasks[0].status,
+        TaskStatus::Interrupted
+    );
+    assert_eq!(
+        occupancy(&f)["managed_busy"],
+        serde_json::json!(["builder"])
+    );
+    let standalone_claim = || Request::Claim {
+        name: "builder".into(),
+    };
+    assert_eq!(f.bus(standalone_claim()), Reply::Claimed { task: None });
+
+    f.plan(Command::Cancel {
+        plan_id: f.id,
+        revision: 1,
+        reason: "Stop managed work".into(),
+    })
+    .unwrap();
+    assert!(occupancy(&f).get("managed_busy").is_none());
+    assert!(matches!(
+        f.bus(standalone_claim()),
+        Reply::Claimed { task: Some(task) } if task.goal == "Independent"
+    ));
+}
+
+#[test]
 fn restart_interrupts_unrecognized_pane_and_recovery_invalidates_only_the_old_attempt() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = Fixture::new(Some(dir.path().into()));

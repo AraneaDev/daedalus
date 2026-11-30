@@ -24,11 +24,12 @@ snapshots change.
   retained write holds. Group standalone work by offline participant and show one recovery entry
   when a managed write attempt already accounts for a hold. Back restores focus to the originating
   control if it remains available, or to another available Tasks control if it has disappeared.
-- Offer one **Claim next** per online recipient who has queued work and no active claim. Call
-  `agent.claim` with the participant name and display the returned task, including when another
-  client already claimed it or when the reply contains no task. Queue order is determined by the
-  daemon, including the order in which proposals are approved. Keep the full brief visible while
-  completing or blocking a claim, and send the result via `agent.finish`.
+- Offer one **Claim next** per online recipient who has queued work and no active claim. A
+  managed attempt can also hold the recipient. Use the daemon's board snapshot to explain that
+  they must finish or recover the managed task before claiming standalone work. Call `agent.claim`
+  with the participant name, display any returned task, and refresh eligibility after a race.
+  The daemon determines queue order, including the order in which proposals are approved. Keep
+  the full brief visible while completing or blocking a claim and send the result via `agent.finish`.
 - **Reconnect participant** sends `agent.join` with the original offline name and a currently
   eligible replacement pane. The daemon retains the participant's assignments. **Cancel and
   redispatch** confirms that the terminal process can continue, waits for a confirmed

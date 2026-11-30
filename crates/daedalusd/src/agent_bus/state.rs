@@ -54,6 +54,12 @@ impl State {
                 mode: self.approval_mode,
                 proposals: self.proposals.iter().cloned().collect(),
                 tasks: self.tasks.iter().cloned().collect(),
+                managed_busy: self
+                    .participants
+                    .keys()
+                    .filter(|name| self.plans.occupies(name))
+                    .cloned()
+                    .collect(),
                 recent: self
                     .events
                     .iter()

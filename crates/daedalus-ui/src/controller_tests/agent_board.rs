@@ -423,6 +423,85 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
+fn standalone_claim_control_explains_managed_work_until_it_is_released() {
+    use daedalus_proto::agent_bus::{Participant, Reply};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Managed claim blocker");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut snapshot = Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane: PaneId::new(),
+            online: true,
+        }],
+        tasks: vec![Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: "Check the output".into(),
+            done_when: "Record checks".into(),
+            artifacts: vec![],
+            claimed: false,
+        }],
+        managed_busy: vec!["builder".into()],
+        ..Board::default()
+    };
+    let claim = Action::Request(Request::Claim {
+        name: "builder".into(),
+    });
+    let blocker = "builder has a managed task to finish or recover.";
+    show_board(&mut w, id, snapshot.clone());
+    let layout = rendered_board(&w);
+    assert!(layout.items.iter().any(|item| item.label == blocker));
+    assert!(
+        layout
+            .items
+            .iter()
+            .all(|item| item.action.as_ref() != Some(&claim))
+    );
+
+    snapshot.managed_busy.clear();
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(snapshot.clone()));
+    let layout = rendered_board(&w);
+    assert!(layout.items.iter().all(|item| item.label != blocker));
+    assert!(
+        layout
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&claim))
+    );
+
+    w.app.activate_agent_board(claim.clone());
+    let ticket = board_request(
+        &w,
+        id,
+        Request::Claim {
+            name: "builder".into(),
+        },
+    );
+    board_detail(&mut w, id, ticket, Reply::Claimed { task: None });
+    assert_eq!(
+        w.app.state.agent_board.notice.as_deref(),
+        Some("No standalone task is ready to claim.")
+    );
+    snapshot.managed_busy.push("builder".into());
+    board_reply(&mut w, id, ticket, Ok(snapshot));
+    let layout = rendered_board(&w);
+    assert!(layout.items.iter().any(|item| item.label == blocker));
+    assert!(
+        layout
+            .items
+            .iter()
+            .all(|item| item.action.as_ref() != Some(&claim))
+    );
+}
+
+#[test]
 fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     use daedalus_proto::agent_bus::{Outcome, Participant};
     use daedalus_ui::agent_board::{EditorKind, Field, Tab};
@@ -1060,7 +1139,7 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     board_detail(&mut w, id, pending, Reply::Claimed { task: None });
     assert_eq!(
         w.app.state.agent_board.notice.as_deref(),
-        Some("No task is ready to claim.")
+        Some("No standalone task is ready to claim.")
     );
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));

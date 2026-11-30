@@ -215,7 +215,7 @@ impl DaedalusApp {
                 }
             }
             Reply::Claimed { task: None } => {
-                panel.notice = Some("No task is ready to claim.".into())
+                panel.notice = Some("No standalone task is ready to claim.".into())
             }
             _ => {}
         }

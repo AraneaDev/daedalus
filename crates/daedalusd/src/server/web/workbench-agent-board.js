@@ -252,9 +252,13 @@ async function writeBoard(view, action, fields, success, operation = null) {
   }
 }
 
-function canClaim(view, name) {
+function hasStandaloneWorkToClaim(view, name) {
   const assigned = view.state.tasks.filter(({ to }) => to === name);
   return member(view, name)?.online && assigned.some(({ claimed }) => !claimed) && !assigned.some(({ claimed }) => claimed);
+}
+
+function managedClaimBlocker(view, name) {
+  return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
 function renderBoard(view) {
@@ -437,13 +441,22 @@ function renderTasks(view) {
     }
     return group;
   }));
-  const claimable = onlineMembers(view).map(({ name }) => name).filter((name) =>
-    (!view.filter || view.filter === name) && canClaim(view, name));
-  stableList(byId("board-claim-controls"), JSON.stringify(claimable), () => claimable.map((name) =>
-    button("Claim next · " + name, () => void writeBoard(view, "agent.claim", () => {
-      requireBoard(canClaim(view, name), "The participant can no longer claim queued work.");
+  const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
+    (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
+    .map((name) => [name, managedClaimBlocker(view, name)]);
+  stableList(byId("board-claim-controls"), JSON.stringify(claims), () => claims.map(([name, blocker]) => {
+    if (blocker) {
+      const notice = element("p", blocker);
+      notice.className = "board-meta";
+      return notice;
+    }
+    return button("Claim next · " + name, () => void writeBoard(view, "agent.claim", () => {
+      const latestBlocker = managedClaimBlocker(view, name);
+      requireBoard(!latestBlocker, latestBlocker);
+      requireBoard(hasStandaloneWorkToClaim(view, name), "The participant can no longer claim queued work.");
       return { name };
-    }, ({ task }) => task ? "Claimed " + task.goal + "." : "There is no queued task for " + name + "."), "agent.claim")));
+    }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + "."), "agent.claim");
+  }));
 }
 
 function boardBrief(task, includeGoal = false) {

@@ -459,6 +459,13 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
                 .as_ref()
                 .is_none_or(|filter| *filter == member.name)
         {
+            if board.managed_busy.contains(&member.name) {
+                rows.push(vec![label(
+                    &format!("{} has a managed task to finish or recover.", member.name),
+                    Appearance::Muted,
+                )]);
+                continue;
+            }
             rows.push(vec![
                 label(&member.name, Appearance::Muted),
                 button(

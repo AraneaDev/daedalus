@@ -895,6 +895,51 @@ async function refreshAttentionFixture(page) {
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
 }
 
+test("Agent Board explains managed claim blockers and keeps standalone work queued", async (t) => {
+  const { page, state, calls } = await start(t);
+  state.board.participants = [{ name: "worker", pane: fixture.pane, online: true }];
+  state.board.tasks = [{
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "worker",
+    goal: "Check the output", done_when: "Record checks", artifacts: [], claimed: false,
+  }];
+  state.board.managed_busy = ["worker"];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const controls = board.locator("#board-claim-controls");
+  const blocked = controls.getByText("worker has a managed task to finish or recover.", { exact: true });
+  const claim = controls.getByRole("button", { name: "Claim next · worker", exact: true });
+  const claimCalls = () => calls.filter(({ request }) => request.action === "agent.claim");
+  await blocked.waitFor({ timeout: 3000 });
+  assert.equal(await claim.count(), 0);
+
+  delete state.board.managed_busy;
+  await refreshAttentionFixture(page);
+  await claim.waitFor();
+  state.board.managed_busy = ["worker"];
+  await claim.click();
+  await blocked.waitFor();
+  assert.equal(claimCalls().length, 0);
+
+  delete state.board.managed_busy;
+  await refreshAttentionFixture(page);
+  await claim.waitFor();
+  state.agentBeforeRequest = ({ action }) => {
+    if (action === "agent.claim") state.board.managed_busy = ["worker"];
+  };
+  await claim.click();
+  await board.getByText("No standalone task is ready to claim for worker.", { exact: true }).waitFor();
+  await blocked.waitFor();
+  assert.equal(claimCalls().length, 1);
+  assert.equal(state.board.tasks[0].claimed, false);
+
+  delete state.board.managed_busy;
+  state.agentBeforeRequest = null;
+  await refreshAttentionFixture(page);
+  await claim.click();
+  await board.getByText("Claimed Check the output.", { exact: true }).waitFor();
+  assert.equal(claimCalls().length, 2);
+});
+
 test("Agent Board routes Needs you items to existing reviews", async (t) => {
   const { page, calls, state } = await start(t);
   const { plan } = setupAttentionFixture(state);

@@ -54,6 +54,9 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         Request::Claim { name } if !online(board, name) => {
             return Err("The participant is offline. Reconnect before claiming.");
         }
+        Request::Claim { name } if board.managed_busy.contains(name) => {
+            return Err("This participant has a managed task to finish or recover.");
+        }
         Request::Finish { name, task: id, .. }
             if !online(board, name)
                 || !board
@@ -190,6 +193,27 @@ mod tests {
     use daedalus_proto::agent_bus::Task;
     use daedalus_proto::transport::IpcListener;
     use daedalus_proto::{Request as Frame, ServerMessage, read_frame, write_frame};
+
+    #[test]
+    fn claim_preflight_rejects_a_new_managed_blocker() {
+        use daedalus_proto::{PaneId, agent_bus::Participant};
+
+        let mut board = Board {
+            participants: vec![Participant {
+                name: "worker".into(),
+                pane: PaneId::new(),
+                online: true,
+            }],
+            managed_busy: vec!["worker".into()],
+            ..Board::default()
+        };
+        let claim = Request::Claim {
+            name: "worker".into(),
+        };
+        assert!(validate(&board, &claim, AgentBoardCheck::default()).is_err());
+        board.managed_busy.clear();
+        assert!(validate(&board, &claim, AgentBoardCheck::default()).is_ok());
+    }
     #[test]
     fn goal_registration_preflight_rejects_existing_offline_bindings() {
         use daedalus_proto::{PaneId, agent_bus::Participant};
