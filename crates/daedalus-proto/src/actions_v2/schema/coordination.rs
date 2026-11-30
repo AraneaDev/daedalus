@@ -101,6 +101,14 @@ pub(super) fn reply(id: &str) -> Value {
             }),
         ),
         "agent.timeline" => tagged("timeline", json!({"page": EventPage::shape()})),
-        _ => updated(),
+        "agent.join"
+        | "agent.leave"
+        | "agent.select_orchestrator"
+        | "agent.set_approval_mode"
+        | "agent.reject"
+        | "agent.finish"
+        | "agent.cancel"
+        | "agent.send" => updated(),
+        _ => panic!("No published coordination reply schema for {id}"),
     }
 }

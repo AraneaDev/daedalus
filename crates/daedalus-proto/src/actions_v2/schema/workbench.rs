@@ -2,12 +2,16 @@ use super::{Shape, fields, json, object};
 use crate::{Assignment, PaneId, PaneRole, PaneSummary, StatusLevel, WidgetConfig, workbench::*};
 use std::collections::BTreeMap;
 
-record!(WorkbenchState {
-    revision: u64,
-    document: WorkspaceDocument,
-} optional {
-    repo_baseline: Option<WorkspaceDocument>,
-});
+shape!(
+    WorkbenchState,
+    object(
+        json!({
+            "revision": u64::shape(), "document": workspace_document_reply(),
+            "repo_baseline": workspace_document_reply(),
+        }),
+        vec!["revision".into(), "document".into()]
+    )
+);
 
 record!(WidgetLibrary {
     revision: u64,
@@ -22,21 +26,27 @@ record!(MergeConflict {
     incoming: Option<String>,
 });
 
-record!(WorkspaceImportPreview {
-    workspace_id: crate::WorkspaceId,
-    revision: u64,
-    incoming: WorkspaceDocument,
-    current: WorkspaceDocument,
-    proposed: WorkspaceDocument,
-    linked: bool,
-    conflicts: Vec<MergeConflict>,
-});
+shape!(
+    WorkspaceImportPreview,
+    fields(json!({
+        "workspace_id": crate::WorkspaceId::shape(), "revision": u64::shape(),
+        "incoming": workspace_document_reply(), "current": workspace_document_reply(),
+        "proposed": workspace_document_reply(), "linked": bool::shape(),
+        "conflicts": Vec::<MergeConflict>::shape(),
+    }))
+);
 
 record!(WorkspaceCreationPreview {
     root_dir: std::path::PathBuf,
     incoming: WorkspaceDocument,
     linked: bool,
 });
+
+pub(super) fn creation_preview_reply() -> serde_json::Value {
+    let mut shape = WorkspaceCreationPreview::shape();
+    shape["properties"]["incoming"] = workspace_document_reply();
+    shape
+}
 
 record!(WorkspaceDocument {
     version: u32,
@@ -48,6 +58,20 @@ record!(WorkspaceDocument {
     templates: Vec<WidgetTemplate>,
     widgets: Vec<WidgetInstance>,
 });
+
+fn workspace_document_reply() -> serde_json::Value {
+    let mut shape = WorkspaceDocument::shape();
+    shape["required"] = json!([
+        "version",
+        "name",
+        "assignments",
+        "layout",
+        "templates",
+        "widgets"
+    ]);
+    shape["properties"]["layout"]["required"] = json!(["split_view", "splits"]);
+    shape
+}
 
 record!(PaneWidgets {
 
@@ -143,8 +167,8 @@ record!(WidgetRule {
 record!(WidgetResult {
     label: String,
     level: StatusLevel,
-} optional {
     details: Vec<(String, String)>,
+} optional {
     element_values: BTreeMap<String, BTreeMap<String, String>>,
 });
 

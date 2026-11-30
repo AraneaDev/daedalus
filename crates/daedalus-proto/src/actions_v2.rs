@@ -27,6 +27,11 @@ use uuid::Uuid;
 
 pub const VERSION: u32 = 2;
 
+/// Checks a JSON reply against the output shape advertised by the v2 catalog.
+pub fn reply_matches_schema(schema: &serde_json::Value, reply: &serde_json::Value) -> bool {
+    schema["type"] == "object" && schema::accepts_reply(schema, reply)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionCall {
@@ -331,6 +336,134 @@ pub struct SessionInspection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reply_schema(id: &str) -> &serde_json::Value {
+        &definitions()
+            .iter()
+            .find(|action| action.id == id)
+            .unwrap()
+            .output_schema
+    }
+
+    fn wire_reply(result: ActionValue) -> serde_json::Value {
+        serde_json::to_value(ActionReply {
+            result,
+            cursor: EventCursor {
+                epoch: Uuid::new_v4(),
+                sequence: 1,
+            },
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn resize_claim_and_preview_schemas_preserve_success_invariants() {
+        let schema = reply_schema("terminal.take_resize_ownership");
+        let mut reply = wire_reply(ActionValue::ResizeOwner {
+            owner: Some(Uuid::new_v4()),
+        });
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["owner"] = json!(null);
+        assert!(!schema::accepts(schema, &reply));
+
+        let schema = reply_schema("terminal.preview_image");
+        let mut reply = wire_reply(
+            ResponsePayload::ImagePreview(crate::rpc::ImagePreview {
+                width: 1,
+                height: 1,
+                rgba: vec![0, 0, 0, 255],
+            })
+            .into(),
+        );
+        assert!(schema::accepts(schema, &reply));
+        for width in [0, crate::rpc::ImagePreview::MAX_EDGE + 1] {
+            reply["result"]["value"]["ImagePreview"]["width"] = json!(width);
+            assert!(!schema::accepts(schema, &reply));
+        }
+    }
+
+    #[test]
+    fn workbench_replies_describe_fields_emitted_even_when_defaulted() {
+        use crate::workbench::{WidgetResult, WorkbenchState};
+
+        let document = WorkspaceDocument::new("Fixture".into());
+        let state = WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        };
+        let schema = reply_schema("settings.update");
+        for reply in [
+            ResponsePayload::Workbench(state.clone()),
+            ResponsePayload::WorkbenchConflict(state),
+        ] {
+            let mut value = wire_reply(reply.into());
+            assert!(schema::accepts(schema, &value));
+            let reply = value["result"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap();
+            reply["document"]
+                .as_object_mut()
+                .unwrap()
+                .remove("assignments");
+            assert!(!schema::accepts(schema, &value));
+        }
+
+        let schema = reply_schema("widget.preview");
+        let mut value = wire_reply(
+            ResponsePayload::WidgetResult(WidgetResult {
+                label: "Fixture".into(),
+                level: crate::StatusLevel::Info,
+                details: vec![],
+                element_values: Default::default(),
+            })
+            .into(),
+        );
+        assert!(schema::accepts(schema, &value));
+        value["result"]["value"]["WidgetResult"]
+            .as_object_mut()
+            .unwrap()
+            .remove("details");
+        assert!(!schema::accepts(schema, &value));
+
+        let request = json!({
+            "request_id": Uuid::new_v4(),
+            "request": {
+                "action": "settings.update", "workspace_id": WorkspaceId::new(),
+                "revision": 1, "document": {"version": 1, "name": "Fixture"}
+            }
+        });
+        assert!(ActionCall::from_json(request.to_string().as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn reply_validation_rejects_invalid_cursors_and_truncated_detail_pairs() {
+        use crate::workbench::WidgetResult;
+
+        let schema = reply_schema("widget.preview");
+        let actual = wire_reply(
+            ResponsePayload::WidgetResult(WidgetResult {
+                label: "Fixture".into(),
+                level: crate::StatusLevel::Info,
+                details: vec![("Status".into(), "Ready".into())],
+                element_values: Default::default(),
+            })
+            .into(),
+        );
+        assert!(reply_matches_schema(schema, &actual));
+        assert!(!reply_matches_schema(&json!({}), &actual));
+
+        let mut malformed_cursor = actual.clone();
+        malformed_cursor["cursor"]["epoch"] = json!("not-a-uuid");
+        assert!(!reply_matches_schema(schema, &malformed_cursor));
+
+        let mut short_tuple = actual;
+        short_tuple["result"]["value"]["WidgetResult"]["details"][0] = json!(["Status"]);
+        assert!(!reply_matches_schema(schema, &short_tuple));
+    }
 
     #[test]
     fn session_inspection_accepts_older_responses_without_persistence_health() {

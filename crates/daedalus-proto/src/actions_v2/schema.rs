@@ -9,7 +9,7 @@ use crate::{
     agent_bus::{ApprovalMode, Outcome},
     workbench::{
         WidgetActionResult, WidgetLibrary, WidgetResult, WidgetSnapshot, WidgetTemplate,
-        WorkbenchState, WorkspaceCreationPreview, WorkspaceImportPreview,
+        WorkbenchState, WorkspaceImportPreview,
     },
 };
 use crate::{Assignment, PaneId, PaneRole, ProjectSetupBaseline, WorkspaceId};
@@ -396,10 +396,9 @@ fn output(id: &str) -> Value {
                 "snapshot": Option::<GridSnapshot>::shape(), "deltas": Vec::<GridDelta>::shape(), "resize_owner": Option::<Uuid>::shape()
             })),
         ),
-        "terminal.take_resize_ownership" => result(
-            "resize_owner",
-            fields(json!({"owner": Option::<Uuid>::shape()})),
-        ),
+        "terminal.take_resize_ownership" => {
+            result("resize_owner", fields(json!({"owner": Uuid::shape()})))
+        }
         "terminal.scrollback" => rpc(
             "ScrollbackRows",
             fields(json!({
@@ -428,7 +427,11 @@ fn output(id: &str) -> Value {
         "terminal.preview_image" => rpc(
             "ImagePreview",
             fields(json!({
-                "width": u64::shape(), "height": u64::shape(), "rgba": Vec::<u8>::shape()
+                "width": {"type": "integer", "minimum": 1, "maximum": crate::rpc::ImagePreview::MAX_EDGE},
+                "height": {"type": "integer", "minimum": 1, "maximum": crate::rpc::ImagePreview::MAX_EDGE},
+                "rgba": {"type": "array", "items": u8::shape(), "minItems": 4,
+                    "maxItems": crate::rpc::ImagePreview::MAX_EDGE.pow(2) * 4,
+                    "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
         "setup.install" | "setup.launch_runner" | "terminal.spawn" | "terminal.replace_agent" => {
@@ -473,7 +476,7 @@ fn output(id: &str) -> Value {
         }
         "sharing.preview_creation" => rpc(
             "WorkspaceCreationPreview",
-            WorkspaceCreationPreview::shape(),
+            workbench::creation_preview_reply(),
         ),
         "sharing.apply_creation" => rpc("WorkbenchCreated", WorkspaceInfo::shape()),
         "sharing.repo_status" => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
@@ -482,17 +485,35 @@ fn output(id: &str) -> Value {
             rpc("AgentPlan", crate::agent_plan::Reply::shape())
         }
         agent if agent.starts_with("agent.") => rpc("AgentBus", coordination::reply(agent)),
-        _ => result("rpc", json!({"const": "Ok"})),
+        "workspace.close"
+        | "workspace.run_manifest_action"
+        | "terminal.close"
+        | "terminal.input"
+        | "terminal.send_bytes"
+        | "terminal.paste"
+        | "terminal.resize"
+        | "status.publish"
+        | "status.clear"
+        | "status.set_agent" => result("rpc", json!({"const": "Ok"})),
+        _ => panic!("No published reply schema for {id}"),
     }
 }
 
 /// Serde checks request types and required fields. This preserves the strict
 /// boundaries inside reused legacy structs whose decoders allow extra keys.
 pub(super) fn accepts(shape: &Value, value: &Value) -> bool {
+    matches_value(shape, value, false)
+}
+
+pub(super) fn accepts_reply(shape: &Value, value: &Value) -> bool {
+    matches_value(shape, value, true)
+}
+
+fn matches_value(shape: &Value, value: &Value, check_formats: bool) -> bool {
     if let Some(alternatives) = shape["anyOf"].as_array() {
         return alternatives
             .iter()
-            .any(|alternative| accepts(alternative, value));
+            .any(|alternative| matches_value(alternative, value, check_formats));
     }
     if let Some(expected) = shape.get("const") {
         return expected == value;
@@ -511,22 +532,33 @@ pub(super) fn accepts(shape: &Value, value: &Value) -> bool {
             }) && fields
                 .iter()
                 .all(|(key, field)| match shape["properties"].get(key) {
-                    Some(property) => accepts(property, field),
+                    Some(property) => matches_value(property, field, check_formats),
                     None => match &shape["additionalProperties"] {
                         Value::Bool(false) => false,
-                        property => accepts(property, field),
+                        property => matches_value(property, field, check_formats),
                     },
                 })
         }),
         Some("array") => value.as_array().is_some_and(|items| {
-            items.iter().enumerate().all(|(index, item)| {
-                let item_shape = shape["prefixItems"].get(index).unwrap_or(&shape["items"]);
-                accepts(item_shape, item)
-            })
+            let count = items.len() as u64;
+            shape["minItems"]
+                .as_u64()
+                .is_none_or(|minimum| count >= minimum)
+                && shape["maxItems"]
+                    .as_u64()
+                    .is_none_or(|maximum| count <= maximum)
+                && items.iter().enumerate().all(|(index, item)| {
+                    let item_shape = shape["prefixItems"].get(index).unwrap_or(&shape["items"]);
+                    matches_value(item_shape, item, check_formats)
+                })
         }),
         Some("null") => value.is_null(),
         Some("boolean") => value.is_boolean(),
-        Some("string") => value.is_string(),
+        Some("string") => value.as_str().is_some_and(|text| {
+            !check_formats
+                || shape["format"] != "uuid"
+                || (text.len() == 36 && Uuid::parse_str(text).is_ok())
+        }),
         Some("integer") => {
             (value.is_i64() || value.is_u64())
                 && value.as_f64().is_some_and(|number| {
