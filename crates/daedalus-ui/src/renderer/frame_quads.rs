@@ -61,7 +61,9 @@ pub(super) fn collect_prepared_quads(
 
     if let Some(toggle) = layout.sidebar_toggle {
         quads.push(QuadInstance::new(toggle, theme.bg_sidebar));
-        let settings = state.active_workspace_id.map(|_| {
+        let settings = (layout.workspace_toolbar(s).is_none()
+            && state.active_workspace_id.is_some())
+        .then(|| {
             crate::layout::settings_button(toggle, cards.and_then(|cards| cards.list.arrows), s)
         });
         let primary = layout.run_tests_button.or(layout.launch_button);
@@ -83,8 +85,8 @@ pub(super) fn collect_prepared_quads(
             let accented = primary == Some(button);
             let (fill, stroke) = if accented {
                 (
-                    theme.border_focused.with_alpha(0.12),
-                    theme.border_focused.with_alpha(0.32),
+                    theme.border_focused.with_alpha(0.07),
+                    theme.border_focused.with_alpha(0.25),
                 )
             } else {
                 (theme.bg_header, theme.border_unfocused.with_alpha(0.65))
@@ -195,7 +197,7 @@ pub(super) fn collect_prepared_quads(
         );
         quads.push(QuadInstance::new(body, theme.bg_sidebar).rounded(5. * s, 0., 0.));
     }
-    use crate::agent_board::{Appearance, header_button};
+    use crate::agent_board::Appearance;
     let paint_board_item = |quads: &mut Vec<QuadInstance>, item: &crate::agent_board::Item| {
         if let Some(style) = approval_style(item, state, s) {
             if style.focused {
@@ -216,6 +218,16 @@ pub(super) fn collect_prepared_quads(
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
         let (fill, stroke) = match item.appearance {
             Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
+            Appearance::Task { selected } => (
+                if selected {
+                    theme.border_focused.with_alpha(0.12)
+                } else {
+                    theme.text_primary.with_alpha(0.035)
+                },
+                theme
+                    .border_focused
+                    .with_alpha(if focused { 1.0 } else { 0.0 }),
+            ),
             Appearance::Primary | Appearance::Selected => (
                 theme.border_focused.with_alpha(0.10),
                 theme
@@ -243,19 +255,26 @@ pub(super) fn collect_prepared_quads(
             border_w,
             theme.border_unfocused,
         ));
-        paint_board_item(
-            &mut quads,
-            &header_button(header, s, layout.agent_board.is_some()),
-        );
-        if let Some(command) = layout.command_palette_button(s) {
-            push_control(
-                &mut quads,
-                command,
-                theme.bg_window,
-                theme.border_unfocused,
+        if let Some(toolbar) = layout.workspace_toolbar(s) {
+            for (control, rect) in toolbar.controls {
+                if state.hovered_workspace_control == Some(control) {
+                    quads.push(
+                        QuadInstance::new(rect, theme.border_focused.with_alpha(0.055)).rounded(
+                            5. * s,
+                            0.,
+                            0.,
+                        ),
+                    );
+                }
+            }
+            let theme_button = toolbar.rect(crate::layout::WorkspaceControl::Theme);
+            quads.push(QuadInstance::from_xywh(
+                theme_button.x - 4. * s,
+                theme_button.y + 5. * s,
                 border_w,
-                6. * s,
-            );
+                (theme_button.height - 10. * s).max(0.),
+                theme.border_unfocused,
+            ));
         }
     }
     if let Some(board) = &layout.agent_board {
@@ -267,6 +286,16 @@ pub(super) fn collect_prepared_quads(
             board.bounds.height,
             theme.border_unfocused,
         ));
+        if let Some(inspector) = board.inspector {
+            quads.push(QuadInstance::new(inspector, theme.bg_sidebar));
+            quads.push(QuadInstance::from_xywh(
+                inspector.x,
+                inspector.y,
+                border_w,
+                inspector.height,
+                theme.border_unfocused,
+            ));
+        }
         for item in &board.items {
             paint_board_item(&mut quads, item);
         }
@@ -295,6 +324,16 @@ pub(super) fn collect_prepared_quads(
         s,
         border_w,
     );
+    if let Some((_, tooltip)) = super::workspace_tooltip(state, layout, s) {
+        push_control(
+            &mut quads,
+            tooltip,
+            theme.picker_bg.with_alpha(1.0),
+            theme.border_unfocused,
+            border_w,
+            5. * s,
+        );
+    }
     (quads, base_quad_count)
 }
 
@@ -327,7 +366,7 @@ pub(super) fn collect_sidebar_quads(
                     .status_busy
                     .with_alpha(if is_active { 0.085 } else { 0.05 })
             } else {
-                theme.bg_header
+                theme.border_focused.with_alpha(0.03)
             };
             quads.push(QuadInstance::new(row_rect, fill).rounded(8.0 * s, 0.0, 0.));
         }

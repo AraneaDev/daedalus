@@ -155,6 +155,7 @@ pub struct AppState {
     workspace_focus: HashMap<WorkspaceId, PaneRole>,
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     terminal_navigation: u64,
+    pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
     pub image_preview: Option<(PaneId, daedalus_proto::rpc::ImagePreview)>,
     pub pending_image_preview: Option<(PaneId, uuid::Uuid)>,
     pub terminal_resize_ownership: bool,
@@ -262,6 +263,7 @@ impl AppState {
             active_workspace_id: None,
             panes: HashMap::new(),
             focused_role: PaneRole::Agent,
+            hovered_workspace_control: None,
             image_preview: None,
             pending_image_preview: None,
             terminal_resize_ownership: false,
@@ -640,6 +642,7 @@ impl AppState {
             (PreviousWorkspace, self.workspaces.len() > 1),
             (ToggleWorkspaceSidebar, true),
             (ToggleTerminalLayout, workspace),
+            (SwitchTheme(self.settings.diagnostics.theme), true),
             (ResizeTerminalSplits, workspace && !self.zoomed),
             (
                 TakeTerminalResizeOwnership,

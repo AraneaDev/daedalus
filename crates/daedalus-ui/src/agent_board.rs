@@ -193,6 +193,7 @@ pub enum Appearance {
     Muted,
     Section,
     Card,
+    Task { selected: bool },
     Button,
     Selected,
     Primary,
@@ -211,6 +212,7 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoardLayout {
     pub bounds: Rect,
+    pub inspector: Option<Rect>,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
     pub first: usize,
@@ -236,21 +238,6 @@ pub fn is_visible(state: &AppState) -> bool {
         && state.agent_board.workspace == state.active_workspace_id
         && state.agent_board.scope.is_current()
         && state.agent_board.visible == Some(true)
-}
-
-pub fn header_button(header: Rect, scale: f32, _: bool) -> Item {
-    let width = (120. * scale).min(header.width * 0.42);
-    Item {
-        rect: Rect::new(
-            header.right() - width - 10. * scale,
-            header.y + 6. * scale,
-            width,
-            header.height - 12. * scale,
-        ),
-        label: "Agent Board".into(),
-        appearance: Appearance::Button,
-        action: Some(Action::Toggle),
-    }
 }
 
 type Cell = (String, Appearance, Option<Action>);
@@ -364,7 +351,7 @@ fn brief(rows: &mut Rows, task: &Task, width: usize) {
     }
 }
 
-fn task_groups(board: &Board, filter: Option<&str>) -> [Rows; 3] {
+fn task_groups(board: &Board, filter: Option<&str>, selected: Option<Uuid>) -> [Rows; 3] {
     let matches_recipient = |task: &&Task| filter.is_none_or(|name| task.to == name);
     let stages = [
         (
@@ -403,7 +390,9 @@ fn task_groups(board: &Board, filter: Option<&str>) -> [Rows; 3] {
             vec![control(
                 task.goal.lines().next().unwrap_or(&task.goal),
                 Action::TaskDetails(task.id),
-                Appearance::Button,
+                Appearance::Task {
+                    selected: selected == Some(task.id),
+                },
             )]
         }));
         rows
@@ -487,7 +476,11 @@ fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
             ]);
         }
     }
-    let groups = task_groups(board, panel.filter.as_deref());
+    let selected = match panel.details {
+        Some(Details::Task(id) | Details::Cancel { task: id, .. }) => Some(id),
+        _ => None,
+    };
+    let groups = task_groups(board, panel.filter.as_deref(), selected);
     if wide {
         rows.extend(columns(&[&groups[0], &groups[1], &groups[2]]));
     } else {
@@ -770,7 +763,14 @@ fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
 }
 
 fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usize) -> Rows {
-    let mut rows = vec![vec![button("Back", Action::CloseDetails)]];
+    let title = match details {
+        Details::Result(_) => "Result details",
+        Details::Task(_) | Details::Cancel { .. } => "Task details",
+    };
+    let mut rows = vec![vec![
+        label(title, Appearance::Section),
+        button("Back", Action::CloseDetails),
+    ]];
     match details {
         Details::Result(sequence) => {
             if let Some(EventKind::TaskFinished {
@@ -1000,9 +1000,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
     let pad = 8. * scale;
-    let x = bounds.x + pad;
-    let w = (bounds.width - pad * 2.).max(0.);
-    let width = (w / scale / 7.).max(9.) as usize;
+    let w = (bounds.width - 2. * pad).clamp(0., 1120. * scale);
+    let x = bounds.x + (bounds.width - w) / 2.;
+    let text_columns = |span: f32| ((span / scale - 18.) / 7.).max(9.) as usize;
+    let width = text_columns(w);
+    let gap = 24. * scale;
+    let list_span = (w - gap) * 0.53;
+    let inspector_span = w - gap - list_span;
     let row_height = (32. * scale).min((bounds.height - pad * 2.) / 3.).max(1.);
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
     let mut items = Vec::new();
@@ -1025,14 +1029,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
         }
     };
+    let back_span = (144. * scale).min(w * 0.55);
     push(
-        vec![
-            button("Back to terminals", Action::Toggle),
-            label("Agent Board", Appearance::Title),
-        ],
+        vec![button("Back to terminals", Action::Toggle)],
+        0,
+        x + w - back_span,
+        back_span,
+    );
+    push(
+        vec![label("Agent Board", Appearance::Title)],
         0,
         x,
-        w,
+        w - back_span,
     );
     let mut rows = Vec::new();
     let mut details = None;
@@ -1115,14 +1123,27 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             )
         })
         .collect();
+        let actions = status.split_off(2);
+        let compact_status = w < 630. * scale && !actions.is_empty();
         if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
-            push(status, top, x, w);
+            let actions_span = 134. * scale * actions.len() as f32;
+            if compact_status {
+                push(status, top, x, w);
+                top += 1;
+                push(actions, top, x, actions_span.min(w));
+            } else {
+                push(status, top, x, w - actions_span);
+                push(actions, top, x + w - actions_span, actions_span);
+            }
             top += 1;
-            push(navigation, top, x, w);
+            push(navigation, top, x, w.min(504. * scale));
             top += 1;
         } else if panel.editor.is_none() && panel.details.is_none() {
             rows.push(navigation);
             rows.push(status);
+            if !actions.is_empty() {
+                rows.push(actions);
+            }
         }
         if let Some(error) = &panel.error {
             append_wrapped(&mut rows, error, width);
@@ -1145,7 +1166,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     Tab::Tasks => {
                         let mut tasks = attention::attention_rows(panel, snapshot);
                         if panel.plans_supported {
-                            tasks.extend(plans::compact_rows(panel, width));
+                            let list_width = if wide && panel.details.is_some() {
+                                text_columns(list_span)
+                            } else {
+                                width
+                            };
+                            tasks.extend(plans::compact_rows(panel, list_width));
                         }
                         tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
                         tasks
@@ -1156,7 +1182,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         panel,
                         snapshot,
                         if wide && panel.details.is_some() {
-                            width / 2
+                            text_columns(list_span)
                         } else {
                             width
                         },
@@ -1168,7 +1194,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     panel,
                     snapshot,
                     selection,
-                    if wide { width / 2 } else { width },
+                    if wide {
+                        text_columns(inspector_span)
+                    } else {
+                        width
+                    },
                 );
                 if wide {
                     details = Some(detail_rows);
@@ -1203,15 +1233,20 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     {
         first = first.clamp(row.saturating_sub(visible - 1), row);
     }
-    let span = if details.is_some() { w / 2. } else { w };
+    let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
         push(line, top + index, x, span);
     }
-    if let Some(details) = details {
+    let inspector = details.map(|details| {
+        let left = x + list_span + gap;
         for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
-            push(line, top + index, x + span, span);
+            push(line, top + index, left, inspector_span);
         }
-    }
+        let y = bounds.y + pad + top as f32 * row_height;
+        let height = (len.saturating_sub(first).min(visible) as f32 * row_height)
+            .min((bounds.bottom() - y).max(0.));
+        Rect::new(left - 8. * scale, y, inspector_span + 8. * scale, height)
+    });
     if paging {
         let previous = if first > 0 {
             button("Previous", Action::Page(-1))
@@ -1223,10 +1258,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         } else {
             label("", Appearance::Muted)
         };
-        push(vec![previous, next], top + visible, x, w);
+        push(vec![previous, next], top + visible, x, w.min(280. * scale));
     }
     BoardLayout {
         bounds,
+        inspector,
         items,
         first,
         max_first,

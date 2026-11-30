@@ -89,7 +89,7 @@ impl TextRenderer {
                     } else {
                         theme.text_muted
                     },
-                    bold: role == state.focused_role,
+                    bold: false,
                 });
             }
             tabs[2].1.right() + 4. * s
@@ -166,7 +166,7 @@ impl TextRenderer {
             font_size_logical: CHROME_FONT_SIZE_LOGICAL,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
             color,
-            bold: active,
+            bold: false,
         });
     }
 

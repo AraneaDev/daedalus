@@ -344,18 +344,18 @@ impl WorkspaceLayout {
         let Some(header) = self.sidebar_toggle else {
             return;
         };
-        let settings = settings_button(
-            header,
-            self.sidebar_content.as_ref().and_then(|list| list.arrows),
-            scale,
-        );
-        let width = (60. * scale).min((settings.x - header.x) * 0.7);
-        self.launch_button = Some(Rect::new(
-            settings.x - width,
-            header.y,
-            width,
-            header.height,
-        ));
+        let right = self.rail_action_edge(header, scale);
+        let width = (60. * scale).min((right - header.x) * 0.7);
+        self.launch_button = Some(Rect::new(right - width, header.y, width, header.height));
+    }
+
+    fn rail_action_edge(&self, header: Rect, scale: f32) -> f32 {
+        let arrows = self.sidebar_content.as_ref().and_then(|list| list.arrows);
+        if self.workspace_toolbar(scale).is_some() {
+            arrows.map_or(header.right(), |(up, _)| up.x)
+        } else {
+            settings_button(header, arrows, scale).x
+        }
     }
 
     pub fn enable_layout_button(&mut self, scale: f32) {
@@ -382,13 +382,10 @@ impl WorkspaceLayout {
         let Some(header) = self.sidebar_toggle else {
             return;
         };
-        let settings = settings_button(
-            header,
-            self.sidebar_content.as_ref().and_then(|list| list.arrows),
-            scale,
-        );
         let width = 68. * scale;
-        let right = self.launch_button.unwrap_or(settings).x;
+        let right = self
+            .launch_button
+            .map_or_else(|| self.rail_action_edge(header, scale), |launch| launch.x);
         let reserve = if self.launch_button.is_some() {
             84.
         } else {
@@ -488,17 +485,59 @@ impl WorkspaceLayout {
             .map(|pane| overlays::search_bar_rect(pane, scale))
     }
 
-    pub fn command_palette_button(&self, scale: f32) -> Option<Rect> {
+    pub fn workspace_toolbar(&self, scale: f32) -> Option<WorkspaceToolbar> {
         let header = self.workspace_header?;
-        let agents = crate::agent_board::header_button(header, scale, self.agent_board.is_some());
-        let width = (104. * scale).min(header.width * 0.30);
-        let bounds = Rect::new(
-            agents.rect.x - width - 6. * scale,
-            agents.rect.y,
-            width,
-            agents.rect.height,
+        let narrow = header.width < 220. * scale;
+        let edge = if narrow { 4. } else { 10. } * scale;
+        let gap = if narrow { 2. } else { 4. } * scale;
+        let height = 30. * scale;
+        let available = (header.width - 2. * edge - 5. * gap) / scale;
+        let board_labeled = available >= 120. + 4. * 22. + 36.;
+        let minimum_utility = if narrow { 18. } else { 22. };
+        let board_width = if board_labeled {
+            120.
+        } else if narrow {
+            18.
+        } else {
+            26.
+        } * scale;
+        let remaining = available - board_width / scale;
+        if remaining < 4. * minimum_utility {
+            return None;
+        }
+        let utility_width = ((remaining - 88.) / 4.).clamp(minimum_utility, 32.) * scale;
+        let mut x = header.right() - edge - 4. * utility_width - board_width - 5. * gap;
+        let controls = WorkspaceControl::ALL.map(|control| {
+            let width = if control == WorkspaceControl::AgentBoard {
+                board_width
+            } else {
+                utility_width
+            };
+            let rect = Rect::new(x, header.y + (header.height - height) / 2., width, height);
+            x += width
+                + if control == WorkspaceControl::AgentBoard {
+                    2. * gap
+                } else {
+                    gap
+                };
+            (control, rect)
+        });
+        let title = Rect::new(
+            header.x + edge,
+            header.y,
+            (controls[0].1.x - header.x - 2. * edge).max(0.),
+            header.height,
         );
-        (bounds.x >= header.x && width >= 52. * scale).then_some(bounds)
+        Some(WorkspaceToolbar {
+            title,
+            controls,
+            board_labeled,
+        })
+    }
+
+    pub fn command_palette_button(&self, scale: f32) -> Option<Rect> {
+        self.workspace_toolbar(scale)
+            .map(|toolbar| toolbar.rect(WorkspaceControl::SearchCommands))
     }
 
     pub fn pane(&self, role: PaneRole) -> Option<&PaneRect> {
@@ -563,6 +602,62 @@ fn preferred_tab_extra(label: &str, close_width: f32, width: f32, scale: f32) ->
     (preferred * scale - width).max(0.)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceControl {
+    SearchCommands,
+    TerminalLayout,
+    AgentBoard,
+    Theme,
+    Settings,
+}
+
+impl WorkspaceControl {
+    pub const ALL: [Self; 5] = [
+        Self::SearchCommands,
+        Self::TerminalLayout,
+        Self::AgentBoard,
+        Self::Theme,
+        Self::Settings,
+    ];
+
+    pub fn label(self, state: &crate::state::AppState) -> &'static str {
+        match self {
+            Self::SearchCommands => "Search commands",
+            Self::TerminalLayout if state.zoomed => "Split terminals",
+            Self::TerminalLayout => "Focus terminal",
+            Self::AgentBoard => "Agent Board",
+            Self::Theme => state.settings.diagnostics.theme.standard_toggle_label(),
+            Self::Settings => "Workspace settings",
+        }
+    }
+
+    pub fn hit_target(self) -> HitTarget {
+        match self {
+            Self::SearchCommands => HitTarget::OpenCommands,
+            Self::TerminalLayout => HitTarget::ToggleLayout,
+            Self::AgentBoard => HitTarget::OpenAgentBoard,
+            Self::Theme => HitTarget::ToggleTheme,
+            Self::Settings => HitTarget::WorkspaceSettings,
+        }
+    }
+}
+
+pub struct WorkspaceToolbar {
+    pub title: Rect,
+    pub board_labeled: bool,
+    pub controls: [(WorkspaceControl, Rect); 5],
+}
+
+impl WorkspaceToolbar {
+    pub fn rect(&self, control: WorkspaceControl) -> Rect {
+        self.controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1
+    }
+}
+
 /// Result of hit-testing a physical pixel coordinate against a `WorkspaceLayout`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
@@ -580,6 +675,8 @@ pub enum HitTarget {
     RunTests,
     OpenSessions,
     OpenCommands,
+    OpenAgentBoard,
+    ToggleTheme,
     Widget(PaneRole),
     CustomWidget(Option<usize>),
     WidgetElementAction { widget: usize, element: usize },
@@ -1253,11 +1350,13 @@ pub fn hit_test(
     if let Some(target) = footer_target(layout, scale_factor, point) {
         return target;
     }
-    if layout
-        .command_palette_button(scale_factor)
-        .is_some_and(|rect| rect.contains(x, y))
+    if let Some(toolbar) = layout.workspace_toolbar(scale_factor)
+        && let Some((control, _)) = toolbar
+            .controls
+            .iter()
+            .find(|(_, rect)| rect.contains(x, y))
     {
-        return HitTarget::OpenCommands;
+        return control.hit_target();
     }
     let fallback = layout
         .sidebar
@@ -1364,6 +1463,7 @@ fn workbench_controls_target(
         return Some(HitTarget::RunTests);
     }
     if workspace_count > 0
+        && layout.workspace_toolbar(scale_factor).is_none()
         && layout.sidebar_toggle.is_some_and(|rect| {
             settings_button(rect, list.and_then(|l| l.arrows), scale_factor).contains(x, y)
         })
@@ -1479,6 +1579,36 @@ mod tests {
             zoomed: false,
             focused_role: PaneRole::Agent,
             runner_has_failure: false,
+        }
+    }
+
+    #[test]
+    fn workspace_toolbar_controls_fit_narrow_and_wide_workspaces_and_share_hit_targets() {
+        for (width, scale) in [
+            (120., 1.),
+            (180., 1.),
+            (260., 1.),
+            (320., 1.),
+            (480., 1.5),
+            (1440., 1.),
+        ] {
+            let header = Rect::new(0., 0., width, 40. * scale);
+            let layout = WorkspaceLayout {
+                workspace_header: Some(header),
+                ..WorkspaceLayout::default()
+            };
+            let toolbar = layout.workspace_toolbar(scale).unwrap();
+            assert_eq!(toolbar.board_labeled, width / scale >= 284.);
+            let mut last_edge = toolbar.title.right();
+            for (control, rect) in toolbar.controls {
+                assert!(rect.x >= last_edge && rect.right() <= header.right());
+                assert!(rect.y >= header.y && rect.bottom() <= header.bottom());
+                assert_eq!(
+                    hit_test(&layout, 1, scale, 8., 16., rect.x + 1., rect.y + 1.),
+                    control.hit_target()
+                );
+                last_edge = rect.right();
+            }
         }
     }
 

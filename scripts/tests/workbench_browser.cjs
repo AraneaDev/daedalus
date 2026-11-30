@@ -78,6 +78,13 @@ async function main() {
     assert.equal(vectorResponse.status(), 200);
     assert.equal(vectorResponse.headers()["content-type"], "image/svg+xml; charset=utf-8");
     assert.deepEqual(await vectorResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.svg")));
+    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings"]) {
+      const path = `/workbench-icons/${icon}.svg`;
+      const response = await page.request.get(new URL(path, launchUrl).href);
+      assert.equal(response.status(), 200);
+      assert.equal(response.headers()["content-type"], "image/svg+xml; charset=utf-8");
+      assert.deepEqual(await response.body(), readFileSync(join(__dirname, "../../assets", path)));
+    }
     const brandIcon = page.locator("img.brand-mark");
     assert.equal(await brandIcon.getAttribute("src"), iconPath);
     assert.equal(await brandIcon.evaluate(async (icon) => {
@@ -96,7 +103,7 @@ async function main() {
 
     await page.keyboard.press("Control+k");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
-    await page.getByLabel("Search commands").fill("change theme");
+    await page.getByRole("searchbox", { name: "Search commands" }).fill("change theme");
     await page.keyboard.press("Enter");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "hidden" });
 
@@ -215,7 +222,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
     return body.result.value;
   }
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByLabel("Workspace name").fill("Saved from browser");
   await settings.getByRole("button", { name: "Save shared settings" }).click();

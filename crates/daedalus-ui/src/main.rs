@@ -231,6 +231,7 @@ impl DaedalusApp {
         }
         let mut state = AppState::new();
         state.reduced_motion = ui_config.reduced_motion;
+        state.settings.diagnostics.theme = ui_config.theme;
         let widget_directory = profile.with_extension("widgets");
         state.workspace_widgets = daedalus_ui::workspace_widgets::load_all(&widget_directory);
         Self {
@@ -585,6 +586,7 @@ impl DaedalusApp {
             UiAction::OpenSessions => self.open_sessions(),
             UiAction::RunCargo(preset) => self.run_cargo_preset(preset),
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
+            UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),
             UiAction::OpenFailedRun(workspace) => self.open_failed_run(workspace),
             UiAction::OpenNextFailedRun => {

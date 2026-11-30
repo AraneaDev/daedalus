@@ -8,7 +8,9 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::agent_board::{Action, Appearance};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
-use daedalus_ui::layout::{Divider, HitTarget, PaneSplits, Rect, WorkspaceLayout, hit_test};
+use daedalus_ui::layout::{
+    Divider, HitTarget, PaneSplits, Rect, WorkspaceControl, WorkspaceLayout, hit_test,
+};
 use daedalus_ui::selection::CellPos;
 use daedalus_ui::state::{ActiveOverlay, AppState};
 use std::time::Instant;
@@ -73,6 +75,8 @@ struct PointerHit {
     divider: Option<Divider>,
     target: HitTarget,
     approval: Option<Action>,
+    over_board_action: bool,
+    workspace_control: Option<WorkspaceControl>,
     viewport_available: bool,
 }
 
@@ -292,6 +296,8 @@ impl DaedalusApp {
             HitTarget::RunTests => self.handle_ui_action(UiAction::RunTests),
             HitTarget::OpenSessions => self.handle_ui_action(UiAction::OpenSessions),
             HitTarget::OpenCommands => self.handle_ui_action(UiAction::ToggleCommandPalette),
+            HitTarget::OpenAgentBoard => self.activate_agent_board(Action::Toggle),
+            HitTarget::ToggleTheme => self.handle_ui_action(UiAction::ToggleStandardTheme),
             HitTarget::CustomWidget(index) => self.activate_widget(index),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
@@ -353,6 +359,14 @@ impl DaedalusApp {
         self.pointer.inside_window = false;
         self.update_link_hover(None);
         self.update_approval_hover(None);
+        self.update_workspace_control_hover(None);
+    }
+
+    fn update_workspace_control_hover(&mut self, control: Option<WorkspaceControl>) {
+        if self.state.hovered_workspace_control != control {
+            self.state.hovered_workspace_control = control;
+            self.request_redraw();
+        }
     }
 
     fn update_approval_hover(&mut self, action: Option<Action>) {
@@ -381,20 +395,35 @@ impl DaedalusApp {
         let viewport_available = divider.is_none()
             && !overlay
             && preview_at(layout, &self.state, metrics.scale_factor, (x, y)).is_none();
-        let approval = layout
+        let board_action = layout
             .agent_board
             .as_ref()
             .filter(|_| viewport_available)
             .and_then(|board| {
-                board.items.iter().find(|item| {
-                    item.appearance == Appearance::Approval && item.rect.contains(x, y)
-                })
-            })
+                board
+                    .items
+                    .iter()
+                    .find(|item| item.action.is_some() && item.rect.contains(x, y))
+            });
+        let approval = board_action
+            .filter(|item| item.appearance == Appearance::Approval)
             .and_then(|item| item.action.clone());
+        let workspace_control = layout
+            .workspace_toolbar(metrics.scale_factor)
+            .filter(|_| !overlay)
+            .and_then(|toolbar| {
+                toolbar
+                    .controls
+                    .into_iter()
+                    .find(|(_, rect)| rect.contains(x, y))
+            })
+            .map(|(control, _)| control);
         PointerHit {
             divider,
             target,
             approval,
+            over_board_action: board_action.is_some(),
+            workspace_control,
             viewport_available,
         }
     }
@@ -411,14 +440,19 @@ impl DaedalusApp {
             None
         };
         self.update_link_hover(url);
-        let over_approval = hit.approval.is_some();
         self.update_approval_hover(hit.approval);
+        self.update_workspace_control_hover(hit.workspace_control);
         if let Some(window) = &self.window {
             use winit::window::CursorIcon;
             window.set_cursor(match hit.divider {
                 Some(Divider::Column) => CursorIcon::ColResize,
                 Some(_) => CursorIcon::RowResize,
-                None if self.pointer.hovered_url.is_some() || over_approval => CursorIcon::Pointer,
+                None if self.pointer.hovered_url.is_some()
+                    || hit.over_board_action
+                    || hit.workspace_control.is_some() =>
+                {
+                    CursorIcon::Pointer
+                }
                 None if hit.viewport_available
                     && matches!(
                         hit.target,

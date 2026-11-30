@@ -1440,6 +1440,71 @@ fn late_approval_keeps_a_new_task_detail_open() {
 }
 
 #[test]
+fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
+    use daedalus_ui::agent_board::layout;
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Inspector layout");
+    let id = ws.id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review the readiness probe".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![proposal.clone()],
+            ..Default::default()
+        },
+    );
+    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+
+    let board = layout(&w.app.state, Rect::new(0., 0., 1800., 760.), 1.);
+    let by_action = |action| {
+        board
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+            .unwrap()
+            .rect
+    };
+    let back = by_action(Action::Toggle);
+    let task = by_action(Action::TaskDetails(proposal.id));
+    let approve = by_action(Action::Approve(proposal.id));
+    assert!(back.width <= 160., "the back action should fit its label");
+    assert!(
+        task.right() < approve.x,
+        "leave room between task list and inspector"
+    );
+    assert!(
+        approve.right() < 1300.,
+        "keep the inspector within reading distance"
+    );
+
+    let narrow = layout(&w.app.state, Rect::new(0., 0., 440., 760.), 1.);
+    assert!(
+        narrow
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Approve(proposal.id)))
+    );
+    assert!(
+        !narrow
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::TaskDetails(proposal.id)))
+    );
+}
+
+#[test]
 fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     use daedalus_ui::agent_board::{EditorKind, Field, layout};
     use daedalus_ui::layout::Rect;

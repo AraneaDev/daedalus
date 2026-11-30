@@ -40,8 +40,10 @@ function renderSplitLayout() {
   const active = canSplit && (layoutOverride?.visible ?? savedSplit);
   const starting = paneArea.hidden && active;
   const toggle = byId("toggle-split");
-  toggle.hidden = !canSplit;
-  toggle.textContent = active ? "Focus" : "Split";
+  toggle.parentElement.hidden = !canSplit;
+  toggle.setAttribute("aria-expanded", String(active));
+  if (active) setUtilityAction(toggle, "focus", "Focus terminal");
+  else setUtilityAction(toggle, "split", "Split terminals");
   holder.dataset.split = String(active);
   byId("terminal-divider").hidden = !active;
   paneArea.hidden = !active;

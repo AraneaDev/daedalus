@@ -88,9 +88,7 @@ fn collect_pane_chrome(
         0.0,
         0.0,
     ));
-    quads.push(
-        QuadInstance::new(pane_rect.header, theme.bg_header).rounded(8.0 * scale_factor, 0.0, 0.45),
-    );
+    quads.push(QuadInstance::new(pane_rect.header, theme.bg_header));
 
     // Terminal status stays separate from the focus indicator.
     let dot_color = pane_state.map_or_else(
@@ -138,7 +136,7 @@ fn collect_pane_chrome(
         pane_rect.header.bottom() - border_w,
         pane_rect.header.width,
         border_w,
-        theme.border_unfocused.with_alpha(0.78),
+        theme.border_unfocused.with_alpha(0.64),
     ));
 }
 

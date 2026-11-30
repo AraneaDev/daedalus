@@ -130,12 +130,13 @@ impl<'a> FooterWidget<'a> {
         let (fill, edge) = match (surface, self.style()) {
             (WidgetSurface::Flat, _) => (None, None),
             (WidgetSurface::Outline, _) => (None, Some(accent)),
-            (WidgetSurface::Automatic, WidgetStyle::Button) => {
-                (Some(accent.with_alpha(0.13)), Some(accent))
-            }
+            (WidgetSurface::Automatic, WidgetStyle::Button) => (
+                Some(accent.with_alpha(0.07)),
+                Some(accent.with_alpha(if custom_accent.is_some() { 0.60 } else { 0.26 })),
+            ),
             (WidgetSurface::Automatic, WidgetStyle::Led) => (None, custom_accent),
             (WidgetSurface::Automatic, _) => {
-                (Some(theme.text_primary.with_alpha(0.055)), custom_accent)
+                (Some(theme.text_primary.with_alpha(0.03)), custom_accent)
             }
         };
         if let Some(fill) = fill {
@@ -187,8 +188,8 @@ fn paint_cells(
             WidgetFooterCellKind::Button => push_control(
                 quads,
                 control,
-                accent.with_alpha(0.13),
-                accent,
+                accent.with_alpha(0.07),
+                accent.with_alpha(0.48),
                 scale,
                 6. * scale,
             ),

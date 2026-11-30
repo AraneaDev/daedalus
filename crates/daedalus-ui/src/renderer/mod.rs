@@ -4,6 +4,7 @@ mod image_preview;
 mod overlay_quads;
 mod pane;
 mod sidebar;
+mod workbench_icons;
 use sidebar::SidebarCards;
 pub mod quads;
 pub mod text;
@@ -378,6 +379,30 @@ fn push_inner_focus(quads: &mut Vec<QuadInstance>, rect: Rect, stroke: f32, colo
         (rect.height - 2.0 * inset).max(0.0),
     );
     quads.push(QuadInstance::new(ring, color).rounded(4.0 * stroke, stroke, 0.0));
+}
+
+fn workspace_tooltip(
+    state: &AppState,
+    layout: &WorkspaceLayout,
+    scale: f32,
+) -> Option<(&'static str, Rect)> {
+    if state.has_input_overlay() {
+        return None;
+    }
+    let control = state.hovered_workspace_control?;
+    let header = layout.workspace_header?;
+    let toolbar = layout.workspace_toolbar(scale)?;
+    if control == crate::layout::WorkspaceControl::AgentBoard && toolbar.board_labeled {
+        return None;
+    }
+    let button = toolbar.rect(control);
+    let label = control.label(state);
+    let width = ((label.len() as f32 * 7. + 20.) * scale).min(header.width);
+    let left = (button.x + (button.width - width) / 2.).clamp(header.x, header.right() - width);
+    Some((
+        label,
+        Rect::new(left, header.bottom() + 2. * scale, width, 25. * scale),
+    ))
 }
 
 fn status_dot_color(status: PaneStatus, theme: &Theme) -> Rgba {

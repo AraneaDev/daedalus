@@ -103,6 +103,13 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/workbench-icons/participants.svg": ["../../../../../assets/workbench-icons/participants.svg", "image/svg+xml"],
       "/workbench-icons/inbox.svg": ["../../../../../assets/workbench-icons/inbox.svg", "image/svg+xml"],
       "/workbench-icons/activity.svg": ["../../../../../assets/workbench-icons/activity.svg", "image/svg+xml"],
+      "/workbench-icons/command-search.svg": ["../../../../../assets/workbench-icons/command-search.svg", "image/svg+xml"],
+      "/workbench-icons/split.svg": ["../../../../../assets/workbench-icons/split.svg", "image/svg+xml"],
+      "/workbench-icons/focus.svg": ["../../../../../assets/workbench-icons/focus.svg", "image/svg+xml"],
+      "/workbench-icons/board.svg": ["../../../../../assets/workbench-icons/board.svg", "image/svg+xml"],
+      "/workbench-icons/sun.svg": ["../../../../../assets/workbench-icons/sun.svg", "image/svg+xml"],
+      "/workbench-icons/moon.svg": ["../../../../../assets/workbench-icons/moon.svg", "image/svg+xml"],
+      "/workbench-icons/settings.svg": ["../../../../../assets/workbench-icons/settings.svg", "image/svg+xml"],
       "/workbench-agent-board.js": ["workbench-agent-board.js", "text/javascript"],
       "/workbench-agent-plans.js": ["workbench-agent-plans.js", "text/javascript"],
     }[path];
@@ -608,12 +615,101 @@ async function poll(fn) {
   assert(fn());
 }
 
+test("Workbench utilities share icons and keep keyboard labels and actions", async (t) => {
+  const { page, errors } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
+  const utility = (name) => page.getByRole("button", { name, exact: true });
+  const assertIcon = async (control, icon) => {
+    const mask = await control.evaluate((node) => getComputedStyle(node, "::before").maskImage);
+    assert(mask.includes(`/workbench-icons/${icon}.svg`));
+  };
+  const tooltip = async (control) => page.locator("#" + await control.getAttribute("aria-labelledby"));
+
+  const command = utility("Search commands");
+  assert.equal(await page.locator("#open-commands").getAttribute("aria-keyshortcuts"), "Control+K Meta+K");
+  await assertIcon(command, "command-search");
+  assert.equal(await command.innerText(), "");
+  const commandTooltip = await tooltip(command);
+  assert(!(await commandTooltip.isVisible()));
+  await command.hover();
+  await commandTooltip.waitFor();
+  await commandTooltip.hover();
+  assert(await commandTooltip.isVisible());
+  await page.keyboard.press("Escape");
+  await commandTooltip.waitFor({ state: "hidden" });
+  await page.mouse.move(0, 0);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert(await command.evaluate((node) => node === document.activeElement && node.matches(":focus-visible")));
+  await commandTooltip.waitFor();
+  await page.keyboard.press("Enter");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.waitFor();
+  await page.keyboard.press("Escape");
+  await palette.waitFor({ state: "hidden" });
+  assert(await command.evaluate((node) => node === document.activeElement));
+
+  const light = utility("Switch to light theme");
+  await assertIcon(light, "sun");
+  await light.press("Space");
+  const dark = utility("Switch to dark theme");
+  await assertIcon(dark, "moon");
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+  await dark.press("Enter");
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+
+  const split = utility("Split terminals");
+  await assertIcon(split, "split");
+  await split.press("Enter");
+  const focus = utility("Focus terminal");
+  await assertIcon(focus, "focus");
+  assert(await page.getByRole("complementary", { name: "Other terminals" }).isVisible());
+  await focus.press("Space");
+  assert(await split.isVisible());
+
+  const settings = utility("Workspace settings");
+  await assertIcon(settings, "settings");
+  await settings.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert(await settings.evaluate((node) => node === document.activeElement));
+
+  const board = utility("Agent Board");
+  assert.equal(await board.innerText(), "Agent Board");
+  await assertIcon(board, "board");
+  await board.press("Enter");
+  const boardRegion = page.getByRole("region", { name: "Agent Board", exact: true });
+  await boardRegion.waitFor();
+  await boardRegion.getByRole("button", { name: "Back to terminals" }).press("Enter");
+  const terminal = page.getByRole("textbox", { name: "Interactive terminal" });
+  assert(await terminal.evaluate((node) => node === document.activeElement));
+  await command.hover();
+  await commandTooltip.waitFor();
+  await page.keyboard.press("Escape");
+  await commandTooltip.waitFor({ state: "hidden" });
+  assert(await terminal.evaluate((node) => node === document.activeElement));
+
+  for (const width of [320, 800, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const control of [command, light, split, settings]) {
+      await control.hover();
+      const notice = await (await tooltip(control)).boundingBox();
+      assert(notice && notice.x >= 0 && notice.x + notice.width <= width);
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal(await command.evaluate((node) => getComputedStyle(node, "::before").forcedColorAdjust), "none");
+  assert.deepEqual(errors, []);
+});
+
 test("Split restores focus by pane identity when Agent names change or a pane closes", async (t) => {
   const workspace = { ...userWorkspace, panes: [userWorkspace.panes[1], ...[fixture.pane, spawnedPane, replacementPane].map((id) => ({
     ...userWorkspace.panes[0], id,
   }))] };
   const { page, state } = await start(t, workspace);
-  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
   const focus = (id) => page.locator(`#split-terminals [data-pane="${id}"] button`);
   await focus(spawnedPane).focus();
   state.workspace = { ...workspace, panes: workspace.panes.filter(({ id }) => id !== fixture.pane) };
@@ -625,7 +721,7 @@ test("Split restores focus by pane identity when Agent names change or a pane cl
   await focus(replacementPane).focus();
   state.workspace = { ...state.workspace, panes: state.workspace.panes.filter(({ id }) => id !== replacementPane) };
   await page.evaluate(async () => { await refreshWorkspace(true); renderSplitLayout(); });
-  assert(await page.getByRole("button", { name: "Focus", exact: true }).evaluate((node) => node === document.activeElement));
+  assert(await page.getByRole("button", { name: "Focus terminal", exact: true }).evaluate((node) => node === document.activeElement));
 });
 
 for (const action of ["workspace.list", "workspace.state"]) {
@@ -867,7 +963,7 @@ test("Use template updates while the workspace baseline loads and when Settings 
       await held;
       await route.fulfill({ response });
     }, { times: 1 });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     await settings.getByRole("button", { name: "Templates", exact: true }).click();
     const use = settings.getByRole("button", { name: "Use template" });
     await use.waitFor();
@@ -1126,7 +1222,7 @@ test("terminal Copy honors UTF-16 cell offsets, legacy padding, and independent 
   assert.deepEqual(await terminalClipboardEvent(output), { prevented: true, text: "" });
 
   await page.evaluate(() => getSelection().removeAllRanges());
-  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
   const passive = page.getByRole("region", { name: "Runner terminal" }).locator("pre");
   await passive.getByText("tail", { exact: true }).waitFor();
   await selectTerminalRange(page, "#split-terminals pre", [0, 1], [3, 2]);
@@ -1631,7 +1727,7 @@ test("passive Split keeps focus as its link moves and falls back only when the l
       await route.fulfill({ response, json: body });
     });
   });
-  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
   const passive = page.getByRole("region", { name: "Runner terminal" }).locator("pre");
   const link = passive.getByRole("link", { name: "Docs" });
   await link.focus();
@@ -1664,7 +1760,7 @@ test("a healthy passive Split card keeps refreshing during another card's held r
     await route.fulfill({ response });
   });
   try {
-    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("button", { name: "Split terminals", exact: true }).click();
     const healthy = page.getByRole("region", { name: "Service terminal" });
     await healthy.getByText("Started runner output").waitFor();
     await poll(() => pending);
@@ -2411,7 +2507,7 @@ test("settings preserve a stale draft and widget preview and create use the revi
   const { page, calls, state } = await start(t);
   state.settingsConflict = true;
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByLabel("Workspace name").fill("My draft");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
@@ -2504,7 +2600,7 @@ for (const conflict of [false, true]) {
     await afterBrowserReply(page, await late);
     const dialogFeedback = await page.locator("#sharing-status").textContent();
     await sharing.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Save shared settings" }).waitFor();
     assert.equal(await settings.getByLabel("Workspace name").inputValue(), "Replacement settings");
@@ -3476,7 +3572,7 @@ test("saved terminal argument vectors survive browser settings and setup review"
   ];
   const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
   state.settings.document.assignments = assignments;
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByLabel("Workspace name").fill("New workspace name");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
@@ -3503,7 +3599,7 @@ test("selecting an executable preset replaces a normalized saved executable", as
   const assignments = [{ id: "agent", name: "Saved agent", role: "agent", argv: ["co\ndex", "--check"] }];
   const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
   state.settings.document.assignments = assignments;
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   assert.equal(await settings.getByLabel("Executable", { exact: true }).inputValue(), "codex");
   await settings.getByLabel("Executable preset").selectOption("codex");
@@ -3529,15 +3625,15 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
   const divider = page.getByRole("separator", { name: "Terminal column width" });
   const tabs = page.getByRole("navigation", { name: "Terminals" });
   await tabs.getByRole("button", { name: "Runner", exact: true }).click();
-  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
   await divider.waitFor();
   await page.getByRole("complementary", { name: "Other terminals" }).waitFor();
-  await page.getByRole("button", { name: "Focus", exact: true }).click();
+  await page.getByRole("button", { name: "Focus terminal", exact: true }).click();
   await divider.waitFor({ state: "hidden" });
   assert.equal(await tabs.getByRole("button", { name: "Runner", exact: true }).getAttribute("aria-current"), "true");
   assert(!calls.some(({ request }) => request.action === "settings.update"));
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByLabel("Split terminal view").check();
   await settings.getByRole("button", { name: "Save shared settings" }).click();
@@ -3566,7 +3662,7 @@ test("split layout and font preference survive a reload and passive panes stay p
   assert(splitScript > scripts.indexOf("/workbench.js") && splitScript < scripts.indexOf("/workbench-settings.js"));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByLabel("Split terminal view").check();
   await settings.getByRole("button", { name: "Save shared settings" }).click();
@@ -3729,7 +3825,7 @@ for (const outcome of ["success", "failure"]) {
         await route.fulfill({ response, headers });
       }
     });
-    const open = page.getByRole("button", { name: "Settings", exact: true });
+    const open = page.getByRole("button", { name: "Workspace settings", exact: true });
     await open.click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByText("Loading workspace settings…").waitFor();
@@ -3779,7 +3875,7 @@ for (const outcome of ["output", "pane", "failure"]) {
         }
       });
     });
-    const open = page.getByRole("button", { name: "Settings", exact: true });
+    const open = page.getByRole("button", { name: "Workspace settings", exact: true });
     const settings = page.getByRole("dialog", { name: "Settings" });
     await page.setViewportSize({ width: 1440, height: 900 });
     if (outcome === "failure") {
@@ -3821,7 +3917,7 @@ test("a widget pane result selects the new pane in the initiating Settings view"
       await route.fulfill({ response, json: { result: rpc("WidgetAction", { RunnerStarted: pane }), cursor: fixture.cursor } });
     });
   });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Widgets", exact: true }).click();
   await settings.getByRole("button", { name: "Start check" }).click();
@@ -3842,7 +3938,7 @@ test("template instantiation keeps the reference and separates displayed and oth
     },
   }];
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   await settings.getByRole("button", { name: "Use template" }).click();
@@ -4509,7 +4605,7 @@ for (const scenario of ["manual refresh and unrelated results", "new definitions
       await page.getByTestId("workspace-" + fixture.workspace).click();
       await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
     }
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Widgets", exact: true }).click();
     const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
@@ -4558,7 +4654,7 @@ for (const change of ["close", "change section"]) {
         await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
       }, { times: 1 });
     });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Widgets", exact: true }).click();
     await settings.getByRole("button", { name: "Save as template" }).click();
@@ -4581,7 +4677,7 @@ test("Templates adopts a lower revision after daemon reconnect while an older li
   const { page, state } = await start(t, userWorkspace, (_, state) => {
     state.library = { revision: 20, templates: [old] };
   });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   const templates = settings.getByRole("button", { name: "Templates", exact: true });
   await templates.click();
@@ -4626,7 +4722,7 @@ for (const inFlight of [false, true]) {
         } });
       }, { times: 1 });
     });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Templates", exact: true }).click();
     await settings.getByRole("button", { name: "Edit template" }).click();
@@ -4670,7 +4766,7 @@ for (const trigger of ["library refresh", "baseline adoption"]) {
         await route.fulfill({ response });
       }, { times: 1 });
     }
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     const tab = settings.getByRole("button", { name: "Templates", exact: true });
     await tab.click();
@@ -4705,7 +4801,7 @@ test("template library reads and writes still accept replies without an epoch", 
       }, { times: 1 });
     }
   });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   await settings.getByRole("heading", { name: "Legacy template" }).waitFor();
@@ -4753,7 +4849,7 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   await pinned.getByText("Count · " + exactMax).waitFor();
   assert.equal(await pinned.getByRole("progressbar", { name: "Count" }).evaluate((node) => node.value / node.max), 1);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByLabel("Workspace name").fill("Renamed project");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
@@ -4801,7 +4897,7 @@ for (const kind of ["new widget", "widget", "template"]) {
       return data.action === firstAction && submitted?.name === "Submitted name" ? held : undefined;
     };
     const revision = template ? state.library.revision : state.settings.revision;
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: template ? "Templates" : "Widgets", exact: true }).click();
     const noun = template ? "template" : "widget";
@@ -4833,7 +4929,7 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
     { id: "health", name: "Health", pinned: false, definition },
     { id: "quality", name: "Quality", pinned: false, definition },
   ];
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Widgets", exact: true }).click();
   const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
@@ -4886,7 +4982,7 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
 
 test("template controls decode a local file, commit the reviewed definition and export its TOML", async (t) => {
   const { page, calls } = await start(t);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   await settings.getByLabel("Template TOML file").setInputFiles({

@@ -1,5 +1,5 @@
-use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout};
-use crate::agent_board::{Action, Appearance, Item, Tab, header_button};
+use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
+use crate::agent_board::{Action, Appearance, Item, Tab};
 use crate::renderer::{QuadInstance, approval_style};
 use std::sync::LazyLock;
 
@@ -48,74 +48,7 @@ impl TextRenderer {
         layout: &WorkspaceLayout,
         theme: &Theme,
     ) {
-        let scale = self.scale_factor;
-        if let Some(header) = layout.workspace_header
-            && let Some(workspace) = state.active_workspace()
-        {
-            let button = header_button(header, scale, layout.agent_board.is_some());
-            let command = layout.command_palette_button(scale);
-            let left = command.map_or(button.rect.x, |rect| rect.x);
-            let subtitle = workspace
-                .git_branch
-                .as_deref()
-                .or(state.remote_host.as_deref());
-            let title_rect = Rect::new(
-                header.x,
-                header.y + if subtitle.is_some() { 1. * scale } else { 0. },
-                (left - header.x - 6. * scale).max(0.),
-                if subtitle.is_some() {
-                    header.height * 0.58
-                } else {
-                    header.height
-                },
-            );
-            let title = Item {
-                rect: title_rect,
-                label: workspace.name.clone(),
-                appearance: Appearance::Section,
-                action: None,
-            };
-            self.board_label(&title, state, theme);
-            if let Some(subtitle) = subtitle {
-                self.board_label(
-                    &Item {
-                        rect: Rect::new(
-                            title_rect.x,
-                            title_rect.bottom() - 2. * scale,
-                            title_rect.width,
-                            header.height * 0.40,
-                        ),
-                        label: subtitle.into(),
-                        appearance: Appearance::Muted,
-                        action: None,
-                    },
-                    state,
-                    theme,
-                );
-            }
-            if let Some(command) = command {
-                self.push_chrome_button(ChromeLineSpec {
-                    text: if command.width >= 101. * scale {
-                        if cfg!(target_os = "macos") {
-                            "Commands ⌘K"
-                        } else {
-                            "Commands ^K"
-                        }
-                    } else {
-                        "Commands"
-                    },
-                    left: command.x + 5. * scale,
-                    top: command.y + (command.height - 16. * scale) / 2.,
-                    max_w: (command.width - 10. * scale).max(0.),
-                    bounds: command,
-                    font_size_logical: 11.,
-                    line_height_logical: 16.,
-                    color: theme.text_primary,
-                    bold: false,
-                });
-            }
-            self.board_label(&button, state, theme);
-        }
+        self.build_workspace_toolbar(state, layout, theme);
         if let Some(board) = &layout.agent_board {
             for item in &board.items {
                 self.board_label(item, state, theme);
@@ -131,7 +64,9 @@ impl TextRenderer {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
             Appearance::Muted => (12., theme.text_muted, false),
-            Appearance::Primary | Appearance::Selected => (13., theme.border_focused, true),
+            Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
+                (13., theme.border_focused, false)
+            }
             Appearance::Approval if approval.is_some_and(|style| style.hovered) => {
                 (13., theme.border_focused, false)
             }
@@ -152,8 +87,8 @@ impl TextRenderer {
         };
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
+            Some(Action::TaskDetails(_)) | None => self.push_chrome_line(spec),
             Some(_) => self.push_chrome_button(spec),
-            None => self.push_chrome_line(spec),
         }
     }
 
@@ -202,6 +137,7 @@ impl TextRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Rect;
 
     #[test]
     fn agent_board_tab_centers_muted_glyph_with_label_and_hides_it_when_space_is_tight() {

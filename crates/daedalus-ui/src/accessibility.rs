@@ -48,6 +48,7 @@ const OPEN_SETTINGS: NodeId = NodeId(17);
 const TOGGLE_LAYOUT: NodeId = NodeId(20);
 const OPEN_SESSIONS: NodeId = NodeId(21);
 const OPEN_COMMANDS: NodeId = NodeId(22);
+const TOGGLE_THEME: NodeId = NodeId(27);
 const WORKSPACE_TITLE: NodeId = NodeId(25);
 const NEW_WORKSPACE: NodeId = NodeId(15);
 const VALIDATION: NodeId = NodeId(12);
@@ -77,6 +78,9 @@ pub(super) fn action(
             }
             OPEN_COMMANDS if state.active_workspace().is_some() => {
                 return Some(UiAction::ToggleCommandPalette);
+            }
+            TOGGLE_THEME if state.active_workspace().is_some() => {
+                return Some(UiAction::ToggleStandardTheme);
             }
             OPEN_SESSIONS
                 if state.connection == ConnectionState::Connected
@@ -604,6 +608,51 @@ mod tests {
         assert_eq!(
             super::action(&state, &click, &controls),
             Some(UiAction::ToggleCommandPalette)
+        );
+    }
+
+    #[test]
+    fn workspace_toolbar_exposes_shared_names_and_theme_click() {
+        use daedalus_ui::layout::WorkspaceLayout;
+        use daedalus_ui::theme::ThemeName;
+
+        let mut state = agent_workspace();
+        let layout = WorkspaceLayout {
+            workspace_header: Some(Rect::new(0., 0., 320., 40.)),
+            ..WorkspaceLayout::default()
+        };
+        let toolbar = layout.workspace_toolbar(1.).unwrap();
+        let mut controls = TerminalControls::default();
+        for theme in [ThemeName::DaedalusDark, ThemeName::DaedalusLight] {
+            state.settings.diagnostics.theme = theme;
+            let tree = workbench_tree_with_layout(
+                &state,
+                320.,
+                600.,
+                1.,
+                &mut controls,
+                None,
+                Some(&layout),
+            );
+            for (control, rect) in toolbar.controls {
+                let found: Vec<_> = tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.label() == Some(control.label(&state)))
+                    .collect();
+                assert_eq!(found.len(), 1);
+                assert_eq!(found[0].1.bounds(), Some(bounds(rect)));
+            }
+        }
+        let click = ActionRequest {
+            action: Action::Click,
+            target_node: TOGGLE_THEME,
+            target_tree: TreeId::ROOT,
+            data: None,
+        };
+        assert_eq!(
+            super::action(&state, &click, &controls),
+            Some(UiAction::ToggleStandardTheme)
         );
     }
 

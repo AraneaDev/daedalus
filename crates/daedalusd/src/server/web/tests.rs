@@ -550,6 +550,17 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ),
         ("/workbench-icons/inbox.svg", "image/svg+xml", "<rect"),
         ("/workbench-icons/activity.svg", "image/svg+xml", "<rect"),
+        (
+            "/workbench-icons/command-search.svg",
+            "image/svg+xml",
+            "<svg",
+        ),
+        ("/workbench-icons/split.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/focus.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/board.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/sun.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/moon.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/settings.svg", "image/svg+xml", "<svg"),
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
         (

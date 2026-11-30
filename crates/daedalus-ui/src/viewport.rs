@@ -232,7 +232,9 @@ impl DaedalusApp {
         if self.state.active_test_workspace().is_some() {
             layout.enable_run_tests(scale_factor);
         }
-        if self.state.active_workspace_id.is_some() {
+        if self.state.active_workspace_id.is_some()
+            && layout.workspace_toolbar(scale_factor).is_none()
+        {
             layout.enable_layout_button(scale_factor);
         }
         layout

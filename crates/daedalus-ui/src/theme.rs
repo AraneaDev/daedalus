@@ -131,6 +131,20 @@ impl ThemeName {
         }
     }
 
+    pub const fn standard_toggle_target(self) -> Self {
+        match self {
+            Self::DaedalusLight | Self::SolarizedLight => Self::DaedalusDark,
+            _ => Self::DaedalusLight,
+        }
+    }
+
+    pub const fn standard_toggle_label(self) -> &'static str {
+        match self.standard_toggle_target() {
+            Self::DaedalusDark => "Switch to dark theme",
+            _ => "Switch to light theme",
+        }
+    }
+
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::DaedalusDark => "daedalus-dark",

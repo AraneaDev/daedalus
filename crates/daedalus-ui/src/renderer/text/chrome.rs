@@ -205,19 +205,22 @@ impl TextRenderer {
         let arrows = cards.and_then(|cards| cards.list.arrows);
         if let Some(mut toggle) = layout.sidebar_toggle {
             if state.active_workspace_id.is_some() {
-                let button = crate::layout::settings_button(toggle, arrows, s);
-                self.push_chrome_button(ChromeLineSpec {
-                    text: "Settings",
-                    bounds: button,
-                    left: button.x + 3. * s,
-                    top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                    max_w: button.width - 6. * s,
-                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                    color: theme.text_primary,
-                    bold: false,
-                });
-                let mut left = button.x;
+                let mut left = arrows.map_or(toggle.right(), |(up, _)| up.x);
+                if layout.workspace_toolbar(s).is_none() {
+                    let button = crate::layout::settings_button(toggle, arrows, s);
+                    self.push_chrome_button(ChromeLineSpec {
+                        text: "Settings",
+                        bounds: button,
+                        left: button.x + 3. * s,
+                        top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                        max_w: button.width - 6. * s,
+                        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                        line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                        color: theme.text_primary,
+                        bold: false,
+                    });
+                    left = button.x;
+                }
                 let primary = layout.run_tests_button.or(layout.launch_button);
                 for (target, label) in [
                     (layout.launch_button, "Launch"),
@@ -241,7 +244,7 @@ impl TextRenderer {
                         } else {
                             theme.text_primary
                         },
-                        bold: primary == Some(target),
+                        bold: false,
                     });
                     left = target.x;
                 }
@@ -254,12 +257,23 @@ impl TextRenderer {
             let workspace = state
                 .active_workspace()
                 .filter(|_| layout.workspace_header.is_none());
-            let labels = workspace_disclosure_labels(
-                layout.sidebar.is_some(),
-                workspace.map(|ws| ws.name.as_str()),
-                workspace.and_then(|ws| ws.git_branch.as_deref()),
-                state.remote_host.as_deref(),
-            );
+            let labels = if layout.workspace_header.is_some() && layout.sidebar.is_some() {
+                [
+                    Some("Workspaces".into()),
+                    Some("List".into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                ]
+            } else {
+                workspace_disclosure_labels(
+                    layout.sidebar.is_some(),
+                    workspace.map(|ws| ws.name.as_str()),
+                    workspace.and_then(|ws| ws.git_branch.as_deref()),
+                    state.remote_host.as_deref(),
+                )
+            };
             for label in labels.into_iter().flatten() {
                 // Shape candidates before choosing one. The chrome uses a
                 // proportional font, while terminal cell widths are monospace.
@@ -273,7 +287,7 @@ impl TextRenderer {
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                     color: theme.text_primary,
-                    bold: true,
+                    bold: layout.workspace_toolbar(s).is_none(),
                 };
                 if let Some(item) = self.build_chrome_item(spec, false)
                     && item.buffer.layout_runs().all(|run| run.line_w <= max_w)
@@ -533,7 +547,7 @@ impl TextRenderer {
                     } else {
                         theme.text_primary
                     },
-                    bold: selected || i == 0,
+                    bold: false,
                 });
             }
         }

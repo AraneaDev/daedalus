@@ -7,6 +7,7 @@ mod pane_header;
 mod settings;
 mod setup_review;
 mod workspace_form;
+mod workspace_toolbar;
 
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
@@ -260,6 +261,8 @@ pub struct TextRenderer {
     pane_buffers: HashMap<PaneId, CachedPaneRows>,
     chrome_items: Vec<ChromeTextItem>,
     pub(super) board_icon_quads: Vec<super::QuadInstance>,
+    toolbar_glyphs: Vec<glyphon::CustomGlyph>,
+    toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
     pub(super) has_modal_text: bool,
     pub(super) recap_drawn: bool,
@@ -324,6 +327,8 @@ impl TextRenderer {
             pane_buffers: HashMap::new(),
             chrome_items: Vec::new(),
             board_icon_quads: Vec::new(),
+            toolbar_glyphs: Vec::new(),
+            toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
             has_modal_text: false,
             recap_drawn: false,
@@ -436,6 +441,7 @@ impl TextRenderer {
         let visible_panes = self.update_visible_pane_buffers(state, layout, theme);
         self.chrome_items.clear();
         self.board_icon_quads.clear();
+        self.toolbar_glyphs.clear();
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);
@@ -581,7 +587,24 @@ impl TextRenderer {
             });
         }
 
-        if let Err(err) = self.base_renderer.prepare(
+        if !self.toolbar_glyphs.is_empty() {
+            base_areas.push(TextArea {
+                buffer: &self.toolbar_glyph_buffer,
+                left: 0.,
+                top: 0.,
+                scale: 1.,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: i32::MAX,
+                    bottom: i32::MAX,
+                },
+                default_color: default_fg,
+                custom_glyphs: &self.toolbar_glyphs,
+            });
+        }
+
+        if let Err(err) = self.base_renderer.prepare_with_custom(
             device,
             queue,
             &mut self.font_system,
@@ -589,6 +612,7 @@ impl TextRenderer {
             &self.viewport,
             base_areas,
             &mut self.swash_cache,
+            super::workbench_icons::rasterize,
         ) {
             self.recap_drawn = false;
             self.recap_targets.clear();
@@ -617,7 +641,8 @@ impl TextRenderer {
             });
         let overlay = state.active_overlay();
         let modal_open = overlay.is_some() || preview.is_some();
-        self.has_modal_text = modal_open || layout.banner.is_some();
+        let tooltip = super::workspace_tooltip(state, layout, self.scale_factor);
+        self.has_modal_text = modal_open || layout.banner.is_some() || tooltip.is_some();
         self.build_banner_text(state, layout, theme);
         if modal_open {
             if overlay == Some(ActiveOverlay::FailureRecipients)
@@ -657,6 +682,20 @@ impl TextRenderer {
                 });
             }
         }
+        if let Some((label, rect)) = tooltip {
+            let scale = self.scale_factor;
+            self.push_modal_button(ChromeLineSpec {
+                text: label,
+                left: rect.x + 5. * scale,
+                top: rect.y + 2. * scale,
+                bounds: rect,
+                max_w: rect.width - 10. * scale,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+                color: theme.text_primary,
+                bold: false,
+            });
+        }
         if self.has_modal_text {
             let modal_areas: Vec<TextArea<'_>> = self
                 .modal_items
@@ -672,7 +711,7 @@ impl TextRenderer {
                 })
                 .collect();
 
-            if let Err(err) = self.modal_renderer.prepare(
+            if let Err(err) = self.modal_renderer.prepare_with_custom(
                 device,
                 queue,
                 &mut self.font_system,
@@ -680,6 +719,7 @@ impl TextRenderer {
                 &self.viewport,
                 modal_areas,
                 &mut self.swash_cache,
+                super::workbench_icons::rasterize,
             ) {
                 tracing::warn!(%err, "glyphon modal text prepare failed");
             }

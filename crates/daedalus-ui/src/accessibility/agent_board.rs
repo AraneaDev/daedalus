@@ -3,7 +3,7 @@ use accesskit::{Action as AccessAction, ActionData, ActionRequest, Node, NodeId,
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
     agent_board::{self, Action, Appearance, EditorKind, Item, PlanAction},
-    layout::WorkspaceLayout,
+    layout::{WorkspaceControl, WorkspaceLayout},
     state::AppState,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -36,12 +36,16 @@ pub(super) fn append(
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> Option<NodeId> {
     let workspace = state.active_workspace_id?;
-    if let Some(header) = layout.workspace_header {
-        let toggle = agent_board::header_button(header, scale, false);
-        let mut button = named(Role::Button, &toggle.label);
+    if let Some(toolbar) = layout.workspace_toolbar(scale) {
+        let control = WorkspaceControl::AgentBoard;
+        let mut button = named(Role::Button, control.label(state));
         button.add_action(AccessAction::Click);
-        button.set_bounds(bounds(toggle.rect));
-        button.set_keyboard_shortcut("Ctrl+Shift+G");
+        button.set_bounds(bounds(toolbar.rect(control)));
+        button.set_keyboard_shortcut(if cfg!(target_os = "macos") {
+            "Cmd+Shift+G"
+        } else {
+            "Ctrl+Shift+G"
+        });
         root.push_child(TOGGLE);
         nodes.push((TOGGLE, button));
     }
@@ -98,7 +102,10 @@ pub(super) fn append(
                 ) {
                     child.set_toggled((item.appearance == Appearance::Selected).into());
                 } else {
-                    child.set_selected(item.appearance == Appearance::Selected);
+                    child.set_selected(matches!(
+                        item.appearance,
+                        Appearance::Selected | Appearance::Task { selected: true }
+                    ));
                 }
                 child.add_action(AccessAction::Focus);
                 match action {

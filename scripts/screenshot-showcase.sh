@@ -367,10 +367,12 @@ capture_settings() {
 # Capture the full workbench before opening the Agent Board.
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
-click 2465 30
-xdotool windowsize "$window" 1440 760
-capture agent-coordination 1440x760+0+0
-click 120 31
+xdotool key ctrl+shift+g
+xdotool windowsize "$window" 1560 820
+sleep .6
+click 120 225
+capture agent-coordination 1560x820+0+0
+xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p
 xdotool key Up

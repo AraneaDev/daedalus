@@ -124,6 +124,41 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   min-height: 32px; padding: var(--space-1) var(--space-2); font-size: .83rem;
 }
 :is(.topbar, .workbench-toolbar, #board-sections) button { font-family: var(--mono); }
+.icon-control { display: inline-flex; position: relative; }
+.utility-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+}
+.icon-control .utility-button { min-width: 32px; }
+.utility-button::before {
+  content: ""; flex: 0 0 16px; height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--utility-icon) center / contain no-repeat;
+  mask: var(--utility-icon) center / contain no-repeat;
+}
+.utility-button[data-icon="command-search"] { --utility-icon: url("/workbench-icons/command-search.svg"); }
+.utility-button[data-icon="split"] { --utility-icon: url("/workbench-icons/split.svg"); }
+.utility-button[data-icon="focus"] { --utility-icon: url("/workbench-icons/focus.svg"); }
+.utility-button[data-icon="board"] { --utility-icon: url("/workbench-icons/board.svg"); }
+.utility-button[data-icon="sun"] { --utility-icon: url("/workbench-icons/sun.svg"); }
+.utility-button[data-icon="moon"] { --utility-icon: url("/workbench-icons/moon.svg"); }
+.utility-button[data-icon="settings"] { --utility-icon: url("/workbench-icons/settings.svg"); }
+.utility-tooltip {
+  position: absolute; z-index: 4; inset-block-start: calc(100% + var(--space-1)); inset-inline-start: 50%;
+  transform: translateX(-50%); visibility: hidden; width: max-content;
+  padding: var(--space-1) var(--space-2); border: 1px solid var(--control-line); border-radius: 4px;
+  background: var(--panel); color: var(--text); font: .8rem/1.5 var(--mono);
+}
+.utility-tooltip::before {
+  content: ""; position: absolute; inset-inline: 0; inset-block-end: 100%; height: calc(var(--space-1) + 1px);
+}
+.icon-control:not([data-tooltip-dismissed]):is(:hover, :has(button:focus-visible)) > .utility-tooltip {
+  visibility: visible;
+}
+#commands-tooltip { inset-inline-start: 0; transform: none; }
+#theme-tooltip { inset-inline-start: auto; inset-inline-end: 0; transform: none; }
+@media (forced-colors: active) {
+  .utility-button::before { forced-color-adjust: none; background-color: ButtonText; }
+}
 .layout {
   display: grid; flex: 1; min-height: 0;
   grid-template-columns: minmax(190px, 230px) minmax(0, 1fr);
@@ -264,10 +299,11 @@ summary { cursor: pointer; padding-block: var(--space-2); }
   #workspaces button { flex: 0 0 auto; width: auto; max-width: 15rem; }
   #workspaces button, :is(.topbar, .workbench-toolbar, .rail-actions, .terminal-header) button,
   button, input:not([type="checkbox"], [type="radio"]), select, textarea { min-height: 44px; }
+  .icon-control .utility-button { min-width: 44px; }
   #search { width: 100%; }
 }
 @media (max-width: 420px) {
-  .topbar kbd { display: none; }
+  #settings-tooltip { inset-inline-start: auto; inset-inline-end: 0; transform: none; }
 }
 
 .dialog-nav button { white-space: nowrap; flex-shrink: 0; }
@@ -397,7 +433,12 @@ dialog input[type="number"], #preference-font { width: auto; }
 }
 #board-sections button[data-board-section]::before {
   content: ""; flex: 0 0 12px; height: 12px;
-  background: var(--muted); mask: var(--board-icon) center / contain no-repeat;
+  background: var(--muted);
+  -webkit-mask: var(--board-icon) center / contain no-repeat;
+  mask: var(--board-icon) center / contain no-repeat;
+}
+@media (forced-colors: active) {
+  #board-sections button[data-board-section]::before { forced-color-adjust: none; background-color: ButtonText; }
 }
 #board-sections [data-board-section="tasks"] { --board-icon: url("/workbench-icons/tasks.svg"); }
 #board-sections [data-board-section="participants"] { --board-icon: url("/workbench-icons/participants.svg"); }

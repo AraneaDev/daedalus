@@ -847,17 +847,6 @@ impl DaedalusApp {
     pub(super) fn agent_board_action_at(&self, metrics: ViewportMetrics) -> Option<Action> {
         let layout = self.layout_for(metrics);
         let (x, y) = self.pointer.position;
-        if let Some(header) = layout.workspace_header
-            && agent_board::header_button(
-                header,
-                metrics.scale_factor,
-                layout.agent_board.is_some(),
-            )
-            .rect
-            .contains(x, y)
-        {
-            return Some(Action::Toggle);
-        }
         let board = layout.agent_board?;
         let painted = self.pointer.painted_agent_board.as_ref()?;
         if Some(painted.0) != self.state.active_workspace_id

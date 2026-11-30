@@ -1666,11 +1666,32 @@ on("image-form", "submit", (event) => {
   });
 });
 
+function setUtilityAction(control, icon, label) {
+  if (control.dataset.icon === icon) return;
+  control.dataset.icon = icon;
+  byId(control.getAttribute("aria-labelledby")).textContent = label;
+}
+
+for (const control of document.querySelectorAll(".icon-control")) {
+  const resetTooltip = () => {
+    if (!control.matches(":hover, :focus-within")) delete control.dataset.tooltipDismissed;
+  };
+  control.addEventListener("pointerleave", resetTooltip);
+  control.addEventListener("focusout", resetTooltip);
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  for (const control of document.querySelectorAll(".icon-control:is(:hover, :focus-within)")) {
+    control.dataset.tooltipDismissed = "";
+  }
+}, { capture: true });
+
 function setTheme(theme) {
   const value = theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") :
     theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = value;
-  byId("theme").textContent = value === "light" ? "Dark theme" : "Light theme";
+  if (value === "light") setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
+  else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
   (value === "light" ? ansiLight : ansiDark).forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
   storageSet(localStorage, "daedalus.theme", theme);
 }

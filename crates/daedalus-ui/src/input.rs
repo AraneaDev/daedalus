@@ -51,6 +51,7 @@ pub enum UiAction {
     ToggleSearch,
     NewWorkspace,
     WorkspaceSettings,
+    ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,
     SelectWorkspace(WorkspaceId),
