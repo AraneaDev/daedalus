@@ -103,7 +103,7 @@ git config --local daedalus.checkDependencyUpdates true
 The opt-in check contacts the registry and reports available updates. It leaves your lockfile
 and commit untouched, including when the registry is unavailable.
 
-Linux CI also checks Markdown structure and local links, Python lint and formatting, browser
+Linux CI checks Markdown structure and local links, lint and formatting for tracked Python, browser
 JavaScript syntax, packaging scripts, workflow definitions and the RustSec advisory database.
 Install Node.js 24 and ShellCheck to run the same checks locally.
 

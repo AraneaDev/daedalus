@@ -38,7 +38,15 @@ if [[ "$found_workbench" != true ]]; then
     echo "JavaScript syntax selection must include the browser workbench entry point" >&2
     exit 1
 fi
-ruff check scripts
-ruff format --check scripts
+python_sources=()
+while IFS= read -r -d '' path; do
+    python_sources+=("$path")
+done < <(git ls-files -z -- '*.py' '*.pyi')
+if ((${#python_sources[@]} == 0)); then
+    echo "Ruff selection must include tracked Python sources" >&2
+    exit 1
+fi
+ruff check -- "${python_sources[@]}"
+ruff format --check -- "${python_sources[@]}"
 python3 -B -m unittest discover -s scripts
 actionlint
