@@ -28,22 +28,43 @@ impl Configure {
         let id = self.target.resolve(client).await?;
         if self.edit {
             let current = workbench(client, id).await?;
-            let edited = edit_text(&export(client, id).await?)?;
-            let preview = match client
-                .request(ClientMessage::PreviewWorkspaceImport {
-                    workspace_id: id,
-                    source: WorkspaceImportSource::Text(edited),
-                    linked: false,
-                })
-                .await?
+            let text = export(client, id).await?;
+            let snapshot = preview_text(client, id, text.clone()).await?;
+            // The editor must see the same document used for the save guard.
+            if snapshot.revision != current.revision
+                || snapshot.current != current.document
+                || snapshot.incoming != current.document
             {
-                ResponsePayload::WorkspaceImportPreview(preview) => preview,
-                response => return Err(unexpected_response(response)),
-            };
-            return print_state(
-                &update(client, id, current.revision, preview.incoming).await?,
-                self.json,
-            );
+                return Err("Workspace changed while opening the editor. Retry configure.".into());
+            }
+
+            let draft = edit_text(&text)?;
+            let saved = async {
+                let document = preview_text(client, id, draft.text()?).await?.incoming;
+                let state = if current.revision == 0 && current.repo_baseline.is_none() {
+                    // At revision zero siblings can update inherited assignments
+                    // without changing our revision. This existing import RPC
+                    // checks the original assignments under the setup write gate.
+                    applied(
+                        client
+                            .request(ClientMessage::ApplyWorkspaceImport {
+                                workspace_id: id,
+                                revision: current.revision,
+                                expected_assignments: Some(current.document.assignments),
+                                incoming: document,
+                                linked: false,
+                                resolutions: BTreeMap::new(),
+                            })
+                            .await?,
+                    )?
+                } else {
+                    // Versioned or already-linked documents own their assignments.
+                    update(client, id, current.revision, document).await?
+                };
+                print_state(&state, self.json)
+            }
+            .await;
+            return draft.finish(saved);
         }
         if self.json {
             println!(
@@ -238,6 +259,24 @@ async fn import(
             .await?,
     )?;
     print_state(&state, options.json)
+}
+
+async fn preview_text(
+    client: &mut DaemonClient,
+    id: WorkspaceId,
+    text: String,
+) -> Result<WorkspaceImportPreview, ClientError> {
+    match client
+        .request(ClientMessage::PreviewWorkspaceImport {
+            workspace_id: id,
+            source: WorkspaceImportSource::Text(text),
+            linked: false,
+        })
+        .await?
+    {
+        ResponsePayload::WorkspaceImportPreview(preview) => Ok(preview),
+        response => Err(unexpected_response(response)),
+    }
 }
 
 async fn resolve_import_preview(

@@ -907,21 +907,17 @@ impl Registry {
                 remove_worktree && !ws.worktree_removed,
             )
         };
-        let removal = if remove_worktree {
-            Some(
-                self.validate_checkout_removal(
-                    workspace_id,
-                    root_dir.clone(),
-                    registered_root,
-                    force_remove_worktree,
-                )
-                .await?,
+        let cleanup_root = if remove_worktree || project.is_some() {
+            self.validate_cleanup_root(
+                workspace_id,
+                root_dir,
+                registered_root,
+                remove_worktree.then_some(force_remove_worktree),
             )
+            .await?
         } else {
-            None
+            root_dir
         };
-
-        let cleanup_root = removal.as_ref().unwrap_or(&root_dir).clone();
 
         // Keep the workspace and its slot reserved until cleanup succeeds. On failure,
         // clients can inspect the remaining record and retry with the same workspace ID.
@@ -947,7 +943,7 @@ impl Registry {
             self.stop_workspace_pane(&handle).await;
         }
 
-        let (create_guard, _lifecycle) = if project.is_some() || removal.is_some() {
+        let (create_guard, _lifecycle) = if project.is_some() || remove_worktree {
             let workspaces = self.workspaces.clone();
             let (result, cleaned, guards) = tokio::task::spawn_blocking(move || {
                 // Hold both guards if the blocking operation outlives its caller.
@@ -965,8 +961,8 @@ impl Registry {
                         }
                         cleaned = true;
                     }
-                    if let Some(checkout) = removal {
-                        (commands.remove_worktree)(&checkout, force_remove_worktree)
+                    if remove_worktree {
+                        (commands.remove_worktree)(&cleanup_root, force_remove_worktree)
                             .map_err(map_worktree_error)?;
                         if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
                             ws.worktree_removed = true;
@@ -1030,58 +1026,73 @@ impl Registry {
         Ok(())
     }
 
-    async fn validate_checkout_removal(
+    async fn validate_cleanup_root(
         &self,
         id: WorkspaceId,
         root_dir: PathBuf,
         registered_root: Option<PathBuf>,
-        force: bool,
+        force_worktree_removal: Option<bool>,
     ) -> Result<PathBuf, ProtoError> {
-        let Some(registered_root) = registered_root else {
-            return Err(ProtoError::InvalidRequest(
-                "Workspace has no recorded checkout target. Close without removing the worktree and reopen it to register its current checkout."
-                    .into(),
-            ));
+        let advice = if force_worktree_removal.is_some() {
+            "Close without removing the worktree."
+        } else {
+            "Close without Compose teardown."
         };
-        let siblings: Vec<_> = self
-            .workspaces
-            .read()
-            .await
-            .values()
-            .filter(|record| record.id != id)
-            .map(|record| {
-                (
-                    record.root_dir.clone(),
-                    record.canonical_root_dir.clone(),
-                    record.name.clone(),
-                )
-            })
-            .collect();
+        let Some(registered_root) = registered_root else {
+            return Err(ProtoError::InvalidRequest(format!(
+                "Workspace has no recorded checkout target. {advice} Reopen the workspace to register its current directory."
+            )));
+        };
+        let siblings: Vec<_> = if force_worktree_removal.is_some() {
+            self.workspaces
+                .read()
+                .await
+                .values()
+                .filter(|record| record.id != id)
+                .map(|record| {
+                    (
+                        record.root_dir.clone(),
+                        record.canonical_root_dir.clone(),
+                        record.name.clone(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         tokio::task::spawn_blocking(move || {
             let canonicalize = |path: &Path| {
                 std::fs::canonicalize(path).map(daedalus_proto::strip_windows_verbatim_prefix)
             };
-            let target = canonicalize(&root_dir)
-                .map_err(|_| map_worktree_error(WorktreeError::NotAWorktree(root_dir)))?;
+            let target = canonicalize(&root_dir).map_err(|error| {
+                if force_worktree_removal.is_some() {
+                    map_worktree_error(WorktreeError::NotAWorktree(root_dir))
+                } else {
+                    ProtoError::InvalidRequest(format!(
+                        "Cannot resolve the workspace directory for Compose teardown: {error}. {advice}"
+                    ))
+                }
+            })?;
             if target != registered_root {
-                return Err(ProtoError::InvalidRequest(
-                    "Workspace checkout target changed since registration. Close without removing the worktree."
-                        .into(),
-                ));
-            }
-            if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
-                canonical.starts_with(&target)
-                    || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
-            }) {
                 return Err(ProtoError::InvalidRequest(format!(
-                    "Workspace {name:?} also uses this checkout. Close without removing the worktree."
+                    "Workspace checkout target changed since registration. {advice}"
                 )));
             }
-            worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
+            if let Some(force) = force_worktree_removal {
+                if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
+                    canonical.starts_with(&target)
+                        || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
+                }) {
+                    return Err(ProtoError::InvalidRequest(format!(
+                        "Workspace {name:?} also uses this checkout. Close without removing the worktree."
+                    )));
+                }
+                worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
+            }
             Ok(target)
         })
         .await
-        .map_err(|error| ProtoError::Internal(format!("worktree validation task failed: {error}")))?
+        .map_err(|error| ProtoError::Internal(format!("workspace cleanup validation task failed: {error}")))?
     }
 
     /// Closes all active workspaces and their PTY panes during daemon shutdown
@@ -1659,6 +1670,101 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ProtoError::WorkspaceNotFound(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn compose_only_cleanup_rejects_a_retargeted_alias_before_draining() {
+        use std::os::unix::fs::symlink;
+
+        fn record_compose(path: &Path, project: &str) -> Result<(), String> {
+            std::fs::write(
+                path.parent().unwrap().join("compose-record"),
+                format!("{} {project}", path.display()),
+            )
+            .map_err(|error| error.to_string())
+        }
+
+        let dir = TempDir::new().unwrap();
+        let original = dir.path().join("original");
+        let target = dir.path().join("target");
+        for path in [&original, &target] {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("compose.yml"), "services: {}\n").unwrap();
+        }
+        let alias = dir.path().join("alias");
+        symlink(&original, &alias).unwrap();
+        let registry = test_registry(dir.path());
+        let workspace = registry
+            .create_workspace("compose-fixture".into(), alias.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let pane = registry
+            .spawn_pane(
+                workspace.id,
+                PaneRole::Runner,
+                Some(interactive_shell_command()),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        let compose_close = || async {
+            let mut committed = false;
+            let result = registry
+                .close_workspace_internal(
+                    workspace.id,
+                    WorkspaceCloseOptions {
+                        compose_down: true,
+                        remove_worktree: false,
+                        force_remove_worktree: false,
+                        persist: true,
+                    },
+                    WorkspaceCleanupCommands {
+                        compose_down: record_compose,
+                        ..WorkspaceCleanupCommands::default()
+                    },
+                    &mut committed,
+                )
+                .await;
+            (result, committed)
+        };
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&target, &alias).unwrap();
+        let (result, committed) = compose_close().await;
+        assert!(
+            matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("target changed"))
+        );
+        assert!(!committed);
+        let marker = dir.path().join("compose-record");
+        assert!(!marker.exists());
+        assert_eq!(registry.list_workspaces().await[0].panes[0].id, pane.id);
+
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&original, &alias).unwrap();
+        let (result, committed) = compose_close().await;
+        result.unwrap();
+        assert!(committed);
+        assert_eq!(
+            std::fs::read_to_string(marker).unwrap(),
+            format!(
+                "{} compose-fixture",
+                original.canonicalize().unwrap().display()
+            )
+        );
+
+        let ordinary = registry
+            .create_workspace("ordinary".into(), alias.clone(), HashMap::new())
+            .await
+            .unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&target, &alias).unwrap();
+        registry
+            .close_workspace(ordinary.id, false, false, false)
+            .await
+            .unwrap();
     }
 
     #[cfg(unix)]
