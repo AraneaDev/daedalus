@@ -165,11 +165,11 @@ function addSettingsAssignment(assignment = {}) {
   labeledInput(field, "Role", identity + "-role", role);
   const executable = textInput();
   executable.required = true;
-  const readExecutable = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
+  const executableValue = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   labeledInput(field, "Executable", identity + "-executable", executable);
   const preset = selectOptions([["", "Custom executable"], ["codex", "Codex"], ["claude", "Claude"], ["agy", "Antigravity"], ["cargo", "Cargo"]], "");
   preset.addEventListener("change", () => {
-    if (preset.value) executable.value = preset.value;
+    if (preset.value) executableValue.set(preset.value);
   });
   labeledInput(field, "Executable preset", identity + "-preset", preset);
   const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1));
@@ -185,7 +185,7 @@ function addSettingsAssignment(assignment = {}) {
     byId("new-settings-assignment").focus();
   }));
   field.append(controls);
-  field.inputs = { name, role, readExecutable, args, launch };
+  field.inputs = { name, role, readExecutable: executableValue.read, args, launch };
   container.append(field);
   return name;
 }

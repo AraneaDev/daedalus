@@ -1796,6 +1796,20 @@ test("saved terminal argument vectors survive browser settings and setup review"
     ["node", "new\nvalue", "raw\r\nline", ""]);
 });
 
+test("selecting an executable preset replaces a normalized saved executable", async (t) => {
+  const assignments = [{ id: "agent", name: "Saved agent", role: "agent", argv: ["co\ndex", "--check"] }];
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+  state.settings.document.assignments = assignments;
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  assert.equal(await settings.getByLabel("Executable", { exact: true }).inputValue(), "codex");
+  await settings.getByLabel("Executable preset").selectOption("codex");
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await poll(() => state.launches === 1);
+  assert.deepEqual(calls.find(({ request }) => request.action === "setup.save_and_launch").request.assignments[0].argv,
+    ["codex", "--check"]);
+});
+
 test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 1440, height: 900 });

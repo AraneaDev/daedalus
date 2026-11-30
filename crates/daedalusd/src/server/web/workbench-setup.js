@@ -85,9 +85,16 @@ function populateReview(assignments) {
 
 function assignmentFieldValue(input, saved = "", edited = (value) => value) {
   input.value = saved;
-  const displayed = input.value;
+  let changed = false;
+  input.addEventListener("input", () => { changed = true; });
   // HTML form controls can normalize line breaks when displaying a saved value.
-  return () => input.value === displayed ? saved : edited(input.value);
+  return {
+    read: () => changed ? edited(input.value) : saved,
+    set: (value) => {
+      input.value = value;
+      changed = true;
+    },
+  };
 }
 
 function assignmentArguments(parent, id, label, values = [], onChange) {
@@ -111,7 +118,7 @@ function assignmentArguments(parent, id, label, values = [], onChange) {
     row.className = "assignment-argument";
     const input = element("textarea");
     input.rows = 1;
-    const read = assignmentFieldValue(input, value);
+    const { read } = assignmentFieldValue(input, value);
     if (onChange) input.addEventListener("input", onChange);
     const [rowLabel] = labeledInput(row, "", id + "-argument-" + ++sequence, input);
     const remove = button("Remove", () => {
@@ -148,7 +155,7 @@ function addAssignment(assignment = {}, launch = false) {
   title.value = assignment.name ?? "New assignment";
   const executable = element("input");
   executable.required = true;
-  const readExecutable = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
+  const { read: readExecutable } = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   const start = element("input");
   start.type = "checkbox";
   start.checked = launch;
