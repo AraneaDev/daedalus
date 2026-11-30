@@ -2,7 +2,7 @@ use super::rpc::RpcError;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions::ActionRequest as LegacyAction;
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue, SettingsScope};
-use daedalus_proto::agent_bus::Request as AgentRequest;
+use daedalus_proto::agent_bus::{ApprovalMode, Request as AgentRequest};
 use daedalus_proto::workbench::WorkbenchEdit;
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload};
 
@@ -282,7 +282,7 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
         ClientMessage::AgentBus {
             workspace_id,
             request,
-        } => agent_action(*workspace_id, request.clone()),
+        } => agent_action(*workspace_id, request.clone(), None),
         ClientMessage::PublishExternalStatus {
             workspace_id: Some(workspace_id),
             source,
@@ -318,7 +318,11 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
     Some(action)
 }
 
-fn agent_action(workspace_id: WorkspaceId, request: AgentRequest) -> ActionRequest {
+pub(super) fn agent_action(
+    workspace_id: WorkspaceId,
+    request: AgentRequest,
+    expected_mode: Option<ApprovalMode>,
+) -> ActionRequest {
     match request {
         AgentRequest::Join { name, pane } => ActionRequest::AgentJoin {
             workspace_id,
@@ -340,13 +344,24 @@ fn agent_action(workspace_id: WorkspaceId, request: AgentRequest) -> ActionReque
             goal,
             done_when,
             artifacts,
-        } => ActionRequest::AgentDispatch {
-            workspace_id,
-            from,
-            to,
-            goal,
-            done_when,
-            artifacts,
+        } => match expected_mode {
+            Some(expected_mode) => ActionRequest::AgentDispatchChecked {
+                workspace_id,
+                from,
+                to,
+                goal,
+                done_when,
+                artifacts,
+                expected_mode,
+            },
+            None => ActionRequest::AgentDispatch {
+                workspace_id,
+                from,
+                to,
+                goal,
+                done_when,
+                artifacts,
+            },
         },
         AgentRequest::Approve { task } => ActionRequest::AgentApprove { workspace_id, task },
         AgentRequest::Reject { task } => ActionRequest::AgentReject { workspace_id, task },
@@ -397,4 +412,35 @@ pub(super) fn unexpected(action: &str) -> RpcError {
     RpcError::Proto(ProtoError::Internal(format!(
         "Unexpected reply to {action}."
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewed_dispatch_uses_checked_typed_action() {
+        let workspace_id = WorkspaceId::new();
+        let dispatch = AgentRequest::Dispatch {
+            from: "lead".into(),
+            to: "worker".into(),
+            goal: "Review the change".into(),
+            done_when: "The decision is recorded".into(),
+            artifacts: vec!["review.md".into()],
+        };
+        assert!(matches!(
+            agent_action(workspace_id, dispatch.clone(), Some(ApprovalMode::RequireApproval)),
+            ActionRequest::AgentDispatchChecked {
+                workspace_id: id,
+                expected_mode: ApprovalMode::RequireApproval,
+                from, to, goal, done_when, artifacts,
+            } if id == workspace_id && from == "lead" && to == "worker"
+                && goal == "Review the change" && done_when == "The decision is recorded"
+                && artifacts == ["review.md"]
+        ));
+        assert!(matches!(
+            agent_action(workspace_id, dispatch, None),
+            ActionRequest::AgentDispatch { workspace_id: id, .. } if id == workspace_id
+        ));
+    }
 }

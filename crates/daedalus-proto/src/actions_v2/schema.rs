@@ -271,6 +271,7 @@ fn description(id: &str) -> &str {
         "agent.board" => "Read the workspace board",
         "agent.set_approval_mode" => "Set the dispatch approval policy",
         "agent.dispatch" => "Propose or dispatch a task",
+        "agent.dispatch_checked" => "Propose or dispatch a task under the reviewed approval policy",
         "agent.approve" => "Approve a pending proposal",
         "agent.reject" => "Reject a pending proposal",
         "agent.claim" => "Claim a pending assigned task",

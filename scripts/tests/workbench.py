@@ -729,6 +729,18 @@ def exercise_agent_board(ui, cli):
 
     first = dispatch("Propose task", "review workspace checks")
     second = dispatch("Propose task", "verify terminal output")
+
+    def checked_dispatches():
+        result = cli("rpc", "events", "--after", "0")
+        assert result.returncode == 0, result.stderr
+        return sum(
+            event["action"] == "agent.dispatch_checked"
+            and event["workspace_id"] == workspace
+            and event["origin"] == "desktop_declared"
+            for event in json.loads(result.stdout)["events"]
+        )
+
+    until("desktop checked both dispatches", lambda: checked_dispatches() == 2)
     assert first["from"] == lead and first["to"] == worker["name"]
     assert first["done_when"] == "checks pass" and first["artifacts"] == ["report"]
     ui.wait_control("Needs you")

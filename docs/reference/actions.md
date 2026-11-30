@@ -13,6 +13,7 @@ All successful replies include an event cursor.
 | `agent.cancel` | Write | `from`, `task`, `workspace_id` | `AgentBus` |
 | `agent.claim` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.dispatch` | Write | `artifacts`, `done_when`, `from`, `goal`, `to`, `workspace_id` | `AgentBus` |
+| `agent.dispatch_checked` | Write | `artifacts`, `done_when`, `expected_mode`, `from`, `goal`, `to`, `workspace_id` | `AgentBus` |
 | `agent.finish` | Write | `name`, `outcome`, `result`, `task`, `workspace_id` | `AgentBus` |
 | `agent.inbox` | Read | `after`, `name`, `workspace_id` | `AgentBus` |
 | `agent.join` | Write | `name`, `pane`, `workspace_id` | `AgentBus` |

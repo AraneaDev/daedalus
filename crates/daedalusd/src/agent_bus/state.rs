@@ -29,6 +29,15 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn require_approval_mode(&self, expected: ApprovalMode) -> Result<(), ProtoError> {
+        if self.approval_mode != expected {
+            return Err(invalid(
+                "The approval policy changed. Review the draft and submit again.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn read(
         &self,
         request: &Request,

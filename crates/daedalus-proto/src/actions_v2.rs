@@ -192,6 +192,7 @@ define_actions! {
     AgentPlanApply { workspace_id: WorkspaceId, command: agent_plan::Command } => "agent.plan.apply", true;
     AgentSetApprovalMode { workspace_id: WorkspaceId, mode: ApprovalMode } => "agent.set_approval_mode", true;
     AgentDispatch { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String> } => "agent.dispatch", true;
+    AgentDispatchChecked { workspace_id: WorkspaceId, from: String, to: String, goal: String, done_when: String, artifacts: Vec<String>, expected_mode: ApprovalMode } => "agent.dispatch_checked", true;
     AgentApprove { workspace_id: WorkspaceId, task: Uuid } => "agent.approve", true;
     AgentReject { workspace_id: WorkspaceId, task: Uuid } => "agent.reject", true;
     AgentClaim { workspace_id: WorkspaceId, name: String } => "agent.claim", true;

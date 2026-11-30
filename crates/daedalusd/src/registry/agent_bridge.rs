@@ -1,7 +1,7 @@
 use super::{PaneRole, PaneStatus, ProtoError, Registry, WorkspaceId};
 use crate::agent_bus::PaneAvailability;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::agent_bus::{Reply, Request};
+use daedalus_proto::agent_bus::{ApprovalMode, Reply, Request};
 use daedalus_proto::agent_plan::{self, Command};
 
 impl Registry {
@@ -20,10 +20,19 @@ impl Registry {
         id: WorkspaceId,
         request: Request,
     ) -> Result<(Reply, bool), ProtoError> {
+        self.agent_bus_with_expected_mode(id, request, None).await
+    }
+
+    pub(super) async fn agent_bus_with_expected_mode(
+        &self,
+        id: WorkspaceId,
+        request: Request,
+        expected_mode: Option<ApprovalMode>,
+    ) -> Result<(Reply, bool), ProtoError> {
         let lifecycle = self.lock_workspace_lifecycle(id).await?;
         let panes = self.agent_pane_availability(id, false).await?;
         self.agent_bus
-            .request(id, request, panes.online, lifecycle)
+            .request(id, request, expected_mode, panes.online, lifecycle)
             .await
     }
 

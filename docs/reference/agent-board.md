@@ -62,6 +62,10 @@ and policy. If the approval policy changed during composition, show the updated 
 operator to submit the saved draft again. A stale decision can be detected before writing, and races
 after the check can still be rejected by the daemon. Preserve editable fields on recoverable errors.
 
+When the daemon advertises checked dispatch, both clients include the reviewed approval mode.
+The daemon compares the mode in the same transaction that records the task. If it changed,
+keep the draft and show the updated mode for the operator's next submission.
+
 A valid write reply confirms the operation even when the following read fails. Show that the
 operation succeeded and the board needs refresh, retire the submitted action, and retain the next
 draft if cancellation already opened one. When the write itself lacks confirmation, show the

@@ -85,7 +85,7 @@ pub(super) fn reply(id: &str) -> Value {
                 "recent": Vec::<Event>::shape()
             }),
         ),
-        "agent.dispatch" => json!({"anyOf": [
+        "agent.dispatch" | "agent.dispatch_checked" => json!({"anyOf": [
             tagged("proposed", json!({"task": Task::shape()})), dispatched()
         ]}),
         "agent.approve" => dispatched(),

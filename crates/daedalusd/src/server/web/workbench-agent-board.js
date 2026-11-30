@@ -176,17 +176,20 @@ async function writeBoard(view, action, fields, success, operation = null) {
   byId("agent-board").setAttribute("aria-busy", "true");
   status("");
   let confirmed = false;
+  let checkedDispatchRejected = false;
   try {
+    const checkedDispatch = action === "agent.dispatch" && (await request("/api/v2/actions")).actions
+      .some(({ id }) => id === "agent.dispatch_checked");
     const pendingRead = planAction ? view.planRead : view.read;
     if (pendingRead) await pendingRead.catch(() => {});
     if (!isCurrentBoard(view)) return;
     await readCurrent();
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
-    const values = await fields();
+    const values = await fields(checkedDispatch);
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
     let reply;
     try {
-      reply = rpc(await execute(action, {
+      reply = rpc(await execute(checkedDispatch ? "agent.dispatch_checked" : action, {
         workspace_id: view.workspace, ...values,
       }, { replayUnconfirmed: false }), planAction ? "AgentPlan" : "AgentBus");
     } catch (error) {
@@ -198,6 +201,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
         view.requireCheck = planAction ? "plan" : "tasks";
         throw new Error("The daemon did not confirm the action. Refresh board to check whether it took effect.");
       }
+      checkedDispatchRejected = checkedDispatch;
       throw error;
     }
     confirmed = true;
@@ -238,7 +242,9 @@ async function writeBoard(view, action, fields, success, operation = null) {
     status(error.message);
     if (!confirmed && !view.requireCheck && isCurrentBoard(view)) {
       // Catch transitions made between preflight and the daemon applying the write.
-      void readCurrent().catch(() => {});
+      void readCurrent().then(() => {
+        if (checkedDispatchRejected && isCurrentBoard(view) && sameSelection()) operation?.refreshReviewedMode?.();
+      }).catch(() => {});
     }
   } finally {
     view.writing = false;
@@ -713,7 +719,7 @@ function openDispatch(view, brief = null, context = "") {
       fields, "dispatch-artifacts", "Artifact references, one per line", originalArtifacts.join("\n"), 2,
     );
     initialArtifactText = artifactField.value;
-  }, () => {
+  }, (checkedDispatch) => {
     requireBoard(orchestrator(view)?.online, "Select an online orchestrator before submitting.");
     if (view.state.orchestrator !== from || view.state.mode !== mode) {
       ({ mode, orchestrator: from } = view.state);
@@ -729,10 +735,13 @@ function openDispatch(view, brief = null, context = "") {
     return {
       from, to, goal: readNonEmpty("dispatch-goal", "Enter a task goal."),
       done_when: readNonEmpty("dispatch-done", "Enter a completion condition."), artifacts,
+      ...(checkedDispatch ? { expected_mode: mode } : {}),
     };
   }, (reply) => reply.kind === "proposed" ? "Task proposed for approval." : "Task dispatched. The recipient can now claim it.", () => {
     renderDispatchPolicy(view);
     updateRequiredOptions("dispatch-recipient", participantOptions(onlineMembers(view)), "Choose an online recipient");
+  }, {
+    refreshReviewedMode: () => { mode = view.state.mode; },
   });
 }
 on("dispatch-task", "click", () => openDispatch(boardView));

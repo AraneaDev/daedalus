@@ -309,6 +309,30 @@ impl Registry {
                 )
                 .await?
             }
+            AgentDispatchChecked {
+                workspace_id,
+                from,
+                to,
+                goal,
+                done_when,
+                artifacts,
+                expected_mode,
+            } => {
+                let (reply, changed) = self
+                    .agent_bus_with_expected_mode(
+                        workspace_id,
+                        AgentRequest::Dispatch {
+                            from,
+                            to,
+                            goal,
+                            done_when,
+                            artifacts,
+                        },
+                        Some(expected_mode),
+                    )
+                    .await?;
+                (Reply::AgentBus(reply).into(), Some(workspace_id), changed)
+            }
             AgentApprove { workspace_id, task } => {
                 self.execute_bus_action(workspace_id, AgentRequest::Approve { task })
                     .await?

@@ -848,10 +848,12 @@ async fn session_loop(
                 if let UiCommand::AgentBoard { workspace_id, ticket, request, check, scope } = cmd {
                     use daedalus_proto::agent_bus::Request;
                     let action = (request != Request::Board).then(|| {
-                        let legacy = ClientMessage::AgentBus { workspace_id, request: request.clone() };
-                        match typed_actions::action_for(&legacy) {
-                            Some(action) if conn.supports(action.id()) => conn.action_message_with_id(action, Some(ticket)),
-                            _ => legacy,
+                        let expected_mode = check.mode.filter(|_| conn.supports("agent.dispatch_checked"));
+                        let action = typed_actions::agent_action(workspace_id, request.clone(), expected_mode);
+                        if conn.supports(action.id()) {
+                            conn.action_message_with_id(action, Some(ticket))
+                        } else {
+                            ClientMessage::AgentBus { workspace_id, request: request.clone() }
                         }
                     });
                     let board = conn.prepare_background(

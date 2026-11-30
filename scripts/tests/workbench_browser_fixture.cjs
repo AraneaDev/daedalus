@@ -103,7 +103,7 @@ async function start(t, workspace = userWorkspace) {
       return;
     }
     if (path === "/api/v2/actions") {
-      send({ version: 2, actions: [] });
+      send({ version: 2, actions: state.checkedDispatch ? [{ id: "agent.dispatch_checked" }] : [] });
       return;
     }
     if (path === "/api/v2/events") {
@@ -156,7 +156,15 @@ async function start(t, workspace = userWorkspace) {
       }
       try {
         // Capture replies before the delivery hook simulates a slow connection.
-        result = structuredClone(agentBoardReply(board, workspace, data));
+        let boardRequest = data;
+        if (data.action === "agent.dispatch_checked") {
+          if (data.expected_mode !== board.mode) {
+            fail("The approval policy changed. Review the draft and submit again.");
+            return;
+          }
+          boardRequest = { ...data, action: "agent.dispatch" };
+        }
+        result = structuredClone(agentBoardReply(board, workspace, boardRequest));
       } catch (error) {
         fail(error.message);
         return;
@@ -1748,6 +1756,50 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   assert.equal(state.board.tasks[0].claimed, false);
   assert.deepEqual(state.board.tasks[0].artifacts, task.artifacts);
 });
+
+for (const [prior, current, priorLabel, currentLabel] of [
+  ["require_approval", "auto_start", "Propose task", "Dispatch task"],
+  ["auto_start", "require_approval", "Dispatch task", "Propose task"],
+]) {
+  test(`Agent Board checked dispatch preserves the draft when policy changes from ${prior}`, async (t) => {
+    const { page, state, calls } = await start(t);
+    state.checkedDispatch = true;
+    state.board.mode = prior;
+    state.board.orchestrator = "lead";
+    state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+    let changeMode = true;
+    state.agentBeforeRequest = ({ action }) => {
+      if (changeMode && (action === "agent.dispatch" || action === "agent.dispatch_checked")) {
+        state.board.mode = current;
+        changeMode = false;
+      }
+    };
+
+    await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+    const board = page.getByRole("region", { name: "Agent Board", exact: true });
+    await board.getByRole("button", { name: priorLabel, exact: true }).click();
+    const draft = board.locator("#board-operation");
+    await draft.getByLabel("Recipient").selectOption("lead");
+    await draft.getByLabel("Goal", { exact: true }).fill("Inspect the reviewed change");
+    await draft.getByLabel("Done when").fill("Record the result");
+    await draft.getByRole("button", { name: priorLabel, exact: true }).click();
+    await draft.getByText("The approval policy changed. Review the draft and submit again.", { exact: true }).waitFor({ timeout: 3000 });
+    const retry = draft.getByRole("button", { name: currentLabel, exact: true });
+    await retry.waitFor();
+    assert.equal(await draft.getByLabel("Goal", { exact: true }).inputValue(), "Inspect the reviewed change");
+    assert.equal(await draft.getByLabel("Done when").inputValue(), "Record the result");
+    assert.equal(await draft.getByLabel("Recipient").inputValue(), "lead");
+    assert.equal(state.board.tasks.length + state.board.proposals.length, 0);
+
+    await retry.click();
+    await draft.waitFor({ state: "hidden", timeout: 3000 });
+    assert.equal(state.board[current === "auto_start" ? "tasks" : "proposals"].length, 1);
+    const dispatches = calls.map(({ request }) => request).filter(({ action }) => action.startsWith("agent.dispatch"));
+    assert.deepEqual(dispatches.map(({ action, expected_mode }) => [action, expected_mode]), [
+      ["agent.dispatch_checked", prior], ["agent.dispatch_checked", current],
+    ]);
+  });
+}
 
 test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
   const { page, calls, state } = await start(t);
