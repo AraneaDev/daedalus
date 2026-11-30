@@ -485,6 +485,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn first_scoped_and_widget_edits_wait_for_sibling_folder_setup() {
+        use daedalus_proto::Assignment;
+        use std::task::Poll;
+        use std::time::Duration;
+
+        for layout in [true, false] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let (registry, workspace_id) = workspace(directory.path()).await;
+            let sibling_id = registry
+                .create_workspace(
+                    "Sibling".into(),
+                    directory.path().into(),
+                    Default::default(),
+                )
+                .await
+                .unwrap()
+                .id;
+            let assignment = Assignment {
+                id: "runner".into(),
+                name: "Check".into(),
+                role: PaneRole::Runner,
+                argv: vec!["cargo".into(), "check".into()],
+            };
+            let action = if layout {
+                let mut document = registry.workbench(workspace_id).await.unwrap().document;
+                document.layout.split_view = true;
+                ActionRequest::UpdateSettings {
+                    workspace_id,
+                    revision: 0,
+                    document,
+                    scope: Some(SettingsScope::Layout),
+                }
+            } else {
+                let template = registry
+                    .workbench_store
+                    .library()
+                    .await
+                    .unwrap()
+                    .templates
+                    .remove(0);
+                ActionRequest::WidgetCreate {
+                    workspace_id,
+                    revision: 0,
+                    widget: WidgetInstance {
+                        id: "my-widget".into(),
+                        name: "My widget".into(),
+                        pinned: false,
+                        template: Some(template.id),
+                        definition: None,
+                    },
+                }
+            };
+
+            let guard = registry.persist_lock.lock().await;
+            let setup = registry.set_project_setup(sibling_id, vec![assignment.clone()]);
+            let edit = registry.execute_settings_action(action);
+            tokio::pin!(setup, edit);
+            std::future::poll_fn(|context| {
+                assert!(setup.as_mut().poll(context).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut edit)
+                    .await
+                    .is_err(),
+                "first settings edit committed before the queued setup write, layout={layout}",
+            );
+            drop(guard);
+            let (setup, edit) = tokio::join!(setup, edit);
+            setup.unwrap();
+            let (reply, _, changed) = edit.unwrap();
+            assert!(changed);
+            let state = applied(reply);
+            assert_eq!(state.revision, 1);
+            assert_eq!(state.document.assignments, [assignment]);
+            assert_eq!(state.document.layout.split_view, layout);
+            assert_eq!(state.document.widgets.len(), usize::from(!layout));
+            assert_eq!(registry.workbench(workspace_id).await.unwrap(), state);
+        }
+    }
+
+    #[tokio::test]
     async fn widget_template_creation_is_guarded_and_noop_edits_keep_the_revision() {
         let directory = tempfile::TempDir::new().unwrap();
         let (registry, workspace_id) = workspace(directory.path()).await;

@@ -25,6 +25,7 @@ impl Registry {
         edit: WidgetEdit,
     ) -> Result<Change<WorkbenchState>, ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let _setup = self.lock_initial_workbench_setup(revision == 0).await;
         let mut state = self.workbench(id).await?;
         if state.revision != revision {
             return Ok(Change::Conflict(state));
