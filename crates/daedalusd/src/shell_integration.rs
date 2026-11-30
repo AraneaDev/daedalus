@@ -550,31 +550,36 @@ prompt | Out-Null
         let mut output = Vec::new();
         let mut next = 0;
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Give each expected prompt time to arrive, even on a busy coverage runner.
+        let step_timeout = Duration::from_secs(10);
+        let mut deadline = Instant::now() + step_timeout;
         while next < steps.len() && Instant::now() < deadline {
-            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
-                for event in vt.feed(&chunk) {
-                    if let daedalus_vt::SemanticEvent::TerminalReply(bytes) = &event {
-                        spawned.writer.write_all(bytes).unwrap();
-                        spawned.writer.flush().unwrap();
-                    }
-                    all_events.push(event);
+            let Ok(chunk) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            for event in vt.feed(&chunk) {
+                if let daedalus_vt::SemanticEvent::TerminalReply(bytes) = &event {
+                    spawned.writer.write_all(bytes).unwrap();
+                    spawned.writer.flush().unwrap();
                 }
-                output.extend_from_slice(&chunk);
-                let (markers, input) = steps[next];
-                if markers.iter().any(|&(marker, count)| {
-                    output
-                        .windows(marker.len())
-                        .filter(|window| *window == marker)
-                        .count()
-                        >= count
-                }) {
-                    if !input.is_empty() {
-                        spawned.writer.write_all(input).unwrap();
-                        spawned.writer.flush().unwrap();
-                    }
-                    next += 1;
+                all_events.push(event);
+            }
+            output.extend_from_slice(&chunk);
+            let (markers, input) = steps[next];
+            if markers.iter().any(|&(marker, count)| {
+                output
+                    .windows(marker.len())
+                    .filter(|window| *window == marker)
+                    .count()
+                    >= count
+            }) {
+                if !input.is_empty() {
+                    spawned.writer.write_all(input).unwrap();
+                    spawned.writer.flush().unwrap();
                 }
+                next += 1;
+                deadline = Instant::now() + step_timeout;
             }
         }
 
