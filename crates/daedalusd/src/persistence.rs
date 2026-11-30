@@ -24,6 +24,8 @@ pub struct PersistedWorkspace {
     pub agent_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_project_override: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +219,7 @@ mod tests {
                 manual_launch: false,
                 agent_preset: Some("agy".to_string()),
                 compose_project_name: Some("alpha".to_string()),
+                compose_project_override: None,
             }],
             ..PersistedState::default()
         };
@@ -311,6 +314,7 @@ mod tests {
                 manual_launch: false,
                 agent_preset: None,
                 compose_project_name: None,
+                compose_project_override: Some("external".to_string()),
             }],
             ..PersistedState::default()
         };
@@ -326,6 +330,7 @@ mod tests {
                 manual_launch: false,
                 agent_preset: Some("claude".to_string()),
                 compose_project_name: None,
+                compose_project_override: None,
             }],
             ..PersistedState::default()
         };

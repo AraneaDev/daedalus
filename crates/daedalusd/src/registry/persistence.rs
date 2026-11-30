@@ -67,6 +67,11 @@ fn apply_workspace_change_to_snapshot(
     match change {
         WorkspaceChange::Register(record) => {
             state.workspaces.push(record.to_persisted());
+            if let Some(label) = &record.external_compose_project
+                && !label.is_empty()
+            {
+                state.retired_compose_projects.insert(label.clone());
+            }
             state
                 .workspaces
                 .sort_by_key(|workspace| workspace.slot_index);
@@ -134,6 +139,7 @@ impl Registry {
         let agent_bus = self.agent_bus.clone();
         let project_setups = Arc::clone(&self.project_setups);
         let recent_projects = Arc::clone(&self.recent_projects);
+        let retired_compose_projects = Arc::clone(&self.retired_compose_projects);
         let event_tx = self.event_tx.clone();
         // Hold publication and write guards through the blocking save so the
         // in-memory result follows a committed write even if the caller leaves.
@@ -161,6 +167,11 @@ impl Registry {
                             )));
                         }
                         return Err(ProtoError::IoError(message));
+                    }
+                    if let Some(label) = &record.external_compose_project
+                        && !label.is_empty()
+                    {
+                        retired_compose_projects.blocking_write().insert(label.clone());
                     }
                     workspaces.insert(id, *record);
                     deferred.retain(|entry| entry.id != id);

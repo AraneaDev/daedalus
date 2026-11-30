@@ -47,6 +47,8 @@ struct WorkspaceRecord {
     // An assigned identity stays reserved while its Compose file is absent.
     compose_project_identity: Option<String>,
     compose_project_name: Option<String>,
+    external_compose_project: Option<String>,
+    compose_project_override: Option<String>,
     pending_compose_override: Option<isolation::PreparedComposeOverride>,
     git_branch: Option<String>,
     git_status: Option<GitWorkspaceStatus>,
@@ -119,7 +121,30 @@ impl WorkspaceRecord {
             manual_launch: matches!(self.default_panes, DefaultPanes::Manual),
             agent_preset: self.manifest.as_ref().and_then(|m| m.agent_preset.clone()),
             compose_project_name: self.compose_project_identity.clone(),
+            compose_project_override: self.compose_project_override.clone(),
         }
+    }
+
+    fn compose_teardown_project(
+        &self,
+        reserved: &BTreeSet<String>,
+    ) -> Result<Option<String>, ProtoError> {
+        if self.compose_removed {
+            return Ok(None);
+        }
+        if let Some(project) = &self.external_compose_project {
+            return Err(ProtoError::InvalidRequest(format!(
+                "Compose project {project:?} is managed externally. Close without Compose teardown."
+            )));
+        }
+        if let Some(project) = &self.compose_project_name
+            && reserved.contains(project)
+        {
+            return Err(ProtoError::InvalidRequest(format!(
+                "Compose project {project:?} is reserved for external or shared use. Close without Compose teardown."
+            )));
+        }
+        Ok(self.compose_project_name.clone())
     }
 }
 
@@ -131,6 +156,8 @@ struct PreparedWorkspaceComponents {
     canonical_root_dir: PathBuf,
     manifest: Option<WorkspaceManifest>,
     project: daedalus_proto::ProjectInfo,
+    external_compose_project: Option<String>,
+    compose_project_override: Option<String>,
 }
 
 fn prepare_workspace_components(
@@ -150,7 +177,9 @@ fn prepare_workspace_components(
         .as_ref()
         .map(|m| m.env.clone())
         .unwrap_or_default();
+    let compose_project_override = caller_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
     merged_env.extend(caller_env);
+    let external_compose_project = merged_env.get(isolation::COMPOSE_PROJECT_NAME_ENV).cloned();
 
     let (plan, compose_override) = isolation::plan_workspace_isolation(
         compose_project,
@@ -170,7 +199,7 @@ fn prepare_workspace_components(
     );
     let project = daedalus_proto::ProjectInfo {
         repository: worktree::primary_checkout(root_dir),
-        tools: manifest::detect_tools(root_dir, plan.compose_project_name.is_some()),
+        tools: manifest::detect_tools(root_dir, compose_override.is_some()),
     };
     Ok(PreparedWorkspaceComponents {
         project,
@@ -180,6 +209,8 @@ fn prepare_workspace_components(
         git_status,
         canonical_root_dir,
         manifest: loaded_manifest.map(|m| m.workspace_manifest),
+        external_compose_project,
+        compose_project_override,
     })
 }
 
@@ -192,11 +223,15 @@ fn build_workspace_record(
     saved_compose_project: Option<String>,
 ) -> WorkspaceRecord {
     let reserved_ports: HashSet<u16> = prepared.plan.remapped_ports.values().copied().collect();
-    let compose_project_identity = prepared
-        .plan
-        .compose_project_name
-        .clone()
-        .or(saved_compose_project);
+    let compose_project_identity = if prepared.external_compose_project.is_some() {
+        saved_compose_project
+    } else {
+        prepared
+            .plan
+            .compose_project_name
+            .clone()
+            .or(saved_compose_project)
+    };
     WorkspaceRecord {
         id,
         name,
@@ -206,6 +241,8 @@ fn build_workspace_record(
         port_offset: prepared.plan.port_offset,
         compose_project_identity,
         compose_project_name: prepared.plan.compose_project_name,
+        external_compose_project: prepared.external_compose_project,
+        compose_project_override: prepared.compose_project_override,
         pending_compose_override: prepared.compose_override,
         git_branch: prepared.git_branch,
         git_status: prepared.git_status,
@@ -243,7 +280,7 @@ pub struct Registry {
     pub(crate) workbench_store: WorkbenchStore,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
     deferred_workspaces: Arc<RwLock<Vec<PersistedWorkspace>>>,
-    retired_compose_projects: RwLock<BTreeSet<String>>,
+    retired_compose_projects: Arc<RwLock<BTreeSet<String>>>,
     create_lock: Arc<Mutex<()>>,
     recent_projects: Arc<RwLock<Vec<PersistedRecentProject>>>,
     project_setups: Arc<RwLock<projects::ProjectSetupState>>,
@@ -505,6 +542,7 @@ impl Registry {
             manual_launch,
             agent_preset: None,
             compose_project_name: None,
+            compose_project_override: None,
         });
         entry.slot_index = slot_index;
         Self::prepare_registered_workspace(&entry, env, reserved_ports, &reserved_compose_projects)
@@ -513,7 +551,7 @@ impl Registry {
 
     async fn prepare_registered_workspace(
         entry: &PersistedWorkspace,
-        env: HashMap<String, String>,
+        mut env: HashMap<String, String>,
         reserved_ports: HashSet<u16>,
         reserved_compose_projects: &HashSet<String>,
     ) -> Result<WorkspaceRecord, ProtoError> {
@@ -530,6 +568,10 @@ impl Registry {
             .compose_project_name
             .is_some()
             .then(|| compose_project.clone());
+        if let Some(project) = &entry.compose_project_override {
+            env.entry(isolation::COMPOSE_PROJECT_NAME_ENV.to_string())
+                .or_insert_with(|| project.clone());
+        }
         let prepared = tokio::task::spawn_blocking(move || {
             prepare_workspace_components(
                 id,
@@ -774,7 +816,7 @@ impl Registry {
         persist: bool,
         committed: &mut bool,
     ) -> Result<(), ProtoError> {
-        let create_guard = if remove_worktree {
+        let create_guard = if remove_worktree || compose_down {
             Some(self.create_lock.clone().lock_owned().await)
         } else {
             None
@@ -785,26 +827,27 @@ impl Registry {
             let ws = workspaces
                 .get(&workspace_id)
                 .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
+            let project = if compose_down {
+                let reserved = self.retired_compose_projects.read().await;
+                ws.compose_teardown_project(&reserved)?
+            } else {
+                None
+            };
             (
                 ws.root_dir.clone(),
-                ws.compose_project_name
-                    .clone()
-                    .filter(|_| compose_down && !ws.compose_removed),
+                project,
                 remove_worktree && !ws.worktree_removed,
             )
         };
-        if let Some(project) = &project
-            && self.retired_compose_projects.read().await.contains(project)
-        {
-            return Err(ProtoError::InvalidRequest(format!(
-                "Compose project {project:?} is shared by legacy registrations. Close without Compose teardown."
-            )));
-        }
-        let removal = if let Some(guard) = create_guard.filter(|_| remove_worktree) {
-            let path = self
-                .validate_checkout_removal(workspace_id, root_dir.clone(), force_remove_worktree)
-                .await?;
-            Some((path, guard))
+        let removal = if remove_worktree {
+            Some(
+                self.validate_checkout_removal(
+                    workspace_id,
+                    root_dir.clone(),
+                    force_remove_worktree,
+                )
+                .await?,
+            )
         } else {
             None
         };
@@ -834,9 +877,14 @@ impl Registry {
         }
 
         let compose_removed = project.is_some();
-        if let Err(error) =
-            Self::remove_workspace_resources(root_dir, project, removal, force_remove_worktree)
-                .await
+        if let Err(error) = Self::remove_workspace_resources(
+            root_dir,
+            project,
+            removal,
+            force_remove_worktree,
+            create_guard,
+        )
+        .await
         {
             if had_panes {
                 self.notify_membership();
@@ -926,13 +974,13 @@ impl Registry {
     async fn remove_workspace_resources(
         root_dir: PathBuf,
         compose_project: Option<String>,
-        removal: Option<(PathBuf, OwnedMutexGuard<()>)>,
+        removal: Option<PathBuf>,
         force_remove_worktree: bool,
+        create_guard: Option<OwnedMutexGuard<()>>,
     ) -> Result<(), ProtoError> {
-        if let Some(project) = compose_project {
-            let root_dir = root_dir.clone();
-            let cleanup =
-                tokio::task::spawn_blocking(move || isolation::run_compose_down(&root_dir, &project))
+        let create_guard = if let Some(project) = compose_project {
+            let (cleanup, guard) =
+                tokio::task::spawn_blocking(move || (isolation::run_compose_down(&root_dir, &project), create_guard))
                     .await
                     .map_err(|error| {
                         ProtoError::Internal(format!(
@@ -944,12 +992,15 @@ impl Registry {
                     "panes stopped; workspace retained for retry after Compose teardown failed: {error}"
                 ))
             })?;
-        }
+            guard
+        } else {
+            create_guard
+        };
 
-        if let Some((checkout, guard)) = removal {
+        if let Some(checkout) = removal {
             tokio::task::spawn_blocking(move || {
-                // The blocking Git command can outlive its caller after a disconnect.
-                let _create_guard = guard;
+                // The blocking cleanup can outlive its caller after a disconnect.
+                let _create_guard = create_guard;
                 worktree::remove_worktree(&checkout, force_remove_worktree)
             })
             .await
@@ -2559,6 +2610,109 @@ SHARED_KEY = "from_manifest"
     }
 
     #[tokio::test]
+    async fn explicit_compose_project_tracks_effective_label_across_restart() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let store = StateStore::new(root.join("state.json"));
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(root).unwrap(),
+                broadcast::channel(8).0,
+                Some(store.clone()),
+            )
+        };
+        let managed_dir = root.join("managed");
+        let external_dir = root.join("external");
+        let manifest_dir = root.join("manifest");
+        for path in [&managed_dir, &external_dir, &manifest_dir] {
+            std::fs::create_dir(path).unwrap();
+        }
+        for path in [&managed_dir, &external_dir] {
+            std::fs::write(path.join("compose.yml"), "services: {}\n").unwrap();
+        }
+        std::fs::write(
+            external_dir.join(".daedalus.toml"),
+            "[env]\nCOMPOSE_PROJECT_NAME = \"other-manifest\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            manifest_dir.join(".daedalus.toml"),
+            "[env]\nCOMPOSE_PROJECT_NAME = \"managed\"\n",
+        )
+        .unwrap();
+        let registry = open_registry();
+        let managed = registry
+            .create_workspace("managed".into(), managed_dir, HashMap::new())
+            .await
+            .unwrap();
+        let external = registry
+            .create_workspace(
+                "external".into(),
+                external_dir,
+                HashMap::from([
+                    ("COMPOSE_PROJECT_NAME".into(), "managed".into()),
+                    ("FIXTURE_ENV".into(), "initial launch only".into()),
+                ]),
+            )
+            .await
+            .unwrap();
+        let manifest = registry
+            .create_workspace("manifest".into(), manifest_dir, HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(managed.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(external.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(external.injected_env["COMPOSE_PROJECT_NAME"], "managed");
+        assert_eq!(external.injected_env["FIXTURE_ENV"], "initial launch only");
+        assert_eq!(manifest.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(
+            registry.compose_monitor_targets().await[&external.id],
+            "managed"
+        );
+        {
+            let workspaces = registry.workspaces.read().await;
+            let reserved = registry.retired_compose_projects.read().await;
+            assert!(matches!(
+                workspaces[&managed.id].compose_teardown_project(&reserved),
+                Err(ProtoError::InvalidRequest(message)) if message.contains("external or shared"),
+            ));
+            for id in [external.id, manifest.id] {
+                assert!(matches!(
+                    workspaces[&id].compose_teardown_project(&reserved),
+                    Err(ProtoError::InvalidRequest(message)) if message.contains("managed externally"),
+                ));
+                assert!(workspaces[&id].compose_project_identity.is_none());
+            }
+        }
+        drop(registry);
+
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 3);
+        let restored = registry.list_workspaces().await;
+        let managed = restored
+            .iter()
+            .find(|entry| entry.id == managed.id)
+            .unwrap();
+        let external = restored
+            .iter()
+            .find(|entry| entry.id == external.id)
+            .unwrap();
+        assert_ne!(managed.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(external.compose_project_name.as_deref(), Some("managed"));
+        assert_eq!(external.injected_env["COMPOSE_PROJECT_NAME"], "managed");
+        assert!(!external.injected_env.contains_key("FIXTURE_ENV"));
+        let workspaces = registry.workspaces.read().await;
+        let reserved = registry.retired_compose_projects.read().await;
+        assert_eq!(
+            workspaces[&managed.id]
+                .compose_teardown_project(&reserved)
+                .unwrap(),
+            managed.compose_project_name,
+        );
+    }
+
+    #[tokio::test]
     async fn compose_projects_are_unique_and_stable_across_restore() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -2874,7 +3028,11 @@ SHARED_KEY = "from_manifest"
         let mut events = registry.subscribe_events();
 
         let result = registry
-            .create_workspace("blocked".into(), project.clone(), HashMap::new())
+            .create_workspace(
+                "blocked".into(),
+                project.clone(),
+                HashMap::from([("COMPOSE_PROJECT_NAME".into(), "failed-external".into())]),
+            )
             .await;
         let error = result.unwrap_err();
         assert!(
@@ -2883,6 +3041,13 @@ SHARED_KEY = "from_manifest"
                 .contains("Failed to write the workspace Compose override")
         );
         assert_eq!(store.load().unwrap(), previous);
+        assert!(
+            !registry
+                .retired_compose_projects
+                .read()
+                .await
+                .contains("failed-external")
+        );
         assert_eq!(registry.list_workspaces().await.len(), 1);
         assert!(matches!(
             events.try_recv(),
@@ -3230,6 +3395,7 @@ SHARED_KEY = "from_manifest"
             slot_index: 0,
             agent_preset: None,
             compose_project_name: None,
+            compose_project_override: None,
         };
         let mut state = crate::persistence::PersistedState::default();
         state.workspaces.push(unresolved.clone());

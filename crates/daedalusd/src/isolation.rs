@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+pub(crate) const COMPOSE_PROJECT_NAME_ENV: &str = "COMPOSE_PROJECT_NAME";
+
 /// Result of computing port/Compose/env isolation for a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IsolationPlan {
@@ -184,20 +186,30 @@ pub(crate) fn plan_workspace_isolation(
         Some(base_path) => {
             let yaml = render_compose_override(&compose_services, port_offset)?;
             let sep = if cfg!(windows) { ";" } else { ":" };
-            injected_env.insert("COMPOSE_PROJECT_NAME".to_string(), compose_project.clone());
+            let project = caller_env
+                .get(COMPOSE_PROJECT_NAME_ENV)
+                .cloned()
+                .unwrap_or(compose_project);
+            injected_env.insert(COMPOSE_PROJECT_NAME_ENV.to_string(), project.clone());
             injected_env.insert(
                 "COMPOSE_FILE".to_string(),
                 format!("{}{sep}{}", base_path.display(), override_path.display()),
             );
             (
-                Some(compose_project),
+                Some(project).filter(|name| !name.is_empty()),
                 Some(PreparedComposeOverride {
                     path: override_path,
                     yaml,
                 }),
             )
         }
-        None => (None, None),
+        None => (
+            caller_env
+                .get(COMPOSE_PROJECT_NAME_ENV)
+                .filter(|name| !name.is_empty())
+                .cloned(),
+            None,
+        ),
     };
 
     if port_offset > 0 {

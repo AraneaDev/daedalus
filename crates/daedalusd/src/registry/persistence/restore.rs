@@ -1,5 +1,9 @@
 use super::{PersistenceWriteState, Registry, WorkspaceRecord, rejected_snapshot};
-use crate::isolation::{available_compose_project, find_compose_file, sanitize_compose_project};
+use crate::isolation::{
+    COMPOSE_PROJECT_NAME_ENV, available_compose_project, find_compose_file,
+    sanitize_compose_project,
+};
+use crate::manifest;
 use crate::persistence::{PersistedState, PersistedWorkspace};
 use daedalus_proto::WorkspaceId;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -128,6 +132,7 @@ fn plan_compose_projects(
     active: HashMap<WorkspaceId, Option<String>>,
     mut retired: BTreeSet<String>,
 ) -> (Vec<PersistedWorkspace>, BTreeSet<String>, bool) {
+    let original_retired_count = retired.len();
     let mut owners: HashMap<_, _> = active
         .iter()
         .filter_map(|(id, name)| Some((name.as_ref()?.clone(), *id)))
@@ -138,9 +143,24 @@ fn plan_compose_projects(
             if active.contains_key(&entry.id) {
                 return None;
             }
+            let external = entry.compose_project_override.clone().or_else(|| {
+                if !entry.root_dir.is_absolute() {
+                    return None;
+                }
+                manifest::load_project_manifest(&entry.root_dir)?
+                    .env
+                    .remove(COMPOSE_PROJECT_NAME_ENV)
+            });
+            if let Some(label) = &external
+                && !label.is_empty()
+            {
+                retired.insert(label.clone());
+            }
             let preferred = entry.compose_project_name.clone().or_else(|| {
-                (entry.root_dir.is_absolute() && find_compose_file(&entry.root_dir).is_some())
-                    .then(|| sanitize_compose_project(&entry.name, entry.slot_index))
+                (external.is_none()
+                    && entry.root_dir.is_absolute()
+                    && find_compose_file(&entry.root_dir).is_some())
+                .then(|| sanitize_compose_project(&entry.name, entry.slot_index))
             })?;
             if owners
                 .insert(preferred.clone(), entry.id)
@@ -154,13 +174,13 @@ fn plan_compose_projects(
         })
         .collect();
     let mut reserved: HashSet<_> = owners.into_keys().chain(retired.iter().cloned()).collect();
-    let mut changed = false;
+    let mut changed = retired.len() != original_retired_count;
     for (entry, preferred) in entries.iter_mut().zip(proposals) {
         let Some(preferred) = preferred else { continue };
         let project = if retired.contains(&preferred) {
             let new_name = available_compose_project(preferred.clone(), entry.id, &reserved);
             warn!(workspace_id = %entry.id, retired_project = %preferred, project = %new_name,
-                "legacy Compose project identity is shared; old containers were left untouched");
+                "old Compose project is reserved for shared or external use; containers were left untouched");
             new_name
         } else {
             preferred
@@ -257,17 +277,25 @@ impl Registry {
                 .collect();
             (RestoreBatch::new(&workspaces), active)
         };
-        let (entries, retired_projects, changed_projects) =
+        let (entries, mut retired_projects, changed_projects) =
             tokio::task::spawn_blocking(move || {
                 plan_compose_projects(state.workspaces, active, state.retired_compose_projects)
             })
             .await
             .map_err(io::Error::other)?;
         batch.needs_resave |= changed_projects;
-        *self.retired_compose_projects.write().await = retired_projects;
         for entry in entries {
             batch.add(entry).await;
         }
+        // Keep ownership conservative if the manifest changed after the planning pass.
+        for record in &batch.ready {
+            if let Some(label) = &record.external_compose_project
+                && !label.is_empty()
+            {
+                batch.needs_resave |= retired_projects.insert(label.clone());
+            }
+        }
+        *self.retired_compose_projects.write().await = retired_projects;
 
         let count = batch.ready.len();
         {

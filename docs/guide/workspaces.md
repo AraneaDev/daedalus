@@ -33,6 +33,11 @@ Daedalus keeps each generated Compose project name stable across restarts. When 
 workspace state gives one Compose project name to multiple workspaces, Daedalus assigns fresh
 names, records the change in its log, and leaves the previously shared containers running.
 
+A workspace-level `COMPOSE_PROJECT_NAME` sets the name used by launched terminals and
+monitoring. Daedalus treats that project as externally managed and refuses Compose teardown
+before stopping any panes. Close the workspace without requesting Compose teardown.
+If a generated project shares that label, it receives a fresh managed name on restart.
+
 Screen readers can select or close individual terminal tabs, edit workspace assignments, and
 read connection status, dialog feedback and search context.
 In **New Git Worktree**, type the branch name and activate **Create**
