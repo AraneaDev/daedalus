@@ -50,6 +50,9 @@ startup pending. Use `workspace.provision` to start pending roles in an existing
 or `setup.launch_reviewed` to retry assignments from a saved setup baseline. The v1 catalog
 is still available with `daedalus-ctl rpc list`, and plain v1 action objects remain accepted.
 
+Legacy `pane spawn` and `pane resize` allow tall or wide terminals with up to
+262,144 visible cells. Typed actions accept up to 320 columns and 120 rows.
+
 ## Loopback HTTP API
 
 | Method and route | Purpose |

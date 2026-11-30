@@ -18,7 +18,19 @@ use uuid::Uuid;
 
 const MAX_UPDATE_FRAMES: usize = 32;
 const MAX_UPDATE_CELLS: usize = 64 * 1024;
+const MAX_TERMINAL_GRID_CELLS: u32 = 256 * 1024;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
+
+pub(crate) fn terminal_grid_dimensions(cols: u16, rows: u16) -> Result<(u16, u16), ProtoError> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    if u32::from(cols) * u32::from(rows) > MAX_TERMINAL_GRID_CELLS {
+        return Err(ProtoError::InvalidRequest(format!(
+            "Terminal dimensions are limited to {MAX_TERMINAL_GRID_CELLS} visible cells."
+        )));
+    }
+    Ok((cols, rows))
+}
 
 #[derive(Debug)]
 enum PaneCmd {
@@ -799,9 +811,10 @@ impl PaneCommands {
                 "Take terminal resize ownership before changing its dimensions.".into(),
             ));
         }
+        let (cols, rows) = terminal_grid_dimensions(cols, rows)?;
         let size = PtySize {
-            cols: cols.max(1),
-            rows: rows.max(1),
+            cols,
+            rows,
             ..self.size
         };
         if size.cols == self.size.cols && size.rows == self.size.rows {
@@ -1060,6 +1073,17 @@ async fn teardown_pane(
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn terminal_grid_budget_preserves_tall_panes_and_rejects_excess_cells() {
+        assert_eq!(terminal_grid_dimensions(0, 0).unwrap(), (1, 1));
+        assert_eq!(terminal_grid_dimensions(120, 400).unwrap(), (120, 400));
+        assert_eq!(terminal_grid_dimensions(512, 512).unwrap(), (512, 512));
+        assert!(matches!(
+            terminal_grid_dimensions(513, 512),
+            Err(ProtoError::InvalidRequest(_))
+        ));
+    }
 
     #[test]
     fn closed_receiver_keeps_reader_draining_through_eof() {
