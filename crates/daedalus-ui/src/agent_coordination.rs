@@ -1,6 +1,6 @@
 use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::WorkspaceId;
-use daedalus_proto::agent_bus::{Board, Event, EventKind, EventPage, Reply, Request};
+use daedalus_proto::agent_bus::{Board, Event, EventPage, Reply, Request};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{self, Action, Details, Editor, EditorKind, Field, Tab};
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
@@ -11,6 +11,7 @@ use uuid::Uuid;
 use winit::keyboard::{Key, NamedKey};
 
 mod plans;
+mod task_details;
 
 impl DaedalusApp {
     pub(super) fn open_agent_board(&mut self) {
@@ -580,90 +581,19 @@ impl DaedalusApp {
                 panel.details = None;
                 panel.first = 0;
             }
-            Action::TaskDetails(task) => {
-                if panel
-                    .attention_return
-                    .as_ref()
-                    .is_some_and(|target| !target.opens_task(task))
-                {
-                    panel.attention_return = None;
-                }
-                panel.details = Some(Details::Task(task));
-                panel.first = 0;
-                panel.focused = Some(Action::CloseDetails);
-            }
-            Action::ResultDetails(sequence) => {
-                panel.attention_return = None;
-                panel.details = Some(Details::Result(sequence));
-                panel.first = 0;
-                panel.focused = Some(Action::CloseDetails);
-            }
-            Action::CloseDetails => {
-                panel.details = match panel.details {
-                    Some(Details::Cancel { task, .. }) => Some(Details::Task(task)),
-                    _ => None,
-                };
-                panel.first = 0;
-                if panel.details.is_some() {
-                    panel.focused = Some(Action::CloseDetails);
-                } else if !panel.restore_attention_focus() {
-                    panel.focused = Some(Action::Tab(panel.tab));
-                }
-            }
+            Action::TaskDetails(task) => self.open_task_details(task),
+            Action::ResultDetails(sequence) => self.open_result_details(sequence),
+            Action::CloseDetails => self.close_task_details(),
             Action::ConfirmCancel { task, redispatch } => {
-                if let Some(stage) = panel
-                    .snapshot
-                    .as_ref()
-                    .and_then(|board| agent_board::stage(board, task))
-                {
-                    panel.details = Some(Details::Cancel {
-                        task,
-                        redispatch,
-                        stage,
-                    });
-                    panel.first = 0;
-                    panel.focused = Some(Action::CloseDetails);
-                }
+                self.confirm_task_cancellation(task, redispatch);
             }
             Action::CancelTask { task, redispatch } => {
                 if panel.pending.is_some() || panel.needs_review {
                     return;
                 }
-                if let Some(Details::Cancel {
-                    task: reviewed,
-                    stage,
-                    ..
-                }) = panel.details
-                    && reviewed == task
-                    && let Some(board) = &panel.snapshot
-                    && agent_board::stage(board, task) == Some(stage)
-                    && let Some(brief) = agent_board::task(board, task)
-                    && let Some(from) = &board.orchestrator
-                {
-                    panel.redispatch = redispatch.then_some(brief.clone());
-                    panel.cancel_stage = Some(stage);
-                    let request = Request::Cancel {
-                        from: from.clone(),
-                        task,
-                    };
-                    self.request_agent_board(request);
-                }
+                self.cancel_reviewed_task(task, redispatch);
             }
-            Action::FollowUp(sequence) => {
-                if let Some(EventKind::TaskFinished { task, result, .. }) =
-                    agent_board::result_event(panel, sequence)
-                    && let Some(board) = &panel.snapshot
-                {
-                    let editor = Editor::follow_up(
-                        board,
-                        agent_board::retained_brief(panel, *task),
-                        Some(result.clone()),
-                    );
-                    panel.editor = Some(editor);
-                    panel.first = 0;
-                    panel.focused = None;
-                }
-            }
+            Action::FollowUp(sequence) => self.open_task_follow_up(sequence),
             Action::Page(steps) => {
                 let (first, max_first) =
                     page.map_or((0, 0), |board| (board.first, board.max_first));
