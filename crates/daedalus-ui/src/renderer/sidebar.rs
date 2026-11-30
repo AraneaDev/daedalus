@@ -2,15 +2,14 @@ use daedalus_proto::{AgentState, PaneRole, PaneStatus};
 
 use super::{
     agent_state_badge, external_status_color, format_docker_health, format_external_source_tag,
-    sidebar_agent_state_pill_rect, sidebar_branch_badge_rect_with_reserve,
-    sidebar_docker_pill_rect, sidebar_external_badge_rect, status_dot_color,
-    visible_external_statuses, workspace_branch_badge,
+    sidebar_branch_badge_rect, sidebar_docker_pill_rect, sidebar_external_badge_rect,
+    status_dot_color, visible_external_statuses, workspace_branch_badge,
 };
-use crate::layout::{Rect, sidebar_failed_run_rect};
+use crate::layout::{Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect};
 use crate::sidebar_content::{SidebarContent, SidebarRow};
 use crate::state::{AppState, WorkspaceView};
 use crate::theme::{Rgba, Theme};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct SidebarCards {
     pub list: Arc<SidebarContent>,
@@ -57,8 +56,8 @@ pub(super) struct Card {
     pub needs_reply: bool,
     pub full: bool,
     pub title_width: f32,
-    pub subtitle_width: Option<f32>,
-    pub ports_width: f32,
+    pub status: String,
+    pub status_width: f32,
     pub badges: Vec<Badge>,
 }
 
@@ -66,7 +65,6 @@ pub(super) struct Card {
 pub(super) enum BadgeKind {
     FailedRun,
     Runner,
-    Agent,
     Branch,
     Docker,
     External,
@@ -85,51 +83,61 @@ impl Card {
     fn new(ws: &WorkspaceView, rect: Rect, state: &AppState, s: f32, theme: &Theme) -> Self {
         let agent = state.workspace_agent_state(ws);
         let panes = |role| state.workspace_panes(ws).rev().find(|p| p.role == role);
-        let dot = match agent {
-            Some(AgentState::WaitingForApproval) => theme.status_busy,
-            Some(AgentState::Error) => theme.status_err,
-            _ => status_dot_color(
-                panes(PaneRole::Agent).map_or(PaneStatus::Exited { code: None }, |p| p.status),
-                theme,
-            ),
+        let agent_status = panes(PaneRole::Agent).map(|p| p.status);
+        let (label, dot) = match agent {
+            Some(AgentState::WaitingForApproval) => ("Needs reply", theme.status_busy),
+            Some(agent) => agent_state_badge(agent, theme),
+            None => {
+                let label = match agent_status {
+                    Some(PaneStatus::Starting) => "Starting",
+                    Some(PaneStatus::Idle) => "Idle",
+                    Some(PaneStatus::Busy) => "Busy",
+                    Some(PaneStatus::Exited { .. }) => "Exited",
+                    None => "No Agent terminal",
+                };
+                let dot =
+                    agent_status.map_or(theme.text_muted, |status| status_dot_color(status, theme));
+                (label, dot)
+            }
         };
-        let left = rect.x + 22.0 * s;
+        let ports = ws
+            .bound_ports
+            .iter()
+            .map(|port| port.host_port)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let status = match ports {
+            0 => label.to_owned(),
+            1 => format!("{label} · 1 port"),
+            n => format!("{label} · {n} ports"),
+        };
+        let left = rect.x + 29. * s;
         let mut card = Self {
             rect,
             dot,
             needs_reply: agent == Some(AgentState::WaitingForApproval),
-            full: rect.height >= crate::sidebar_content::workspace_card_height(ws) * s,
-            title_width: (rect.right() - left - 24.0 * s).max(1.0),
-            subtitle_width: None,
-            ports_width: (rect.width - 18.0 * s).max(1.0),
+            full: rect.height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
+            title_width: (rect.right() - left - 32. * s).max(1.0),
+            status,
+            status_width: (rect.width - 47. * s).max(1.0),
             badges: Vec::new(),
         };
-        let runner_badge = if state.failed_runner(ws).is_some() {
+        let runner_badge = if state.sidebar_runner_passed(ws) {
             Some((
-                BadgeKind::FailedRun,
-                "Failed →",
-                theme.bg_pane,
-                sidebar_failed_run_rect(rect, s),
+                BadgeKind::Runner,
+                "Passed",
+                theme.status_ok,
+                Rect::new(rect.right() - 80. * s, rect.y + 5. * s, 46. * s, 18. * s),
             ))
         } else {
-            panes(PaneRole::Runner)
-                .filter(|p| match p.status {
-                    PaneStatus::Exited { code: Some(code) } => code == 0,
-                    _ => p.last_exit_code == Some(0),
-                })
-                .map(|_| {
-                    (
-                        BadgeKind::Runner,
-                        "Passed",
-                        theme.status_ok,
-                        Rect::new(
-                            rect.right() - 70.0 * s,
-                            rect.y + 5.0 * s,
-                            46.0 * s,
-                            18.0 * s,
-                        ),
-                    )
-                })
+            state.failed_runner(ws).map(|_| {
+                (
+                    BadgeKind::FailedRun,
+                    "Failed →",
+                    theme.bg_pane,
+                    sidebar_failed_run_rect(rect, s),
+                )
+            })
         };
         if let Some((kind, label, color, bounds)) = runner_badge {
             card.title_width = (bounds.x - left - 4.0 * s).max(1.0);
@@ -145,22 +153,38 @@ impl Card {
         if !card.full {
             return card;
         }
-        card.add_identity_badges(ws, agent, s, theme);
+        if let Some((label, _)) = workspace_branch_badge(ws) {
+            let rect = sidebar_branch_badge_rect(card.rect, s);
+            let columns = (rect.width / (6.6 * s)) as usize;
+            let label = super::text::truncate_left_with_ellipsis(&label, columns);
+            card.badges.push(Badge {
+                kind: BadgeKind::Branch,
+                label,
+                color: theme.branch_accent.unwrap_or(theme.text_muted),
+                bold: false,
+                border: theme.border_unfocused,
+                rect,
+            });
+        }
         if let Some((label, healthy)) = format_docker_health(&ws.containers) {
             let color = if healthy {
                 theme.status_ok
             } else {
                 theme.status_err
             };
-            card.ports_width = (rect.width - 82.0 * s).max(1.0);
+            let rect = sidebar_docker_pill_rect(rect, s);
+            card.status_width = (rect.x - card.rect.x - 45. * s).max(1.);
             card.badges.push(Badge {
                 kind: BadgeKind::Docker,
                 label,
                 color,
-                bold: true,
+                bold: false,
                 border: color.with_alpha(0.65),
-                rect: sidebar_docker_pill_rect(rect, s),
+                rect,
             });
+        }
+        if rect.height < crate::sidebar_content::workspace_card_height(ws) * s {
+            return card;
         }
         let statuses = visible_external_statuses(ws);
         for (i, ext) in statuses.iter().enumerate() {
@@ -175,57 +199,5 @@ impl Card {
             });
         }
         card
-    }
-
-    fn add_identity_badges(
-        &mut self,
-        ws: &WorkspaceView,
-        agent: Option<AgentState>,
-        s: f32,
-        theme: &Theme,
-    ) {
-        let mut reserve = 0.0;
-        if let Some(agent) = agent {
-            let (label, color) = if self.needs_reply {
-                ("Needs reply", theme.status_busy)
-            } else {
-                agent_state_badge(agent, theme)
-            };
-            let mut rect = sidebar_agent_state_pill_rect(self.rect, label, s);
-            if ws.containers.is_empty() {
-                rect.y = self.rect.y + 62.0 * s;
-                self.ports_width = (rect.x - self.rect.x - 14.0 * s).max(1.0);
-            } else {
-                reserve = rect.width + 12.0 * s;
-            }
-            let alpha = if agent == AgentState::WaitingForApproval {
-                0.90
-            } else {
-                0.60
-            };
-            self.badges.push(Badge {
-                kind: BadgeKind::Agent,
-                label: label.into(),
-                color,
-                bold: true,
-                border: color.with_alpha(alpha),
-                rect,
-            });
-        }
-        if let Some((label, _)) = workspace_branch_badge(ws) {
-            let rect = sidebar_branch_badge_rect_with_reserve(self.rect, &label, reserve, s);
-            let columns = ((rect.width - 10.0 * s) / (7.0 * s)).max(1.0) as usize;
-            let label = super::text::truncate_left_with_ellipsis(&label, columns);
-            self.badges.push(Badge {
-                kind: BadgeKind::Branch,
-                label,
-                color: theme.branch_accent.unwrap_or(theme.text_muted),
-                bold: false,
-                border: theme.border_unfocused,
-                rect,
-            });
-        } else {
-            self.subtitle_width = Some((self.rect.width - 30.0 * s - reserve).max(1.0));
-        }
     }
 }

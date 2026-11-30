@@ -23,7 +23,9 @@ pub(super) fn append_active_workspace(
     for row in daedalus_ui::sidebar_content::workspace_details(ws) {
         use daedalus_ui::sidebar_content::SidebarRow;
         match row {
-            SidebarRow::Heading(text) | SidebarRow::Detail(text, None) => description.push(text),
+            SidebarRow::Repository(text)
+            | SidebarRow::Heading(text)
+            | SidebarRow::Detail(text, None) => description.push(text),
             SidebarRow::Detail(text, Some(level)) => description.push(format!("{text}, {level:?}")),
             SidebarRow::Workspace(_) => {}
         }

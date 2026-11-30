@@ -1,11 +1,10 @@
 use super::footer_widget::FooterWidget;
 use super::{
     agent_tab_mark, approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
-    push_chrome_badge, push_control, push_status_chip, quads::QuadInstance, sidebar,
-    sidebar::SidebarCards,
+    push_chrome_badge, push_control, quads::QuadInstance, sidebar, sidebar::SidebarCards,
 };
 use crate::layout::overlays::sanitize_scale;
-use crate::layout::{Rect, WorkspaceLayout, sidebar_workspace_close_rect};
+use crate::layout::{Rect, WorkspaceLayout};
 use crate::state::AppState;
 use crate::theme::Theme;
 
@@ -61,6 +60,15 @@ pub(super) fn collect_prepared_quads(
 
     if let Some(toggle) = layout.sidebar_toggle {
         quads.push(QuadInstance::new(toggle, theme.bg_sidebar));
+        if layout.sidebar.is_some() {
+            quads.push(QuadInstance::from_xywh(
+                toggle.x,
+                toggle.bottom() - border_w,
+                toggle.width,
+                border_w,
+                theme.border_unfocused,
+            ));
+        }
         let settings = (layout.workspace_toolbar(s).is_none()
             && state.active_workspace_id.is_some())
         .then(|| {
@@ -75,6 +83,7 @@ pub(super) fn collect_prepared_quads(
         ]
         .into_iter()
         .flatten()
+        .filter(|button| layout.launch_button != Some(*button))
         {
             let surface = Rect::new(
                 button.x + 1. * s,
@@ -361,51 +370,39 @@ pub(super) fn collect_sidebar_quads(
         let row_rect = card.rect;
         let is_active = state.active_workspace_id == Some(ws.id);
         if is_active || card.needs_reply {
-            let fill = if card.needs_reply {
-                theme
-                    .status_busy
-                    .with_alpha(if is_active { 0.085 } else { 0.05 })
+            let fill = if !is_active {
+                theme.status_busy.with_alpha(0.05)
             } else {
-                theme.border_focused.with_alpha(0.03)
+                super::selection_background(theme)
             };
-            quads.push(QuadInstance::new(row_rect, fill).rounded(8.0 * s, 0.0, 0.));
+            quads.push(QuadInstance::new(row_rect, fill).rounded(4.0 * s, 0.0, 0.));
         }
         if is_active {
             quads.push(
                 QuadInstance::from_xywh(
                     row_rect.x,
-                    row_rect.y + 6.0 * s,
+                    row_rect.y + 1.0 * s,
                     2.0 * s,
-                    (row_rect.height - 12.0 * s).max(0.0),
+                    (row_rect.height - 2.0 * s).max(0.0),
                     theme.border_focused,
                 )
                 .rounded(s, 0.0, 0.0),
             );
         }
 
-        // Agent status dot (highlighted in amber/error when agent_state demands attention)
-        let dot_size = 7.0 * s;
-        quads.push(
-            QuadInstance::from_xywh(
-                row_rect.x + 9.0 * s,
-                row_rect.y + 11.0 * s,
-                dot_size,
-                dot_size,
-                card.dot,
-            )
-            .rounded(dot_size * 0.5, 0.0, 0.0),
-        );
-
-        // Sidebar workspace `×` close button
-        let close_rect = sidebar_workspace_close_rect(row_rect, s);
-        push_control(
-            quads,
-            close_rect,
-            theme.text_primary.with_alpha(0.035),
-            theme.border_unfocused.with_alpha(0.48),
-            border_w,
-            4. * s,
-        );
+        if card.full {
+            let size = 6. * s;
+            quads.push(
+                QuadInstance::from_xywh(
+                    row_rect.x + 29. * s,
+                    row_rect.y + 48. * s,
+                    size,
+                    size,
+                    card.dot,
+                )
+                .rounded(size * 0.5, 0., 0.),
+            );
+        }
 
         for badge in &card.badges {
             if badge.kind == sidebar::BadgeKind::FailedRun {
@@ -414,41 +411,23 @@ pub(super) fn collect_sidebar_quads(
                     0.0,
                     0.0,
                 ));
-            } else if badge.kind == sidebar::BadgeKind::Agent {
-                push_status_chip(quads, badge.rect, badge.color);
-            } else if badge.kind == sidebar::BadgeKind::Branch {
-                quads.push(QuadInstance::new(badge.rect, theme.bg_window).rounded(
-                    4.0 * s,
-                    0.0,
-                    0.0,
-                ));
-            } else {
+            } else if badge.kind != sidebar::BadgeKind::Branch {
                 push_chrome_badge(quads, badge.rect, theme, border_w, badge.border);
             }
         }
     }
-
-    let new_btn = cards.list.new_workspace;
-    if new_btn.y < sidebar.bottom() {
-        push_control(
-            quads,
-            new_btn,
-            theme.text_primary.with_alpha(0.045),
-            theme.border_unfocused.with_alpha(0.65),
+    let service_line = cards.list.new_worktree.bottom() + 3. * s;
+    if service_line + 26. * s <= sidebar.bottom()
+        && state
+            .active_workspace()
+            .is_some_and(|ws| !ws.bound_ports.is_empty() || !ws.containers.is_empty())
+    {
+        quads.push(QuadInstance::from_xywh(
+            sidebar.x,
+            service_line,
+            (sidebar.width - border_w).max(0.),
             border_w,
-            6.0 * s,
-        );
-    }
-
-    let new_wt_btn = cards.list.new_worktree;
-    if new_wt_btn.y < sidebar.bottom() {
-        push_control(
-            quads,
-            new_wt_btn,
-            theme.border_focused.with_alpha(0.09),
-            theme.border_focused.with_alpha(0.30),
-            border_w,
-            6.0 * s,
-        );
+            theme.border_unfocused,
+        ));
     }
 }

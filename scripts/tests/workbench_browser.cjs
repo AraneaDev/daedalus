@@ -230,7 +230,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   const before = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(before.document.name, "Saved from browser");
 
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");

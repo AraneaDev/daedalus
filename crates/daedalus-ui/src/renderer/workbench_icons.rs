@@ -26,6 +26,16 @@ pub(super) enum WorkbenchIcon {
     Moon,
     Settings,
     Mark,
+    Folder,
+    Branch,
+    Add,
+    Launch,
+    Close,
+    Search,
+    ChevronUp,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
 }
 
 pub(super) fn rasterize(request: RasterizeCustomGlyphRequest) -> Option<RasterizedCustomGlyph> {
@@ -46,6 +56,16 @@ pub(super) fn rasterize(request: RasterizeCustomGlyphRequest) -> Option<Rasteriz
         id if id == WorkbenchIcon::Sun as u16 => mask!("sun"),
         id if id == WorkbenchIcon::Moon as u16 => mask!("moon"),
         id if id == WorkbenchIcon::Settings as u16 => mask!("settings"),
+        id if id == WorkbenchIcon::Folder as u16 => mask!("folder"),
+        id if id == WorkbenchIcon::Branch as u16 => mask!("branch"),
+        id if id == WorkbenchIcon::Add as u16 => mask!("add"),
+        id if id == WorkbenchIcon::Launch as u16 => mask!("launch"),
+        id if id == WorkbenchIcon::Close as u16 => mask!("close"),
+        id if id == WorkbenchIcon::Search as u16 => mask!("search"),
+        id if id == WorkbenchIcon::ChevronUp as u16 => mask!("chevron-up"),
+        id if id == WorkbenchIcon::ChevronDown as u16 => mask!("chevron-down"),
+        id if id == WorkbenchIcon::ChevronLeft as u16 => mask!("chevron-left"),
+        id if id == WorkbenchIcon::ChevronRight as u16 => mask!("chevron-right"),
         _ => return None,
     };
     Some(RasterizedCustomGlyph {
@@ -145,6 +165,16 @@ mod tests {
             WorkbenchIcon::Sun,
             WorkbenchIcon::Moon,
             WorkbenchIcon::Settings,
+            WorkbenchIcon::Folder,
+            WorkbenchIcon::Branch,
+            WorkbenchIcon::Add,
+            WorkbenchIcon::Launch,
+            WorkbenchIcon::Close,
+            WorkbenchIcon::Search,
+            WorkbenchIcon::ChevronUp,
+            WorkbenchIcon::ChevronDown,
+            WorkbenchIcon::ChevronLeft,
+            WorkbenchIcon::ChevronRight,
         ];
         for (size, scale) in [(17, 1.0), (21, 1.25), (26, 1.5), (34, 2.0), (51, 3.0)] {
             let masks: Vec<_> = icons

@@ -110,6 +110,15 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/workbench-icons/sun.svg": ["../../../../../assets/workbench-icons/sun.svg", "image/svg+xml"],
       "/workbench-icons/moon.svg": ["../../../../../assets/workbench-icons/moon.svg", "image/svg+xml"],
       "/workbench-icons/settings.svg": ["../../../../../assets/workbench-icons/settings.svg", "image/svg+xml"],
+      "/workbench-icons/folder.svg": ["../../../../../assets/workbench-icons/folder.svg", "image/svg+xml"],
+      "/workbench-icons/branch.svg": ["../../../../../assets/workbench-icons/branch.svg", "image/svg+xml"],
+      "/workbench-icons/add.svg": ["../../../../../assets/workbench-icons/add.svg", "image/svg+xml"],
+      "/workbench-icons/launch.svg": ["../../../../../assets/workbench-icons/launch.svg", "image/svg+xml"],
+      "/workbench-icons/close.svg": ["../../../../../assets/workbench-icons/close.svg", "image/svg+xml"],
+      "/workbench-icons/search.svg": ["../../../../../assets/workbench-icons/search.svg", "image/svg+xml"],
+      "/workbench-icons/chevron-up.svg": ["../../../../../assets/workbench-icons/chevron-up.svg", "image/svg+xml"],
+      "/workbench-icons/chevron-down.svg": ["../../../../../assets/workbench-icons/chevron-down.svg", "image/svg+xml"],
+      "/workbench-icons/chevron-right.svg": ["../../../../../assets/workbench-icons/chevron-right.svg", "image/svg+xml"],
       "/workbench-agent-board.js": ["workbench-agent-board.js", "text/javascript"],
       "/workbench-agent-plans.js": ["workbench-agent-plans.js", "text/javascript"],
     }[path];
@@ -697,6 +706,11 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
     height: node.offsetHeight,
     rail: node.querySelector("nav").offsetWidth,
   })), { width: 940, height: 710, rail: 186 });
+  await dialog.getByRole("button", { name: "Workspace", exact: true }).click();
+  const save = dialog.getByRole("button", { name: "Save shared settings" });
+  await save.waitFor();
+  assert(await save.evaluate((node) => node.form?.id === "shared-settings-form" &&
+    !document.getElementById("settings-content").contains(node)));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assert(await settings.evaluate((node) => node === document.activeElement));
@@ -1670,13 +1684,22 @@ test("Send with Enter preserves an edit made while the submitted draft is pendin
 
 test("terminal search moves between history and live rows without sending input", async (t) => {
   const { page, calls, state } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
   state.sendDelta = true;
   await page.getByRole("button", { name: "Find", exact: true }).click();
+  assert.equal(await page.locator("#search-form").evaluate((node) => node.offsetHeight), 58);
+  for (const [name, icon] of [["Search terminal", "search"], ["Previous match", "chevron-up"], ["Next match", "chevron-down"]]) {
+    const control = page.getByRole("button", { name, exact: true });
+    const mask = await control.evaluate((node) => getComputedStyle(node, "::before").maskImage);
+    assert(mask.includes(`/workbench-icons/${icon}.svg`));
+    assert((await page.request.get(new URL(`/workbench-icons/${icon}.svg`, page.url()).href)).ok());
+  }
   await page.getByLabel("Find terminal text").fill("earlier");
   await page.getByLabel("Match case").check();
   await page.getByRole("button", { name: "Search terminal" }).click();
   await page.getByTestId("terminal-output").getByText("Earlier row", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Next match" }).click();
+  assert.equal(await page.getByRole("button", { name: "Next match" }).innerText(), "");
   await page.getByTestId("terminal-output").getByText("Delta arrived", { exact: false }).waitFor();
   assert.equal(calls.find(({ request }) => request.action === "terminal.search").request.case_sensitive, true);
   const history = calls.find(({ request }) => request.action === "terminal.scrollback");
@@ -2692,7 +2715,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await page.setViewportSize({ width: 1600, height: 800 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Checks", exact: true }) })
     .getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
@@ -2745,7 +2768,7 @@ test("settings preserve a stale draft and widget preview and create use the revi
   await settings.getByLabel("Workspace name").fill("Reviewed name");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   await settings.getByText("Shared settings saved.").waitFor();
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget" }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   await editor.getByLabel("Widget name").fill("Build health");
@@ -3828,12 +3851,102 @@ test("selecting an executable preset replaces a normalized saved executable", as
   state.settings.document.assignments = assignments;
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const name = settings.getByLabel("Workspace name");
+  await name.fill("Draft workspace");
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  assert.equal(await name.isVisible(), false);
+  await settings.getByRole("button", { name: "Pane widgets", exact: true }).click();
+  assert(await settings.getByLabel("Show Cargo Test shortcut").isVisible());
+  await settings.getByRole("button", { name: "Workspace", exact: true }).click();
+  assert.equal(await name.inputValue(), "Draft workspace");
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
   assert.equal(await settings.getByLabel("Executable", { exact: true }).inputValue(), "codex");
+  await settings.getByLabel("Executable", { exact: true }).clear();
+  await settings.getByRole("button", { name: "Workspace", exact: true }).click();
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  assert(await settings.getByLabel("Executable", { exact: true }).evaluate((node) => node === document.activeElement));
+  assert.equal(state.launches, 0);
   await settings.getByLabel("Executable preset").selectOption("codex");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   await poll(() => state.launches === 1);
   assert.deepEqual(calls.find(({ request }) => request.action === "setup.save_and_launch").request.assignments[0].argv,
     ["codex", "--check"]);
+});
+
+test("workspace explorer groups repositories and keeps row status, actions, and keyboard focus", async (t) => {
+  const first = {
+    ...userWorkspace, name: "Primary checkout", project: { repository: "/fixture/one/api" },
+    git_status: { dirty: true, ahead: 1, behind: 0 },
+    bound_ports: [{ host_port: 48001, service: "Health API" }, { host_port: 48001 }],
+    panes: [
+      userWorkspace.panes[0],
+      { ...userWorkspace.panes[1], last_exit_code: 3, has_failure_trace: true },
+      { ...userWorkspace.panes[1], id: spawnedPane, last_exit_code: 0, has_failure_trace: true },
+    ],
+  };
+  const second = {
+    ...first, id: "c3891420-c291-4086-a966-135f209cfac1", name: "Second checkout",
+    root_dir: "/fixture/two/api", project: { repository: "/fixture/two/api" }, panes: [], bound_ports: [],
+  };
+  const loose = {
+    ...second, id: "a1ee7776-ccde-4e3e-ae3d-c6138f071bd7", name: "Loose folder",
+    root_dir: "/fixture/loose", project: {}, git_branch: null, git_status: null,
+  };
+  const { page, state } = await start(t, first, (_page, state) => {
+    state.workspaces = [first, second, loose];
+  });
+  const rail = page.getByRole("navigation", { name: "Workspaces" });
+  const primary = rail.getByRole("button", { name: "Primary checkout", exact: true });
+  await primary.waitFor();
+  assert.deepEqual(await rail.locator(".workspace-repository").allTextContents(), ["one/api", "two/api", "Other workspaces"]);
+  assert(await primary.getByText("main * ↑1", { exact: true }).isVisible());
+  assert(await primary.getByText("Idle · 1 port", { exact: true }).isVisible());
+  await rail.getByText("Health API · bound :48001", { exact: true }).waitFor();
+  const mask = await primary.locator(".workspace-row-name").evaluate((node) => getComputedStyle(node, "::before").maskImage);
+  assert(mask.includes("/workbench-icons/folder.svg"));
+  const close = rail.getByRole("button", { name: "Close Second checkout", exact: true });
+  const closeBounds = await close.boundingBox();
+  assert(closeBounds.width >= 44 && closeBounds.height >= 44);
+  await close.press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Close workspace" });
+  assert(await confirm.getByText("Stop the terminals in Second checkout.").isVisible());
+  state.workspaces[1] = { ...second, git_branch: "updated" };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert(await page.locator("#workspaces").getByText("updated * ↑1", { exact: true }).isVisible());
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "hidden" });
+  assert(await close.evaluate((node) => node === document.activeElement));
+  assert.equal(await primary.getAttribute("aria-current"), "true");
+  assert(await primary.locator("..").getByText("Passed", { exact: true }).isVisible());
+  assert.equal(await rail.getByRole("button", { name: "Inspect runner failure in Primary checkout" }).count(), 0);
+
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const choices = page.getByRole("region", { name: "Agent Board", exact: true }).locator("#board-workspace-select option");
+  assert.deepEqual(await choices.allTextContents(), ["Primary checkout", "Second checkout", "Loose folder"]);
+  await page.getByRole("button", { name: "Back to terminals", exact: true }).click();
+
+  await primary.focus();
+  state.workspaces[0] = { ...first, git_status: { ...first.git_status, ahead: 2 } };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert(await primary.evaluate((node) => node === document.activeElement));
+  assert(await rail.getByText("main * ↑2", { exact: true }).isVisible());
+  await primary.press("ArrowDown");
+  const next = rail.getByRole("button", { name: "Second checkout", exact: true });
+  await page.getByRole("heading", { name: "Second checkout", exact: true }).waitFor();
+  assert(await next.evaluate((node) => node === document.activeElement));
+  assert.equal(await next.getAttribute("aria-current"), "true");
+  assert(await rail.getByText("No service observations", { exact: true }).isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  state.workspaces[1] = { ...second, name: first.name };
+  await page.evaluate(() => refreshWorkspace(true));
+  await rail.getByRole("button", { name: "Close Primary checkout · /fixture/two/api", exact: true }).press("Enter");
+  assert(await confirm.getByText("Stop the terminals in Primary checkout · /fixture/two/api.").isVisible());
+  state.workspaces.splice(1, 1);
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "hidden" });
+  assert(await primary.evaluate((node) => node === document.activeElement));
 });
 
 test("workspace chrome offers branch context, a collapsible rail and local Focus/Split", async (t) => {
@@ -4131,7 +4244,7 @@ for (const outcome of ["output", "pane", "failure"]) {
     await page.setViewportSize({ width: 1440, height: 900 });
     if (outcome === "failure") {
       await open.click();
-      await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+      await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
       await settings.getByRole("button", { name: "Check first worktree" }).click();
       await settings.getByRole("button", { name: "Close", exact: true }).click();
     } else {
@@ -4170,7 +4283,7 @@ test("a widget pane result selects the new pane in the initiating Settings view"
   });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "Start check" }).click();
   await settings.waitFor({ state: "hidden" });
   await page.getByTestId("terminal-output").getByText("Started runner output", { exact: false }).waitFor();
@@ -4194,7 +4307,7 @@ test("template instantiation keeps the reference and separates displayed and oth
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   await settings.getByRole("button", { name: "Use template" }).click();
   await settings.getByText("Template added to the workspace.").waitFor();
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "Pin", exact: true }).click();
   await settings.getByText("Widget pinned.").waitFor();
   await settings.getByText("Other declared actions").click();
@@ -4911,7 +5024,7 @@ for (const scenario of ["manual refresh and unrelated results", "new definitions
     }
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
-    await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+    await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
     const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
     const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
     const fresh = scenario === "manual refresh and unrelated results" ? "Checks just refreshed" : "Current automatic result";
@@ -4960,7 +5073,7 @@ for (const change of ["close", "change section"]) {
     });
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
-    await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+    await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
     await settings.getByRole("button", { name: "Save as template" }).click();
     await poll(() => pending);
     await settings.getByRole("button", { name: change === "close" ? "Close" : "Preferences", exact: true }).click();
@@ -5162,7 +5275,7 @@ test("workbench preserves exact signed and unsigned settings integers in unrelat
   assert.match(sentSettings, new RegExp('"revision":' + largeRevision + '[,}]'));
   assert.match(sentSettings, new RegExp('"value":' + signedMin + '[,}]'));
   assert.match(sentSettings, new RegExp('"value":"' + signedMin + '"'));
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
   assert.equal(await editor.getByLabel("Maximum").inputValue(), exactMax);
@@ -5235,7 +5348,7 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   ];
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
   const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
   await health.getByRole("button", { name: "Edit widget" }).click();

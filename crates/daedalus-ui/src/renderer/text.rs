@@ -264,6 +264,7 @@ pub struct TextRenderer {
     toolbar_glyphs: Vec<glyphon::CustomGlyph>,
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
+    modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
     pub(super) recap_drawn: bool,
     pub(super) recap_targets: Vec<(Rect, crate::recap::RecapEntry)>,
@@ -330,6 +331,7 @@ impl TextRenderer {
             toolbar_glyphs: Vec::new(),
             toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
+            modal_glyphs: Vec::new(),
             has_modal_text: false,
             recap_drawn: false,
             recap_targets: Vec::new(),
@@ -631,6 +633,7 @@ impl TextRenderer {
     ) {
         let (screen_w, screen_h) = screen_size;
         self.modal_items.clear();
+        self.modal_glyphs.clear();
         let preview = layout
             .preview_panel(state, self.scale_factor)
             .map(|rect| (rect, "×  Image preview"))
@@ -701,7 +704,7 @@ impl TextRenderer {
             }
         }
         if self.has_modal_text {
-            let modal_areas: Vec<TextArea<'_>> = self
+            let mut modal_areas: Vec<TextArea<'_>> = self
                 .modal_items
                 .iter()
                 .map(|item| TextArea {
@@ -714,6 +717,23 @@ impl TextRenderer {
                     custom_glyphs: &[],
                 })
                 .collect();
+
+            if !self.modal_glyphs.is_empty() {
+                modal_areas.push(TextArea {
+                    buffer: &self.toolbar_glyph_buffer,
+                    left: 0.,
+                    top: 0.,
+                    scale: 1.,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: screen_w as i32,
+                        bottom: screen_h as i32,
+                    },
+                    default_color: theme.text_primary.to_glyphon_color(),
+                    custom_glyphs: &self.modal_glyphs,
+                });
+            }
 
             if let Err(err) = self.modal_renderer.prepare_with_custom(
                 device,
@@ -776,13 +796,23 @@ impl TextRenderer {
         centered: bool,
         wrap: bool,
     ) -> Option<ChromeTextItem> {
+        self.build_chrome_text_in_family(spec, centered, wrap, Family::SansSerif)
+    }
+
+    fn build_chrome_text_in_family(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        centered: bool,
+        wrap: bool,
+        family: Family<'_>,
+    ) -> Option<ChromeTextItem> {
         if spec.max_w <= 1.0 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
             return None;
         }
         let s = self.scale_factor;
         let metrics = Metrics::new(spec.font_size_logical * s, spec.line_height_logical * s);
         let mut attrs = Attrs::new()
-            .family(Family::SansSerif)
+            .family(family)
             .color(spec.color.to_glyphon_color());
         if spec.bold {
             attrs = attrs.weight(Weight::BOLD);

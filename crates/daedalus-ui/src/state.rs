@@ -948,6 +948,17 @@ impl AppState {
         format!("{} · {}", self.recipient_name(agent), agent.short())
     }
 
+    /// A successful latest runner takes precedence over older failures in the sidebar.
+    pub fn sidebar_runner_passed(&self, ws: &WorkspaceView) -> bool {
+        self.workspace_panes(ws)
+            .rev()
+            .find(|pane| pane.role == PaneRole::Runner)
+            .is_some_and(|pane| match pane.status {
+                PaneStatus::Exited { code: Some(code) } => code == 0,
+                _ => pane.last_exit_code == Some(0),
+            })
+    }
+
     /// The last-listed runner whose latest known result failed, across all panes in the workspace.
     pub fn failed_runner(&self, ws: &WorkspaceView) -> Option<PaneId> {
         self.workspace_panes(ws)

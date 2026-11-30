@@ -180,10 +180,22 @@ fn search_frame_displays_query_case_and_received_empty_result() {
     search.set_results(32, vec![]);
     frame.state.search = Some(search);
     let labels = frame.labels(1200., 800.);
-    for expected in ["Search: compile|", "Next", "No matches"] {
+    for expected in ["Search: compile|", "No matches"] {
         assert!(labels.contains(&expected.to_owned()), "{labels:?}");
     }
     assert!(labels.iter().any(|s| s.contains("On")));
+    assert_eq!(
+        frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .map(|glyph| glyph.id)
+            .collect::<Vec<_>>(),
+        [
+            crate::renderer::workbench_icons::WorkbenchIcon::ChevronUp as u16,
+            crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
+        ]
+    );
 }
 
 #[test]
@@ -214,7 +226,11 @@ fn settings_frame_shows_selected_command_and_validation_feedback() {
         .unwrap();
     assert_eq!(
         save.buffer.lines[0].attrs_list().defaults().weight,
-        glyphon::Weight::BOLD
+        glyphon::Weight::NORMAL
+    );
+    assert_eq!(
+        save.default_color,
+        Theme::dark().border_focused.to_glyphon_color()
     );
     frame.state.settings.set_focus(Control::Executable);
     frame.state.settings.set_value(Control::Executable, "");

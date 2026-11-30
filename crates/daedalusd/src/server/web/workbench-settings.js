@@ -3,7 +3,8 @@
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
 const browserSettings = { workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0, launch: null };
-const settingsTabs = ["preferences", "shared", "widgets", "templates"];
+const settingsTabs = ["preferences", "widgets", "templates"];
+const settingsDraftTabs = ["shared", "launch", "pane"];
 let widgetResultCache;
 let editorState;
 let editorOpening = 0;
@@ -102,15 +103,27 @@ on("preference-activity", "change", () => {
   syncBrowserPreferences();
 });
 
+function showSettingsDraft(section) {
+  const visible = Boolean(browserSettings.baseline) && settingsDraftTabs.includes(section);
+  byId("settings-shared").hidden = !visible;
+  byId("settings-actions").hidden = !visible;
+  byId("settings-save-launch").hidden = section !== "launch";
+  for (const panel of byId("shared-settings-form").querySelectorAll("[data-settings-draft]")) {
+    panel.hidden = panel.dataset.settingsDraft !== section;
+  }
+}
+
 function showSettingsSection(section) {
   if (browserSettings.section !== section) browserSettings.sectionGeneration++;
   browserSettings.section = section;
-  for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section || (name === "shared" && !browserSettings.baseline);
+  for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section;
+  showSettingsDraft(section);
   for (const control of byId("settings-sections").querySelectorAll("button")) {
     if (control.dataset.settingsSection === section) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
   }
-  byId("load-settings-current").hidden = !browserSettings.conflict || !["shared", "widgets"].includes(section);
+  byId("load-settings-current").hidden = !browserSettings.conflict ||
+    (section !== "widgets" && !settingsDraftTabs.includes(section));
   if (section === "widgets") renderWidgetSettings();
   if (section === "templates") {
     renderLibrary();
@@ -120,6 +133,11 @@ function showSettingsSection(section) {
 for (const control of byId("settings-sections").querySelectorAll("button")) {
   control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
 }
+byId("shared-settings-form").addEventListener("invalid", (event) => {
+  const panel = event.target.closest("[data-settings-draft]");
+  const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
+  if (panel?.hidden && event.target === firstInvalid) showSettingsSection(panel.dataset.settingsDraft);
+}, true);
 
 function isCurrentSettingsView(view) {
   return byId("settings").open && browserSettings.view === view &&
@@ -143,7 +161,7 @@ async function showSettings() {
   byId("settings-save").disabled = true;
   byId("settings-save-launch").disabled = true;
   byId("new-widget").disabled = true;
-  for (const section of ["shared", "widgets"]) {
+  for (const section of [...settingsDraftTabs, "widgets"]) {
     byId("settings-sections").querySelector('[data-settings-section="' + section + '"]').disabled = !workspace;
   }
   clearSettingsLaunch();
@@ -170,7 +188,7 @@ function replaceSettingsDraft(state) {
   byId("load-settings-current").hidden = true;
   byId("settings-save").disabled = false;
   byId("settings-save-launch").disabled = false;
-  byId("settings-shared").hidden = browserSettings.section !== "shared";
+  showSettingsDraft(browserSettings.section);
   byId("new-widget").disabled = false;
   const doc = state.document;
   browserSettings.reviewedSetup = structuredClone(state.revision > 0
@@ -189,8 +207,9 @@ on("load-settings-current", "click", () => {
   if (!browserSettings.conflict) return;
   replaceSettingsDraft(browserSettings.conflict);
   settingsStatus("Current settings loaded. Review your edits before saving.");
-  if (browserSettings.section === "shared") byId("settings-workspace-name").focus();
-  else byId("new-widget").focus();
+  const section = browserSettings.section;
+  if (section === "widgets") byId("new-widget").focus();
+  else byId("settings-sections").querySelector(`[data-settings-section="${section}"]`).focus();
 });
 
 function addSettingsAssignment(assignment = {}) {

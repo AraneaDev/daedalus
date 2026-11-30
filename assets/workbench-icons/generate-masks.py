@@ -10,7 +10,25 @@ from subprocess import check_output
 
 from PIL import Image
 
-ICON_NAMES = ("command-search", "split", "focus", "board", "sun", "moon", "settings")
+ICON_NAMES = (
+    "command-search",
+    "split",
+    "focus",
+    "board",
+    "sun",
+    "moon",
+    "settings",
+    "folder",
+    "branch",
+    "add",
+    "launch",
+    "close",
+    "search",
+    "chevron-up",
+    "chevron-down",
+    "chevron-left",
+    "chevron-right",
+)
 MASK_SIZE = "48"
 
 

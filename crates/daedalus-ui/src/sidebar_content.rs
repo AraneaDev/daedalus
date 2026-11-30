@@ -11,6 +11,7 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarRow {
     Workspace(usize),
+    Repository(String),
     Heading(String),
     Detail(String, Option<StatusLevel>),
 }
@@ -21,6 +22,7 @@ impl SidebarRow {
             Self::Workspace(i) => workspaces
                 .get(*i)
                 .map_or(SIDEBAR_ROW_LOGICAL_HEIGHT, workspace_card_height),
+            Self::Repository(_) => 24.,
             Self::Heading(_) => 20.,
             Self::Detail(..) => 16.,
         }) * scale
@@ -28,11 +30,12 @@ impl SidebarRow {
 }
 
 pub(crate) fn workspace_card_height(ws: &WorkspaceView) -> f32 {
-    if ws.external_statuses.is_empty() {
-        90.0
-    } else {
-        134.0
-    }
+    SIDEBAR_ROW_LOGICAL_HEIGHT
+        + if ws.external_statuses.is_empty() {
+            0.
+        } else {
+            44.
+        }
 }
 
 /// Descriptive rows shared by the sidebar and the accessible workspace description.
@@ -124,10 +127,10 @@ impl SidebarContent {
             if let Some(repo) = repo {
                 let label = repository_label(repo, &suffix_counts);
                 if workspaces.len() > 1 || workspaces[indices[0]].name != label {
-                    rows.push(SidebarRow::Heading(label));
+                    rows.push(SidebarRow::Repository(label));
                 }
             } else if has_repository {
-                rows.push(SidebarRow::Heading("Other workspaces".into()));
+                rows.push(SidebarRow::Repository("Other workspaces".into()));
             }
             for index in indices {
                 let ws = &workspaces[index];
@@ -157,13 +160,18 @@ impl SidebarContent {
     ) -> Self {
         let m = LayoutMetrics::for_scale(scale);
         let scale = m.scale_factor;
-        let top = sidebar.y + m.sidebar_header_height + m.sidebar_pad;
+        let top = sidebar.y + m.sidebar_header_height;
         let limit = sidebar.bottom() - m.sidebar_pad - m.sidebar_new_btn_height - m.sidebar_row_gap;
         let available = (limit - top).max(0.);
         let mut last_page_height = 0.;
         let mut max_first = rows.len();
         for row in rows.iter().rev() {
-            let step = row.height(workspaces, scale) + m.sidebar_row_gap;
+            let gap = if matches!(row, SidebarRow::Repository(_)) {
+                0.
+            } else {
+                m.sidebar_row_gap
+            };
+            let step = row.height(workspaces, scale) + gap;
             if last_page_height > 0. && last_page_height + step > available {
                 break;
             }
@@ -177,10 +185,13 @@ impl SidebarContent {
         for row in &rows[first..] {
             let h = row.height(workspaces, scale);
             let is_workspace = matches!(row, SidebarRow::Workspace(_));
+            let gap = if matches!(row, SidebarRow::Repository(_)) {
+                0.
+            } else {
+                m.sidebar_row_gap
+            };
             let may_condense = rects.is_empty() || (is_workspace && !has_workspace);
-            if y + h + m.sidebar_row_gap > limit
-                && (!may_condense || limit - y < m.header_height.min(h))
-            {
+            if y + h + gap > limit && (!may_condense || limit - y < m.header_height.min(h)) {
                 break;
             }
             let rect = Rect::new(
@@ -191,7 +202,7 @@ impl SidebarContent {
             );
             rects.push(rect);
             has_workspace |= is_workspace;
-            y = rect.bottom() + m.sidebar_row_gap;
+            y = rect.bottom() + gap;
         }
         let visible = first..first + rects.len();
         let arrows = (first > 0 || visible.end < rows.len())
@@ -200,7 +211,7 @@ impl SidebarContent {
         let mut new_workspace = sidebar_new_workspace_rect(sidebar, rows.len(), scale);
         let mut new_worktree = sidebar_new_worktree_rect(sidebar, rows.len(), scale);
         if visible.end == rows.len() && first == 0 {
-            new_workspace.y = new_workspace.y.min(y + m.sidebar_row_gap);
+            new_workspace.y = new_workspace.y.min(y);
             new_worktree.y = new_workspace.y;
         }
         Self {
@@ -222,7 +233,7 @@ mod tests {
     #[test]
     fn short_grouped_sidebar_keeps_a_workspace_card_below_its_heading() {
         for scale in [1., 2.] {
-            let sidebar = Rect::new(0., 0., 240. * scale, 180. * scale);
+            let sidebar = Rect::new(0., 0., 240. * scale, 134. * scale);
             let list = SidebarContent::layout(
                 vec![
                     SidebarRow::Heading("Repository".into()),

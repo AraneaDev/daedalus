@@ -11,12 +11,13 @@ assignments. Use **Find** to search terminal output and scrollback. **Take size 
 lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
 Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
-**Workspace settings** manages launch assignments, layout, and widgets. **Sharing** previews a local
-file or the daemon-host repository configuration before applying it. When a preview reports
-conflicts, choose which values to keep and review the result before saving. **Agent Board**
-opens a workspace view for participants, approvals, inboxes, and task results. Dispatch requires
-approval by default. Workspace activity and connection diagnostics show attribution and state
-changes from the UI and command-line clients.
+In **Workspace settings**, use **Workspace** for the name and terminal layout, **Launch presets**
+for saved commands, and **Pane widgets** or **Custom widgets** to configure workbench controls.
+**Sharing** previews a local file or the daemon-host repository configuration before applying it.
+When a preview reports conflicts, choose which values to keep and review the result before saving.
+**Agent Board** opens a workspace view for participants, approvals, inboxes, and task results.
+Dispatch requires approval by default. Workspace activity and connection diagnostics show
+attribution and state changes from the UI and command-line clients.
 ![Browser workbench showing terminal output and the Find controls](../screenshots/browser-workbench.png)
 
 ## Connect through SSH

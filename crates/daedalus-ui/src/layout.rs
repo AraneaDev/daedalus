@@ -19,10 +19,10 @@ pub const AGENT_WIDTH_RATIO: f32 = 0.55;
 const MIN_SPLIT_CANVAS_LOGICAL_WIDTH: f32 = 560.0;
 
 pub const SIDEBAR_HEADER_LOGICAL_HEIGHT: f32 = 32.0;
-pub const SIDEBAR_ROW_LOGICAL_HEIGHT: f32 = 96.0;
+pub const SIDEBAR_ROW_LOGICAL_HEIGHT: f32 = 64.0;
 pub const SIDEBAR_ROW_LOGICAL_GAP: f32 = 4.0;
-pub const SIDEBAR_PAD_LOGICAL: f32 = 8.0;
-pub const SIDEBAR_NEW_BTN_LOGICAL_HEIGHT: f32 = 34.0;
+pub const SIDEBAR_PAD_LOGICAL: f32 = 6.0;
+pub const SIDEBAR_NEW_BTN_LOGICAL_HEIGHT: f32 = 24.0;
 
 const AGENT_PILL_LOGICAL_WIDTH: f32 = 116.0;
 const RUNNER_PILL_LOGICAL_WIDTH: f32 = 176.0;
@@ -345,7 +345,7 @@ impl WorkspaceLayout {
             return;
         };
         let right = self.rail_action_edge(header, scale);
-        let width = (60. * scale).min((right - header.x) * 0.7);
+        let width = (76. * scale).min((right - header.x) * 0.7);
         self.launch_button = Some(Rect::new(right - width, header.y, width, header.height));
     }
 
@@ -1202,7 +1202,7 @@ impl SidebarList {
         let m = LayoutMetrics::for_scale(scale);
         let available = (sidebar.height
             - m.sidebar_header_height
-            - 2.0 * m.sidebar_pad
+            - m.sidebar_pad
             - m.sidebar_new_btn_height
             - m.sidebar_row_gap)
             .max(0.0);
@@ -1214,7 +1214,7 @@ impl SidebarList {
         let capacity = capacity.min(count);
         let start = first.min(count.saturating_sub(capacity));
         let arrows = (capacity > 0 && count > capacity).then(|| {
-            let width = m.sidebar_header_height.min(sidebar.width * 0.25);
+            let width = (24. * m.scale_factor).min(sidebar.width * 0.25);
             let right = sidebar.right() - m.sidebar_pad;
             (
                 Rect::new(
@@ -1250,7 +1250,6 @@ pub fn sidebar_workspace_rect(sidebar: Rect, index: usize, scale_factor: f32) ->
     let w = (sidebar.width - 2.0 * m.sidebar_pad).max(0.0);
     let y = sidebar.y
         + m.sidebar_header_height
-        + m.sidebar_pad
         + (index as f32) * (m.sidebar_row_height + m.sidebar_row_gap);
     let footer_top =
         sidebar.bottom() - m.sidebar_pad - m.sidebar_new_btn_height - m.sidebar_row_gap;
@@ -1260,7 +1259,7 @@ pub fn sidebar_workspace_rect(sidebar: Rect, index: usize, scale_factor: f32) ->
 /// Keeps the failed-run action inside the card and clear of its close control.
 pub fn sidebar_failed_run_rect(card: Rect, scale_factor: f32) -> Rect {
     let s = LayoutMetrics::for_scale(scale_factor).scale_factor;
-    let right = (card.right() - 24.0 * s).max(card.x);
+    let right = (card.right() - 32.0 * s).max(card.x);
     let left = (right - 78.0 * s).max(card.x);
     let top = (card.y + 3.0 * s).min(card.bottom());
     Rect::new(left, top, right - left, (card.bottom() - top).min(22.0 * s))
@@ -1273,60 +1272,45 @@ pub fn sidebar_workspace_close_rect(card: Rect, scale_factor: f32) -> Rect {
     } else {
         1.0
     };
-    let size = 16.0 * s;
-    let w = size.min(card.width.max(0.0));
-    let h = size.min(card.height.max(0.0));
-    let x = (card.right() - w - 4.0 * s).max(card.x);
-    let y = card.y + 5.0 * s;
+    let w = (24. * s).min(card.width.max(0.));
+    let y = (card.y + 4. * s).min(card.bottom());
+    let h = (20. * s).min((card.bottom() - y).max(0.));
+    let x = (card.right() - w - 4. * s).max(card.x);
     Rect::new(x, y, w, h)
 }
 
 fn sidebar_footer_buttons_y(sidebar: Rect, workspace_count: usize, m: &LayoutMetrics) -> f32 {
     let after_cards = sidebar.y
         + m.sidebar_header_height
-        + m.sidebar_pad
-        + (workspace_count as f32) * (m.sidebar_row_height + m.sidebar_row_gap)
-        + m.sidebar_row_gap;
+        + (workspace_count as f32) * (m.sidebar_row_height + m.sidebar_row_gap);
     after_cards
         .min(sidebar.bottom() - m.sidebar_pad - m.sidebar_new_btn_height)
         .max(sidebar.y + m.sidebar_header_height.min(sidebar.height))
 }
 
-/// Computes the rectangle of the "+ Workspace" button inside the sidebar.
-pub fn sidebar_new_workspace_rect(
-    sidebar: Rect,
-    workspace_count: usize,
-    scale_factor: f32,
-) -> Rect {
-    let m = LayoutMetrics::for_scale(scale_factor);
-    let total_w = (sidebar.width - 2.0 * m.sidebar_pad).max(0.0);
-    let btn_w = ((total_w - m.sidebar_row_gap) * 0.5).max(0.0);
-    let x = sidebar.x + m.sidebar_pad;
-    let y = sidebar_footer_buttons_y(sidebar, workspace_count, &m);
-    Rect::new(
-        x,
-        y,
-        btn_w,
-        m.sidebar_new_btn_height
-            .min((sidebar.bottom() - y).max(0.0)),
-    )
+fn sidebar_creation_rects(sidebar: Rect, count: usize, scale: f32) -> [Rect; 2] {
+    let m = LayoutMetrics::for_scale(scale);
+    let s = m.scale_factor;
+    let inset = (8. * s).min(sidebar.width * 0.05);
+    let gap = (6. * s).min(sidebar.width * 0.05);
+    let width = ((sidebar.width - 2. * inset - gap) / 2.).clamp(0., 98. * s);
+    let y = sidebar_footer_buttons_y(sidebar, count, &m);
+    let height = m.sidebar_new_btn_height.min((sidebar.bottom() - y).max(0.));
+    let x = sidebar.x + inset;
+    [
+        Rect::new(x, y, width, height),
+        Rect::new(x + width + gap, y, width, height),
+    ]
 }
 
-/// Computes the rectangle of the "+ Worktree" button next to "+ Workspace" inside the sidebar.
-pub fn sidebar_new_worktree_rect(sidebar: Rect, workspace_count: usize, scale_factor: f32) -> Rect {
-    let m = LayoutMetrics::for_scale(scale_factor);
-    let total_w = (sidebar.width - 2.0 * m.sidebar_pad).max(0.0);
-    let left_w = ((total_w - m.sidebar_row_gap) * 0.5).max(0.0);
-    let right_w = (total_w - left_w - m.sidebar_row_gap).max(0.0);
-    let x = sidebar.x + m.sidebar_pad + left_w + m.sidebar_row_gap;
-    let y = sidebar_footer_buttons_y(sidebar, workspace_count, &m);
-    Rect::new(
-        x,
-        y,
-        right_w,
-        m.sidebar_new_btn_height
-            .min((sidebar.bottom() - y).max(0.0)),
-    )
+/// Computes the rectangle of the workspace creation action inside the sidebar.
+pub fn sidebar_new_workspace_rect(sidebar: Rect, count: usize, scale: f32) -> Rect {
+    sidebar_creation_rects(sidebar, count, scale)[0]
+}
+
+/// Computes the rectangle of the worktree creation action next to Workspace.
+pub fn sidebar_new_worktree_rect(sidebar: Rect, count: usize, scale: f32) -> Rect {
+    sidebar_creation_rects(sidebar, count, scale)[1]
 }
 
 /// Settings occupies the end of the workspace heading, before any paging arrows.
@@ -2150,11 +2134,11 @@ mod tests {
             let sidebar = layout.sidebar.unwrap();
             let count = 50;
             let first = SidebarList::new(sidebar, count, 0, scale);
-            assert_eq!(first.visible, 0..3);
+            assert_eq!(first.visible, 0..5);
             layout.sidebar_first = first.reveal(49);
             let list = SidebarList::new(sidebar, count, layout.sidebar_first, scale);
-            assert_eq!(list.visible, 47..50);
-            assert_eq!(list.reveal(48), 47);
+            assert_eq!(list.visible, 45..50);
+            assert_eq!(list.reveal(48), 45);
             assert_eq!(list.reveal(1), 1);
 
             let hit = |rect: Rect| {
@@ -2168,7 +2152,7 @@ mod tests {
                     rect.y + rect.height / 2.0,
                 )
             };
-            let bottom_card = sidebar_workspace_rect(sidebar, 2, scale);
+            let bottom_card = sidebar_workspace_rect(sidebar, 4, scale);
             assert_eq!(hit(bottom_card), HitTarget::SidebarWorkspace(49));
             assert_eq!(
                 hit(sidebar_workspace_close_rect(bottom_card, scale)),
@@ -2189,7 +2173,7 @@ mod tests {
 
     #[test]
     fn short_sidebar_keeps_one_condensed_workspace_card_above_footer() {
-        let sidebar = Rect::new(0.0, 0.0, 240.0, 140.0);
+        let sidebar = Rect::new(0.0, 0.0, 240.0, 120.0);
         let list = SidebarList::new(sidebar, 10, 9, 1.0);
         assert_eq!(list.visible, 9..10);
         let card = sidebar_workspace_rect(sidebar, 0, 1.0);

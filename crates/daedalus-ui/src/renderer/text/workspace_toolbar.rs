@@ -118,7 +118,7 @@ impl TextRenderer {
         }
     }
 
-    fn workspace_glyph(
+    pub(super) fn workspace_glyph(
         &mut self,
         icon: WorkbenchIcon,
         left: f32,

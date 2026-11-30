@@ -1,4 +1,5 @@
 use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme};
+use crate::renderer::workbench_icons::WorkbenchIcon;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -51,6 +52,22 @@ impl TextRenderer {
         let area = form.form_area(modal);
         let scale = dpi.min(area.height / 236.0).min(modal.width / 330.0);
         let glyph_width = self.cell_w * (14.0 * scale) / (self.font_size_logical * dpi);
+        let row = |y: f32, h: f32| {
+            Rect::new(
+                area.x + area.width * 0.04,
+                area.y + area.height * y,
+                area.width * 0.92,
+                area.height * h,
+            )
+        };
+        let title = row(0.02, 0.17);
+        let title_indent = 21.0 * scale;
+        self.modal_icon(
+            WorkbenchIcon::Folder,
+            Rect::new(title.x + 4.0 * scale, title.y, 14.0 * scale, title.height),
+            14.0 * scale,
+            theme.text_primary,
+        );
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
             let inset = 4.0 * scale;
             let spec = ChromeLineSpec {
@@ -70,14 +87,6 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        let row = |y: f32, h: f32| {
-            Rect::new(
-                area.x + area.width * 0.04,
-                area.y + area.height * y,
-                area.width * 0.92,
-                area.height * h,
-            )
-        };
         if let Some(band) = form.recent_heading(modal) {
             line(
                 "Recent projects",
@@ -90,7 +99,11 @@ impl TextRenderer {
         }
         line(
             form.heading(),
-            row(0.02, 0.17),
+            Rect {
+                x: title.x + title_indent,
+                width: (title.width - title_indent).max(0.0),
+                ..title
+            },
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
             false,

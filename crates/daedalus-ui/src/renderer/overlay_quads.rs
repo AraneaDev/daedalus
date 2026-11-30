@@ -1,6 +1,6 @@
 use super::{
     QuadInstance, Rect, Rgba, Theme, WorkspaceLayout, push_chrome_badge, push_control,
-    push_inner_focus, push_rect_border,
+    push_inner_focus, push_rect_border, selection_background,
 };
 use crate::layout::overlays::{
     PICKER_HEADER_LOGICAL_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
@@ -262,7 +262,7 @@ impl OverlayQuads<'_> {
                     ));
                 }
                 let fill = if selected {
-                    theme.border_focused.with_alpha(0.19)
+                    selection_background(theme)
                 } else if layout.rail.is_none() || focused {
                     theme.bg_header
                 } else {
@@ -278,12 +278,7 @@ impl OverlayQuads<'_> {
                 push_control(quads, rect, fill, border, border_w, 6. * unit);
                 if selected {
                     let marker = if layout.rail.is_some() {
-                        Rect::new(
-                            rect.x + 3. * unit,
-                            rect.y + 8. * unit,
-                            3. * unit,
-                            rect.height - 16. * unit,
-                        )
+                        Rect::new(rect.x, rect.y + unit, 2. * unit, rect.height - 2. * unit)
                     } else {
                         Rect::new(
                             rect.x + 8. * unit,
@@ -310,24 +305,22 @@ impl OverlayQuads<'_> {
                 continue;
             }
             let field = Rect::new(rect.x, rect.y, rect.width, rect.height);
+            let primary = control.primary() && state.settings.enabled(control);
             let border = if state.settings.focus == control {
                 theme.border_focused
+            } else if primary {
+                theme.border_focused.with_alpha(0.42)
             } else {
                 theme.border_unfocused.with_alpha(0.7)
             };
-            let fill = if control.primary() && state.settings.enabled(control) {
-                theme.border_focused
-            } else if state.settings.page_selected(control) {
-                theme.border_focused.with_alpha(0.16)
+            let fill = if primary || state.settings.page_selected(control) {
+                selection_background(theme)
             } else if control.field_label().is_some() {
                 theme.bg_pane
             } else {
                 theme.bg_header.with_alpha(0.6)
             };
             push_control(quads, field, fill, border, border_w, 6.0 * s);
-            if control.primary() && state.settings.focus == control {
-                push_inner_focus(quads, field, border_w, theme.bg_window);
-            }
         }
     }
 
@@ -361,7 +354,21 @@ impl OverlayQuads<'_> {
         // Selected row highlight
         if let Some(selected) = selected {
             let selected_rect = picker_item_rect(modal, selected, s);
-            push_chrome_badge(quads, selected_rect, theme, border_w, theme.border_focused);
+            if overlay == ActiveOverlay::ActionPalette && state.action_palette.global {
+                quads.push(QuadInstance::new(
+                    selected_rect,
+                    selection_background(theme),
+                ));
+                quads.push(QuadInstance::from_xywh(
+                    selected_rect.x,
+                    selected_rect.y,
+                    2.0 * s,
+                    selected_rect.height,
+                    theme.border_focused,
+                ));
+            } else {
+                push_chrome_badge(quads, selected_rect, theme, border_w, theme.border_focused);
+            }
         }
     }
 

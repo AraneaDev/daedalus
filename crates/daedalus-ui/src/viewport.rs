@@ -214,7 +214,9 @@ impl DaedalusApp {
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 if let SidebarRow::Workspace(index) = row {
                     let ws = &self.state.workspaces[*index];
-                    if self.state.failed_runner(ws).is_some() {
+                    if !self.state.sidebar_runner_passed(ws)
+                        && self.state.failed_runner(ws).is_some()
+                    {
                         layout.failed_run_buttons.push((
                             ws.id,
                             daedalus_ui::layout::sidebar_failed_run_rect(*rect, scale_factor),

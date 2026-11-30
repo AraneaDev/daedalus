@@ -9,12 +9,11 @@ use sidebar::SidebarCards;
 pub mod quads;
 pub mod text;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use daedalus_proto::{
     AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneRole, PaneStatus,
-    PortMapping, StatusLevel, WorkspaceId,
+    StatusLevel, WorkspaceId,
 };
 use winit::window::Window;
 
@@ -79,20 +78,6 @@ pub fn pane_agent_state_pill_rect(
     } else {
         None
     }
-}
-
-/// Computes the compact Agent state badge rectangle on Line 2 right side of a sidebar workspace card.
-pub fn sidebar_agent_state_pill_rect(row_rect: Rect, label: &str, scale_factor: f32) -> Rect {
-    let s = sanitize_scale(scale_factor);
-    let w = ((label.chars().count() as f32) * 8.0 + 16.0) * s;
-    let max_w = (row_rect.width - 28.0 * s).max(0.0);
-    let clamped_w = w.min(max_w);
-    Rect::new(
-        row_rect.right() - clamped_w - 10.0 * s,
-        row_rect.y + 32.0 * s,
-        clamped_w,
-        20.0 * s,
-    )
 }
 
 /// Formats compact git status indicators (`*`, `↑n`, `↓n`).
@@ -168,39 +153,11 @@ pub(super) fn workspace_branch_badge(ws: &WorkspaceView) -> Option<(String, bool
     Some((label, is_wt))
 }
 
-pub(super) fn sidebar_branch_badge_rect_with_reserve(
-    row_rect: Rect,
-    label: &str,
-    reserve_right: f32,
-    scale_factor: f32,
-) -> Rect {
+pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Rect {
     let s = sanitize_scale(scale_factor);
-    let left_x = row_rect.x + 22.0 * s;
-    let max_w = (row_rect.right() - left_x - 8.0 * s - reserve_right).max(0.0);
-    let est_w = ((label.chars().count() as f32) * 7.0 + 12.0) * s;
-    Rect::new(left_x, row_rect.y + 32.0 * s, est_w.min(max_w), 22.0 * s)
-}
-
-#[cfg(test)]
-pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, label: &str, scale_factor: f32) -> Rect {
-    sidebar_branch_badge_rect_with_reserve(row_rect, label, 0.0, scale_factor)
-}
-
-pub(super) fn format_ports_summary(bound_ports: &[PortMapping]) -> (String, bool) {
-    let unique: BTreeSet<u16> = bound_ports.iter().map(|p| p.host_port).collect();
-    if unique.is_empty() {
-        return ("no bound ports".to_string(), false);
-    }
-    let count = unique.len();
-    let noun = if count == 1 { "port" } else { "ports" };
-    let mut preview: Vec<String> = unique.iter().take(2).map(u16::to_string).collect();
-    let suffix = if count > 2 { ", …" } else { "" };
-    if !suffix.is_empty()
-        && let Some(last) = preview.last_mut()
-    {
-        last.push_str(suffix);
-    }
-    (format!("● {count} {noun}: {}", preview.join(", ")), true)
+    let left = row_rect.x + 49. * s;
+    let width = (row_rect.right() - left - 6. * s).max(0.);
+    Rect::new(left, row_rect.y + 24. * s, width, 16. * s)
 }
 
 pub(super) fn format_docker_health(containers: &[ContainerHealth]) -> Option<(String, bool)> {
@@ -226,7 +183,7 @@ pub(super) fn sidebar_docker_pill_rect(row_rect: Rect, scale_factor: f32) -> Rec
     let w = 64.0 * s;
     Rect::new(
         row_rect.right() - w - 6.0 * s,
-        row_rect.y + 62.0 * s,
+        row_rect.y + 43. * s,
         w,
         15.0 * s,
     )
@@ -255,7 +212,7 @@ pub(super) fn sidebar_external_badge_rect(
     let s = sanitize_scale(scale_factor);
     let left_x = row_rect.x + 10.0 * s;
     let total_w = (row_rect.right() - 8.0 * s - left_x).max(0.0);
-    let y = row_rect.y + 90.0 * s;
+    let y = row_rect.y + 64.0 * s;
     let h = 16.0 * s;
     if badge_count <= 1 {
         Rect::new(left_x, y, total_w, h)
@@ -325,6 +282,16 @@ fn push_status_chip(quads: &mut Vec<QuadInstance>, rect: Rect, color: Rgba) {
         0.0,
         0.0,
     ));
+}
+
+fn selection_background(theme: &Theme) -> Rgba {
+    if *theme == Theme::dark() {
+        Rgba::from_rgb_u8(0x16, 0x2b, 0x23)
+    } else if *theme == Theme::from_preset(crate::theme::ThemeName::DaedalusLight) {
+        Rgba::from_rgb_u8(0xe5, 0xf3, 0xeb)
+    } else {
+        theme.border_focused.with_alpha(0.03)
+    }
 }
 
 fn push_control(
@@ -1220,11 +1187,11 @@ pub(crate) mod tests {
 
         let sidebar = layout.sidebar.unwrap();
         let row_rect = sidebar_workspace_rect(sidebar, 0, 1.0);
-        let branch_rect = sidebar_branch_badge_rect(row_rect, "wt1 · feat/auth", 1.0);
-        let ext_y = row_rect.y + 90.0;
+        let branch_rect = sidebar_branch_badge_rect(row_rect, 1.0);
+        let ext_y = row_rect.y + 64.0;
 
-        // Branch metadata has a quiet inset surface separate from the status accents.
-        assert!(quads.iter().any(|q| {
+        // Branch metadata uses flat violet text over the workspace surface.
+        assert!(!quads.iter().any(|q| {
             q.color == theme.bg_window.to_array()
                 && (q.rect[0] - branch_rect.x).abs() < 1e-3
                 && (q.rect[1] - branch_rect.y).abs() < 1e-3
@@ -1289,10 +1256,8 @@ pub(crate) mod tests {
 
         // Verify port & docker formatting helpers
         let ws = state.active_workspace().unwrap();
-        assert_eq!(
-            format_ports_summary(&ws.bound_ports),
-            ("● 2 ports: 3100, 5532".to_string(), true)
-        );
+        let cards = SidebarCards::new(&state, sidebar, 1., &theme, None);
+        assert!(cards.cards[0].status.ends_with("· 2 ports"));
         assert_eq!(
             format_docker_health(&ws.containers),
             Some(("1/2 up !".to_string(), false))
@@ -1501,20 +1466,26 @@ pub(crate) mod tests {
 
         let cards = SidebarCards::new(&state, layout.sidebar.unwrap(), 1.0, &theme, None);
         let sidebar = cards.cards[0].rect;
-        let mut sidebar_pill = sidebar_agent_state_pill_rect(sidebar, "Needs reply", 1.0);
-        sidebar_pill.y = sidebar.y + 62.0;
+        assert_eq!(cards.cards[0].status, "Needs reply");
+        assert!(quads.iter().any(
+            |quad| quad.rect == [sidebar.x + 29., sidebar.y + 48., 6., 6.]
+                && quad.color == theme.status_busy.to_array()
+        ));
         assert!(quads.iter().any(|quad| quad.rect
             == [sidebar.x, sidebar.y, sidebar.width, sidebar.height]
-            && quad.color == theme.status_busy.with_alpha(0.085).to_array()
+            && quad.color == Rgba::from_rgb_u8(0x16, 0x2b, 0x23).to_array()
             && quad.style[1] == 0.0));
         let header_pill =
             pane_agent_state_pill_rect(layout.pane(PaneRole::Agent).unwrap(), "Approval", 1.0)
                 .unwrap();
-        for rect in [sidebar_pill, header_pill] {
-            assert!(quads.iter().any(|quad| quad.rect
-                == [rect.x, rect.y, rect.width, rect.height]
-                && quad.color == theme.status_busy.with_alpha(0.15).to_array()));
-        }
+        assert!(quads.iter().any(|quad| quad.rect
+            == [
+                header_pill.x,
+                header_pill.y,
+                header_pill.width,
+                header_pill.height
+            ]
+            && quad.color == theme.status_busy.with_alpha(0.15).to_array()));
 
         // Open close modal with worktree + dirty + remove_worktree enabled
         assert!(state.open_close_modal_for_workspace(ws_id));
@@ -1625,27 +1596,22 @@ pub(crate) mod tests {
         let (mut state, layout) = make_state_with_agent_row();
         let (w, h) = (1200., 800.);
         let theme = Theme::dark();
-        let assert_focus =
-            |state: &AppState, controls: Vec<(bool, Rect)>, inset: f32, idle_alpha: f32| {
-                let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
-                assert!(controls.iter().any(|(focused, _)| *focused));
-                for (focused, rect) in controls {
-                    let expected = if focused {
-                        theme.border_focused
-                    } else {
-                        theme.border_unfocused.with_alpha(idle_alpha)
-                    };
-                    let outline = [
-                        rect.x + inset,
-                        rect.y + inset,
-                        rect.width - 2. * inset,
-                        rect.height - 2. * inset,
-                    ];
-                    assert!(quads[base as usize..].iter().any(|q| q.rect == outline
-                        && q.style[1] == 1.0
-                        && q.color == expected.to_array()));
-                }
-            };
+        let assert_focus = |state: &AppState, controls: Vec<(bool, Rect, Rgba)>, inset: f32| {
+            let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
+            assert!(controls.iter().any(|(focused, ..)| *focused));
+            for (focused, rect, idle) in controls {
+                let expected = if focused { theme.border_focused } else { idle };
+                let outline = [
+                    rect.x + inset,
+                    rect.y + inset,
+                    rect.width - 2. * inset,
+                    rect.height - 2. * inset,
+                ];
+                assert!(quads[base as usize..].iter().any(|q| q.rect == outline
+                    && q.style[1] == 1.0
+                    && q.color == expected.to_array()));
+            }
+        };
         state.workspace_form.begin(std::path::Path::new("/repo"));
         state.workspace_form.focus = crate::workspace_form::Control::Folder;
         assert_focus(
@@ -1654,10 +1620,9 @@ pub(crate) mod tests {
                 .workspace_form
                 .controls(state.workspace_form.modal_rect(w, h, 1.))
                 .into_iter()
-                .map(|(c, r)| (c == state.workspace_form.focus, r))
+                .map(|(c, r)| (c == state.workspace_form.focus, r, theme.border_unfocused))
                 .collect(),
             2.,
-            1.,
         );
         state.workspace_form.open = false;
         state.setup_review.begin(
@@ -1683,10 +1648,9 @@ pub(crate) mod tests {
                 .filter(|(c, _)| {
                     *c != crate::setup_review::Control::Tool || state.setup_review.enabled(*c)
                 })
-                .map(|(c, r)| (c == state.setup_review.focus, r))
+                .map(|(c, r)| (c == state.setup_review.focus, r, theme.border_unfocused))
                 .collect(),
             0.,
-            1.,
         );
         state.setup_review.open = false;
         state.settings.begin(vec![]);
@@ -1700,10 +1664,16 @@ pub(crate) mod tests {
                 .settings
                 .controls(state.settings.modal_rect(w, h, 1.))
                 .filter(|(c, _)| !c.is_settings_navigation())
-                .map(|(c, r)| (c == state.settings.focus, r))
+                .map(|(c, r)| {
+                    let idle = if c.primary() && state.settings.enabled(c) {
+                        theme.border_focused.with_alpha(0.42)
+                    } else {
+                        theme.border_unfocused.with_alpha(0.7)
+                    };
+                    (c == state.settings.focus, r, idle)
+                })
                 .collect(),
             0.,
-            0.7,
         );
     }
 }
