@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.27](https://github.com/AraneaDev/daedalus/compare/v0.0.26...v0.0.27) (2026-11-30)
+
+
+### Features
+
+* **workbench:** improve agent coordination and terminal reliability ([#80](https://github.com/AraneaDev/daedalus/issues/80)) ([a3e8d7a](https://github.com/AraneaDev/daedalus/commit/a3e8d7a8ff6326f28e9e9799e6c988cc213d5d97))
+* **workbench:** make Agent Board a workspace destination ([#78](https://github.com/AraneaDev/daedalus/issues/78)) ([7a026c7](https://github.com/AraneaDev/daedalus/commit/7a026c7bb4465410412ee88f1e19790695f0534a))
+
 ## [0.0.26](https://github.com/AraneaDev/daedalus/compare/v0.0.25...v0.0.26) (2026-11-29)
 
 
