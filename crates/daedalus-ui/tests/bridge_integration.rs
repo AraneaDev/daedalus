@@ -10,9 +10,9 @@ use daedalus_proto::{
 };
 #[cfg(unix)]
 use daedalus_proto::{GridSnapshot, PaneId, ServerEvent};
-use daedalus_ui::bridge::{
-    BridgeConfig, DaemonBridge, PaneSelection, UiCommand, UiEvent, UiEventSink,
-};
+#[cfg(unix)]
+use daedalus_ui::bridge::PaneSelection;
+use daedalus_ui::bridge::{BridgeConfig, DaemonBridge, UiCommand, UiEvent, UiEventSink};
 use daedalus_ui::state::AgentPreset;
 use daedalusd::server::DaemonServer;
 use daedalusd::supervisor::{IsolationMode, Supervisor};

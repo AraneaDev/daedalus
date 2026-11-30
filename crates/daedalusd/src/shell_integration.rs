@@ -252,20 +252,21 @@ prompt | Out-Null
             "pwsh",
             "",
             &[
-                (PROMPT_END, 1, b"& '/bin/sh' -c 'exit 7'\r"),
-                (PROMPT_END, 2, b"& '/bin/sh' -c 'exit 7'\r"),
+                (&[(PROMPT_END, 1)], b"& '/bin/sh' -c 'exit 7'\r"),
+                (&[(PROMPT_END, 2)], b"& '/bin/sh' -c 'exit 7'\r"),
                 (
-                    PROMPT_END,
-                    3,
+                    &[(PROMPT_END, 3)],
                     b"Get-Item -LiteralPath './missing' -ErrorAction SilentlyContinue\r",
                 ),
-                (PROMPT_END, 4, b"& '/bin/sh' (throw 'before executing')\r"),
                 (
-                    PROMPT_END,
-                    5,
+                    &[(PROMPT_END, 4)],
+                    b"& '/bin/sh' (throw 'before executing')\r",
+                ),
+                (
+                    &[(PROMPT_END, 5)],
                     b"if ($global:LASTEXITCODE -eq 7) { 'preserved' } else { throw 'changed' }\r",
                 ),
-                (PROMPT_END, 6, b""),
+                (&[(PROMPT_END, 6)], b""),
             ],
         );
         let codes = events
@@ -465,14 +466,17 @@ prompt | Out-Null
     const CWD_OSC: &[u8] = b"\x1b]7;";
 
     #[cfg(unix)]
-    type ShellStep = (&'static [u8], usize, &'static [u8]);
+    type ShellStep = (&'static [(&'static [u8], usize)], &'static [u8]);
 
     #[cfg(unix)]
     fn run_bash_with_bashrc(bashrc_contents: &str) -> (Vec<daedalus_vt::SemanticEvent>, String) {
         run_interactive_shell(
             "/bin/bash",
             bashrc_contents,
-            &[(CWD_OSC, 1, b"echo hello_prompt_cmd\n"), (CWD_OSC, 2, b"")],
+            &[
+                (&[(CWD_OSC, 1)], b"echo hello_prompt_cmd\n"),
+                (&[(CWD_OSC, 2)], b""),
+            ],
         )
     }
 
@@ -557,13 +561,14 @@ prompt | Out-Null
                     all_events.push(event);
                 }
                 output.extend_from_slice(&chunk);
-                let (marker, count, input) = steps[next];
-                if output
-                    .windows(marker.len())
-                    .filter(|window| *window == marker)
-                    .count()
-                    >= count
-                {
+                let (markers, input) = steps[next];
+                if markers.iter().any(|&(marker, count)| {
+                    output
+                        .windows(marker.len())
+                        .filter(|window| *window == marker)
+                        .count()
+                        >= count
+                }) {
                     if !input.is_empty() {
                         spawned.writer.write_all(input).unwrap();
                         spawned.writer.flush().unwrap();
@@ -591,27 +596,25 @@ prompt | Out-Null
         use daedalus_vt::SemanticEvent::{self, CommandExecuted, CommandFinished};
 
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
-        // Bash Readline can restart input after an empty Ctrl-C without
-        // redisplaying PS1 or running PROMPT_COMMAND.
-        let after_empty_interrupt: &[u8] = if shell.ends_with("bash") {
-            b"\x1b[?2004h"
+        // Bash versions differ in how they signal input readiness after Ctrl-C.
+        let after_empty_interrupt: &[(&[u8], usize)] = if shell.ends_with("bash") {
+            &[(PROMPT_END, 4), (b"\x1b[?2004h", 4)]
         } else {
-            PROMPT_END
+            &[(PROMPT_END, 4)]
         };
         let (events, _) = run_interactive_shell(
             shell,
             rc,
             &[
-                (PROMPT_END, 1, b"false\n"),
-                (PROMPT_END, 2, b"\n"),
-                (PROMPT_END, 3, b"\x03"),
+                (&[(PROMPT_END, 1)], b"false\n"),
+                (&[(PROMPT_END, 2)], b"\n"),
+                (&[(PROMPT_END, 3)], b"\x03"),
                 (
                     after_empty_interrupt,
-                    4,
                     b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
                 ),
-                (b"READY\r\n", 1, b"\x03"),
-                (b"\x1b]133;D;130\x07", 1, b""),
+                (&[(b"READY\r\n", 1)], b"\x03"),
+                (&[(b"\x1b]133;D;130\x07", 1)], b""),
             ],
         );
         let commands: Vec<_> = events
