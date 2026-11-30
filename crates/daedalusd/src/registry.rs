@@ -44,6 +44,8 @@ struct WorkspaceRecord {
     canonical_root_dir: PathBuf,
     slot_index: u16,
     port_offset: u16,
+    // An assigned identity stays reserved while its Compose file is absent.
+    compose_project_identity: Option<String>,
     compose_project_name: Option<String>,
     pending_compose_override: Option<isolation::PreparedComposeOverride>,
     git_branch: Option<String>,
@@ -116,7 +118,7 @@ impl WorkspaceRecord {
             slot_index: self.slot_index,
             manual_launch: matches!(self.default_panes, DefaultPanes::Manual),
             agent_preset: self.manifest.as_ref().and_then(|m| m.agent_preset.clone()),
-            compose_project_name: self.compose_project_name.clone(),
+            compose_project_name: self.compose_project_identity.clone(),
         }
     }
 }
@@ -187,8 +189,14 @@ fn build_workspace_record(
     root_dir: PathBuf,
     prepared: PreparedWorkspaceComponents,
     manual_launch: bool,
+    saved_compose_project: Option<String>,
 ) -> WorkspaceRecord {
     let reserved_ports: HashSet<u16> = prepared.plan.remapped_ports.values().copied().collect();
+    let compose_project_identity = prepared
+        .plan
+        .compose_project_name
+        .clone()
+        .or(saved_compose_project);
     WorkspaceRecord {
         id,
         name,
@@ -196,6 +204,7 @@ fn build_workspace_record(
         canonical_root_dir: prepared.canonical_root_dir,
         slot_index: prepared.plan.slot_index,
         port_offset: prepared.plan.port_offset,
+        compose_project_identity,
         compose_project_name: prepared.plan.compose_project_name,
         pending_compose_override: prepared.compose_override,
         git_branch: prepared.git_branch,
@@ -475,7 +484,7 @@ impl Registry {
             let retired = self.retired_compose_projects.read().await;
             let reserved_compose_projects = ws_map
                 .values()
-                .filter_map(|record| record.compose_project_name.as_ref())
+                .filter_map(|record| record.compose_project_identity.as_ref())
                 .chain(
                     pending
                         .iter()
@@ -498,30 +507,29 @@ impl Registry {
             compose_project_name: None,
         });
         entry.slot_index = slot_index;
-        let preferred = entry
-            .compose_project_name
-            .take()
-            .unwrap_or_else(|| isolation::sanitize_compose_project(&entry.name, slot_index));
-        entry.compose_project_name = Some(isolation::available_compose_project(
-            preferred,
-            entry.id,
-            &reserved_compose_projects,
-        ));
-        Self::prepare_registered_workspace(&entry, env, reserved_ports).await
+        Self::prepare_registered_workspace(&entry, env, reserved_ports, &reserved_compose_projects)
+            .await
     }
 
     async fn prepare_registered_workspace(
         entry: &PersistedWorkspace,
         env: HashMap<String, String>,
         reserved_ports: HashSet<u16>,
+        reserved_compose_projects: &HashSet<String>,
     ) -> Result<WorkspaceRecord, ProtoError> {
         let id = entry.id;
         let root_dir = entry.root_dir.clone();
         let slot_index = entry.slot_index;
-        let compose_project = entry
+        let preferred = entry
             .compose_project_name
             .clone()
             .unwrap_or_else(|| isolation::sanitize_compose_project(&entry.name, slot_index));
+        let compose_project =
+            isolation::available_compose_project(preferred, id, reserved_compose_projects);
+        let saved_compose_project = entry
+            .compose_project_name
+            .is_some()
+            .then(|| compose_project.clone());
         let prepared = tokio::task::spawn_blocking(move || {
             prepare_workspace_components(
                 id,
@@ -542,6 +550,7 @@ impl Registry {
             entry.root_dir.clone(),
             prepared,
             entry.manual_launch,
+            saved_compose_project,
         ))
     }
 
@@ -900,7 +909,8 @@ impl Registry {
             let target = canonicalize(&root_dir)
                 .map_err(|_| map_worktree_error(WorktreeError::NotAWorktree(root_dir)))?;
             if let Some((_, _, name)) = siblings.iter().find(|(root, canonical, _)| {
-                *canonical == target || canonicalize(root).is_ok_and(|path| path == target)
+                canonical.starts_with(&target)
+                    || canonicalize(root).is_ok_and(|path| path.starts_with(&target))
             }) {
                 return Err(ProtoError::InvalidRequest(format!(
                     "Workspace {name:?} also uses this checkout. Close without removing the worktree."
@@ -1488,13 +1498,15 @@ mod tests {
             );
         };
         git(&["init", "-b", "main"]);
+        std::fs::create_dir(repo.join("subproject")).unwrap();
+        std::fs::write(repo.join("subproject/project.txt"), "tracked").unwrap();
+        git(&["add", "subproject/project.txt"]);
         git(&[
             "-c",
             "user.name=Fixture",
             "-c",
             "user.email=fixture@example.com",
             "commit",
-            "--allow-empty",
             "-m",
             "Initial",
         ]);
@@ -1540,11 +1552,34 @@ mod tests {
             .await
             .unwrap();
         assert!(checkout.is_dir());
+
+        let descendant = registry
+            .create_workspace("nested".into(), checkout.join("subproject"), HashMap::new())
+            .await
+            .unwrap();
+        let adjacent_root = dir.path().join("shared-adjacent");
+        std::fs::create_dir(&adjacent_root).unwrap();
+        let adjacent = registry
+            .create_workspace("adjacent".into(), adjacent_root.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let error = registry
+            .close_workspace(sibling.id, false, true, false)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ProtoError::InvalidRequest(message) if message.contains("nested")));
+        assert!(checkout.join("subproject/project.txt").is_file());
+        registry
+            .close_workspace(descendant.id, false, false, false)
+            .await
+            .unwrap();
         registry
             .close_workspace(sibling.id, false, true, false)
             .await
             .unwrap();
         assert!(!checkout.exists());
+        assert!(adjacent_root.is_dir());
+        assert_eq!(registry.list_workspaces().await[0].id, adjacent.id);
     }
 
     #[tokio::test]
@@ -2472,6 +2507,87 @@ SHARED_KEY = "from_manifest"
             assert_eq!(
                 workspace.injected_env["COMPOSE_PROJECT_NAME"],
                 prior.injected_env["COMPOSE_PROJECT_NAME"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn compose_identity_survives_a_temporarily_missing_config() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let store = StateStore::new(root.join("state.json"));
+        let open_registry = || {
+            Registry::new_with_state_store(
+                test_supervisor(),
+                ShellIntegration::prepare(root).unwrap(),
+                broadcast::channel(8).0,
+                Some(store.clone()),
+            )
+        };
+        let first_root = root.join("first");
+        let second_root = root.join("second");
+        let plain_root = root.join("plain");
+        for path in [&first_root, &second_root, &plain_root] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let config = first_root.join("compose.yml");
+        let backup = first_root.join("compose.saved");
+        std::fs::write(&config, "services: {}\n").unwrap();
+        std::fs::write(second_root.join("compose.yml"), "services: {}\n").unwrap();
+        let registry = open_registry();
+        let first = registry
+            .create_workspace("app-wt1".into(), first_root, HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!(first.compose_project_name.as_deref(), Some("app-wt1"));
+        drop(registry);
+
+        std::fs::rename(&config, &backup).unwrap();
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+        let inactive = registry.list_workspaces().await.remove(0);
+        assert_eq!(inactive.id, first.id);
+        assert!(inactive.compose_project_name.is_none());
+        assert!(!inactive.injected_env.contains_key("COMPOSE_PROJECT_NAME"));
+        let second = registry
+            .create_workspace("app".into(), second_root, HashMap::new())
+            .await
+            .unwrap();
+        assert_ne!(second.compose_project_name, first.compose_project_name);
+        let plain = registry
+            .create_workspace("plain".into(), plain_root, HashMap::new())
+            .await
+            .unwrap();
+        let saved = store.load().unwrap();
+        let persisted_identity = |id| {
+            saved
+                .workspaces
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .compose_project_name
+                .as_deref()
+        };
+        assert_eq!(persisted_identity(first.id), Some("app-wt1"));
+        assert_eq!(persisted_identity(plain.id), None);
+        drop(registry);
+
+        std::fs::rename(&backup, &config).unwrap();
+        let registry = open_registry();
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 3);
+        let restored = registry.list_workspaces().await;
+        for previous in [first, second] {
+            let workspace = restored
+                .iter()
+                .find(|entry| entry.id == previous.id)
+                .unwrap();
+            assert_eq!(
+                workspace.compose_project_name,
+                previous.compose_project_name
+            );
+            assert_eq!(
+                workspace.injected_env["COMPOSE_PROJECT_NAME"],
+                previous.injected_env["COMPOSE_PROJECT_NAME"]
             );
         }
     }

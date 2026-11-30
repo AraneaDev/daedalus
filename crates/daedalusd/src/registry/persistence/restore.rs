@@ -91,8 +91,10 @@ async fn prepare_restored_workspace(
     reserved_ports: HashSet<u16>,
 ) -> Result<WorkspaceRecord, daedalus_proto::ProtoError> {
     use daedalus_proto::ProtoError;
+    // Restore planned these identities together before preparing any workspace.
     let mut record =
-        Registry::prepare_registered_workspace(entry, environment, reserved_ports).await?;
+        Registry::prepare_registered_workspace(entry, environment, reserved_ports, &HashSet::new())
+            .await?;
     if record.pending_compose_override.is_none() {
         return Ok(record);
     }
@@ -251,7 +253,7 @@ impl Registry {
             let workspaces = self.workspaces.read().await;
             let active = workspaces
                 .iter()
-                .map(|(id, record)| (*id, record.compose_project_name.clone()))
+                .map(|(id, record)| (*id, record.compose_project_identity.clone()))
                 .collect();
             (RestoreBatch::new(&workspaces), active)
         };
