@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn r7_compact_picker_clicks_the_row_with_the_accessible_bounds() {
+    fn compact_picker_clicks_the_row_with_the_accessible_bounds() {
         let (width, height, scale) = (300., 96., 2.);
         let mut state = AppState::new();
         state.picker.open = true;

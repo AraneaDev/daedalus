@@ -871,7 +871,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn r9_recap_hit_targets_belong_to_the_last_presented_workspace_and_frame() {
+    fn recap_hit_targets_belong_to_the_last_presented_workspace_and_frame() {
         let workspace = WorkspaceId::new();
         let next_workspace = WorkspaceId::new();
         let mut presented = PresentedRecap::default();

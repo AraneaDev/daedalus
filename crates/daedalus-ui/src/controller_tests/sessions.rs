@@ -407,7 +407,7 @@ fn saved_manifest_shell_round_trips_through_launch() {
 }
 
 #[test]
-fn r10_runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
+fn runner_failure_output_does_not_interrupt_a_newer_terminal_navigation() {
     use daedalus_proto::FailureTrace;
     use daedalus_ui::state::SessionAction;
 

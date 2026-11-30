@@ -226,7 +226,7 @@ fn membership_focuses_the_first_pane_in_a_previously_empty_workspace() {
 }
 
 #[test]
-fn r11_live_resync_requests_background_recovery_for_the_affected_pane() {
+fn live_resync_requests_background_recovery_for_the_affected_pane() {
     let mut w = Workbench::new();
     let active = workspace("Active");
     let inactive = workspace("Background");
@@ -245,7 +245,7 @@ fn r11_live_resync_requests_background_recovery_for_the_affected_pane() {
 }
 
 #[test]
-fn r11_live_recovery_keeps_retrying_successful_snapshots_overtaken_by_primary_deltas() {
+fn live_recovery_keeps_retrying_successful_snapshots_overtaken_by_primary_deltas() {
     use daedalus_proto::{GridDelta, ServerEvent};
 
     let mut w = Workbench::new();
@@ -311,7 +311,7 @@ fn r11_live_recovery_keeps_retrying_successful_snapshots_overtaken_by_primary_de
 }
 
 #[test]
-fn r11_live_recovery_stops_after_a_repeated_transport_failure_or_workspace_switch() {
+fn live_recovery_stops_after_a_repeated_transport_failure_or_workspace_switch() {
     use daedalus_proto::ServerEvent;
 
     let mut w = Workbench::new();

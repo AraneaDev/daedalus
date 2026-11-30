@@ -374,7 +374,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn r7_chooser_keeps_an_interactive_row_inside_a_very_short_viewport() {
+    fn chooser_keeps_an_interactive_row_inside_a_very_short_viewport() {
         let (width, height, scale) = (300., 96., 2.);
         for (modal, visible) in [
             preset_picker_layout(width, height, scale, 3),

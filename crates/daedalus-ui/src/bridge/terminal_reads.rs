@@ -462,7 +462,7 @@ mod tests {
     use daedalus_proto::GridSnapshot;
 
     #[tokio::test]
-    async fn r11_an_older_recovery_cannot_clear_a_newer_resize_claim() {
+    async fn an_older_recovery_cannot_clear_a_newer_resize_claim() {
         let (client, _peer) = super::super::test_support::ipc_pair().await;
         let sink = Arc::new(super::super::test_support::NoopSink);
         let mut conn = RpcConnection::new(client, sink);

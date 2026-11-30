@@ -1316,7 +1316,7 @@ fn modern_folder_updates_reload_authoritative_setups_for_each_workspace() {
 }
 
 #[test]
-fn r8_late_import_creation_registers_without_closing_newer_settings() {
+fn late_import_creation_registers_without_closing_newer_settings() {
     use daedalus_proto::workbench::WorkspaceCreationPreview;
 
     let origin = workspace("Origin");
@@ -2294,7 +2294,7 @@ fn selected_workspace_reads_repository_status_and_cached_widget_results() {
 }
 
 #[test]
-fn r8_diagnostics_error_stays_in_the_originating_settings_visit() {
+fn diagnostics_error_stays_in_the_originating_settings_visit() {
     for reopen in [false, true] {
         let ws = workspace("Diagnostics");
         let workspace_id = ws.id;
@@ -2556,7 +2556,7 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
 }
 
 #[test]
-fn r10_retired_status_draft_does_not_transfer_to_the_replacement_agent() {
+fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
     let mut workspace = workspace("Status retargeting");
     let original = workspace.panes[0].id;
     let mut new_agent = workspace.panes[0].clone();
@@ -2595,7 +2595,7 @@ fn r10_retired_status_draft_does_not_transfer_to_the_replacement_agent() {
 }
 
 #[test]
-fn r11_visible_diagnostics_discards_the_retired_report_and_refreshes_on_reconnect() {
+fn visible_diagnostics_discards_the_retired_report_and_refreshes_on_reconnect() {
     use daedalus_proto::{actions::ActionOrigin, actions_v2::SessionInspection};
     use daedalus_ui::bridge::DiagnosticReport;
 

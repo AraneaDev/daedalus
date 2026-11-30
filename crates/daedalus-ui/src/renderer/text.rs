@@ -979,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn r10_persistence_banner_keeps_painted_recap_and_activity_acknowledgement() {
+    fn persistence_banner_keeps_painted_recap_and_activity_acknowledgement() {
         use crate::activity_history::ActivityHistory;
         use crate::bridge::UiCommand;
         use crate::renderer::tests::make_state_with_agent_row;

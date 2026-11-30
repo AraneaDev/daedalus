@@ -413,7 +413,7 @@ fn workspace(name: &str) -> WorkspaceInfo {
 }
 
 #[test]
-fn r8_installer_resume_and_finish_preserve_the_current_workspace_and_settings() {
+fn installer_resume_and_finish_preserve_the_current_workspace_and_settings() {
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
     w.begin_review();
@@ -680,7 +680,7 @@ fn review_revisit_preserves_tool_commands_and_disconnect_clears_pending_creation
 }
 
 #[test]
-fn r7_find_submits_the_current_query_after_initial_hydration() {
+fn find_submits_the_current_query_after_initial_hydration() {
     let mut w = Workbench::new();
     w.app.state.connection = ConnectionState::Connecting;
     let ws = workspace("Search during startup");
@@ -709,7 +709,7 @@ fn r7_find_submits_the_current_query_after_initial_hydration() {
 }
 
 #[test]
-fn r7_find_retries_the_retained_query_when_the_bridge_reconnects() {
+fn find_retries_the_retained_query_when_the_bridge_reconnects() {
     let mut w = Workbench::new();
     let ws = workspace("Search");
     let pane_id = ws.panes[0].id;
@@ -1498,7 +1498,7 @@ fn keyboard_and_ime_route_unicode_to_the_active_editor_and_suppress_modal_confir
 }
 
 #[test]
-fn r7_resize_retries_once_and_ignores_superseded_geometry() {
+fn resize_retries_once_and_ignores_superseded_geometry() {
     use daedalus_ui::bridge::TerminalResizeOutcome;
 
     let mut w = Workbench::new();
@@ -2601,7 +2601,7 @@ fn reopen_with_setup_creates_and_launches_agents_only() {
 }
 
 #[test]
-fn r8_dismissed_recent_reopen_registers_the_workspace_without_launching_or_selecting_it() {
+fn dismissed_recent_reopen_registers_the_workspace_without_launching_or_selecting_it() {
     for setup in [Some(stored_setup()), None] {
         use daedalus_ui::workspace_form::Control;
         let mut w = Workbench::new();
@@ -2642,7 +2642,7 @@ fn r8_dismissed_recent_reopen_registers_the_workspace_without_launching_or_selec
 }
 
 #[test]
-fn r8_recent_setup_reply_preserves_navigation_after_a_current_reopen() {
+fn recent_setup_reply_preserves_navigation_after_a_current_reopen() {
     let mut w = Workbench::new();
     start_screen_with_recent(&mut w, true);
     let reopened = reopen_first(&mut w, Some(stored_setup()));
@@ -3057,7 +3057,7 @@ fn image_preview_button_does_not_report_terminal_motion() {
 }
 
 #[test]
-fn r10_image_preview_button_wheel_keeps_local_scrollback() {
+fn image_preview_button_wheel_keeps_local_scrollback() {
     let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
     w.app.pointer.position = (button.x + 2., button.y + 2.);
     w.app
@@ -3831,7 +3831,7 @@ fn external_pane_membership_prunes_removed_session_names() {
 }
 
 #[test]
-fn r9_advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies() {
+fn advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies() {
     use daedalus_proto::{GridRow, SearchMatch};
     use daedalus_ui::bridge::AnchoredScrollback;
 
@@ -3927,7 +3927,7 @@ fn r9_advertised_history_find_requests_an_anchored_page_and_ignores_retired_repl
 }
 
 #[test]
-fn r9_anchored_find_survives_a_deferred_snapshot_and_refreshes_for_resize() {
+fn anchored_find_survives_a_deferred_snapshot_and_refreshes_for_resize() {
     use daedalus_proto::{GridDelta, GridRow, GridSnapshot, SearchMatch, ServerEvent};
     use daedalus_ui::bridge::AnchoredScrollback;
 
@@ -4044,7 +4044,7 @@ fn r9_anchored_find_survives_a_deferred_snapshot_and_refreshes_for_resize() {
 }
 
 #[test]
-fn r9_exited_terminal_preserves_history_and_selection_when_input_is_attempted() {
+fn exited_terminal_preserves_history_and_selection_when_input_is_attempted() {
     use daedalus_proto::PaneStatus;
     use daedalus_ui::selection::{CellPos, Selection};
 
@@ -4085,7 +4085,7 @@ fn r9_exited_terminal_preserves_history_and_selection_when_input_is_attempted() 
 }
 
 #[test]
-fn r9_terminal_gestures_retire_when_the_screen_generation_or_tab_changes() {
+fn terminal_gestures_retire_when_the_screen_generation_or_tab_changes() {
     use daedalus_proto::{Cell, GridDelta, GridRow, ServerEvent};
     use daedalus_ui::selection::{CellPos, Selection};
 
@@ -4201,7 +4201,7 @@ fn rejected_terminal_input_preserves_history_and_selection() {
 }
 
 #[test]
-fn r7_vanished_recap_focus_does_not_consume_terminal_ime_or_keypresses() {
+fn vanished_recap_focus_does_not_consume_terminal_ime_or_keypresses() {
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     let mut w = Workbench::new();
@@ -4350,7 +4350,7 @@ fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
 }
 
 #[test]
-fn r10_wheel_reports_live_terminal_cell_and_shift_keeps_native_history() {
+fn wheel_reports_live_terminal_cell_and_shift_keeps_native_history() {
     use daedalus_proto::MouseTracking;
     let mut w = Workbench::new();
     let workspace = workspace("Wheel reporting");
@@ -4386,7 +4386,7 @@ fn r10_wheel_reports_live_terminal_cell_and_shift_keeps_native_history() {
 }
 
 #[test]
-fn r10_cursor_mode_changes_plain_navigation_at_the_focused_pane_only() {
+fn cursor_mode_changes_plain_navigation_at_the_focused_pane_only() {
     use winit::keyboard::KeyCode;
     let mut w = Workbench::new();
     let workspace = workspace("Cursor key modes");
@@ -4438,7 +4438,7 @@ fn r10_cursor_mode_changes_plain_navigation_at_the_focused_pane_only() {
 }
 
 #[test]
-fn r11_double_click_selects_the_wrapped_png_path_through_unused_padding() {
+fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
     use daedalus_proto::{Cell, GridRow};
 
     let mut w = Workbench::new();

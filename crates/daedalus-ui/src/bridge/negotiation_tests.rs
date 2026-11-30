@@ -952,7 +952,7 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
 }
 
 #[tokio::test]
-async fn r9_native_anchored_scrollback_preserves_the_absolute_row_and_request_ticket() {
+async fn native_anchored_scrollback_preserves_the_absolute_row_and_request_ticket() {
     use daedalus_proto::actions_v2::ActionRequest;
 
     let (client, _peer) = ipc_pair().await;

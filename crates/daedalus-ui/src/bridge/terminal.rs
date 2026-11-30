@@ -235,7 +235,7 @@ mod tests {
     use daedalus_proto::{Request, ServerMessage, read_frame, write_frame};
 
     #[tokio::test]
-    async fn r7_known_resize_failure_is_reported_as_a_resize_outcome() {
+    async fn known_resize_failure_is_reported_as_a_resize_outcome() {
         struct Events(std::sync::Mutex<Vec<UiEvent>>);
         impl UiEventSink for Events {
             fn emit(&self, event: UiEvent) {

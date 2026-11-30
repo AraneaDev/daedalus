@@ -1238,7 +1238,7 @@ fn runner_overrides_and_failure_details_leave_agent_selected() {
 }
 
 #[test]
-fn r11_cargo_widget_fallback_recognizes_the_toolchain_selector() {
+fn cargo_widget_fallback_recognizes_the_toolchain_selector() {
     let (mut ws, _, _, runner) = make_workspace_with_three_panes();
     ws.manifest = Some(daedalus_proto::WorkspaceManifest {
         runner_command: Some(vec!["cargo".into(), "test".into()]),

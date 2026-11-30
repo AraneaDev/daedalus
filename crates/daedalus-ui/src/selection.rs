@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn r11_wrapped_word_spans_wide_cells_but_keeps_typed_spaces_and_visible_bounds() {
+    fn wrapped_word_spans_wide_cells_but_keeps_typed_spaces_and_visible_bounds() {
         let mut first = make_row(0, 10, "ab界", 5);
         first.cells[2].width = 2;
         first.cells[3].width = 0;

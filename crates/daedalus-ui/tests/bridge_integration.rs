@@ -2917,12 +2917,12 @@ async fn held_inactive_snapshot_does_not_delay_active_terminal_readiness() {
 }
 
 #[tokio::test]
-async fn r8_held_setup_inspection_leaves_primary_input_available() {
+async fn held_setup_inspection_leaves_primary_input_available() {
     exercise_held_inspections(false).await;
 }
 
 #[tokio::test]
-async fn r8_held_diagnostics_preserve_the_primary_session_and_input() {
+async fn held_diagnostics_preserve_the_primary_session_and_input() {
     exercise_held_inspections(true).await;
 }
 
@@ -3103,7 +3103,7 @@ async fn exercise_held_inspections(diagnostics: bool) {
 }
 
 #[tokio::test]
-async fn r9_held_activity_does_not_delay_input_or_publish_a_retired_visit() {
+async fn held_activity_does_not_delay_input_or_publish_a_retired_visit() {
     use daedalus_proto::{ActivityCursor, ActivityPage, PaneId, PongInfo, WorkspaceId};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -3202,7 +3202,7 @@ async fn r9_held_activity_does_not_delay_input_or_publish_a_retired_visit() {
 }
 
 #[tokio::test]
-async fn r10_held_runner_failure_details_leave_primary_input_available() {
+async fn held_runner_failure_details_leave_primary_input_available() {
     use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
     use daedalus_proto::{PaneId, PongInfo};
     use tokio::net::{TcpListener, TcpStream};
@@ -3293,7 +3293,7 @@ async fn r10_held_runner_failure_details_leave_primary_input_available() {
 }
 
 #[tokio::test]
-async fn r11_held_live_snapshot_recovery_does_not_delay_primary_input() {
+async fn held_live_snapshot_recovery_does_not_delay_primary_input() {
     use daedalus_proto::actions_v2::{
         ActionReply, ActionRequest, ActionValue, EventCursor, TerminalUpdate,
     };
