@@ -122,7 +122,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       return;
     }
     if (path === "/api/v2/events") {
-      send({ cursor: fixture.cursor, gap: Boolean(state.eventGap), events: [] });
+      send({ cursor: state.daemonCursor ?? fixture.cursor, gap: Boolean(state.eventGap), events: [] });
       state.eventGap = false;
       return;
     }
@@ -397,11 +397,11 @@ async function start(t, workspace = userWorkspace, configurePage) {
         result = rpc("WorkspaceResolved", state.workspaces?.find(({ id }) => id === data.workspace_id) ?? state.workspace);
         break;
       case "session.inspect":
-        result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated" } };
+        result = { type: "session", value: { session_id: call.session_id, origin: "human_authenticated", persistence_health: state.persistenceHealth } };
         break;
       case "workspace.inspect":
         result = { type: "workspace", value: {
-          workspace: state.workspace, workbench_revision: 12,
+          workspace: state.workspace, workbench_revision: state.workbenchRevision ?? 12,
           board: { orchestrator: null, approval_mode: "required", participants: 0, proposals: 0, tasks: 0 },
         } };
         break;
@@ -550,7 +550,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       case "terminal.resize": result = { type: "rpc", value: "Ok" }; break;
       default: send({ error: { code: "invalid_request", message: data.action + " is unsupported in this fixture" } }, 400); return;
     }
-    send({ result, cursor: fixture.cursor });
+    send({ result, cursor: state.daemonCursor ?? fixture.cursor });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -569,6 +569,193 @@ async function poll(fn) {
   for (let i = 0; i < 100 && !fn(); i++) await new Promise((resolve) => setTimeout(resolve, 30));
   assert(fn());
 }
+
+test("Split restores focus by pane identity when Agent names change or a pane closes", async (t) => {
+  const workspace = { ...userWorkspace, panes: [userWorkspace.panes[1], ...[fixture.pane, spawnedPane, replacementPane].map((id) => ({
+    ...userWorkspace.panes[0], id,
+  }))] };
+  const { page, state } = await start(t, workspace);
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const focus = (id) => page.locator(`#split-terminals [data-pane="${id}"] button`);
+  await focus(spawnedPane).focus();
+  state.workspace = { ...workspace, panes: workspace.panes.filter(({ id }) => id !== fixture.pane) };
+  await page.evaluate(async () => { await refreshWorkspace(true); renderSplitLayout(); });
+  assert.equal(await focus(spawnedPane).getAttribute("aria-label"), "Focus Agent terminal");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#pane-id").textContent(), spawnedPane);
+
+  await focus(replacementPane).focus();
+  state.workspace = { ...state.workspace, panes: state.workspace.panes.filter(({ id }) => id !== replacementPane) };
+  await page.evaluate(async () => { await refreshWorkspace(true); renderSplitLayout(); });
+  assert(await page.getByRole("button", { name: "Focus", exact: true }).evaluate((node) => node === document.activeElement));
+});
+
+for (const action of ["workspace.list", "workspace.state"]) {
+  test(`a recovered ${action} clears its connection notice and leaves operation errors`, async (t) => {
+    const { page, state } = await start(t);
+    await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+    await page.route(`**/api/v2/actions/${action}`, (route) => route.abort(), { times: 1 });
+    await page.evaluate(() => refreshWorkspace(true));
+    const warning = page.getByText("Cannot reach the daemon. Check that it is running, then refresh.", { exact: true });
+    await warning.waitFor();
+    await page.evaluate(() => announce("Project action failed.", true));
+    assert.equal(await warning.count(), 1);
+    state.workspace = { ...userWorkspace, name: "Recovered workspace" };
+    await page.evaluate(() => refreshWorkspace(true));
+    await page.getByRole("heading", { name: "Recovered workspace" }).waitFor();
+    assert.equal(await warning.count(), 0);
+    await page.getByTestId("workbench-status").getByText("Project action failed.").waitFor();
+  });
+}
+
+async function openDiagnostics(page) {
+  await page.getByRole("button", { name: "Launch and workspace actions" }).click();
+  await page.getByRole("button", { name: "Diagnostics", exact: true }).click();
+  return page.getByRole("dialog", { name: "Diagnostics" });
+}
+
+for (const outcome of ["success", "failure"]) {
+  test(`a delayed Diagnostics ${outcome} cannot publish into a reopened dialog`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page, state } = await start(t);
+    let awaiting = false;
+    await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      const headers = { ...response.headers(), "x-fixture-held": "true" };
+      if (outcome === "success") await route.fulfill({ response, headers });
+      else await route.fulfill({ status: 500, headers: { "x-fixture-held": "true" },
+        json: { error: { code: "io_error", message: "Older Diagnostics failed." } } });
+    }, { times: 1 });
+    const dialog = await openDiagnostics(page);
+    await poll(() => awaiting);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    state.workbenchRevision = 42;
+    await openDiagnostics(page);
+    await dialog.getByText("Workbench revision · 42").waitFor();
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    assert.equal(await dialog.getByText("Workbench revision · 42").count(), 1);
+    assert.equal(await dialog.getByText("Older Diagnostics failed.").count(), 0);
+  });
+}
+
+for (const action of ["session.inspect", "workspace.inspect"]) {
+  test(`a delayed Diagnostics ${action} cannot display the previous daemon epoch`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page, state } = await start(t, userWorkspace, (_, state) => {
+      state.persistenceHealth = "TemporarySnapshotRejected";
+    });
+    const warning = "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.";
+    const notice = page.locator("#persistence-status").getByText(warning, { exact: true });
+    await notice.waitFor();
+    let pending = false;
+    await page.route(`**/api/v2/actions/${action}`, async (route) => {
+      const response = await route.fetch();
+      pending = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+    const dialog = await openDiagnostics(page);
+    await poll(() => pending);
+    state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+    state.persistenceHealth = "Durable";
+    state.workbenchRevision = 42;
+    await page.evaluate(() => refreshAll());
+    await notice.waitFor({ state: "hidden" });
+    const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await delayed);
+    assert.equal(await dialog.getByText(warning, { exact: true }).count(), 0);
+    assert.equal(await dialog.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+    await dialog.getByText("The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.").waitFor();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await openDiagnostics(page);
+    await dialog.getByText("Workspace changes are saved.", { exact: true }).waitFor();
+    await dialog.getByText("Workbench revision · 42", { exact: true }).waitFor();
+  });
+}
+
+test("Diagnostics rejects mixed reply epochs before the event feed observes a reconnect", async (t) => {
+  const { page } = await start(t);
+  await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.cursor.epoch = "77777777-7777-4777-8777-777777777777";
+    await route.fulfill({ response, json: body });
+  }, { times: 1 });
+  const dialog = await openDiagnostics(page);
+  await dialog.getByText("The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.").waitFor();
+  assert.equal(await dialog.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+});
+
+test("persistence warning survives operation notices and clears on a healthy daemon epoch", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    state.persistenceHealth = "TemporarySnapshotRejected";
+  });
+  const notice = page.locator("#persistence-status");
+  const warning = "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.";
+  await notice.getByText(warning, { exact: true }).waitFor();
+  assert.equal(await notice.getAttribute("role"), "status");
+  await page.evaluate(() => announce("Independent operation failed.", true));
+  await notice.getByText(warning, { exact: true }).waitFor();
+  const dialog = await openDiagnostics(page);
+  await dialog.getByText(warning, { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  const inspections = () => calls.filter(({ request }) => request.action === "session.inspect").length;
+  const previousInspections = inspections();
+  await page.evaluate(async () => { await refreshAll(); await refreshAll(); });
+  assert.equal(inspections(), previousInspections);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.persistenceHealth = "Durable";
+  await page.evaluate(() => refreshAll());
+  await notice.getByText(warning, { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(inspections(), previousInspections + 1);
+  await page.getByTestId("workbench-status").getByText("Independent operation failed.").waitFor();
+});
+
+test("a daemon that omits persistence health settles after one session inspection", async (t) => {
+  const { page, calls } = await start(t);
+  const count = () => calls.filter(({ request }) => request.action === "session.inspect").length;
+  await poll(() => count() === 1);
+  await page.evaluate(async () => { await refreshAll(); await refreshAll(); });
+  assert.equal(count(), 1);
+  assert.equal(await page.locator("#persistence-status").textContent(), "");
+  const dialog = await openDiagnostics(page);
+  await dialog.getByText("Workbench revision · 12", { exact: true }).waitFor();
+});
+
+test("an older persistence inspection cannot publish after a healthy reconnect", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  const { page, state } = await start(t, userWorkspace, async (page, state) => {
+    state.persistenceHealth = "TemporarySnapshotRejected";
+    await page.route("**/api/v2/actions/session.inspect", async (route) => {
+      const response = await route.fetch();
+      pending = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+  });
+  await poll(() => pending);
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.persistenceHealth = "NotConfigured";
+  const current = page.waitForResponse((response) => response.url().endsWith("/session.inspect") && !response.headers()["x-fixture-held"]);
+  await page.evaluate(() => refreshAll());
+  await afterBrowserReply(page, await current);
+  const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await page.locator("#persistence-status").textContent(), "");
+});
 
 test("the terminal fills the desktop work area and fits the PTY it controls", async (t) => {
   const { page, calls } = await start(t);

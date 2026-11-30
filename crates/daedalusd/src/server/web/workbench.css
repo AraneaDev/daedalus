@@ -94,6 +94,10 @@ code, kbd, .mono { color: var(--muted); overflow-wrap: anywhere; }
 .controls { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 .workbench-toolbar { justify-content: space-between; background: var(--base); }
+.connection-notice:not(:empty) {
+  flex: none; padding: var(--space-2) var(--space-3); color: var(--danger);
+  background: var(--panel); border-bottom: 1px solid var(--line); overflow-wrap: anywhere;
+}
 .workbench-toolbar button[aria-expanded="true"], #workspace-actions {
   border-color: var(--accent); background: var(--tint); color: var(--accent);
 }

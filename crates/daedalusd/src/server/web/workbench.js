@@ -62,6 +62,11 @@ function announce(message, error = false) {
   if (!error) noticeTimer = setTimeout(() => { status.textContent = ""; }, 5000);
 }
 
+function updateConnectionNotice(id, message) {
+  const notice = byId(id);
+  if (notice.textContent !== message) notice.textContent = message;
+}
+
 async function request(path, payload, mutates = false) {
   if (!token) throw new Error("Open the workbench link printed by the daemon to connect.");
   const headers = { Authorization: "Bearer " + token };
@@ -94,7 +99,7 @@ async function request(path, payload, mutates = false) {
   return body;
 }
 
-async function execute(action, fields = {}, { replayUnconfirmed = true } = {}) {
+async function execute(action, fields = {}, { replayUnconfirmed = true, includeEpoch = false } = {}) {
   const mutates = !knownReads.has(action);
   const path = "/api/v2/actions/" + action;
   const payload = { request_id: mutates ? crypto.randomUUID() : null, session_id: sessionId, request: { action, ...fields } };
@@ -116,8 +121,10 @@ async function execute(action, fields = {}, { replayUnconfirmed = true } = {}) {
     }
     reply = await request(path, payload, mutates);
   }
+  const value = reply.result.value;
+  if (includeEpoch) return { value, epoch: reply.cursor?.epoch };
   daemonEpoch = reply.cursor.epoch;
-  return reply.result.value;
+  return value;
 }
 
 function rpc(result, key) {
@@ -280,6 +287,7 @@ async function loadWorkspace() {
   renderNavigation("workspaces", entries.map(({ id, name, git_branch: branch }) => [id, name, branch]), workspaceId, chooseWorkspace);
   const workspace = workspaceId ? rpc(await execute("workspace.state", { workspace_id: workspaceId }), "WorkspaceResolved") : null;
   if (generation !== workspaceGeneration) return;
+  updateConnectionNotice("workspace-connection-status", "");
   activeWorkspace = workspace;
   renderWorkspace(workspace);
   renderActivity();
@@ -290,11 +298,12 @@ function refreshWorkspace(force = false) {
     const needsReload = force || workspaceGeneration !== stateFlightGeneration;
     return stateFlight.then(() => needsReload ? refreshWorkspace() : undefined);
   }
-  stateFlightGeneration = workspaceGeneration;
+  const generation = workspaceGeneration;
+  stateFlightGeneration = generation;
   stateFlight = loadWorkspace().catch((error) => {
-    if (error.code !== "workspace_not_found") {
-      announce(error.message, true);
-      if (!activeWorkspace) byId("empty-state").textContent = error.message;
+    if (generation === workspaceGeneration && error.code !== "workspace_not_found") {
+      updateConnectionNotice("workspace-connection-status", error.message);
+      if (!activeWorkspace) byId("empty-state").textContent = "Workspaces are unavailable.";
     }
   }).finally(() => {
     stateFlight = null;
@@ -957,8 +966,67 @@ on("workspace-actions", "click", () => {
   showDialog("workspace-menu");
 });
 
+const persistenceDescriptions = {
+  TemporarySnapshotRejected: "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.",
+  Durable: "Workspace changes are saved.",
+  NotConfigured: "Workspace persistence is not configured.",
+};
+let sessionInspectionSequence = 0;
+let persistenceConnection;
+
+async function inspectSession() {
+  const sequence = ++sessionInspectionSequence;
+  const { value, epoch } = await execute("session.inspect", {}, { includeEpoch: true });
+  return { session: value, epoch, sequence };
+}
+
+function getPersistenceConnection(epoch) {
+  if (persistenceConnection?.epoch !== epoch) {
+    persistenceConnection = { epoch, published: 0, loading: false, retryAfter: 0 };
+  }
+  return persistenceConnection;
+}
+
+function observePersistence({ session, epoch, sequence }) {
+  if (!epoch || eventCursor?.epoch !== epoch) return;
+  const connection = getPersistenceConnection(epoch);
+  if (sequence < connection.published) return;
+  connection.published = sequence;
+  const health = session.persistence_health;
+  if (health === "TemporarySnapshotRejected") {
+    updateConnectionNotice("persistence-status", persistenceDescriptions[health]);
+  } else if (health === "Durable" || health === "NotConfigured") {
+    updateConnectionNotice("persistence-status", "");
+  }
+}
+
+async function refreshPersistence(epoch, force) {
+  if (!epoch) return;
+  const connection = getPersistenceConnection(epoch);
+  if (connection.loading || (!force && (connection.published || Date.now() < connection.retryAfter))) return;
+  connection.loading = true;
+  try {
+    const inspection = await inspectSession();
+    if (inspection.epoch === epoch) observePersistence(inspection);
+    else connection.retryAfter = Date.now() + 10000;
+  } catch {
+    connection.retryAfter = Date.now() + 10000;
+  } finally {
+    connection.loading = false;
+  }
+}
+
+let diagnosticsOpening = 0;
 async function showDiagnostics() {
+  const dialog = byId("diagnostics");
+  if (dialog.open) return;
   const target = workspaceId;
+  const generation = workspaceGeneration;
+  const opening = ++diagnosticsOpening;
+  const isCurrent = () => dialog.open && opening === diagnosticsOpening && target === workspaceId && generation === workspaceGeneration;
+  const startingEpoch = eventCursor?.epoch;
+  const connectionChanged = (...replyEpochs) => new Set([startingEpoch, eventCursor?.epoch, ...replyEpochs].filter(Boolean)).size > 1;
+  const refreshMessage = "The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.";
   const results = byId("diagnostic-results");
   const status = byId("diagnostics-status");
   results.replaceChildren();
@@ -966,15 +1034,23 @@ async function showDiagnostics() {
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "diagnostics");
   else showDialog("diagnostics");
   try {
-    const [session, state] = await Promise.all([
-      execute("session.inspect"),
-      target ? execute("workspace.inspect", { workspace_id: target }) : null,
+    const [inspection, workspace] = await Promise.all([
+      inspectSession(),
+      target ? execute("workspace.inspect", { workspace_id: target }, { includeEpoch: true }) : null,
     ]);
-    if (!byId("diagnostics").open || target !== workspaceId) return;
+    if (!isCurrent()) return;
+    if (connectionChanged(inspection.epoch, workspace?.epoch)) {
+      status.textContent = refreshMessage;
+      return;
+    }
+    observePersistence(inspection);
+    const { session } = inspection;
+    const state = workspace?.value;
     const lines = [
       "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
       "Session ID · " + session.session_id,
     ];
+    if (Object.hasOwn(persistenceDescriptions, session.persistence_health)) lines.push(persistenceDescriptions[session.persistence_health]);
     if (state) lines.push(
       "Workspace ID · " + state.workspace.id,
       "Workbench revision · " + state.workbench_revision,
@@ -983,7 +1059,9 @@ async function showDiagnostics() {
     );
     results.replaceChildren(...lines.map((line) => element("li", line)));
     status.textContent = "";
-  } catch (error) { status.textContent = error.message; }
+  } catch (error) {
+    if (isCurrent()) status.textContent = connectionChanged() ? refreshMessage : error.message;
+  }
 }
 on("workspace-diagnostics", "click", () => void showDiagnostics());
 
@@ -1348,15 +1426,19 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 on("theme", "click", toggleTheme);
 
-async function refreshAll() {
-  const [events] = await Promise.allSettled([refreshEvents(), refreshWorkspace(true)]);
+async function refreshAll(forcePersistence = false) {
+  const eventRead = refreshEvents().then((page) => {
+    void refreshPersistence(page.cursor.epoch, forcePersistence);
+    return page;
+  });
+  const [events] = await Promise.allSettled([eventRead, refreshWorkspace(true)]);
   if (events.status === "fulfilled" && events.value.gap) {
     terminal.grid = null;
     resetHistory();
   }
   void pollTerminal();
 }
-on("refresh", "click", () => void refreshAll());
+on("refresh", "click", () => void refreshAll(true));
 
 const commands = byId("commands");
 const commandQuery = byId("command-query");
