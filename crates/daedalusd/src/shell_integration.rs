@@ -184,6 +184,100 @@ foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé fold
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn powershell_prompt_attributes_only_current_native_exit_codes() {
+        let dir = TempDir::new().unwrap();
+        let integration = ShellIntegration::prepare(dir.path()).unwrap();
+        let output = std::process::Command::new("pwsh")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+. $env:DAEDALUS_TEST_POWERSHELL_SCRIPT
+$ErrorActionPreference = 'Stop'
+prompt | Out-Null
+& '/bin/sh' -c 'exit 7'
+prompt | Out-Null
+& '/bin/sh' -c 'exit 7'
+prompt | Out-Null
+Get-Item -LiteralPath $env:DAEDALUS_TEST_MISSING -ErrorAction SilentlyContinue
+prompt | Out-Null
+[Console]::WriteLine("LASTEXITCODE=$global:LASTEXITCODE")
+"#,
+            ])
+            .env(
+                "DAEDALUS_TEST_POWERSHELL_SCRIPT",
+                &integration.powershell_script,
+            )
+            .env("DAEDALUS_TEST_MISSING", dir.path().join("missing"))
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            output => output.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Without a command history, only a changed native exit code can be attributed.
+        let statuses: Vec<_> = stdout
+            .match_indices("\x1b]133;D;")
+            .map(|(index, _)| {
+                stdout[index + "\x1b]133;D;".len()..]
+                    .split('\x07')
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(statuses, ["7", "1", "1"], "{stdout:?}");
+        assert!(stdout.contains("LASTEXITCODE=7"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn powershell_interactive_prompt_distinguishes_repeated_native_and_cmdlet_failures() {
+        use daedalus_vt::SemanticEvent::CommandFinished;
+        let Ok(shell) = std::process::Command::new("pwsh").arg("--version").output() else {
+            return;
+        };
+        assert!(shell.status.success());
+
+        const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+        let (events, _) = run_interactive_shell(
+            "pwsh",
+            "",
+            &[
+                (PROMPT_END, 1, b"& '/bin/sh' -c 'exit 7'\r"),
+                (PROMPT_END, 2, b"& '/bin/sh' -c 'exit 7'\r"),
+                (
+                    PROMPT_END,
+                    3,
+                    b"Get-Item -LiteralPath './missing' -ErrorAction SilentlyContinue\r",
+                ),
+                (PROMPT_END, 4, b"& '/bin/sh' (throw 'before executing')\r"),
+                (
+                    PROMPT_END,
+                    5,
+                    b"if ($global:LASTEXITCODE -eq 7) { 'preserved' } else { throw 'changed' }\r",
+                ),
+                (PROMPT_END, 6, b""),
+            ],
+        );
+        let codes = events
+            .into_iter()
+            .filter_map(|event| match event {
+                CommandFinished { exit_code } => Some(exit_code),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(codes, [7, 7, 1, 1, 0]);
+    }
+
     #[test]
     fn prepares_powershell_script_and_builds_launch_specs_for_pwsh_and_powershell() {
         let dir = TempDir::new().unwrap();
@@ -455,7 +549,13 @@ foreach ($path in @('\\server\share name\literal%20;é', 'C:\Users\Résumé fold
         let deadline = Instant::now() + Duration::from_secs(5);
         while next < steps.len() && Instant::now() < deadline {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
-                all_events.extend(vt.feed(&chunk));
+                for event in vt.feed(&chunk) {
+                    if let daedalus_vt::SemanticEvent::TerminalReply(bytes) = &event {
+                        spawned.writer.write_all(bytes).unwrap();
+                        spawned.writer.flush().unwrap();
+                    }
+                    all_events.push(event);
+                }
                 output.extend_from_slice(&chunk);
                 let (marker, count, input) = steps[next];
                 if output

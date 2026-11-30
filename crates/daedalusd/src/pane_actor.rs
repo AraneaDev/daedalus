@@ -564,6 +564,7 @@ struct PaneOutput {
     detector: Option<AgentStateDetector>,
     seq: u64,
     dirty: bool,
+    runner_metadata_dirty: bool,
     events: broadcast::Sender<ServerEvent>,
 }
 
@@ -603,6 +604,7 @@ impl PaneOutput {
             detector: (role == PaneRole::Agent).then(AgentStateDetector::new),
             seq: 0,
             dirty: false,
+            runner_metadata_dirty: false,
             events,
         }
     }
@@ -660,22 +662,54 @@ impl PaneOutput {
         }
     }
 
+    fn tick_runner_metadata(&mut self) {
+        let insight = self.tracker.runner_insight();
+        self.runner_metadata_dirty |= match &self.last_frame {
+            Some(old) => old.insight != insight,
+            None => {
+                self.direct_runner.is_some()
+                    && insight.is_some_and(|insight| insight.elapsed_secs > 0)
+            }
+        };
+    }
+
     fn flush_delta(&mut self) {
-        if self.dirty {
-            self.dirty = false;
+        if self.dirty || self.runner_metadata_dirty {
+            let grid_dirty = std::mem::take(&mut self.dirty);
+            let metadata_dirty = std::mem::take(&mut self.runner_metadata_dirty);
             let received_output = std::mem::take(&mut self.received_output);
             let insight = self.tracker.runner_insight();
             let activity = self.tracker.activity().cloned();
             let seq = self.seq + 1;
-            let grid = self
-                .tracker
-                .engine_mut()
-                .take_dirty_delta(self.pane_id, seq);
-            let update = grid.or_else(|| {
-                self.last_frame
-                    .as_ref()
-                    .filter(|old| old.insight != insight || old.activity != activity)
-                    .cloned()
+            let grid = grid_dirty
+                .then(|| {
+                    self.tracker
+                        .engine_mut()
+                        .take_dirty_delta(self.pane_id, seq)
+                })
+                .flatten();
+            let update = grid.or_else(|| match &self.last_frame {
+                Some(old) if old.insight != insight || old.activity != activity => {
+                    Some(old.clone())
+                }
+                None if metadata_dirty => {
+                    // Leave the engine's initial grid dirtiness pending for real terminal output.
+                    let snapshot = self.tracker.engine().snapshot(self.pane_id, seq);
+                    Some(GridDelta {
+                        terminal_modes: snapshot.terminal_modes,
+                        pane_id: self.pane_id,
+                        seq,
+                        cols: snapshot.cols,
+                        rows: snapshot.rows,
+                        cursor: snapshot.cursor,
+                        dirty_rows: Vec::new(),
+                        history_generation: snapshot.history_generation,
+                        scrollback_len: Some(snapshot.scrollback_len),
+                        insight: None,
+                        activity: None,
+                    })
+                }
+                _ => None,
             });
             if let Some(mut delta) = update {
                 self.seq = seq;
@@ -1085,12 +1119,12 @@ async fn run_pane_actor(
                     }
                 }
             }
-            _ = delta_tick.tick(), if output.dirty => {
+            _ = delta_tick.tick(), if output.dirty || output.runner_metadata_dirty => {
                 output.flush_delta();
             }
             _ = agent_tick.tick(), if output.detector.is_some() || (role==PaneRole::Runner && pty_open) => {
-                if role==PaneRole::Runner && output.last_frame.as_ref().is_some_and(|old|old.insight!=output.tracker.runner_insight()) {
-                    output.dirty=true;
+                if role==PaneRole::Runner && pty_open {
+                    output.tick_runner_metadata();
                 }
                 if let Some(detector) = output.detector.as_mut() {
                     let state = detector.observe_tick(Instant::now());

@@ -1251,17 +1251,23 @@ impl Registry {
             return Ok(None);
         };
 
-        let ws_root = self
+        let checkout_root = self
             .workspaces
             .read()
             .await
             .get(&handle.workspace_id())
-            .map(|ws| ws.root_dir.clone());
-        let context_dir = ws_root.or_else(|| trace.cwd.clone());
-
-        if let Some(dir) = context_dir
-            && let Ok((git_branch, git_diff_stat)) =
-                tokio::task::spawn_blocking(move || worktree::git_failure_context(&dir)).await
+            .map(|ws| {
+                ws.registered_checkout_root
+                    .as_ref()
+                    .unwrap_or(&ws.canonical_root_dir)
+                    .clone()
+            });
+        let captured_dir = trace.cwd.clone();
+        if let Some(root) = checkout_root
+            && let Ok((git_branch, git_diff_stat)) = tokio::task::spawn_blocking(move || {
+                worktree::workspace_git_failure_context(&root, captured_dir.as_deref())
+            })
+            .await
         {
             trace.git_branch = git_branch;
             trace.git_diff_stat = git_diff_stat;
@@ -2947,6 +2953,159 @@ mod tests {
         assert_eq!(exit_code, Some(42));
         assert!(registry.get_pane(summary.id).await.is_ok());
         assert!(registry.monitor_targets().await[0].root_pids.is_empty());
+        registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn silent_direct_runner_publishes_elapsed_metadata_without_output() {
+        let dir = TempDir::new().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let cargo = dir.path().join("cargo");
+        std::fs::write(&cargo, "#!/bin/sh\nexec sleep 6\n").unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let registry = test_registry(dir.path());
+        let ws = registry
+            .create_workspace("silent".into(), dir.path().to_path_buf(), HashMap::new())
+            .await
+            .unwrap();
+        let mut events = registry.subscribe_events();
+        let pane = registry
+            .spawn_pane(
+                ws.id,
+                PaneRole::Runner,
+                Some(vec![
+                    cargo.to_string_lossy().into_owned(),
+                    "+stable".into(),
+                    "test".into(),
+                ]),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            pane.launch_preset.as_deref(),
+            Some(daedalus_proto::CARGO_TEST_PRESET)
+        );
+        let handle = registry.get_pane(pane.id).await.unwrap();
+        let initial = handle.snapshot().await.unwrap();
+        let activity = registry.read_activity(ws.id, None).await.unwrap();
+        assert_eq!(initial.seq, 0);
+
+        let updates = tokio::time::timeout(Duration::from_secs(4), async {
+            let mut updates = Vec::new();
+            while updates.len() < 2 {
+                if let ServerEvent::GridDelta(delta) = events.recv().await.unwrap()
+                    && delta.pane_id == pane.id
+                    && delta
+                        .insight
+                        .as_ref()
+                        .is_some_and(|insight| insight.elapsed_secs >= 1)
+                {
+                    updates.push(delta);
+                }
+            }
+            updates
+        })
+        .await;
+        let after = registry.read_activity(ws.id, None).await.unwrap();
+        let replay = handle.updates(Some(initial.seq)).await.unwrap();
+        registry.close_all().await;
+        let updates =
+            updates.expect("silent Runner should publish two elapsed updates before exit");
+        assert!(updates.iter().all(|update| update.dirty_rows.is_empty()));
+        assert_eq!(updates[0].seq, initial.seq + 1);
+        assert_eq!(updates[1].seq, initial.seq + 2);
+        assert!(replay.deltas.starts_with(&updates));
+        assert_eq!(after.cursor, activity.cursor);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failure_trace_uses_captured_git_directory_only_inside_checkout() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        fn git_repo(path: &std::path::Path, branch: &str) {
+            std::fs::create_dir_all(path).unwrap();
+            let git = |args: &[&str]| {
+                let out = Command::new("git")
+                    .current_dir(path)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+            };
+            git(&["init", "-b", branch]);
+            git(&[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "fixture",
+            ]);
+        }
+
+        let dir = TempDir::new().unwrap();
+        let outer = dir.path().join("outer");
+        let nested = outer.join("nested");
+        let outside = dir.path().join("outside");
+        let alias = outer.join("escape");
+        git_repo(&outer, "outer");
+        git_repo(&nested, "inner");
+        git_repo(&outside, "outside");
+        symlink(&outside, &alias).unwrap();
+        std::fs::write(nested.join("inner-note.txt"), "inner").unwrap();
+        std::fs::write(outside.join("outside-note.txt"), "outside").unwrap();
+        let registry = test_registry(dir.path());
+        let ws = registry
+            .create_workspace("trace".into(), outer, HashMap::new())
+            .await
+            .unwrap();
+
+        for (captured, expected_branch) in
+            [(&nested, "inner"), (&outside, "outer"), (&alias, "outer")]
+        {
+            let pane = registry
+                .spawn_pane(
+                    ws.id,
+                    PaneRole::Runner,
+                    Some(vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        r#"printf '\033]7;file://localhost%s\007' "$1"; exit 7"#.into(),
+                        "fixture".into(),
+                        captured.to_string_lossy().into_owned(),
+                    ]),
+                    None,
+                    80,
+                    24,
+                    HashMap::new(),
+                )
+                .await
+                .unwrap();
+            let trace = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    if let Some(trace) = registry.get_failure_trace(pane.id).await.unwrap() {
+                        break trace;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(trace.cwd.as_deref(), Some(captured.as_path()));
+            assert_eq!(trace.git_branch.as_deref(), Some(expected_branch));
+            let stat = trace.git_diff_stat.as_deref().unwrap_or_default();
+            assert_eq!(stat.contains("inner-note.txt"), expected_branch == "inner");
+            assert!(!stat.contains("outside-note.txt"));
+        }
         registry.close_all().await;
     }
 

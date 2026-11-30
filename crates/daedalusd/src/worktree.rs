@@ -3,6 +3,7 @@ mod git_command;
 mod observation;
 
 pub use failure_context::git_failure_context;
+pub(crate) use failure_context::workspace_git_failure_context;
 use git_command::{GIT_TIMEOUT, run_git_with_timeout, run_git_with_timeout_for};
 pub(crate) use observation::{GitObservation, git_observation, probe_git_status_and_branch};
 pub use observation::{current_branch, git_workspace_status, git_workspace_status_and_branch};
