@@ -25,7 +25,8 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId, default_socket_path};
 use daedalus_ui::bridge::{BridgeConfig, UiCommand, UiEvent, UiEventSink};
 use daedalus_ui::config::UiConfig;
 use daedalus_ui::input::{
-    KeyRepeatGuard, UiAction, filter_modal_text, translate_overlay_key, windows_terminal_shortcut,
+    KeyRepeatGuard, UiAction, filter_modal_text, translate_overlay_key_with_modes,
+    windows_terminal_shortcut,
 };
 use daedalus_ui::layout::overlays::picker_row_stride;
 use daedalus_ui::layout::{HitTarget, hit_test};
@@ -53,6 +54,7 @@ enum ScrollTarget {
     Recipients,
     Actions,
     Pane(PaneId),
+    TerminalMouse(PaneId),
 }
 
 #[derive(Default)]
@@ -159,7 +161,7 @@ struct DaedalusApp {
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
     diagnostic_ticket: Option<(WorkspaceId, uuid::Uuid)>,
-    runner_failure_ticket: Option<(WorkspaceId, PaneId, uuid::Uuid)>,
+    runner_failure_ticket: Option<dialog_actions::RunnerFailureReview>,
     diagnostic_report: Option<(WorkspaceId, daedalus_ui::bridge::DiagnosticReport)>,
     focused: bool,
     occluded: bool,
@@ -741,12 +743,18 @@ impl DaedalusApp {
             None
         };
         let action = terminal_shortcut.unwrap_or_else(|| {
-            translate_overlay_key(
+            let modes = self
+                .state
+                .focused_pane_id()
+                .and_then(|id| self.state.panes.get(&id))
+                .map_or_else(Default::default, |pane| pane.terminal_modes);
+            translate_overlay_key_with_modes(
                 logical_key,
                 text,
                 self.modifiers,
                 overlay,
                 cfg!(target_os = "macos"),
+                modes,
             )
         });
         let action = self.key_repeats.press(physical_key, repeat, action);
@@ -1064,10 +1072,9 @@ impl DaedalusApp {
             return;
         }
 
-        if layout
-            .preview_panel(&self.state, scale_factor)
-            .is_some_and(|rect| rect.contains(self.pointer.position.0, self.pointer.position.1))
-        {
+        let preview =
+            pointer::preview_at(&layout, &self.state, scale_factor, self.pointer.position);
+        if matches!(preview, Some(pointer::PreviewTarget::Panel)) {
             return;
         }
         if let Some(list) = layout.sidebar_content.as_ref()
@@ -1087,7 +1094,7 @@ impl DaedalusApp {
             return;
         }
 
-        let target_role = match hit_test(
+        let target = hit_test(
             &layout,
             self.state.workspaces.len(),
             scale_factor,
@@ -1095,7 +1102,14 @@ impl DaedalusApp {
             cell_h,
             self.pointer.position.0,
             self.pointer.position.1,
-        ) {
+        );
+        if preview.is_none()
+            && let HitTarget::PaneViewport { role, col, row } = target
+            && self.report_terminal_wheel(role, (col, row), delta, cell_h)
+        {
+            return;
+        }
+        let target_role = match target {
             HitTarget::PaneViewport { role, .. }
             | HitTarget::PaneHeader(role)
             | HitTarget::PaneHeaderAction(role) => Some(role),

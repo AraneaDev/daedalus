@@ -485,13 +485,15 @@ async function start(t, workspace = userWorkspace, configurePage) {
           break;
         }
         const output = paneOutput.get(data.pane_id);
+        const terminalModes = state.applicationCursor == null ? snapshot.terminal_modes :
+          { ...snapshot.terminal_modes, application_cursor: state.applicationCursor };
         const activeSnapshot = {
-          ...snapshot, pane_id: data.pane_id,
+          ...snapshot, pane_id: data.pane_id, terminal_modes: terminalModes,
           rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
         };
         if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
         else if (data.after == null && !state.snapshotFallback) value.snapshot = activeSnapshot;
-        else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [delta];
+        else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [{ ...delta, terminal_modes: terminalModes }];
         result = { type: "terminal", value };
         break;
       }
@@ -1021,6 +1023,76 @@ test("input availability follows exited, live and unselected panes immediately",
   state.workspace = { ...workspace, panes: [] };
   await page.evaluate(() => refreshWorkspace(true));
   assert.equal(await page.locator("#terminal-capture").getAttribute("readonly"), "");
+});
+
+test("terminal cursor keys honor application mode in snapshots and deltas", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => { state.applicationCursor = true; });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text").waitFor();
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  const bytes = () => calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .map(({ request }) => Buffer.from(request.data).toString()).join("");
+  for (const key of ["ArrowUp", "ArrowDown", "ArrowRight", "ArrowLeft", "Home", "End",
+    "Shift+ArrowUp", "Control+Home", "Alt+End"]) await capture.press(key);
+  const application = "\x1bOA\x1bOB\x1bOC\x1bOD\x1bOH\x1bOF\x1b[1;2A\x1b[1;5H\x1b[1;3F";
+  await poll(() => bytes().length >= application.length);
+  assert.equal(bytes(), application);
+  state.applicationCursor = false;
+  state.sendDelta = true;
+  await output.getByText("Delta arrived").waitFor();
+  for (const key of ["ArrowUp", "Home", "End"]) await capture.press(key);
+  const normal = "\x1b[A\x1b[H\x1b[F";
+  await poll(() => bytes().length >= application.length + normal.length);
+  assert.equal(bytes(), application + normal);
+});
+
+test("an exited terminal keeps keyboard Find, Copy, and history review without PTY writes", async (t) => {
+  const workspace = structuredClone(userWorkspace);
+  workspace.panes[1].status = { exited: { code: 0 } };
+  const { page, calls } = await start(t, workspace);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-" + secondPane).click();
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text").waitFor();
+  const capture = page.getByRole("textbox", { name: "Interactive terminal" });
+  assert(await capture.evaluate((node) => node.readOnly));
+  const find = page.getByLabel("Find terminal text");
+  for (const key of ["Control+f", "Meta+f"]) {
+    await capture.press(key);
+    assert(await find.isVisible());
+    await find.press("Escape");
+    assert(!await find.isVisible());
+  }
+
+  await capture.focus();
+  await output.getByText("Rendered live row", { exact: true }).evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await page.keyboard.press("Control+c");
+  await page.getByTestId("workbench-status").getByText("Terminal selection copied.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Rendered live row");
+  await page.evaluate(() => getSelection().removeAllRanges());
+
+  await capture.press("Shift+PageUp");
+  await output.getByText("Earlier row", { exact: true }).waitFor();
+  const history = calls.find(({ request }) => request.action === "terminal.scrollback");
+  assert.equal(history.request.pane_id, secondPane);
+  await capture.press("Shift+PageDown");
+  await output.getByText("Initial text").waitFor();
+  await capture.press("x");
+  await capture.press("Enter");
+  await capture.press("ArrowUp");
+  await capture.press("Control+c");
+  await capture.evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "attempted paste");
+    node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data, cancelable: true }));
+  });
+  await page.waitForTimeout(75);
+  assert(!calls.some(({ request }) => ["terminal.input", "terminal.send_bytes", "terminal.paste"].includes(request.action)));
 });
 
 test("a passive browser applies daemon terminal updates and sends ordered PTY input", async (t) => {
@@ -4261,6 +4333,47 @@ for (const inFlight of [false, true]) {
     assert.equal(await draft.inputValue(), "Unsaved draft");
     await editor.getByRole("button", { name: "Back to Settings" }).click();
     await settings.getByRole("heading", { name: "Current daemon template" }).waitFor();
+  });
+}
+
+for (const trigger of ["library refresh", "baseline adoption"]) {
+  test(`template Remove focus stays with its template during ${trigger}`, async (t) => {
+    const first = { id: "first-template", name: "First template", definition: { display: { elements: [] } } };
+    const second = { ...first, id: "second-template", name: "Second template" };
+    const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+      state.library = { revision: 2, templates: [first, second] };
+    });
+    await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
+    await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    if (trigger === "baseline adoption") {
+      await page.route("**/api/v2/actions/settings.get", async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      }, { times: 1 });
+    }
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const tab = settings.getByRole("button", { name: "Templates", exact: true });
+    await tab.click();
+    const card = settings.locator("#template-settings-list article").filter({ hasText: second.name });
+    const remove = card.getByRole("button", { name: "Remove template" });
+    await remove.focus();
+    if (trigger === "baseline adoption") {
+      release();
+      await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
+    } else {
+      state.library = { revision: 3, templates: [first, second] };
+      await page.evaluate(() => refreshLibrary());
+    }
+    assert(await remove.evaluate((node) => node === document.activeElement));
+    state.library = { revision: 4, templates: [first] };
+    await page.evaluate(() => refreshLibrary());
+    assert(await tab.evaluate((node) => node === document.activeElement));
+    assert(!calls.some(({ request }) => request.action === "widget.template.update"));
   });
 }
 

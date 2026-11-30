@@ -1,7 +1,7 @@
 mod assignments;
 
 use super::DaedalusApp;
-use daedalus_proto::{PaneRole, WorkspaceId};
+use daedalus_proto::{ClientMessage, PaneRole, WorkspaceId};
 use daedalus_ui::{
     assignments::Assignment,
     bridge::{AssignmentLaunch, UiCommand, WorkbenchOperation},
@@ -200,6 +200,16 @@ impl DaedalusApp {
                 return;
             }
             SettingsAction::Workbench { operation, request } => {
+                if let ClientMessage::SetAgentState { pane_id, .. } = request.as_ref()
+                    && (pane_id.is_none()
+                        || *pane_id != self.current_diagnostic_agent().map(|(id, _)| id))
+                {
+                    self.sync_diagnostic_agent();
+                    self.state.settings.error =
+                        Some("The selected Agent changed. Choose its status again.".into());
+                    self.request_redraw();
+                    return;
+                }
                 if let Some(id) = self.state.settings.widget_workspace {
                     self.request_workbench_as(id, operation, *request);
                 }

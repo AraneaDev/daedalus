@@ -258,6 +258,140 @@ mod tests {
     }
 
     #[test]
+    fn cursor_save_restores_location_rendition_and_pending_wrap() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 4,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            vt.feed(b"\x1b[31;44;1mA\x1b7\x1b[2;1H\x1b[0mB\x1b8C");
+            let snap = vt.snapshot(pane, 1);
+            let (first, restored) = (&snap.rows_data[0].cells[0], &snap.rows_data[0].cells[1]);
+            assert_eq!(restored.text, "C");
+            assert_eq!(
+                (restored.fg, restored.bg, restored.flags),
+                (first.fg, first.bg, first.flags)
+            );
+            assert!(restored.flags.contains(CellFlags::BOLD));
+            assert_eq!(snap.rows_data[1].cells[0].text, "B");
+
+            vt.feed(b"\x1bcABCDE\x1b7\x1b[2;2H\x1b8Z");
+            let snap = vt.snapshot(pane, 2);
+            assert_eq!(snap.rows_data[0].cells[4].text, "E");
+            assert_eq!(snap.rows_data[1].cells[0].text, "Z");
+
+            vt.feed(b"\x1bc\x1b[2;3H\x1b[31m\x1b8N");
+            let snap = vt.snapshot(pane, 3);
+            assert_eq!(snap.rows_data[0].cells[0].text, "N");
+            assert_eq!(snap.rows_data[0].cells[0].fg, Color::Default);
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn builtin_cursor_save_is_independent_in_the_alternate_screen() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 8,
+            rows: 3,
+            scrollback_limit: 4,
+        });
+        vt.feed(b"A\x1b7\x1b[2;3H\x1b[?1049hALT\x1b7\x1b[3;4H\x1b8B");
+        assert_eq!(vt.row_text_from(0, 0).trim_end(), "ALTB");
+        vt.feed(b"\x1b[?1049l\x1b8C");
+        assert_eq!(vt.row_text_from(0, 0).trim_end(), "AC");
+    }
+
+    #[test]
+    fn cursor_motion_cancels_pending_wrap_at_the_visible_column() {
+        let config = VtConfig {
+            cols: 5,
+            rows: 3,
+            scrollback_limit: 4,
+        };
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            let cases: &[(&[u8], [&str; 3])] = &[
+                (b"ABCDE\x08Z", ["ABCZE", "", ""]),
+                (b"ABCDE\x1b[DZ", ["ABCZE", "", ""]),
+                (b"ABCDE\x1b[BZ", ["ABCDE", "    Z", ""]),
+                (b"\x1b[2;1HABCDE\x1b[AZ", ["    Z", "ABCDE", ""]),
+                (b"ABCDE\nZ", ["ABCDE", "    Z", ""]),
+            ];
+            for (input, expected) in cases {
+                vt.feed(b"\x1bc");
+                vt.feed(input);
+                let actual: Vec<_> = vt
+                    .snapshot(pane, 1)
+                    .rows_data
+                    .into_iter()
+                    .map(|row| {
+                        row.cells
+                            .into_iter()
+                            .map(|cell| cell.text)
+                            .collect::<String>()
+                            .trim_end()
+                            .to_owned()
+                    })
+                    .collect();
+                assert_eq!(actual, *expected, "input: {input:?}");
+            }
+        };
+        check(&mut BuiltinVt::new(config));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(config));
+    }
+
+    #[test]
+    fn application_cursor_mode_emits_mode_only_updates_and_resets() {
+        let check = |vt: &mut dyn VtEngine| {
+            let pane = PaneId::new();
+            vt.take_dirty_delta(pane, 0);
+            vt.feed(b"\x1b[?");
+            assert!(!vt.terminal_modes().application_cursor);
+            vt.feed(b"1h\x1b=");
+            let enabled = vt.take_dirty_delta(pane, 1).unwrap();
+            assert!(enabled.dirty_rows.is_empty());
+            assert!(enabled.terminal_modes.application_cursor);
+            assert!(vt.snapshot(pane, 1).terminal_modes.application_cursor);
+            vt.feed(b"\x1b[?1l\x1b>");
+            assert!(
+                !vt.take_dirty_delta(pane, 2)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+            vt.feed(b"\x1b[?1h");
+            assert!(
+                vt.take_dirty_delta(pane, 3)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+            vt.feed(b"\x1b[!p");
+            assert!(
+                !vt.take_dirty_delta(pane, 4)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+            vt.feed(b"\x1b[?1h\x1bc");
+            assert!(
+                !vt.take_dirty_delta(pane, 5)
+                    .unwrap()
+                    .terminal_modes
+                    .application_cursor
+            );
+        };
+        check(&mut BuiltinVt::new(VtConfig::default()));
+        #[cfg(feature = "ghostty-vt")]
+        check(&mut ghostty::GhosttyVt::new(VtConfig::default()));
+    }
+
+    #[test]
     fn anchored_history_uses_physical_order_after_partial_scrolling() {
         let mut vt = BuiltinVt::new(VtConfig {
             cols: 8,
@@ -1154,6 +1288,7 @@ mod input_mode_tests {
                     mouse: MouseTracking::Button,
                     sgr_mouse: true,
                     bracketed_paste: true,
+                    ..TerminalModes::default()
                 }
             );
             assert_eq!(vt.snapshot(pane, 1).terminal_modes, delta.terminal_modes);

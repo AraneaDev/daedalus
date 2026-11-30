@@ -14,6 +14,7 @@ pub(super) struct Lane {
     setup: Option<Inspection>,
     diagnostics: Option<Inspection>,
     activity: Option<Inspection>,
+    failure: Option<Inspection>,
 }
 
 struct Inspection(JoinHandle<UiEvent>);
@@ -26,7 +27,10 @@ impl Drop for Inspection {
 
 impl Lane {
     pub(super) fn has_jobs(&self) -> bool {
-        self.setup.is_some() || self.diagnostics.is_some() || self.activity.is_some()
+        self.setup.is_some()
+            || self.diagnostics.is_some()
+            || self.activity.is_some()
+            || self.failure.is_some()
     }
 
     pub(super) async fn complete(&mut self) -> Option<UiEvent> {
@@ -39,6 +43,7 @@ impl Lane {
             event = receive(&mut self.setup), if self.setup.is_some() => event,
             event = receive(&mut self.diagnostics), if self.diagnostics.is_some() => event,
             event = receive(&mut self.activity), if self.activity.is_some() => event,
+            event = receive(&mut self.failure), if self.failure.is_some() => event,
             else => None,
         }
     }
@@ -121,6 +126,35 @@ impl Lane {
                             UiEvent::ActivityRead { token, page }
                         }
                         _ => UiEvent::ActivityReadFailed(token),
+                    }
+                })));
+            }
+            UiCommand::InspectFailureTrace { pane_id, ticket } => {
+                let (pane_id, ticket) = (*pane_id, *ticket);
+                let request = conn.prepare_background(ClientMessage::GetFailureTrace { pane_id });
+                let endpoint = endpoint.to_owned();
+                let auth_token = auth_token.map(str::to_owned);
+                self.failure = Some(Inspection(tokio::spawn(async move {
+                    let read = background_rpc::request(
+                        &endpoint,
+                        auth_token.as_deref(),
+                        "Runner failure details",
+                        request,
+                    );
+                    let result = match tokio::time::timeout(INSPECTION_TIMEOUT, read).await {
+                        Ok(Ok(ResponsePayload::FailureTrace(trace)))
+                            if trace.as_ref().is_none_or(|trace| trace.pane_id == pane_id) =>
+                        {
+                            Ok(trace)
+                        }
+                        Ok(Ok(_)) => Err("Unexpected reply to Runner failure details.".into()),
+                        Ok(Err(error)) => Err(error),
+                        Err(_) => Err("Runner failure details timed out.".into()),
+                    };
+                    UiEvent::RunnerFailureTrace {
+                        pane_id,
+                        ticket,
+                        result: Box::new(result),
                     }
                 })));
             }

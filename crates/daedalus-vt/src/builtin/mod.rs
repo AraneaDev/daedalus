@@ -233,6 +233,12 @@ impl Perform for PerformerState {
         if crate::terminal_modes::is_full_reset(intermediates, ignore, byte) {
             self.grid.reset();
             self.last_graphic = None;
+        } else if !ignore && intermediates.is_empty() {
+            match byte {
+                b'7' => self.grid.save_cursor(),
+                b'8' => self.grid.restore_cursor(),
+                _ => {}
+            }
         }
     }
 

@@ -507,6 +507,9 @@ impl DaedalusApp {
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
+        if self.state.settings.open {
+            self.sync_diagnostic_agent();
+        }
         self.pointer.retire_selection_gestures(&self.state);
         self.flush_due_resizes(false);
         self.request_redraw();

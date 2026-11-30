@@ -8,6 +8,10 @@ pub(crate) fn apply_dec_mode(
     ignore: bool,
     action: char,
 ) {
+    if !ignore && intermediates == b"!" && action == 'p' {
+        modes.application_cursor = false;
+        return;
+    }
     if ignore || intermediates != b"?" || !matches!(action, 'h' | 'l') {
         return;
     }
@@ -17,6 +21,10 @@ pub(crate) fn apply_dec_mode(
             continue;
         };
         let tracking = match mode {
+            1 => {
+                modes.application_cursor = enabled;
+                continue;
+            }
             9 => MouseTracking::Press,
             1000 => MouseTracking::Button,
             1002 => MouseTracking::Drag,

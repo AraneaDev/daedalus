@@ -488,6 +488,8 @@ pub struct TerminalModes {
     pub mouse: MouseTracking,
     pub sgr_mouse: bool,
     pub bracketed_paste: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub application_cursor: bool,
 }
 
 impl TerminalModes {

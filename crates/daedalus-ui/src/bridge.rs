@@ -1017,7 +1017,8 @@ async fn handle_command(
     match cmd {
         UiCommand::InspectSetup { .. }
         | UiCommand::InspectDiagnostics { .. }
-        | UiCommand::ReadActivity { .. } => {
+        | UiCommand::ReadActivity { .. }
+        | UiCommand::InspectFailureTrace { .. } => {
             unreachable!("inspections use the background lane")
         }
         UiCommand::ApplySetup {
@@ -1073,19 +1074,6 @@ async fn handle_command(
         }
         UiCommand::ReadActionEvents { .. } => {
             unreachable!("activity events use the separate session lane")
-        }
-        UiCommand::InspectFailureTrace { pane_id, ticket } => {
-            let result = match conn.call(ClientMessage::GetFailureTrace { pane_id }).await {
-                Ok(ResponsePayload::FailureTrace(trace)) => Ok(trace),
-                Ok(_) => Err("Unexpected reply to Runner failure details.".into()),
-                Err(RpcError::Proto(error)) => Err(error.to_string()),
-                Err(error) => return Err(error),
-            };
-            sink.emit(UiEvent::RunnerFailureTrace {
-                pane_id,
-                ticket,
-                result: Box::new(result),
-            });
         }
         UiCommand::Workbench {
             workspace_id,

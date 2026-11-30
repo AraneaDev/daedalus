@@ -703,6 +703,13 @@ impl TextRenderer {
         }
     }
 
+    pub(super) fn publish_recap(&self, presented: &mut super::PresentedRecap, state: &AppState) {
+        let workspace = state
+            .active_workspace_id
+            .filter(|_| self.recap_drawn && !state.has_input_overlay());
+        presented.publish(workspace, &self.recap_targets);
+    }
+
     pub fn trim_atlas(&mut self) {
         self.atlas.trim();
     }
@@ -969,6 +976,105 @@ mod tests {
         assert!(!renderer.has_modal_text);
         assert!(renderer.modal_items.is_empty());
         assert_eq!(renderer.pane_buffers[&agent].rows[0].lines[0].text(), "zbc");
+    }
+
+    #[test]
+    fn r10_persistence_banner_keeps_painted_recap_and_activity_acknowledgement() {
+        use crate::activity_history::ActivityHistory;
+        use crate::bridge::UiCommand;
+        use crate::renderer::tests::make_state_with_agent_row;
+        use daedalus_proto::{
+            ActivityCursor, ActivityEntry, ActivityKind, ActivityPage, PaneRole, PersistenceHealth,
+        };
+
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            1200,
+            800,
+            1.,
+            14.,
+            None,
+        );
+        let (mut state, mut layout) = make_state_with_agent_row();
+        let workspace = state.active_workspace_id;
+        let workspace_id = workspace.unwrap();
+        let pane_id = state.focused_pane_id().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut activity =
+            ActivityHistory::new(&temp.path().join("profile"), &temp.path().join("daemon"));
+        activity.connection(true);
+        activity.visit(workspace);
+        let now = std::time::Instant::now();
+        let Some(UiCommand::ReadActivity { token, .. }) = activity.request(now) else {
+            panic!("visible Activity should request a page");
+        };
+        let page = ActivityPage {
+            workspace_id,
+            cursor: ActivityCursor {
+                epoch: workspace_id,
+                seq: 1,
+            },
+            gap: false,
+            entries: vec![ActivityEntry {
+                seq: 1,
+                at_ms: 1,
+                kind: ActivityKind::Command {
+                    pane_id,
+                    role: PaneRole::Agent,
+                    exit_code: 0,
+                },
+            }],
+        };
+        assert!(activity.received(token, &page).is_some());
+        activity.changed(workspace_id);
+        state.recap.select(workspace);
+        state.recap.focus(true);
+        state.recap.journal(&page, false, false, &state.panes);
+        state.persistence_health = Some(PersistenceHealth::TemporarySnapshotRejected);
+        layout.banner = Some(Rect::new(800., 700., 350., 28.));
+        let mut painted = super::super::PresentedRecap::default();
+        renderer.prepare(
+            &device,
+            &queue,
+            &mut state,
+            &layout,
+            &Theme::dark(),
+            1200.,
+            800.,
+        );
+        renderer.publish_recap(&mut painted, &state);
+        assert!(renderer.has_modal_text);
+        assert!(
+            painted
+                .targets_for(workspace)
+                .iter()
+                .any(|(_, row)| row.pane == Some(pane_id))
+        );
+        if painted.visible_for(workspace) {
+            activity.presented();
+        }
+        assert!(
+            activity
+                .request(now + std::time::Duration::from_secs(30))
+                .is_some()
+        );
+
+        state.settings.open = true;
+        renderer.prepare(
+            &device,
+            &queue,
+            &mut state,
+            &layout,
+            &Theme::dark(),
+            1200.,
+            800.,
+        );
+        renderer.publish_recap(&mut painted, &state);
+        assert!(painted.targets_for(workspace).is_empty());
+        assert!(!painted.visible_for(workspace));
     }
 
     #[test]

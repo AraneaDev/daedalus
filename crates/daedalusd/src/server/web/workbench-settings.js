@@ -428,7 +428,7 @@ function currentDefinition(document, widget) {
   return widget.definition ?? document.templates.find(({ id }) => id === widget.template)?.definition;
 }
 
-function stableList(parent, signature, render, selector = "button, input, select, a[href], summary") {
+function stableList(parent, signature, render, selector = "button, input, select, a[href], summary", focusFallback = parent) {
   if (parent.dataset.signature === signature) return;
   const active = document.activeElement;
   const focused = parent.contains(active) && active.matches(selector);
@@ -443,11 +443,8 @@ function stableList(parent, signature, render, selector = "button, input, select
   if (focusedKey) {
     const replacement = [...parent.querySelectorAll(selector)]
       .find((control) => !control.disabled && key(control) === focusedKey);
-    if (replacement) replacement.focus({ preventScroll: true });
-    else {
-      parent.tabIndex = -1;
-      parent.focus({ preventScroll: true });
-    }
+    if (!replacement && focusFallback === parent) parent.tabIndex = -1;
+    (replacement ?? focusFallback).focus({ preventScroll: true });
   }
 }
 
@@ -866,29 +863,37 @@ async function refreshLibrary() {
     if (isCurrent() && libraryConnectionIsCurrent(connection)) settingsStatus(error.message);
   }
 }
+function templateAction(key, label, run, action) {
+  const control = button(label, run, action);
+  control.dataset.focusKey = key;
+  return control;
+}
+
 function renderLibrary() {
   const parent = byId("template-settings-list");
+  const templatesTab = byId("settings-sections").querySelector('[data-settings-section="templates"]');
   const connection = currentLibraryConnection();
   const templates = connection.library?.templates ?? [];
   const canInstantiate = Boolean(browserSettings.workspace && browserSettings.baseline);
   const signature = stringifyWorkbenchJson([connection.epoch, connection.library?.revision, templates, browserSettings.workspace, canInstantiate]);
   stableList(parent, signature, () => templates.length ? templates.map((template) => {
     const card = element("article");
+    card.dataset.focusGroup = template.id;
     card.append(element("h3", template.name), element("p", template.id));
     const controls = element("div");
     controls.className = "controls";
-    const instantiate = button("Use template", (event) => widgetOperation("widget.create", {
+    const instantiate = templateAction("use", "Use template", (event) => widgetOperation("widget.create", {
       widget: { id: crypto.randomUUID(), name: template.name, pinned: false, template: template.id },
     }, event.currentTarget, "Template added to the workspace."), "widget.create");
     instantiate.disabled = !canInstantiate;
     controls.append(
       instantiate,
-      button("Edit template", () => openWidgetEditor("template", template), "widget.template.update"),
-      button("Export template TOML", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
+      templateAction("edit", "Edit template", () => openWidgetEditor("template", template), "widget.template.update"),
+      templateAction("export", "Export template TOML", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const text = await actionRpc("widget.template.encode", { template }, "WorkbenchToml");
         downloadToml(text, "daedalus-widget-template.toml");
       }), "widget.template.encode"),
-      button("Remove template", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
+      templateAction("remove", "Remove template", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const library = connection.library;
         const templates = library.templates.filter(({ id }) => id !== template.id);
         const { conflict } = await updateLibrary(connection, library.revision, templates,
@@ -899,7 +904,7 @@ function renderLibrary() {
     );
     card.append(controls);
     return card;
-  }) : [element("p", "No widget templates are available.")]);
+  }) : [element("p", "No widget templates are available.")], "button", templatesTab);
 }
 on("new-template", "click", () => {
   void inDialog("settings", "settings-status", null, () => openWidgetEditor("template"));

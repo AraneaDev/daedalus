@@ -4,6 +4,13 @@ use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction};
 
+pub(super) struct RunnerFailureReview {
+    workspace: WorkspaceId,
+    pane: PaneId,
+    ticket: uuid::Uuid,
+    navigation: u64,
+}
+
 impl DaedalusApp {
     pub(super) fn open_agent_picker(&mut self) {
         let current = self
@@ -295,7 +302,12 @@ impl DaedalusApp {
                 let ticket = uuid::Uuid::new_v4();
                 let sent = self.send_command(UiCommand::InspectFailureTrace { pane_id, ticket });
                 if sent {
-                    self.runner_failure_ticket = Some((workspace, pane_id, ticket));
+                    self.runner_failure_ticket = Some(RunnerFailureReview {
+                        workspace,
+                        pane: pane_id,
+                        ticket,
+                        navigation: self.state.terminal_navigation(),
+                    });
                 }
                 sent
             }
@@ -320,21 +332,26 @@ impl DaedalusApp {
         ticket: uuid::Uuid,
         result: Result<Option<FailureTrace>, String>,
     ) {
-        let Some((workspace, _, _)) = self
+        let Some(review) = self
             .runner_failure_ticket
-            .take_if(|(_, target, pending)| (*target, *pending) == (pane, ticket))
+            .take_if(|review| (review.pane, review.ticket) == (pane, ticket))
         else {
             return;
         };
-        if self.state.active_workspace_id != Some(workspace)
-            || !self.has_runner_failure(workspace, pane)
-            || self.state.active_overlay().is_some()
+        if !self
+            .state
+            .launch_selection_is_current(review.workspace, review.navigation)
+            || !self.has_runner_failure(review.workspace, pane)
+            || self.state.has_input_overlay()
+            || daedalus_ui::agent_board::is_visible(&self.state)
         {
             return;
         }
         match result {
             Ok(Some(trace)) if trace.pane_id == pane => {
-                self.state.settings.open_runner_failure(workspace, trace);
+                self.state
+                    .settings
+                    .open_runner_failure(review.workspace, trace);
                 self.request_redraw();
             }
             Ok(_) => self.show_toast("This Runner failure is no longer available.", false),

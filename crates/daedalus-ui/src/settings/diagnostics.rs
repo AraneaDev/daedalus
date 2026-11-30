@@ -15,6 +15,7 @@ pub struct Diagnostics {
     detail: String,
     level: StatusLevel,
     pub agent: Option<(PaneId, AgentState)>,
+    needs_agent_choice: bool,
 }
 
 impl Default for Diagnostics {
@@ -28,11 +29,21 @@ impl Default for Diagnostics {
             detail: String::new(),
             level: StatusLevel::Info,
             agent: None,
+            needs_agent_choice: false,
         }
     }
 }
 
 impl SettingsDialog {
+    pub fn sync_diagnostic_agent(&mut self, current: Option<(PaneId, AgentState)>) {
+        let panel = &mut self.diagnostics;
+        if panel.agent.map(|(id, _)| id) != current.map(|(id, _)| id) {
+            panel.needs_agent_choice |= panel.agent.is_some();
+            panel.agent = current;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub fn set_diagnostics(&mut self, lines: Vec<String>) {
         self.diagnostics.lines = lines;
         self.diagnostics.page = self
@@ -135,7 +146,8 @@ impl SettingsDialog {
             DiagnosticPrev => panel.page > 0,
             DiagnosticNext => (panel.page + 1) * LINES_PER_PAGE < panel.lines.len(),
             DiagnosticCopy => !panel.lines.is_empty(),
-            AgentStateChoice | SetAgentStatus => panel.agent.is_some(),
+            AgentStateChoice => panel.agent.is_some(),
+            SetAgentStatus => panel.agent.is_some() && !panel.needs_agent_choice,
             _ => true,
         }
     }
@@ -166,6 +178,7 @@ impl SettingsDialog {
             }
             AgentStateChoice => {
                 if let Some((_, state)) = &mut panel.agent {
+                    panel.needs_agent_choice = false;
                     *state = match state {
                         AgentState::Idle => AgentState::Thinking,
                         AgentState::Thinking => AgentState::WaitingForApproval,

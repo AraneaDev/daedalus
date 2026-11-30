@@ -89,7 +89,10 @@ function createTerminalInput({
     const alt = event.altKey && !altGraph;
     const ctrl = event.ctrlKey && !altGraph;
     const modifier = 1 + Number(event.shiftKey) + 2 * Number(alt) + 4 * Number(ctrl);
-    if (cursorKeys[key]) return escapePrefix + "[" + (modifier === 1 ? "" : "1;" + modifier) + cursorKeys[key];
+    if (cursorKeys[key]) {
+      const unmodifiedPrefix = currentGrid()?.terminal_modes?.application_cursor === true ? "O" : "[";
+      return escapePrefix + (modifier === 1 ? unmodifiedPrefix : "[1;" + modifier) + cursorKeys[key];
+    }
     if (tildeKeys[key]) return escapePrefix + "[" + tildeKeys[key] + (modifier === 1 ? "" : ";" + modifier) + "~";
     if (ss3Keys[key]) return escapePrefix + (modifier === 1 ? "O" : "[1;" + modifier) + ss3Keys[key];
     const controls = { Enter: "\r", Escape: escapePrefix, Backspace: ctrl ? "\x08" : "\x7f", Tab: "\t" };
@@ -136,7 +139,7 @@ function createTerminalInput({
     }
   });
   capture.addEventListener("keydown", (event) => {
-    if (event.isComposing || event.keyCode === 229 || capture.readOnly) return;
+    if (event.isComposing || event.keyCode === 229) return;
     const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey;
     const control = event.key.toLowerCase();
     if (shortcut && control === "k" && event.shiftKey) return;
@@ -160,6 +163,7 @@ function createTerminalInput({
       void showHistory(historyOffset() + (event.key === "PageUp" ? 1 : -1) * historyPageSize());
       return;
     }
+    if (capture.readOnly) return;
     const data = keySequence(event);
     if (data != null) {
       event.preventDefault();

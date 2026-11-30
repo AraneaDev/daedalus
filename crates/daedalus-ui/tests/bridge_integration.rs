@@ -3200,3 +3200,94 @@ async fn r9_held_activity_does_not_delay_input_or_publish_a_retired_visit() {
         tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
     }).await.expect("activity read delayed primary input");
 }
+
+#[tokio::test]
+async fn r10_held_runner_failure_details_leave_primary_input_available() {
+    use daedalus_proto::actions_v2::{ActionReply, ActionRequest, EventCursor};
+    use daedalus_proto::{PaneId, PongInfo};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(peer: &mut TcpStream, id: u64, response: ResponsePayload) {
+        write_frame(
+            peer,
+            &ServerMessage::Response {
+                id,
+                result: Ok(response),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    for typed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let token = "runner details fixture";
+        let auth = ClientMessage::Authenticate {
+            token: token.into(),
+        };
+        let bridge = DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: false,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: Some(token.into()),
+            },
+            Arc::new(ChannelSink { tx }),
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut primary, _) = listener.accept().await.unwrap();
+            let action_v2_ids = if typed { vec!["terminal.failure_trace".into()] } else { Vec::new() };
+            for (expected, response) in [
+                (auth.clone(), ResponsePayload::Ok),
+                (ClientMessage::Ping, ResponsePayload::Pong(PongInfo { action_v2_ids, ..Default::default() })),
+                (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
+                (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(Vec::new())),
+            ] {
+                let request: Request = read_frame(&mut primary).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                reply(&mut primary, request.id, response).await;
+            }
+            while !matches!(events.recv().await.unwrap(), UiEvent::Connected) {}
+            let pane_id = PaneId::new();
+            let ticket = uuid::Uuid::new_v4();
+            assert!(bridge.send(UiCommand::InspectFailureTrace { pane_id, ticket }));
+            let (mut secondary, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                request = read_frame::<_, Request>(&mut primary) => {
+                    panic!("failure detail occupied the primary connection: {:?}", request.unwrap());
+                }
+            };
+            let request: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            assert_eq!(request.payload, auth);
+            reply(&mut secondary, request.id, ResponsePayload::Ok).await;
+            let read: Request = read_frame(&mut secondary).await.unwrap().unwrap();
+            if typed {
+                let ClientMessage::ExecuteActionV2(call) = &read.payload else { panic!("expected typed failure trace"); };
+                assert_eq!(call.request, ActionRequest::FailureTrace { pane_id });
+            } else {
+                assert_eq!(read.payload, ClientMessage::GetFailureTrace { pane_id });
+            }
+
+            let data = b"pwd\r".to_vec();
+            assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
+            let input: Request = read_frame(&mut primary).await.unwrap().unwrap();
+            assert_eq!(input.payload, ClientMessage::SendInput { pane_id, data });
+            reply(&mut primary, input.id, ResponsePayload::Ok).await;
+            let response = ResponsePayload::FailureTrace(None);
+            let response = if typed {
+                ResponsePayload::ActionV2(Box::new(ActionReply { result: response.into(), cursor: EventCursor { epoch: uuid::Uuid::nil(), sequence: 0 } }))
+            } else {
+                response
+            };
+            reply(&mut secondary, read.id, response).await;
+            while !matches!(events.recv().await.unwrap(), UiEvent::RunnerFailureTrace {
+                pane_id: source, ticket: original, result,
+            } if source == pane_id && original == ticket && *result == Ok(None)) {}
+            tokio::task::spawn_blocking(move || bridge.shutdown()).await.unwrap();
+        }).await.expect("Runner failure details delayed terminal input");
+    }
+}

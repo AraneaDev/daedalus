@@ -4,7 +4,7 @@
 
 typedef struct {
     uint16_t cols, rows, x, y;
-    bool visible, alternate, bracketed_paste;
+    bool visible, alternate, bracketed_paste, application_cursor;
     size_t history;
 } DdInfo;
 
@@ -114,6 +114,9 @@ void dd_ghostty_info(DdTerminal *t, DdInfo *i) {
     GhosttyTerminalModeConfig bracketed_paste = {.mode = GHOSTTY_MODE_BRACKETED_PASTE};
     ghostty_terminal_get(t->vt, GHOSTTY_TERMINAL_DATA_MODE, &bracketed_paste);
     i->bracketed_paste = bracketed_paste.value;
+    GhosttyTerminalModeConfig application_cursor = {.mode = GHOSTTY_MODE_CURSOR_KEYS};
+    ghostty_terminal_get(t->vt, GHOSTTY_TERMINAL_DATA_MODE, &application_cursor);
+    i->application_cursor = application_cursor.value;
     ghostty_terminal_get(t->vt, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &i->history);
 }
 

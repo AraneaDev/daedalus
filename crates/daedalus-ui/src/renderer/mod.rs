@@ -737,11 +737,8 @@ impl GpuRenderer {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
-        let recap_workspace = state
-            .active_workspace_id
-            .filter(|_| self.text_renderer.recap_drawn && !self.text_renderer.has_modal_text);
-        self.presented_recap
-            .publish(recap_workspace, &self.text_renderer.recap_targets);
+        self.text_renderer
+            .publish_recap(&mut self.presented_recap, state);
         self.text_renderer.trim_atlas();
         Ok(if suboptimal {
             FrameStatus::PresentedSuboptimal

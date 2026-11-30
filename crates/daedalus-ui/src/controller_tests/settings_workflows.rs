@@ -2554,3 +2554,42 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
                 state: AgentState::Idle, .. } if target == id && pane == agent)
     ));
 }
+
+#[test]
+fn r10_retired_status_draft_does_not_transfer_to_the_replacement_agent() {
+    let mut workspace = workspace("Status retargeting");
+    let original = workspace.panes[0].id;
+    let mut new_agent = workspace.panes[0].clone();
+    new_agent.id = PaneId::new();
+    let replacement = new_agent.id;
+    workspace.panes.insert(0, new_agent);
+    let mut w = modern_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    apply_control(&mut w, Control::AgentStateChoice);
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusLabel, "Keep this draft");
+    let stale_submit = w.app.state.settings.activate(Control::SetAgentStatus);
+    assert!(matches!(stale_submit, SettingsAction::Workbench { .. }));
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: original });
+    assert!(!w.app.state.settings.enabled(Control::SetAgentStatus));
+    apply_control(&mut w, Control::SetAgentStatus);
+    w.app.handle_settings_action(stale_submit);
+    assert!(w.idle());
+    assert_eq!(
+        w.app.state.settings.value(Control::StatusLabel),
+        Some("Keep this draft")
+    );
+    apply_control(&mut w, Control::AgentStateChoice);
+    apply_control(&mut w, Control::SetAgentStatus);
+    assert!(matches!(
+        w.command(),
+        UiCommand::Workbench { request, .. }
+            if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == replacement)
+    ));
+}

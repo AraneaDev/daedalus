@@ -2998,8 +2998,12 @@ fn native_workspace_selection_disambiguates_names_restores_focus_and_rejects_sta
     );
 }
 
-#[test]
-fn image_preview_button_does_not_report_terminal_motion() {
+fn image_preview_mouse_fixture() -> (
+    Workbench,
+    PaneId,
+    ViewportMetrics,
+    daedalus_ui::layout::Rect,
+) {
     use daedalus_proto::{Cell, GridRow, MouseTracking};
     use daedalus_ui::selection::{CellPos, Selection};
 
@@ -3009,6 +3013,8 @@ fn image_preview_button_does_not_report_terminal_motion() {
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
     let view = w.app.state.panes.get_mut(&pane).unwrap();
+    view.summary.cols = 200;
+    view.scrollback_len = 100;
     view.terminal_modes.mouse = MouseTracking::Any;
     view.terminal_modes.sgr_mouse = true;
     view.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(8, 0)));
@@ -3036,12 +3042,34 @@ fn image_preview_button_does_not_report_terminal_motion() {
         .layout_for(metrics)
         .preview_button(&w.app.state, 1.)
         .unwrap();
+    (w, pane, metrics, button)
+}
+
+#[test]
+fn image_preview_button_does_not_report_terminal_motion() {
+    let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
     w.app
         .move_pointer(button.x + 2., button.y + 2., Some(metrics));
     assert!(w.idle(), "the image button sent terminal input");
     w.app
         .move_pointer(button.x - 10., button.y + 2., Some(metrics));
     assert!(matches!(w.command(), UiCommand::SendInput { pane_id, .. } if pane_id == pane));
+}
+
+#[test]
+fn r10_image_preview_button_wheel_keeps_local_scrollback() {
+    let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
+    w.app.pointer.position = (button.x + 2., button.y + 2.);
+    w.app
+        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., 1.));
+    assert!(
+        matches!(
+            w.command(),
+            UiCommand::RequestScrollback { pane_id, .. } if pane_id == pane
+        ),
+        "the image Preview button forwarded wheel input to the terminal application"
+    );
+    assert!(w.idle());
 }
 
 #[test]
@@ -4319,4 +4347,92 @@ fn painted_recap_activity_exposes_a_pane_action_to_accessibility() {
     assert_eq!(w.app.state.focused_pane_id(), Some(pane_id));
     w.app.state.remove_session(pane_id);
     assert!(!w.app.handle_recap_accessibility(&request));
+}
+
+#[test]
+fn r10_wheel_reports_live_terminal_cell_and_shift_keeps_native_history() {
+    use daedalus_proto::MouseTracking;
+    let mut w = Workbench::new();
+    let workspace = workspace("Wheel reporting");
+    let pane_id = workspace.panes[0].id;
+    w.app.state.set_workspaces(vec![workspace]);
+    let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
+    pane.terminal_modes.mouse = MouseTracking::Drag;
+    pane.terminal_modes.sgr_mouse = true;
+    pane.scrollback_len = 100;
+    let metrics = ViewportMetrics {
+        size: (960, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let viewport = w
+        .app
+        .layout_for(metrics)
+        .pane(PaneRole::Agent)
+        .unwrap()
+        .viewport;
+    w.app.pointer.position = (viewport.x + 18., viewport.y + 50.);
+    let wheel = MouseScrollDelta::LineDelta(0., 1.);
+    w.app.scroll_at(Some(metrics), wheel);
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id: id, data } if id == pane_id && data == b"\x1b[<64;3;4M")
+    );
+    assert!(w.app.state.panes[&pane_id].follows_live());
+    w.app.modifiers = ModifiersState::SHIFT;
+    w.app.scroll_at(Some(metrics), wheel);
+    assert!(
+        matches!(w.command(), UiCommand::RequestScrollback { pane_id: id, .. } if id == pane_id)
+    );
+}
+
+#[test]
+fn r10_cursor_mode_changes_plain_navigation_at_the_focused_pane_only() {
+    use winit::keyboard::KeyCode;
+    let mut w = Workbench::new();
+    let workspace = workspace("Cursor key modes");
+    let agent = workspace.panes[0].id;
+    let service = workspace.panes[1].id;
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app
+        .state
+        .panes
+        .get_mut(&agent)
+        .unwrap()
+        .terminal_modes
+        .application_cursor = true;
+    for (code, key, expected) in [
+        (KeyCode::ArrowUp, NamedKey::ArrowUp, b"\x1bOA"),
+        (KeyCode::ArrowDown, NamedKey::ArrowDown, b"\x1bOB"),
+        (KeyCode::ArrowRight, NamedKey::ArrowRight, b"\x1bOC"),
+        (KeyCode::ArrowLeft, NamedKey::ArrowLeft, b"\x1bOD"),
+        (KeyCode::Home, NamedKey::Home, b"\x1bOH"),
+        (KeyCode::End, NamedKey::End, b"\x1bOF"),
+    ] {
+        w.app
+            .key_pressed(code.into(), &Key::Named(key), None, false);
+        assert!(
+            matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == agent && data == expected)
+        );
+    }
+    w.app.modifiers = ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::ArrowUp.into(),
+        &Key::Named(NamedKey::ArrowUp),
+        None,
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == agent && data == b"\x1b[1;2A")
+    );
+    w.app.modifiers = ModifiersState::empty();
+    w.app.activate_session(HitTarget::SelectSession(service));
+    w.app.key_pressed(
+        KeyCode::ArrowUp.into(),
+        &Key::Named(NamedKey::ArrowUp),
+        None,
+        false,
+    );
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == service && data == b"\x1b[A")
+    );
 }

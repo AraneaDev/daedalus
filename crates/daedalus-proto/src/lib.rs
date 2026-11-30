@@ -448,6 +448,24 @@ mod tests {
     }
 
     #[test]
+    fn application_cursor_mode_is_backward_compatible() {
+        let previous = serde_json::json!({
+            "mouse": "Drag", "sgr_mouse": true, "bracketed_paste": false,
+        });
+        let mut modes: TerminalModes = serde_json::from_value(previous.clone()).unwrap();
+        assert!(!modes.application_cursor);
+        assert_eq!(serde_json::to_value(modes).unwrap(), previous);
+
+        modes.application_cursor = true;
+        let encoded = serde_json::to_value(modes).unwrap();
+        assert_eq!(encoded["application_cursor"], true);
+        assert_eq!(
+            serde_json::from_value::<TerminalModes>(encoded).unwrap(),
+            modes
+        );
+    }
+
+    #[test]
     fn wraps_bracketed_paste() {
         let wrapped = wrap_bracketed_paste(b"line1\nline2");
         assert_eq!(wrapped, b"\x1b[200~line1\nline2\x1b[201~");

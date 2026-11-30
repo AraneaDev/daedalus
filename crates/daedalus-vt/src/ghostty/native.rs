@@ -13,6 +13,7 @@ pub(super) struct Info {
     pub visible: bool,
     pub alternate: bool,
     pub bracketed_paste: bool,
+    pub application_cursor: bool,
     pub history: usize,
 }
 

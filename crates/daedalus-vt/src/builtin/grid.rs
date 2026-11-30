@@ -27,6 +27,17 @@ struct SavedScreen {
     cursor_col: u16,
     cursor_row: u16,
     wrap_pending: bool,
+    saved_cursor: Option<SavedCursor>,
+}
+
+#[derive(Clone, Copy)]
+struct SavedCursor {
+    col: u16,
+    row: u16,
+    wrap_pending: bool,
+    fg: Color,
+    bg: Color,
+    flags: CellFlags,
 }
 
 impl StoredRow {
@@ -105,6 +116,7 @@ pub struct Grid {
     pen_bg: Color,
     pen_flags: CellFlags,
     saved_main: Option<SavedScreen>,
+    saved_cursor: Option<SavedCursor>,
 }
 
 impl Grid {
@@ -143,6 +155,7 @@ impl Grid {
             pen_bg: Color::Default,
             pen_flags: CellFlags::empty(),
             saved_main: None,
+            saved_cursor: None,
         }
     }
 
@@ -287,7 +300,7 @@ impl Grid {
     }
 
     pub fn backspace(&mut self) {
-        self.cursor_col = self.cursor_col.saturating_sub(1);
+        self.move_backward(1);
     }
 
     pub fn tab(&mut self) {
@@ -296,6 +309,7 @@ impl Grid {
     }
 
     pub fn linefeed(&mut self) {
+        self.cursor_col = self.cursor().col;
         self.advance_line(false);
     }
 
@@ -353,19 +367,46 @@ impl Grid {
     }
 
     pub fn move_up(&mut self, n: u16) {
-        self.cursor_row = self.cursor_row.saturating_sub(n);
+        self.move_cursor(self.cursor().col, self.cursor_row.saturating_sub(n));
     }
 
     pub fn move_down(&mut self, n: u16) {
-        self.cursor_row = (self.cursor_row.saturating_add(n)).min(self.rows.saturating_sub(1));
+        self.move_cursor(self.cursor().col, self.cursor_row.saturating_add(n));
     }
 
     pub fn move_forward(&mut self, n: u16) {
-        self.cursor_col = (self.cursor_col.saturating_add(n)).min(self.cols.saturating_sub(1));
+        self.move_cursor(self.cursor().col.saturating_add(n), self.cursor_row);
     }
 
     pub fn move_backward(&mut self, n: u16) {
-        self.cursor_col = self.cursor_col.saturating_sub(n);
+        self.cursor_col = self.cursor().col.saturating_sub(n);
+    }
+
+    pub(super) fn save_cursor(&mut self) {
+        let cursor = self.cursor();
+        self.saved_cursor = Some(SavedCursor {
+            col: cursor.col,
+            row: cursor.row,
+            wrap_pending: self.cursor_col == self.cols,
+            fg: self.pen_fg,
+            bg: self.pen_bg,
+            flags: self.pen_flags,
+        });
+    }
+
+    pub(super) fn restore_cursor(&mut self) {
+        if let Some(saved) = self.saved_cursor {
+            self.move_cursor(saved.col, saved.row);
+            if saved.wrap_pending && saved.col >= self.cols - 1 {
+                self.cursor_col = self.cols;
+            }
+            self.pen_fg = saved.fg;
+            self.pen_bg = saved.bg;
+            self.pen_flags = saved.flags;
+        } else {
+            self.move_cursor(0, 0);
+            self.reset_pen();
+        }
     }
 
     pub fn set_scroll_region(&mut self, top: u16, bottom: u16) {
@@ -462,6 +503,7 @@ impl Grid {
                 cursor_col: self.cursor_col,
                 cursor_row: self.cursor_row,
                 wrap_pending: self.cursor_col == self.cols,
+                saved_cursor: self.saved_cursor.take(),
             });
             self.history_generation += 1;
             self.dirty.fill(true);
@@ -473,6 +515,7 @@ impl Grid {
         if let Some(mut main) = self.saved_main.take() {
             self.scrollback = main.scrollback;
             self.next_abs_row = main.next_abs_row;
+            self.saved_cursor = main.saved_cursor;
             Self::conform_rows(
                 &mut main.rows,
                 self.cols,

@@ -187,6 +187,7 @@ impl VtEngine for GhosttyVt {
     fn terminal_modes(&self) -> daedalus_proto::TerminalModes {
         let mut modes = self.modes.modes();
         modes.bracketed_paste = self.info.bracketed_paste;
+        modes.application_cursor = self.info.application_cursor;
         modes
     }
 

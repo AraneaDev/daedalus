@@ -199,6 +199,8 @@ record!(TerminalModes {
     mouse: MouseTracking,
     sgr_mouse: bool,
     bracketed_paste: bool,
+} optional {
+    application_cursor: bool,
 });
 
 record!(CursorState {

@@ -17,12 +17,12 @@ use overlays::search_click;
 use terminal_mouse::TerminalPress;
 
 #[derive(Clone, Copy)]
-enum PreviewTarget {
+pub(super) enum PreviewTarget {
     Button,
     Panel,
 }
 
-fn preview_at(
+pub(super) fn preview_at(
     layout: &WorkspaceLayout,
     state: &AppState,
     scale: f32,
