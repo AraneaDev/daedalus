@@ -196,16 +196,22 @@ class Workbench:
 
         return until(f"keyboard focus on {label}", focused)
 
-    def click_control(self, label, *, prefix=False, button=True, index=0):
-        def target():
-            nodes = self.a11y.find_all(self.tree, label, prefix=prefix)
-            centers = (self.a11y.center(node, button=button) for node in nodes)
-            for match, center in enumerate(value for value in centers if value):
-                if match == index:
-                    return center
-            return None
+    def control_center(self, label, *, prefix=False, button=True, index=0):
+        nodes = self.a11y.find_all(self.tree, label, prefix=prefix)
+        centers = (self.a11y.center(node, button=button) for node in nodes)
+        for match, center in enumerate(value for value in centers if value):
+            if match == index:
+                return center
+        return None
 
-        self.click(*until(f"enabled, visible {label}", target))
+    def click_control(self, label, *, prefix=False, button=True, index=0):
+        center = until(
+            f"enabled, visible {label}",
+            lambda: self.control_center(
+                label, prefix=prefix, button=button, index=index
+            ),
+        )
+        self.click(*center)
 
     def close(self, process):
         event = protocol.event.ClientMessage(
@@ -830,10 +836,16 @@ def exercise_agent_board(ui, cli):
     ui.window.configure(height=300)
     ui.screen.sync()
     ui.wait_control("Next")
+
+    def next_or_submit():
+        # The final page can replace Next with Submit between accessibility reads.
+        return True if ui.find("Submit") else ui.control_center("Next")
+
     for _ in range(12):
-        if ui.find("Submit"):
+        target = until("the next page or Submit", next_or_submit)
+        if target is True:
             break
-        ui.click_control("Next")
+        ui.click(*target)
     ui.wait_control("Submit")
     ui.key("Escape")
     ui.window.configure(height=original_height)
