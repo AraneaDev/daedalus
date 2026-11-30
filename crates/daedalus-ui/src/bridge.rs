@@ -811,65 +811,19 @@ async fn session_loop(
                     });
                     continue;
                 }
+                let transport = agent_board::Transport {
+                    connection: conn,
+                    endpoint,
+                    token: auth_token,
+                };
                 if let UiCommand::AgentPlan { ticket, request, scope } = cmd {
-                    use daedalus_proto::actions_v2::ActionRequest;
-                    let workspace_id = match &request {
-                        ActionRequest::AgentPlanGet { workspace_id }
-                        | ActionRequest::AgentPlanApply { workspace_id, .. } => *workspace_id,
-                        _ => continue,
-                    };
-                    let supported = conn.supports(request.id());
-                    let request = conn.action_message_with_id(request, Some(ticket));
-                    let endpoint = endpoint.to_owned();
-                    let token = auth_token.map(str::to_owned);
-                    agent_board.spawn(async move {
-                        let operation = async {
-                            if !supported {
-                                return Err("Update the daemon to manage agent plans.".into());
-                            }
-                            match background_rpc::request_if(
-                                &endpoint,
-                                token.as_deref(),
-                                "agent plans",
-                                request,
-                                || scope.is_current(),
-                            ).await? {
-                                ResponsePayload::AgentPlan(reply) => Ok(reply.board),
-                                _ => Err("Unexpected agent plan reply.".into()),
-                            }
-                        };
-                        let result = tokio::time::timeout(Duration::from_secs(5), operation)
-                            .await
-                            .unwrap_or_else(|_| Err("Agent plan request timed out. Refreshing workspace plans.".into()));
-                        Some(UiEvent::AgentPlan { workspace_id, ticket, result: Box::new(result) })
-                    });
+                    if let Some(operation) = transport.managed(ticket, request, scope) {
+                        agent_board.spawn(operation.run());
+                    }
                     continue;
                 }
                 if let UiCommand::AgentBoard { workspace_id, ticket, request, check, scope } = cmd {
-                    use daedalus_proto::agent_bus::Request;
-                    let action = (request != Request::Board).then(|| {
-                        let expected_mode = check.mode.filter(|_| conn.supports("agent.dispatch_checked"));
-                        let action = typed_actions::agent_action(workspace_id, request.clone(), expected_mode);
-                        if conn.supports(action.id()) {
-                            conn.action_message_with_id(action, Some(ticket))
-                        } else {
-                            ClientMessage::AgentBus { workspace_id, request: request.clone() }
-                        }
-                    });
-                    let board = conn.prepare_background(
-                        ClientMessage::AgentBus { workspace_id, request: Request::Board }
-                    );
-                    let operation = agent_board::Operation {
-                        endpoint: endpoint.to_owned(),
-                        token: auth_token.map(str::to_owned),
-                        workspace_id,
-                        ticket,
-                        request,
-                        action,
-                        board,
-                        check,
-                        scope,
-                    };
+                    let operation = transport.standalone(workspace_id, ticket, request, check, scope);
                     let sink = Arc::clone(sink);
                     agent_board.spawn(operation.run(move |event| sink.emit(event)));
                     continue;
