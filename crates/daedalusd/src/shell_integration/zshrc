@@ -6,6 +6,21 @@ fi
 
 autoload -Uz add-zsh-hook
 
+__daedalus_urlencode() {
+    emulate -L zsh
+    unsetopt MULTIBYTE
+    local value="$1" byte
+    local LC_ALL=C
+    integer i
+    for (( i=1; i<=${#value}; i++ )); do
+        byte="${value[i]}"
+        case "$byte" in
+            [a-zA-Z0-9.~_/-]) printf '%s' "$byte" ;;
+            *) printf '%%%02X' "'$byte" ;;
+        esac
+    done
+}
+
 __daedalus_first_prompt=1
 
 __daedalus_precmd() {
@@ -14,7 +29,7 @@ __daedalus_precmd() {
         printf '\033]133;D;%d\007' "$exit_code"
     fi
     __daedalus_first_prompt=0
-    local encoded_pwd="${PWD// /%20}"
+    local encoded_pwd="$(__daedalus_urlencode "$PWD")"
     printf '\033]7;file://%s%s\007' "${HOST:-localhost}" "$encoded_pwd"
 }
 

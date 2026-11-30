@@ -3,13 +3,14 @@ mod git_command;
 mod observation;
 
 pub use failure_context::git_failure_context;
-use git_command::run_git_with_timeout;
+use git_command::{GIT_TIMEOUT, run_git_with_timeout, run_git_with_timeout_for};
 pub(crate) use observation::{GitObservation, git_observation, probe_git_status_and_branch};
 pub use observation::{current_branch, git_workspace_status, git_workspace_status_and_branch};
 
 use daedalus_proto::GitWorktreeInfo;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -177,7 +178,7 @@ fn parse_worktree_porcelain(output: &str) -> Vec<WorktreeEntry> {
 ///
 /// Returns `Ok(Vec::new())` if `repo_dir` is not inside a Git repository.
 pub fn discover_worktrees(repo_dir: &Path) -> Result<Vec<GitWorktreeInfo>, String> {
-    Ok(list_worktrees(repo_dir)?
+    Ok(list_worktrees(repo_dir, GIT_TIMEOUT)?
         .into_iter()
         .map(|entry| entry.info)
         .collect())
@@ -192,7 +193,7 @@ pub(crate) fn primary_checkout(repo_dir: &Path) -> Option<PathBuf> {
         .map(|entry| canonicalize_path(&entry.path))
 }
 
-fn list_worktrees(repo_dir: &Path) -> Result<Vec<WorktreeEntry>, String> {
+fn list_worktrees(repo_dir: &Path, timeout: Duration) -> Result<Vec<WorktreeEntry>, String> {
     if !repo_dir.is_dir() {
         return Err(format!(
             "repository path is not a directory: {}",
@@ -206,7 +207,7 @@ fn list_worktrees(repo_dir: &Path) -> Result<Vec<WorktreeEntry>, String> {
         OsStr::new("--porcelain"),
         OsStr::new("-z"),
     ];
-    let out = run_git_with_timeout(repo_dir, &args)?;
+    let out = run_git_with_timeout_for(repo_dir, &args, timeout)?;
     if !out.status.success() {
         let stderr_lower = out.stderr.to_ascii_lowercase();
         if stderr_lower.contains("not a git repository")
@@ -515,7 +516,7 @@ pub fn validate_worktree_removal(path: &Path, force: bool) -> Result<PathBuf, Wo
         return Err(WorktreeError::NotAWorktree(path.to_path_buf()));
     }
 
-    let worktrees = list_worktrees(path).map_err(WorktreeError::GitFailed)?;
+    let worktrees = list_worktrees(path, GIT_TIMEOUT).map_err(WorktreeError::GitFailed)?;
     let canon_path = canonicalize_path(path);
     let matched = worktrees
         .iter()
@@ -537,10 +538,7 @@ pub fn validate_worktree_removal(path: &Path, force: bool) -> Result<PathBuf, Wo
         .map(|wt| wt.info.path.clone())
         .ok_or_else(|| WorktreeError::NotAWorktree(path.to_path_buf()))?;
 
-    if !force
-        && let Some(status) = git_workspace_status(path)
-        && status.dirty
-    {
+    if !force && observation::git_worktree_is_dirty(path) {
         return Err(WorktreeError::DirtyWorktree(path.to_path_buf()));
     }
 
@@ -595,6 +593,52 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn git_status_only_marks_linked_checkouts_for_removal() {
+        let temp = TempDir::new().unwrap();
+        let primary = temp.path().join("primary");
+        let metadata = temp.path().join("separate metadata");
+        let linked = temp.path().join("linked");
+        std::fs::create_dir(&primary).unwrap();
+        run_git_test(
+            &primary,
+            &[
+                "init",
+                "-b",
+                "main",
+                "--separate-git-dir",
+                metadata.to_str().unwrap(),
+            ],
+        );
+        run_git_test(
+            &primary,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
+        run_git_test(
+            &primary,
+            &["worktree", "add", "--detach", linked.to_str().unwrap()],
+        );
+
+        assert!(primary.join(".git").is_file());
+        assert!(linked.join(".git").is_file());
+        assert!(!git_workspace_status(&primary).unwrap().is_worktree);
+        assert!(git_workspace_status(&linked).unwrap().is_worktree);
+        assert!(matches!(
+            validate_worktree_removal(&primary, false),
+            Err(WorktreeError::PrimaryCheckout(_) | WorktreeError::NotAWorktree(_))
+        ));
+        assert!(validate_worktree_removal(&linked, false).is_ok());
     }
 
     pub(super) fn init_temp_repo(parent: &Path, name: &str) -> PathBuf {
@@ -982,6 +1026,85 @@ detached\0";
             std::fs::canonicalize(base_dir.path().join("primary-repo").join("feat-two")).unwrap()
         );
         assert!(!base_dir.path().join("feat-one").join("feat-two").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dirty_removal_preflight_needs_only_one_successful_worktree_listing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHECKOUT: &str = "DAEDALUS_TEST_DIRTY_PREFLIGHT_CHECKOUT";
+        if let Some(checkout) = std::env::var_os(CHECKOUT) {
+            let checkout = PathBuf::from(checkout);
+            assert!(
+                matches!(
+                    validate_worktree_removal(&checkout, false),
+                    Err(WorktreeError::DirtyWorktree(path)) if path == checkout
+                ),
+                "dirty removal preflight must reject an already classified linked checkout"
+            );
+            assert!(
+                probe_git_status_and_branch(&checkout)
+                    .unwrap_err()
+                    .contains("injected error on repeated worktree list")
+            );
+            return;
+        }
+
+        let temp = TempDir::new().unwrap();
+        let repo = init_temp_repo(temp.path(), "repo");
+        let checkout = create_worktree(&repo, "dirty", true, &temp.path().join("worktrees"))
+            .unwrap()
+            .path;
+        std::fs::write(checkout.join("README.md"), "# dirty\n").unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = list ]; then
+    if [ -e "$DAEDALUS_TEST_GIT_LIST_MARKER" ]; then
+        printf 'injected error on repeated worktree list
+' >&2
+        exit 1
+    fi
+    : > "$DAEDALUS_TEST_GIT_LIST_MARKER"
+fi
+exec "$DAEDALUS_TEST_REAL_GIT" "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path = std::env::var_os("PATH").unwrap();
+        let real_git = std::env::split_paths(&path)
+            .map(|entry| entry.join("git"))
+            .find(|candidate| candidate.is_file())
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+        // Keep the Git wrapper and its counter local to a subprocess test.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worktree::tests::dirty_removal_preflight_needs_only_one_successful_worktree_listing",
+            ])
+            .env("PATH", path)
+            .env("DAEDALUS_TEST_REAL_GIT", real_git)
+            .env("DAEDALUS_TEST_GIT_LIST_MARKER", temp.path().join("first-list"))
+            .env(CHECKOUT, checkout)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(temp.path().join("first-list").exists());
     }
 
     #[test]

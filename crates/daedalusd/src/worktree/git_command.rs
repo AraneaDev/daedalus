@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct GitOutput {

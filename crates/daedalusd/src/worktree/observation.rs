@@ -1,8 +1,11 @@
-use super::git_command::{GIT_PROBE_TIMEOUT, run_git_with_timeout, run_git_with_timeout_for};
+use super::git_command::{
+    GIT_PROBE_TIMEOUT, GitOutput, run_git_with_timeout, run_git_with_timeout_for,
+};
 use daedalus_proto::GitWorkspaceStatus;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::Instant;
 
 /// Returns the currently checked-out branch name in `dir`, or `None` for detached HEAD or non-git directories.
 pub fn current_branch(dir: &Path) -> Option<String> {
@@ -101,6 +104,22 @@ pub(crate) fn probe_git_status_and_branch(
     })
 }
 
+fn run_git_status(path: &Path) -> Result<GitOutput, String> {
+    let args = [
+        OsStr::new("status"),
+        OsStr::new("--porcelain=v2"),
+        OsStr::new("--branch"),
+    ];
+    run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT)
+}
+
+/// Use the status result directly when the caller has already verified the linked checkout.
+pub(super) fn git_worktree_is_dirty(path: &Path) -> bool {
+    run_git_status(path).is_ok_and(|out| {
+        out.status.success() && parse_git_status_v2(&out.stdout, true).status.dirty
+    })
+}
+
 fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -111,13 +130,9 @@ fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {
         Err(error) => return Err(error.to_string()),
     }
 
-    let is_worktree = path.join(".git").is_file();
-    let args = [
-        OsStr::new("status"),
-        OsStr::new("--porcelain=v2"),
-        OsStr::new("--branch"),
-    ];
-    let out = run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT)?;
+    let has_metadata_file = path.join(".git").is_file();
+    let start = Instant::now();
+    let out = run_git_status(path)?;
     if !out.status.success() {
         let error = out.stderr.trim();
         if error == "fatal: this operation must be run in a work tree"
@@ -127,6 +142,22 @@ fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {
         }
         return Err(format!("git status failed ({}): {error}", out.status));
     }
+    let is_worktree = if has_metadata_file {
+        let remaining = GIT_PROBE_TIMEOUT
+            .checked_sub(start.elapsed())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or("git observation timed out before worktree discovery")?;
+        let entries = super::list_worktrees(path, remaining)?;
+        if entries.is_empty() {
+            return Err("git worktree list did not report a repository".into());
+        }
+        let root = super::canonicalize_path(path);
+        entries.iter().any(|entry| {
+            !entry.info.is_primary && super::canonicalize_path(&entry.info.path) == root
+        })
+    } else {
+        false
+    };
     Ok(Some(parse_git_status_v2(&out.stdout, is_worktree)))
 }
 

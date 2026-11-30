@@ -282,11 +282,47 @@ fn probe_local_targets(
         .map(|t| (t.snapshot.workspace_id, t.monitor_roots.clone()))
         .collect();
     tokio::task::spawn_blocking(move || {
-        targets
-            .into_iter()
-            .map(|(id, roots)| (id, sample_ports(roots)))
-            .collect()
+        #[cfg(target_os = "linux")]
+        {
+            sample_port_targets(targets, local_ports::discover_local_ports_for_batch)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            targets
+                .into_iter()
+                .map(|(id, roots)| (id, sample_ports(roots)))
+                .collect()
+        }
     })
+}
+
+#[cfg(target_os = "linux")]
+fn sample_port_targets(
+    mut targets: Vec<(WorkspaceId, Vec<MonitorRoot>)>,
+    discover: impl FnOnce(&[Vec<u32>]) -> Vec<Vec<PortMapping>>,
+) -> HashMap<WorkspaceId, LocalSample> {
+    let root_sets: Vec<Vec<u32>> = targets
+        .iter_mut()
+        .map(|(_, roots)| {
+            roots.retain(MonitorRoot::is_current);
+            roots.iter().filter_map(MonitorRoot::live_pid).collect()
+        })
+        .collect();
+    let observations = discover(&root_sets);
+    targets
+        .into_iter()
+        .zip(observations)
+        .map(|((id, roots), ports)| {
+            let sample = if roots.iter().all(MonitorRoot::is_current) {
+                (ports, roots)
+            } else {
+                // A changed identity invalidates this workspace's batch sample.
+                // Query surviving roots from a fresh inventory.
+                sample_ports(roots)
+            };
+            (id, sample)
+        })
+        .collect()
 }
 
 fn sample_ports(mut roots: Vec<MonitorRoot>) -> (Vec<PortMapping>, Vec<MonitorRoot>) {
@@ -330,6 +366,84 @@ mod tests {
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::{ActivityKind, PortSource, ServerEvent};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn initial_port_poll_uses_one_inventory_and_attributes_unrelated_roots() {
+        use std::process::{Child, Command};
+
+        struct Process(Child);
+        impl Drop for Process {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let spawn = || Process(Command::new("sleep").arg("30").spawn().unwrap());
+        let first = spawn();
+        let second = spawn();
+        let first_id = WorkspaceId::new();
+        let second_id = WorkspaceId::new();
+        let first_pid = first.0.id();
+        let second_pid = second.0.id();
+
+        let mut inventory_reads = 0;
+        let mut inventories = Vec::new();
+        let result = sample_port_targets(
+            vec![
+                (first_id, vec![MonitorRoot::new(first_pid)]),
+                (second_id, vec![MonitorRoot::new(second_pid)]),
+            ],
+            |workspace_pids| {
+                inventory_reads += 1;
+                inventories.extend_from_slice(workspace_pids);
+                workspace_pids
+                    .iter()
+                    .map(|pids| {
+                        let host_port = if pids == &[first_pid] { 3101 } else { 3102 };
+                        vec![PortMapping {
+                            host_port,
+                            container_port: None,
+                            service: None,
+                            source: PortSource::LocalProcess,
+                        }]
+                    })
+                    .collect()
+            },
+        );
+        assert_eq!(
+            inventory_reads, 1,
+            "one discovery call for the initial poll"
+        );
+        assert_eq!(inventories, [vec![first_pid], vec![second_pid]]);
+        assert_eq!(result[&first_id].0[0].host_port, 3101);
+        assert_eq!(result[&second_id].0[0].host_port, 3102);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn port_poll_resamples_surviving_roots_when_a_root_retires() {
+        let id = WorkspaceId::new();
+        let live = MonitorRoot::new(std::process::id());
+        let retired = MonitorRoot::new(std::process::id());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let result = sample_port_targets(vec![(id, vec![live, retired.clone()])], |_| {
+            retired.retire();
+            vec![vec![PortMapping {
+                host_port: 0,
+                container_port: None,
+                service: None,
+                source: PortSource::LocalProcess,
+            }]]
+        });
+        let (ports, roots) = &result[&id];
+        assert_eq!(roots.len(), 1);
+        assert!(ports.iter().any(|item| item.host_port == port));
+        assert!(ports.iter().all(|item| item.host_port != 0));
+    }
 
     #[tokio::test]
     async fn held_git_probe_does_not_block_ports_or_erase_last_success() {

@@ -248,7 +248,81 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn run_bash_with_bashrc(bashrc_contents: &str) -> Vec<daedalus_vt::SemanticEvent> {
+    fn assert_shell_cwd_reports_uri(shell: &str, args: &[&str], script: &str) {
+        use daedalus_vt::{SemanticEvent, VtConfig, create_vt_engine};
+        use std::process::Command;
+
+        match Command::new(shell).arg("--version").output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            result => assert!(result.unwrap().status.success()),
+        }
+
+        let temp = TempDir::new().unwrap();
+        let integration = temp.path().join("integration");
+        fs::write(&integration, script).unwrap();
+        for name in ["ordinary", "literal%20; space 雪\nnext"] {
+            let cwd = temp.path().join(name);
+            fs::create_dir(&cwd).unwrap();
+            let cwd = cwd.canonicalize().unwrap();
+            let output = Command::new(shell)
+                .args(args)
+                .current_dir(&cwd)
+                .env("DAEDALUS_TEST_SCRIPT", &integration)
+                .env("DAEDALUS_ORIG_ZDOTDIR", temp.path())
+                .env("HOME", temp.path())
+                .env("TERM", "xterm")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{shell} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut vt = create_vt_engine(VtConfig::default());
+            let events = vt.feed(&output.stdout);
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, SemanticEvent::CwdChanged(path) if path == &cwd)),
+                "{shell} did not report {cwd:?}: {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, SemanticEvent::CommandExecuted))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_osc7_round_trips_literal_path_bytes() {
+        assert_shell_cwd_reports_uri(
+            "zsh",
+            &[
+                "-fc",
+                r#"source "$DAEDALUS_TEST_SCRIPT" && __daedalus_precmd && __daedalus_preexec"#,
+            ],
+            ZSH_INIT_SCRIPT,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fish_osc7_round_trips_literal_path_bytes() {
+        assert_shell_cwd_reports_uri(
+            "fish",
+            &[
+                "--no-config",
+                "-ic",
+                r#"source "$DAEDALUS_TEST_SCRIPT"; and emit fish_prompt; and emit fish_preexec"#,
+            ],
+            FISH_INIT_SCRIPT,
+        );
+    }
+
+    #[cfg(unix)]
+    fn run_bash_with_bashrc(bashrc_contents: &str) -> (Vec<daedalus_vt::SemanticEvent>, String) {
         use crate::supervisor::{IsolationMode, Supervisor};
         use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
         use daedalus_vt::{VtConfig, create_vt_engine};
@@ -298,7 +372,7 @@ mod tests {
 
         let mut vt = create_vt_engine(VtConfig::default());
         let mut all_events = Vec::new();
-        let mut saw_first_prompt = false;
+        let mut cwd_reports = 0;
         let mut sent_cmd = false;
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -306,12 +380,12 @@ mod tests {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
                 let events = vt.feed(&chunk);
                 for ev in events {
-                    if matches!(ev, daedalus_vt::SemanticEvent::PromptStart) {
-                        saw_first_prompt = true;
+                    if matches!(ev, daedalus_vt::SemanticEvent::CwdChanged(_)) {
+                        cwd_reports += 1;
                     }
                     all_events.push(ev);
                 }
-                if saw_first_prompt && !sent_cmd {
+                if cwd_reports > 0 && !sent_cmd {
                     sent_cmd = true;
                     spawned
                         .writer
@@ -319,10 +393,7 @@ mod tests {
                         .unwrap();
                     spawned.writer.flush().unwrap();
                 }
-                if all_events
-                    .iter()
-                    .any(|e| matches!(e, daedalus_vt::SemanticEvent::CommandFinished { .. }))
-                {
+                if cwd_reports >= 2 {
                     break;
                 }
             }
@@ -331,7 +402,37 @@ mod tests {
         drop(spawned.writer);
         drop(spawned.master);
         spawned.handle.teardown();
-        all_events
+        let debug_log = fs::read_to_string(fake_home.join("debug.log")).unwrap_or_default();
+        (all_events, debug_log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_init_keeps_existing_debug_trap_and_reports_cwd() {
+        use daedalus_vt::SemanticEvent;
+
+        let (events, debug_log) = run_bash_with_bashrc(
+            r#"trap 'printf "%s
+" "$BASH_COMMAND" >> "$HOME/debug.log"' DEBUG"#,
+        );
+        assert!(
+            debug_log
+                .lines()
+                .any(|line| line == "echo hello_prompt_cmd"),
+            "the user DEBUG trap missed the command: {debug_log}"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+                .count()
+                >= 2
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+        );
     }
 
     #[cfg(unix)]
@@ -343,7 +444,7 @@ mod tests {
             "__user_prompt_hook() { printf ''; }\nPROMPT_COMMAND='__user_prompt_hook'\n",
             "__user_prompt_hook() { printf ''; }\nPROMPT_COMMAND=('__user_prompt_hook')\n",
         ] {
-            let events = run_bash_with_bashrc(bashrc);
+            let (events, _) = run_bash_with_bashrc(bashrc);
             let first_prompt_idx = events
                 .iter()
                 .position(|e| matches!(e, SemanticEvent::PromptStart))
