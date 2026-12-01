@@ -1281,9 +1281,12 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   await assertAligned();
   const source = status.getByLabel("Source", { exact: true });
   assert(await source.evaluate((control) => control === document.activeElement));
-  assert(await status.getByRole("button", { name: "Clear source", exact: true }).isDisabled());
+  assert.equal(await source.inputValue(), "desktop.manual");
+  assert(await clearButton.isEnabled());
+  await source.fill("");
+  assert(await clearButton.isDisabled());
   await source.fill("ci");
-  assert(await status.getByRole("button", { name: "Clear source", exact: true }).isEnabled());
+  assert(await clearButton.isEnabled());
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await settings.evaluate((control) => control.scrollWidth <= control.clientWidth));
   assert((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height >= 44);
@@ -5704,6 +5707,57 @@ for (const heldAction of ["workspace.state", "status.publish"]) {
     assert(await page.evaluate((epoch) => daemonEpoch === epoch, nextEpoch));
   });
 }
+
+test("Workspace status keeps the external status draft on Back and resets in a fresh dialog", async (t) => {
+  const { page, calls } = await start(t);
+  const open = async () => {
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Manage status" }).click();
+  };
+  await open();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const form = settings.getByRole("form", { name: "External status", exact: true });
+  const source = form.getByLabel("Source", { exact: true });
+  const label = form.getByLabel("Label", { exact: true });
+  const detail = form.getByLabel("Detail", { exact: true });
+  const level = form.getByLabel("Level", { exact: true });
+  const publish = form.getByRole("button", { name: "Publish status", exact: true });
+  assert.equal(await source.inputValue(), "desktop.manual");
+
+  await source.fill("   ");
+  await label.fill("Valid label");
+  await publish.click();
+  assert(await source.evaluate((control) => !control.validity.valid && document.activeElement === control));
+  await source.fill("ci.manual");
+  await label.fill("   ");
+  await publish.click();
+  assert(await label.evaluate((control) => !control.validity.valid && document.activeElement === control));
+  assert(!calls.some(({ request }) => request.action === "status.publish"));
+
+  await label.fill("Release candidate");
+  await detail.fill("Review the package");
+  await level.selectOption("warn");
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
+  assert.equal(await source.inputValue(), "ci.manual");
+  assert.equal(await label.inputValue(), "Release candidate");
+  assert.equal(await detail.inputValue(), "Review the package");
+  assert.equal(await level.inputValue(), "warn");
+  assert(!calls.some(({ request }) => request.action === "status.publish"));
+
+  await publish.click();
+  await settings.getByText("Status published.", { exact: true }).waitFor();
+  const writes = calls.filter(({ request }) => request.action === "status.publish");
+  assert.deepEqual(writes.map(({ request }) => [request.source, request.label, request.detail, request.level]),
+    [["ci.manual", "Release candidate", "Review the package", "warn"]]);
+
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await open();
+  assert.equal(await source.inputValue(), "desktop.manual");
+  assert.equal(await label.inputValue(), "");
+  assert.equal(await detail.inputValue(), "");
+  assert.equal(await level.inputValue(), "info");
+});
 
 test("Workspace status starts with the current Agent and keeps a state draft across refreshes", async (t) => {
   const [agent, runner] = userWorkspace.panes;

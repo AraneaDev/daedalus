@@ -388,8 +388,8 @@ function resetStatusEditor() {
     statusTarget.workspace === workspaceId && statusTarget.generation === workspaceGeneration;
   statusTarget = { workspace: workspaceId, generation: workspaceGeneration, settings,
     agentInitialized: Boolean(sameSettings && statusTarget.agentInitialized) };
-  byId("publish-status-form").reset();
   if (!sameSettings) {
+    byId("publish-status-form").reset();
     byId("agent-state-form").reset();
     resetAgentPicker("status-agent-pane");
   }

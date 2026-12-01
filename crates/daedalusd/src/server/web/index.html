@@ -699,8 +699,8 @@
         <p class="diagnostics-description">Workspace status appears in navigation.</p>
         <form id="publish-status-form" class="workspace-status-form" aria-labelledby="external-status-heading" data-agent-action="status.publish">
           <h4 id="external-status-heading" class="dialog-icon" data-icon="activity">External status</h4>
-          <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" required></div>
-          <div class="workspace-composer-field"><label for="external-status-label">Label</label><input id="external-status-label" type="text" required></div>
+          <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" value="desktop.manual" pattern=".*\S.*" required></div>
+          <div class="workspace-composer-field"><label for="external-status-label">Label</label><input id="external-status-label" type="text" pattern=".*\S.*" required></div>
           <div class="workspace-composer-field"><label for="external-status-detail">Detail</label><input id="external-status-detail" type="text"></div>
           <div class="workspace-status-actions">
             <div class="workspace-composer-field">
