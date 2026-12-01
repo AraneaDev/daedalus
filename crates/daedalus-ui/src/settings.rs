@@ -23,7 +23,7 @@ pub enum SettingsAction {
     None,
     Cancel,
     Save(Vec<Assignment>),
-    Launch(Vec<Assignment>, String),
+    Launch(Vec<Assignment>, Vec<String>),
     SaveWidgets(WorkspaceWidgets),
     InspectWidget(usize),
     OpenAgents,
@@ -179,6 +179,7 @@ pub enum Control {
     Name,
     Role,
     ChooseRole(PaneRole),
+    LaunchAfterSaving,
     Executable,
     Argument(usize),
     DropArgument(usize),
@@ -274,7 +275,7 @@ static NEXT_SAVE_REQUEST: AtomicU64 = AtomicU64::new(1);
 struct PendingSave {
     request_id: u64,
     workspace_id: WorkspaceId,
-    launch: Option<Assignment>,
+    launch: Vec<Assignment>,
     assignments: Vec<Assignment>,
 }
 
@@ -344,7 +345,7 @@ impl SettingsDialog {
     pub fn start_save(
         &mut self,
         workspace_id: WorkspaceId,
-        launch: Option<Assignment>,
+        launch: Vec<Assignment>,
         assignments: Vec<Assignment>,
     ) -> u64 {
         let request_id = NEXT_SAVE_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -363,7 +364,7 @@ impl SettingsDialog {
         workspace_id: WorkspaceId,
         request_id: u64,
         saved: bool,
-    ) -> Option<Option<Assignment>> {
+    ) -> Option<Vec<Assignment>> {
         let pending = self.pending_save.as_ref()?;
         if pending.workspace_id != workspace_id || pending.request_id != request_id {
             return None;
@@ -426,6 +427,10 @@ impl SettingsDialog {
 
     pub(crate) fn is_pane_widgets_page(&self) -> bool {
         self.page == Page::PaneWidgets
+    }
+
+    pub fn is_assignments_page(&self) -> bool {
+        self.page == Page::Assignments
     }
 
     pub fn is_status_page(&self) -> bool {
@@ -793,7 +798,7 @@ impl SettingsDialog {
         match self.page {
             Page::Assignments => [
                 "Save commands for this workspace.",
-                "Save & launch starts this preset.",
+                "Save & launch starts the open preset unless launch checkboxes are marked.",
             ],
             Page::PaneWidgets if self.cargo_shortcuts_available => [
                 "Shortcuts appear in Cargo workspaces.",
@@ -1521,7 +1526,47 @@ mod tests {
         assert_eq!(entries[0].role, PaneRole::Runner);
         assert_eq!(entries[0].argv, ["cargo", "check", "--all-targets"]);
         assert_eq!(entries[0].id, saved.id);
-        assert_eq!(id, saved.id);
+        assert_eq!(id, [saved.id]);
+    }
+
+    #[test]
+    fn launch_presets_keep_marks_by_draft_until_removed_or_reopened() {
+        let kinds = [Claude, Agy, Codex];
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        for preset in kinds {
+            dialog.activate(preset);
+        }
+        let mark = LaunchAfterSaving;
+        assert!(dialog.control_order().any(|control| control == mark));
+        assert_eq!(dialog.checkbox_checked(mark), Some(false));
+        dialog.activate(SelectAssignment(1));
+        dialog.set_focus(mark);
+        dialog.key(&Key::Named(NamedKey::Space), ModifiersState::empty());
+        dialog.activate(SelectAssignment(0));
+        dialog.activate(mark);
+        dialog.activate(SelectAssignment(2));
+        let SettingsAction::Save(saved) = dialog.activate(Save) else {
+            panic!("plain Save must never launch a marked preset");
+        };
+        let SettingsAction::Launch(_, planned) = dialog.activate(Launch) else {
+            panic!("expected a launch plan");
+        };
+        assert_eq!(planned, [saved[0].id.as_str(), saved[1].id.as_str()]);
+
+        dialog.activate(SelectAssignment(0));
+        assert_eq!(dialog.checkbox_checked(mark), Some(true));
+        dialog.activate(Remove);
+        let SettingsAction::Launch(_, planned) = dialog.activate(Launch) else {
+            panic!("expected the remaining mark to survive removal");
+        };
+        assert_eq!(planned, [saved[1].id.as_str()]);
+        dialog.begin(saved.clone());
+        dialog.activate(SelectAssignment(2));
+        let SettingsAction::Launch(_, planned) = dialog.activate(Launch) else {
+            panic!("expected the open preset to launch without marks");
+        };
+        assert_eq!(planned, [saved[2].id.as_str()]);
     }
 
     #[test]
@@ -1541,7 +1586,7 @@ mod tests {
         let SettingsAction::Launch(entries, id) = dialog.activate(Launch) else {
             panic!("expected launch");
         };
-        assert_eq!(entries[1].id, id);
+        assert_eq!(id, [entries[1].id.clone()]);
         assert_eq!(entries[1].argv, ["printf", "", "two words", "$HOME", "α"]);
         dialog.begin(entries);
         dialog.activate(Next);
@@ -1580,7 +1625,7 @@ mod tests {
             panic!()
         };
         assert_eq!(entries[0].name, "αβ");
-        assert_eq!(entries[0].id, id);
+        assert_eq!(id, [entries[0].id.clone()]);
     }
 
     #[test]

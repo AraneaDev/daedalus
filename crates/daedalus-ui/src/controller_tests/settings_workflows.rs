@@ -2318,7 +2318,7 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
         w.app
             .state
             .settings
-            .cargo_shortcut_checked(Control::CargoTestShortcut),
+            .checkbox_checked(Control::CargoTestShortcut),
         Some(true)
     );
     apply_control(&mut w, Control::CargoTestShortcut);
@@ -2357,7 +2357,7 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
         w.app
             .state
             .settings
-            .cargo_shortcut_checked(Control::CargoTestShortcut),
+            .checkbox_checked(Control::CargoTestShortcut),
         Some(false)
     );
     apply_control(&mut w, Control::CargoTestShortcut);
@@ -2957,6 +2957,76 @@ fn status_editor_selects_a_live_agent_without_switching_terminals() {
     assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
         if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == agent)));
     assert_eq!(w.app.state.pane_id_for_role(PaneRole::Agent), Some(focused));
+}
+
+#[test]
+fn marked_presets_launch_only_after_the_matching_save_succeeds() {
+    let ws = workspace("Batch presets");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    w.commands.try_iter().for_each(drop);
+    let send_save = |w: &mut Workbench| {
+        apply_control(w, Control::Launch);
+        let UiCommand::SaveWorkspaceSettings {
+            workspace_id,
+            assignments,
+            request_id,
+            ..
+        } = w.command()
+        else {
+            panic!("expected settings to save before launching");
+        };
+        assert_eq!(workspace_id, id);
+        assert!(w.idle());
+        (request_id, assignments)
+    };
+    for (preset, marked) in [
+        (Control::Claude, true),
+        (Control::Agy, true),
+        (Control::Codex, false),
+    ] {
+        apply_control(&mut w, preset);
+        if marked {
+            let mark = w
+                .app
+                .state
+                .settings
+                .control_order()
+                .find(|&control| w.app.state.settings.label(control) == "Launch after saving")
+                .expect("expected the draft checkbox");
+            apply_control(&mut w, mark);
+        }
+    }
+
+    let (rejected, _) = send_save(&mut w);
+    w.app
+        .workspace_settings_saved(id, rejected, Err("Settings conflicted".into()));
+    assert!(w.app.state.settings.open);
+    assert!(w.idle());
+
+    let (confirmed, entries) = send_save(&mut w);
+    w.app.workspace_settings_saved(id, rejected, Ok(()));
+    assert!(w.idle());
+    w.app.workspace_settings_saved(id, confirmed, Ok(()));
+    assert!(!w.app.state.settings.open);
+
+    let mut batch_navigation = None;
+    for name in ["claude", "agy"] {
+        let entry = entries.iter().find(|entry| entry.name == name).unwrap();
+        let UiCommand::LaunchAssignment {
+            workspace_id,
+            assignment,
+            navigation,
+            ..
+        } = w.command()
+        else {
+            panic!("expected a marked preset to launch");
+        };
+        assert_eq!(workspace_id, id);
+        assert_eq!(&assignment, entry);
+        assert_eq!(*batch_navigation.get_or_insert(navigation), navigation);
+    }
+    assert!(w.idle());
 }
 
 #[test]

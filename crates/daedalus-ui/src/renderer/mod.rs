@@ -1691,14 +1691,16 @@ pub(crate) mod tests {
         state
             .settings
             .set_focus(crate::settings::Control::Executable);
-        use crate::settings::Control::CloseSettings;
+        use crate::settings::Control::{CloseSettings, LaunchAfterSaving};
         let settings_rect = state.settings.modal_rect(w, h, 1.);
         assert_focus(
             &state,
             state
                 .settings
                 .controls(settings_rect)
-                .filter(|(c, _)| !c.is_settings_navigation() && *c != CloseSettings)
+                .filter(|(c, _)| {
+                    !c.is_settings_navigation() && !matches!(c, CloseSettings | LaunchAfterSaving)
+                })
                 .map(|(c, r)| {
                     let idle = if c.primary() && state.settings.enabled(c) {
                         theme.border_focused.with_alpha(0.42)
@@ -1708,6 +1710,44 @@ pub(crate) mod tests {
                     (c == state.settings.focus, r, idle)
                 })
                 .collect(),
+            0.,
+        );
+        let (_, launch) = state
+            .settings
+            .controls(settings_rect)
+            .find(|(control, _)| *control == LaunchAfterSaving)
+            .unwrap();
+        let square = crate::layout::overlays::modal_choice_box(launch, 1.);
+        assert_focus(
+            &state,
+            vec![
+                (
+                    true,
+                    state
+                        .settings
+                        .controls(settings_rect)
+                        .find(|(control, _)| *control == state.settings.focus)
+                        .unwrap()
+                        .1,
+                    theme.border_unfocused,
+                ),
+                (false, square, theme.border_unfocused),
+            ],
+            0.,
+        );
+        state.settings.activate(LaunchAfterSaving);
+        let ring = Rect::new(
+            square.x - 2.,
+            square.y - 2.,
+            square.width + 4.,
+            square.height + 4.,
+        );
+        assert_focus(
+            &state,
+            vec![
+                (true, ring, theme.border_unfocused),
+                (false, square, theme.border_focused),
+            ],
             0.,
         );
         let (_, close) = state

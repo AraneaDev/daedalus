@@ -1262,7 +1262,7 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
     );
     w.app.handle_settings_action(SettingsAction::Launch(
         vec![entry.clone()],
-        entry.id.clone(),
+        vec![entry.id.clone()],
     ));
     assert!(!w.app.state.settings.open);
     let UiCommand::LaunchAssignment {
@@ -1302,7 +1302,7 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
     w.app.handle_ui_action(UiAction::WorkspaceSettings);
     w.app.handle_settings_action(SettingsAction::Launch(
         vec![entry.clone()],
-        entry.id.clone(),
+        vec![entry.id.clone()],
     ));
     assert!(w.app.state.settings.open);
     assert!(

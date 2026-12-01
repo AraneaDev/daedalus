@@ -288,7 +288,7 @@ impl OverlayQuads<'_> {
                 }
                 continue;
             }
-            if let Some(checked) = state.settings.cargo_shortcut_checked(control) {
+            if let Some(checked) = state.settings.checkbox_checked(control) {
                 let square = modal_choice_box(rect, unit);
                 let (fill, edge) = if checked {
                     let accent = if state.settings.enabled(control) {

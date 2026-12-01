@@ -99,8 +99,9 @@ impl DaedalusApp {
         use daedalus_ui::settings::Control;
         let settings = &self.state.settings;
         let role_open = settings.picker_expanded(Control::Role) == Some(true);
+        let assignments = settings.is_assignments_page();
         if self.state.active_overlay() != Some(ActiveOverlay::Settings)
-            || !(role_open || settings.is_status_page())
+            || !(assignments || settings.is_status_page())
         {
             return None;
         }
@@ -114,7 +115,8 @@ impl DaedalusApp {
             .filter(|(control, _)| {
                 // Opening the role picker shifts the controls beneath it.
                 role_open
-                    || control.picker().is_some()
+                    || matches!(control, Control::LaunchAfterSaving | Control::Launch)
+                    || (!assignments && control.picker().is_some())
                     || matches!(
                         control,
                         Control::SetAgentStatus

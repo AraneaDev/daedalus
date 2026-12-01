@@ -44,6 +44,7 @@ struct Draft {
     id: String,
     name: String,
     role: PaneRole,
+    launch_after_saving: bool,
     executable: String,
     args: Vec<String>,
 }
@@ -81,6 +82,7 @@ impl From<Assignment> for Draft {
             id: assignment.id,
             name: assignment.name,
             role: assignment.role,
+            launch_after_saving: false,
             executable: argv.next().unwrap_or_default(),
             args: argv.collect(),
         }
@@ -96,9 +98,7 @@ impl SettingsDialog {
             .collect();
         rows.extend(choices.chunks(2).map(<[_]>::to_vec));
         if self.assignments.len() > 4 {
-            rows.push(vec![Prev, Next, Remove]);
-        } else if !self.assignments.is_empty() {
-            rows.push(vec![Remove]);
+            rows.push(vec![Prev, Next]);
         }
         rows.extend([vec![Name], vec![Role]]);
         self.append_picker_options(&mut rows, Role);
@@ -117,6 +117,9 @@ impl SettingsDialog {
             buttons.extend([PreviousArguments, NextArguments]);
         }
         rows.push(buttons);
+        if !self.assignments.is_empty() {
+            rows.push(vec![LaunchAfterSaving, Remove]);
+        }
         rows.push(vec![Cancel, Save, Launch]);
         rows
     }
@@ -150,7 +153,8 @@ impl SettingsDialog {
             NextArguments => "Arguments ›".into(),
             Prev => "‹ Previous".into(),
             Next => "Next ›".into(),
-            Remove => "Remove".into(),
+            Remove => "Remove assignment".into(),
+            LaunchAfterSaving => "Launch after saving".into(),
             Add => "+ Command".into(),
             Agy => "+ Agy".into(),
             Claude => "+ Claude".into(),
@@ -176,11 +180,18 @@ impl SettingsDialog {
                 .drafts
                 .get(self.assignments.selected)
                 .is_some_and(|d| i < d.args.len()),
-            Remove | Name | Role | Executable | AddArgument | Launch => {
+            Remove | Name | Role | Executable | AddArgument | Launch | LaunchAfterSaving => {
                 !self.assignments.drafts.is_empty()
             }
             _ => true,
         }
+    }
+
+    pub(super) fn assignment_launch_checked(&self) -> Option<bool> {
+        self.assignments
+            .drafts
+            .get(self.assignments.selected)
+            .map(|draft| draft.launch_after_saving)
     }
 
     pub(super) fn assignment_field(&mut self) -> Option<&mut String> {
@@ -241,6 +252,10 @@ impl SettingsDialog {
                     .min(self.assignments.drafts.len().saturating_sub(1));
                 self.focus = Add;
             }
+            LaunchAfterSaving => {
+                let draft = &mut self.assignments.drafts[self.assignments.selected];
+                draft.launch_after_saving = !draft.launch_after_saving;
+            }
             Role => self.toggle_picker(Role),
             ChooseRole(role) => {
                 self.assignments.drafts[self.assignments.selected].role = role;
@@ -294,12 +309,21 @@ impl SettingsDialog {
                     values.push(assignment);
                 }
                 return if c == Launch {
-                    SettingsAction::Launch(
-                        values,
-                        self.assignments.drafts[self.assignments.selected]
-                            .id
-                            .clone(),
-                    )
+                    let mut launch: Vec<_> = self
+                        .assignments
+                        .drafts
+                        .iter()
+                        .filter(|draft| draft.launch_after_saving)
+                        .map(|draft| draft.id.clone())
+                        .collect();
+                    if launch.is_empty() {
+                        launch.push(
+                            self.assignments.drafts[self.assignments.selected]
+                                .id
+                                .clone(),
+                        );
+                    }
+                    SettingsAction::Launch(values, launch)
                 } else {
                     SettingsAction::Save(values)
                 };

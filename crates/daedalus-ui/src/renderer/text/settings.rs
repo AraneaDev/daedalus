@@ -230,7 +230,7 @@ impl TextRenderer {
                 output_actions.push((c, r, WorkbenchIcon::Close));
                 continue;
             }
-            if let Some(checked) = dialog.cargo_shortcut_checked(c) {
+            if let Some(checked) = dialog.checkbox_checked(c) {
                 let square = modal_choice_box(r, scale);
                 if checked {
                     line(

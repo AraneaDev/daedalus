@@ -95,8 +95,11 @@ impl SettingsDialog {
         rows
     }
 
-    pub fn cargo_shortcut_checked(&self, control: Control) -> Option<bool> {
+    pub fn checkbox_checked(&self, control: Control) -> Option<bool> {
         match control {
+            Control::LaunchAfterSaving if self.is_assignments_page() => {
+                self.assignment_launch_checked()
+            }
             CargoTestShortcut => Some(!self.widgets.hide_cargo_test),
             CargoCheckShortcut => Some(!self.widgets.hide_cargo_check),
             _ => None,

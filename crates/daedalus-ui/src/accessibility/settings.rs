@@ -90,7 +90,7 @@ pub(super) fn fields(
 
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
-        let mut node = match settings.cargo_shortcut_checked(control) {
+        let mut node = match settings.checkbox_checked(control) {
             _ if settings.is_output_heading(control)
                 || matches!(control, Control::DiagnosticHeading(_))
                 || control.status_heading().is_some() =>
@@ -152,9 +152,13 @@ pub(super) fn fields(
                     Control::Agy => "Add Agy".into(),
                     Control::Claude => "Add Claude".into(),
                     Control::Codex => "Add Codex".into(),
+                    Control::Launch => "Save and launch selected".into(),
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
+                if control == Control::Launch {
+                    button.set_described_by(vec![guidance_id]);
+                }
                 if let Some(expanded) = settings.picker_expanded(control) {
                     button.set_expanded(expanded);
                 }
@@ -526,7 +530,7 @@ mod tests {
         else {
             panic!("expected launch");
         };
-        assert_eq!(entries[0].id, selected);
+        assert_eq!(selected, [entries[0].id.clone()]);
         assert_eq!(entries[0].name, "日本語");
         assert_eq!(entries[0].argv, ["printf", "test"]);
     }

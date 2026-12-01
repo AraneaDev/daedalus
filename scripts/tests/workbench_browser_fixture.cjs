@@ -6010,6 +6010,9 @@ test("Launch presets create editable Agent and command drafts with the same phon
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const heading = settings.getByRole("heading", { name: "Launch presets", exact: true });
+  assert(await heading.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/launch.svg")));
   const shortcuts = settings.getByRole("group", { name: "Add launch preset" });
   assert.equal(await shortcuts.count(), 1);
   const name = settings.getByRole("textbox", { name: "Assignment name", exact: true });
@@ -6028,7 +6031,9 @@ test("Launch presets create editable Agent and command drafts with the same phon
     assert.equal(await executablePreset.inputValue(), command);
     assert(await name.evaluate((input) =>
       document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length));
-    assert(!await settings.getByRole("checkbox", { name: "Launch after saving" }).isChecked());
+    const launch = settings.getByRole("checkbox", { name: "Launch after saving" });
+    assert(!await launch.isChecked());
+    assert((await launch.locator("..").boundingBox()).height >= 44);
     if (!command) {
       await name.fill("Run checks");
       await executable.fill("cargo");

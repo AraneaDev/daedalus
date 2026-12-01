@@ -179,7 +179,7 @@ impl DaedalusApp {
         if self.state.settings.is_saving() {
             return;
         }
-        let (entries, launch_id) = match action {
+        let (entries, launch_ids) = match action {
             SettingsAction::None => {
                 self.request_redraw();
                 return;
@@ -225,8 +225,8 @@ impl DaedalusApp {
                 self.next_theme();
                 return;
             }
-            SettingsAction::Save(entries) => (entries, None),
-            SettingsAction::Launch(entries, id) => (entries, Some(id)),
+            SettingsAction::Save(entries) => (entries, Vec::new()),
+            SettingsAction::Launch(entries, ids) => (entries, ids),
             SettingsAction::SaveWidgets(widgets) => {
                 self.save_pane_widgets(widgets);
                 self.request_redraw();
@@ -330,7 +330,11 @@ impl DaedalusApp {
             self.state.settings.open = false;
             return;
         };
-        let launch = launch_id.and_then(|id| entries.iter().find(|entry| entry.id == id).cloned());
+        let launch = entries
+            .iter()
+            .filter(|entry| launch_ids.contains(&entry.id))
+            .cloned()
+            .collect();
         match self.project_setups.save_settings(
             workspace,
             entries,
@@ -518,15 +522,25 @@ impl DaedalusApp {
     fn complete_workspace_settings_save(
         &mut self,
         workspace: WorkspaceId,
-        launch: Option<Assignment>,
+        launch: Vec<Assignment>,
     ) {
         self.refresh_workspace_setup(workspace);
-        if let Some(assignment) = launch
-            && !self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner)
-        {
-            self.state.settings.error =
-                Some("Settings saved. Reconnect to launch this terminal.".into());
-            return;
+        if !launch.is_empty() {
+            let navigation = self.state.advance_terminal_navigation();
+            let size = self.launch_pane_size();
+            for assignment in launch {
+                if !self.queue_assignment(
+                    workspace,
+                    assignment,
+                    AssignmentLaunch::ReviewedRunner,
+                    size,
+                    navigation,
+                ) {
+                    self.state.settings.error =
+                        Some("Settings saved. Reconnect to start terminals.".into());
+                    return;
+                }
+            }
         }
         self.state.settings.open = false;
     }

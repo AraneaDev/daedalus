@@ -1151,7 +1151,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 @media (max-width: 780px), (pointer: coarse) {
   .settings-rail button, #settings-sections button, #settings-actions button, #settings-assignment-picker button,
-  #settings-preset-create button, #cargo-shortcut-settings .checkbox,
+  #settings-preset-create button, #cargo-shortcut-settings .checkbox, #assignment-settings .checkbox,
   #settings-content :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]),
   #widget-pinned-label, #widget-editor-footer > .dialog-actions button { min-height: 44px; }
 }
