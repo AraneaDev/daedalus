@@ -78,8 +78,50 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .find(|item| item.action == Some(Action::Approve(task.id)))
         .unwrap()
         .rect;
+    let theme = daedalus_ui::theme::Theme::dark();
+    let collect_quads = |app: &DaedalusApp| {
+        daedalus_ui::renderer::collect_quads(
+            &app.state,
+            &app.layout_for(metrics),
+            &theme,
+            1450.,
+            840.,
+            1.,
+            metrics.cell,
+        )
+        .0
+    };
+    let idle = collect_quads(&workbench.app);
+    // Hover and click near the right edge, well beyond the compact label.
+    workbench
+        .app
+        .move_pointer(approve.right() - 2., approve.y + 2., Some(metrics));
+    assert_eq!(
+        workbench.app.state.agent_board.hovered_approval,
+        Some(Action::Approve(task.id))
+    );
+    assert_eq!(
+        collect_quads(&workbench.app),
+        idle,
+        "hover changes only the label"
+    );
+    workbench.app.leave_pointer();
+    assert_eq!(workbench.app.state.agent_board.hovered_approval, None);
+
+    workbench.app.focus_agent_board(Action::Approve(task.id));
+    let focused = collect_quads(&workbench.app);
+    let added = focused
+        .iter()
+        .filter(|quad| approve.contains(quad.rect[0], quad.rect[1]) && !idle.contains(quad))
+        .collect::<Vec<_>>();
+    assert_eq!(added.len(), 1, "focus adds one underline");
+    let [x, y, width, height] = added[0].rect;
+    assert_eq!(added[0].color, theme.border_focused.to_array());
+    assert_eq!(height, 2.);
+    assert!(x > approve.x && y > approve.y);
+    assert!(y + height <= approve.bottom() && width < approve.width / 2.);
+
     workbench.app.pointer.painted_agent_board = Some((id, board));
-    workbench.app.pointer.position = (approve.x + 2., approve.y + 2.);
     workbench.app.click_at(metrics);
 
     let UiCommand::AgentBoard {
@@ -1398,6 +1440,71 @@ fn late_approval_keeps_a_new_task_detail_open() {
 }
 
 #[test]
+fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
+    use daedalus_ui::agent_board::layout;
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Inspector layout");
+    let id = ws.id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review the readiness probe".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![proposal.clone()],
+            ..Default::default()
+        },
+    );
+    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+
+    let board = layout(&w.app.state, Rect::new(0., 0., 1800., 760.), 1.);
+    let by_action = |action| {
+        board
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+            .unwrap()
+            .rect
+    };
+    let back = by_action(Action::Toggle);
+    let task = by_action(Action::TaskDetails(proposal.id));
+    let approve = by_action(Action::Approve(proposal.id));
+    assert!(back.width <= 160., "the back action should fit its label");
+    assert!(
+        task.right() < approve.x,
+        "leave room between task list and inspector"
+    );
+    assert!(
+        approve.right() < 1300.,
+        "keep the inspector within reading distance"
+    );
+
+    let narrow = layout(&w.app.state, Rect::new(0., 0., 440., 760.), 1.);
+    assert!(
+        narrow
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Approve(proposal.id)))
+    );
+    assert!(
+        !narrow
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::TaskDetails(proposal.id)))
+    );
+}
+
+#[test]
 fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     use daedalus_ui::agent_board::{EditorKind, Field, layout};
     use daedalus_ui::layout::Rect;
@@ -1771,6 +1878,24 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
         w.idle(),
         "an old keyboard or accessibility action cannot approve revision 3"
     );
+    w.app.focus_agent_board(Action::Plan(PlanAction::Approve {
+        plan_id,
+        revision: 3,
+    }));
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
+    );
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentPlan {
+            request: ActionRequest::AgentPlanApply {
+                workspace_id,
+                command: Command::Approve { plan_id: approved, revision: 3 },
+            },
+            ..
+        } if workspace_id == id && approved == plan_id
+    ));
 }
 
 #[test]

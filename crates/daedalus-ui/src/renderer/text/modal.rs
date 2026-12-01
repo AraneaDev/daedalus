@@ -12,7 +12,8 @@ use crate::layout::overlays::{
     picker_content_scale, picker_item_rect, preset_picker_layout, search_controls,
     worktree_button_rects, worktree_content_scale, worktree_input_rect, worktree_modal_rect,
 };
-use crate::state::{AgentPreset, FailureRecipients, SearchState};
+use crate::renderer::workbench_icons::WorkbenchIcon;
+use crate::state::{AgentPreset, FailureRecipients, GlobalCommand, SearchState};
 use crate::theme;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -44,7 +45,7 @@ impl PickerKind {
                 MODAL_TITLE_FONT_SIZE_LOGICAL,
                 MODAL_TITLE_LINE_HEIGHT_LOGICAL,
                 theme.text_primary,
-                true,
+                false,
             ),
             (
                 hint,
@@ -70,6 +71,29 @@ impl PickerKind {
 }
 
 impl TextRenderer {
+    pub(super) fn modal_icon(
+        &mut self,
+        icon: WorkbenchIcon,
+        rect: Rect,
+        size: f32,
+        color: theme::Rgba,
+    ) {
+        let size = size.min(rect.width).min(rect.height).round();
+        if size < 4.0 {
+            return;
+        }
+        self.modal_glyphs.push(glyphon::CustomGlyph {
+            id: icon as u16,
+            left: rect.x + (rect.width - size) * 0.5,
+            top: rect.y + (rect.height - size) * 0.5,
+            width: size,
+            height: size,
+            color: Some(color.to_glyphon_color()),
+            snap_to_physical_pixel: true,
+            metadata: 0,
+        });
+    }
+
     fn build_picker_header(&mut self, modal: Rect, theme: &Theme, kind: PickerKind) {
         for line in kind.header(modal, theme, self.scale_factor) {
             self.push_modal_line(line);
@@ -174,7 +198,22 @@ impl TextRenderer {
             hint
         };
         self.push_modal_line(title);
-        self.push_modal_line(hint);
+        if global {
+            let search_icon = Rect::new(hint.left, hint.top, 14.0 * s, 17.0 * s);
+            self.modal_icon(
+                WorkbenchIcon::Search,
+                search_icon,
+                14.0 * s,
+                theme.text_muted,
+            );
+            self.push_modal_line(ChromeLineSpec {
+                left: hint.left + 20.0 * s,
+                max_w: (hint.max_w - 20.0 * s).max(0.0),
+                ..hint
+            });
+        } else {
+            self.push_modal_line(hint);
+        }
 
         if visible.is_empty() {
             let row = picker_item_rect(modal, 0, self.scale_factor);
@@ -221,13 +260,41 @@ impl TextRenderer {
                     AgentPreset::ALL[idx].label().to_owned(),
                 )
             };
-            let prefix = if selected { "▸ " } else { "  " };
+            let icon = if global {
+                match commands[idx] {
+                    GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
+                    GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
+                    GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
+                    GlobalCommand::SearchTerminal => Some(WorkbenchIcon::Search),
+                    GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Close),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(icon) = icon {
+                let area = Rect::new(
+                    item_rect.x + 10.0 * s,
+                    item_rect.y,
+                    14.0 * s,
+                    item_rect.height,
+                );
+                self.modal_icon(icon, area, 14.0 * s, theme.text_muted);
+            }
+            let prefix = if global {
+                ""
+            } else if selected {
+                "▸ "
+            } else {
+                "  "
+            };
             let label = format!("{prefix}{label}");
+            let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
             self.push_modal_line(ChromeLineSpec {
                 text: &label,
-                left: item_rect.x + 10.0 * s,
+                left: item_rect.x + inset,
                 top: item_rect.y + (item_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (item_rect.width - 20.0 * s).max(1.0),
+                max_w: (item_rect.width - inset - 10.0 * s).max(1.0),
                 bounds: item_rect,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
@@ -236,7 +303,7 @@ impl TextRenderer {
                 } else {
                     theme.text_muted
                 },
-                bold: selected,
+                bold: selected && !global,
             });
         }
     }
@@ -254,16 +321,22 @@ impl TextRenderer {
         let font_scale = s / dpi;
         let input_rect = worktree_input_rect(modal, s);
 
+        self.modal_icon(
+            WorkbenchIcon::Branch,
+            Rect::new(input_rect.x, modal.y, 14.0 * s, 38.0 * s),
+            14.0 * s,
+            theme.text_primary,
+        );
         self.push_modal_line(ChromeLineSpec {
             text: "New Git Worktree",
-            left: input_rect.x,
+            left: input_rect.x + 21.0 * s,
             top: modal.y + 10.0 * s,
-            max_w: (modal.width - 28.0 * s).max(1.0),
+            max_w: (modal.width - 49.0 * s).max(1.0),
             bounds: modal,
             font_size_logical: super::MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: super::MODAL_TITLE_LINE_HEIGHT_LOGICAL * font_scale,
             color: theme.text_primary,
-            bold: true,
+            bold: false,
         });
 
         self.push_modal_line(ChromeLineSpec {
@@ -338,30 +411,30 @@ impl TextRenderer {
             let browse = worktree.worktrees.len() > 1;
             let can_open =
                 worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
-            let labels = [("‹", browse), (label.as_str(), can_open), ("›", browse)];
-            for ((label, enabled), rect) in
-                labels
-                    .into_iter()
-                    .zip(crate::layout::overlays::worktree_discovery_rects(
-                        modal, dpi,
-                    ))
-            {
-                self.push_modal_button(ChromeLineSpec {
-                    text: label,
-                    left: rect.x + 4. * s,
-                    top: rect.y + (rect.height - 16. * s) / 2.,
-                    max_w: (rect.width - 8. * s).max(0.),
-                    bounds: rect,
-                    font_size_logical: 12. * font_scale,
-                    line_height_logical: 16. * font_scale,
-                    color: if enabled {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
-                    bold: false,
-                });
-            }
+            let [previous, open, next] =
+                crate::layout::overlays::worktree_discovery_rects(modal, dpi);
+            let arrow_color = if browse {
+                theme.text_primary
+            } else {
+                theme.text_muted
+            };
+            self.modal_icon(WorkbenchIcon::ChevronLeft, previous, 14.0 * s, arrow_color);
+            self.modal_icon(WorkbenchIcon::ChevronRight, next, 14.0 * s, arrow_color);
+            self.push_modal_button(ChromeLineSpec {
+                text: &label,
+                left: open.x + 4. * s,
+                top: open.y + (open.height - 16. * s) / 2.,
+                max_w: (open.width - 8. * s).max(0.),
+                bounds: open,
+                font_size_logical: 12. * font_scale,
+                line_height_logical: 16. * font_scale,
+                color: if can_open {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
+                bold: false,
+            });
         }
 
         let (cancel, create) = worktree_button_rects(modal, dpi);
@@ -418,16 +491,27 @@ impl TextRenderer {
         let dpi = s;
         let s = metrics.scale;
         let font_scale = s / dpi;
+        self.modal_icon(
+            WorkbenchIcon::Close,
+            Rect::new(
+                modal.x + 16.0 * s,
+                modal.y,
+                14.0 * s,
+                metrics.header_height * s,
+            ),
+            14.0 * s,
+            theme.text_primary,
+        );
         self.push_modal_line(ChromeLineSpec {
-            text: "Close Workspace",
-            left: modal.x + 16.0 * s,
+            text: "Close workspace?",
+            left: modal.x + 37.0 * s,
             top: modal.y + if metrics.compact { 2.0 } else { 10.0 } * s,
-            max_w: (modal.width - 32.0 * s).max(1.0),
+            max_w: (modal.width - 53.0 * s).max(1.0),
             bounds: modal,
             font_size_logical: MODAL_TITLE_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: MODAL_TITLE_LINE_HEIGHT_LOGICAL * font_scale,
             color: theme.text_primary,
-            bold: true,
+            bold: false,
         });
 
         let summary_line = match &cm.branch {
@@ -556,7 +640,7 @@ impl TextRenderer {
             } else if metrics.compact {
                 "Close (Enter)"
             } else {
-                "Confirm Close"
+                "Close workspace"
             },
             left: confirm_rect.x + button_pad,
             top: confirm_rect.y + (confirm_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
@@ -569,7 +653,7 @@ impl TextRenderer {
             } else {
                 theme.border_focused
             },
-            bold: true,
+            bold: false,
         });
 
         if metrics.compact || cm.submitting {
@@ -599,7 +683,7 @@ impl TextRenderer {
             crate::layout::overlays::local_action_rects(width, height, self.scale_factor);
         let metrics = close_modal_metrics(modal, self.scale_factor);
         let s = metrics.scale;
-        let pad = 10.0 * s;
+        let pad = if metrics.compact { 10.0 } else { 16.0 } * s;
         let title = prompt.title();
         let target = prompt.target();
         let header_bottom = modal.y + metrics.header_height * s;
@@ -614,7 +698,7 @@ impl TextRenderer {
         );
         let font_scale = s / self.scale_factor;
         for (text, top, color, bold) in [
-            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, true),
+            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, false),
             (prompt.requester_label(), body_top, theme.text_muted, false),
         ] {
             self.push_modal_line(ChromeLineSpec {
@@ -684,25 +768,27 @@ impl TextRenderer {
             (false, false) => "Match case: Off (F4)",
         };
         let has_matches = !search.matches.is_empty();
-        for (rect, label, enabled, active) in [
-            (
-                prev,
-                if compact { "Prev" } else { "Previous" },
-                has_matches,
-                false,
-            ),
-            (
-                next,
-                if search.error.is_some() {
-                    "Retry"
-                } else {
-                    "Next"
-                },
-                has_matches || search.error.is_some(),
-                false,
-            ),
-            (case, case_label, true, search.case_sensitive),
+        for (rect, icon) in [
+            (prev, WorkbenchIcon::ChevronUp),
+            (next, WorkbenchIcon::ChevronDown),
         ] {
+            if rect == next && search.error.is_some() {
+                continue;
+            }
+            let color = if has_matches {
+                theme.text_primary
+            } else {
+                theme.text_muted
+            };
+            self.modal_icon(icon, rect, 14.0 * s, color);
+        }
+        for (rect, label) in search
+            .error
+            .is_some()
+            .then_some((next, "Retry"))
+            .into_iter()
+            .chain([(case, case_label)])
+        {
             let pad = (6.0 * s).min(rect.width * 0.1);
             self.push_modal_button(ChromeLineSpec {
                 text: label,
@@ -712,12 +798,8 @@ impl TextRenderer {
                 bounds: rect,
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                color: if enabled {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                },
-                bold: active,
+                color: theme.text_primary,
+                bold: rect == case && search.case_sensitive,
             });
         }
         let bar = crate::layout::overlays::search_query_rect(bar);

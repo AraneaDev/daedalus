@@ -53,6 +53,8 @@ jobs:
         run: |
           packaging/linux.sh "$VERSION"
           sudo apt-get install -y ./dist/*.deb
+          grep -qx 'Icon=daedalus' /usr/share/applications/daedalus.desktop
+          cmp packaging/daedalus.png /usr/share/icons/hicolor/256x256/apps/daedalus.png
           /usr/bin/daedalus-ui --help >/dev/null
           /usr/bin/daedalus-ctl --help >/dev/null
           /usr/bin/daedalusd --help >/dev/null
@@ -67,6 +69,9 @@ jobs:
         run: |
           packaging/macos.sh "$VERSION" "${{ matrix.pkg_arch }}"
           sudo installer -pkg dist/*.pkg -target /
+          app=/Applications/Daedalus.app
+          test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = daedalus.icns
+          cmp packaging/daedalus.icns "$app/Contents/Resources/daedalus.icns"
           /Applications/Daedalus.app/Contents/MacOS/daedalus-ui --help >/dev/null
           /usr/local/bin/daedalus-ctl --help >/dev/null
           /usr/local/bin/daedalusd --help >/dev/null

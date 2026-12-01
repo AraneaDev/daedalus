@@ -20,7 +20,14 @@ impl DaedalusApp {
             .iter()
             .position(|theme| *theme == self.ui_config.theme)
             .unwrap_or(0);
-        let theme = presets[(index + 1) % presets.len()];
+        self.apply_theme(presets[(index + 1) % presets.len()]);
+    }
+
+    pub(super) fn toggle_standard_theme(&mut self) {
+        self.apply_theme(self.ui_config.theme.standard_toggle_target());
+    }
+
+    fn apply_theme(&mut self, theme: ThemeName) {
         self.ui_config.theme = theme;
         self.state.settings.diagnostics.theme = theme;
         if let Some(renderer) = &mut self.renderer {

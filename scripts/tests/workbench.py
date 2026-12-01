@@ -600,8 +600,9 @@ def exercise_keyboard(ui):
     ui.wait_absent("Search pane")
     ui.wait_focus(terminal)
 
-    if ui.find("Split view"):
+    if ui.find("Split terminals"):
         ui.shortcut("z")
+    ui.wait_control("Focus terminal")
     divider = "Resize Agent and right terminals"
     ui.wait_control(divider)
     ui.key("F6")

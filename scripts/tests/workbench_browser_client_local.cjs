@@ -106,6 +106,8 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   await dialog("Read clipboard text").getByText("Clipboard text will be returned to the requester.").waitFor();
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     await dialog("Read clipboard text").screenshot({ path: join(capture, "browser-local-approval.png") });
   }
   await click("Read clipboard text");

@@ -3,9 +3,8 @@ use daedalus_ui::{
     assignments::Assignment,
     bridge::{AssignmentLaunch, PaneSelection},
     layout::{
-        Rect,
+        Rect, WorkspaceControl,
         overlays::{action_palette_layout, picker_item_rect},
-        settings_button,
     },
     project_setups::ProjectSetups,
 };
@@ -52,13 +51,10 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
         let metrics = metrics(320, dpi);
         let layout = w.app.layout_for(metrics);
         let launch = layout.launch_button.unwrap();
-        let settings = settings_button(
-            layout.sidebar_toggle.unwrap(),
-            layout.sidebar_content.as_ref().and_then(|list| list.arrows),
-            metrics.scale_factor,
-        );
-        assert!(launch.right() <= settings.x);
-        assert!(layout.layout_button.unwrap().right() <= launch.x);
+        let toolbar = layout.workspace_toolbar(metrics.scale_factor).unwrap();
+        assert!(toolbar.rect(WorkspaceControl::Settings).bottom() <= launch.y);
+        assert!(toolbar.rect(WorkspaceControl::TerminalLayout).bottom() <= launch.y);
+        assert!(layout.layout_button.is_none());
         click(&mut w.app, metrics, launch);
         assert!(!w.app.state.settings.open);
         assert_eq!(w.app.state.palette_len(), 2);

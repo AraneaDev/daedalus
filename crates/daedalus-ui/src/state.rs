@@ -155,6 +155,7 @@ pub struct AppState {
     workspace_focus: HashMap<WorkspaceId, PaneRole>,
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     terminal_navigation: u64,
+    pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
     pub image_preview: Option<(PaneId, daedalus_proto::rpc::ImagePreview)>,
     pub pending_image_preview: Option<(PaneId, uuid::Uuid)>,
     pub terminal_resize_ownership: bool,
@@ -262,6 +263,7 @@ impl AppState {
             active_workspace_id: None,
             panes: HashMap::new(),
             focused_role: PaneRole::Agent,
+            hovered_workspace_control: None,
             image_preview: None,
             pending_image_preview: None,
             terminal_resize_ownership: false,
@@ -640,6 +642,7 @@ impl AppState {
             (PreviousWorkspace, self.workspaces.len() > 1),
             (ToggleWorkspaceSidebar, true),
             (ToggleTerminalLayout, workspace),
+            (SwitchTheme(self.settings.diagnostics.theme), true),
             (ResizeTerminalSplits, workspace && !self.zoomed),
             (
                 TakeTerminalResizeOwnership,
@@ -943,6 +946,17 @@ impl AppState {
 
     pub fn failure_recipient_label(&self, agent: PaneId) -> String {
         format!("{} · {}", self.recipient_name(agent), agent.short())
+    }
+
+    /// A successful latest runner takes precedence over older failures in the sidebar.
+    pub fn sidebar_runner_passed(&self, ws: &WorkspaceView) -> bool {
+        self.workspace_panes(ws)
+            .rev()
+            .find(|pane| pane.role == PaneRole::Runner)
+            .is_some_and(|pane| match pane.status {
+                PaneStatus::Exited { code: Some(code) } => code == 0,
+                _ => pane.last_exit_code == Some(0),
+            })
     }
 
     /// The last-listed runner whose latest known result failed, across all panes in the workspace.

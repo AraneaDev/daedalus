@@ -40,8 +40,10 @@ function renderSplitLayout() {
   const active = canSplit && (layoutOverride?.visible ?? savedSplit);
   const starting = paneArea.hidden && active;
   const toggle = byId("toggle-split");
-  toggle.hidden = !canSplit;
-  toggle.textContent = active ? "Focus" : "Split";
+  toggle.parentElement.hidden = !canSplit;
+  toggle.setAttribute("aria-expanded", String(active));
+  if (active) setUtilityAction(toggle, "focus", "Focus terminal");
+  else setUtilityAction(toggle, "split", "Split terminals");
   holder.dataset.split = String(active);
   byId("terminal-divider").hidden = !active;
   paneArea.hidden = !active;
@@ -54,7 +56,17 @@ function renderSplitLayout() {
     if (!activeIds.has(id)) splitPaneCache.delete(id);
   }
   drawSplitFraction(splitDrag?.value ?? splitWrites.get(workspaceId)?.value ?? currentSplitPercent(state.document.layout));
-  const signature = JSON.stringify([workspaceId, workspaceGeneration, panes.map(([pane, name]) => [pane.id, name])]);
+  const roleStack = panes.length === 2 && panes.some(([pane]) => pane.role === "service") &&
+    panes.some(([pane]) => pane.role === "runner");
+  paneArea.classList.toggle("role-stack", roleStack);
+  if (roleStack) {
+    if (panes[0][0].role === "runner") panes.reverse();
+    const service = Math.min(850, Math.max(150, state.document.layout.splits?.right_row ?? 500));
+    paneArea.style.setProperty("--service-row", `${service}fr`);
+    paneArea.style.setProperty("--runner-row", `${1000 - service}fr`);
+  }
+  const headers = panes.map(([pane, name]) => splitPaneHeader(pane, name, state.document.pane_widgets));
+  const signature = JSON.stringify([workspaceId, workspaceGeneration, headers]);
   const changed = paneArea.dataset.signature !== signature;
   if (changed) {
     paneArea.dataset.signature = signature;
@@ -65,12 +77,15 @@ function renderSplitLayout() {
     }
     const cards = new Map([...paneArea.children].map((card) => [card.dataset.pane, card]));
     for (const [id, card] of cards) if (!activeIds.has(id)) card.remove();
-    panes.forEach(([pane, name], index) => {
+    panes.forEach(([pane], index) => {
+      const { name, status, statusLabel } = headers[index];
       const card = cards.get(pane.id) ?? createSplitCard(pane);
       card.setAttribute("aria-label", name + " terminal");
       const action = card.querySelector("button");
       action.textContent = name;
       action.setAttribute("aria-label", "Focus " + name + " terminal");
+      action.dataset.status = status;
+      card.querySelector(".split-pane-status").textContent = "· " + statusLabel;
       if (paneArea.children[index] !== card) paneArea.insertBefore(card, paneArea.children[index] ?? null);
     });
     if (focused && document.activeElement !== focused) {
@@ -78,6 +93,18 @@ function renderSplitLayout() {
     }
   }
   if (starting || changed) void refreshSplitPanes();
+}
+
+function splitPaneHeader(pane, fallback, preferences) {
+  const role = pane.role;
+  const override = preferences?.[role]?.label?.trim();
+  const manifest = activeWorkspace?.manifest?.[role + "_widget"]?.label?.trim();
+  const name = preferences?.[role + "_enabled"] === false ? fallback : override || manifest || fallback;
+  const status = typeof pane.status === "string" ? pane.status : "exited";
+  const exitCode = pane.status?.exited?.code;
+  const statusLabel = { idle: "Idle", busy: "Running", starting: "Starting" }[status] ??
+    (exitCode == null ? "Exited" : "Exited " + exitCode);
+  return { id: pane.id, name, status, statusLabel };
 }
 
 function createSplitCard(pane) {
@@ -90,7 +117,9 @@ function createSplitCard(pane) {
     focusTerminalCapture();
   }, "terminal.snapshot");
   focus.dataset.role = pane.role;
-  title.append(focus);
+  const status = element("span");
+  status.className = "split-pane-status";
+  title.append(focus, status);
   const view = element("pre", "Loading terminal…");
   view.setAttribute("aria-label", "Terminal output");
   view.tabIndex = 0;

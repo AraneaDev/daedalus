@@ -7,6 +7,7 @@ mod pane_header;
 mod settings;
 mod setup_review;
 mod workspace_form;
+mod workspace_toolbar;
 
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
@@ -222,6 +223,7 @@ struct ChromeTextItem {
     default_color: GlyphonColor,
 }
 
+#[derive(Clone, Copy)]
 struct ChromeLineSpec<'a> {
     text: &'a str,
     left: f32,
@@ -258,7 +260,11 @@ pub struct TextRenderer {
     cell_h: f32,
     pane_buffers: HashMap<PaneId, CachedPaneRows>,
     chrome_items: Vec<ChromeTextItem>,
+    pub(super) board_icon_quads: Vec<super::QuadInstance>,
+    toolbar_glyphs: Vec<glyphon::CustomGlyph>,
+    toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
+    modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
     pub(super) recap_drawn: bool,
     pub(super) recap_targets: Vec<(Rect, crate::recap::RecapEntry)>,
@@ -321,7 +327,11 @@ impl TextRenderer {
             cell_h,
             pane_buffers: HashMap::new(),
             chrome_items: Vec::new(),
+            board_icon_quads: Vec::new(),
+            toolbar_glyphs: Vec::new(),
+            toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
+            modal_glyphs: Vec::new(),
             has_modal_text: false,
             recap_drawn: false,
             recap_targets: Vec::new(),
@@ -432,6 +442,8 @@ impl TextRenderer {
     ) {
         let visible_panes = self.update_visible_pane_buffers(state, layout, theme);
         self.chrome_items.clear();
+        self.board_icon_quads.clear();
+        self.toolbar_glyphs.clear();
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);
@@ -577,7 +589,24 @@ impl TextRenderer {
             });
         }
 
-        if let Err(err) = self.base_renderer.prepare(
+        if !self.toolbar_glyphs.is_empty() {
+            base_areas.push(TextArea {
+                buffer: &self.toolbar_glyph_buffer,
+                left: 0.,
+                top: 0.,
+                scale: 1.,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: i32::MAX,
+                    bottom: i32::MAX,
+                },
+                default_color: default_fg,
+                custom_glyphs: &self.toolbar_glyphs,
+            });
+        }
+
+        if let Err(err) = self.base_renderer.prepare_with_custom(
             device,
             queue,
             &mut self.font_system,
@@ -585,6 +614,7 @@ impl TextRenderer {
             &self.viewport,
             base_areas,
             &mut self.swash_cache,
+            super::workbench_icons::rasterize,
         ) {
             self.recap_drawn = false;
             self.recap_targets.clear();
@@ -603,6 +633,7 @@ impl TextRenderer {
     ) {
         let (screen_w, screen_h) = screen_size;
         self.modal_items.clear();
+        self.modal_glyphs.clear();
         let preview = layout
             .preview_panel(state, self.scale_factor)
             .map(|rect| (rect, "×  Image preview"))
@@ -613,7 +644,8 @@ impl TextRenderer {
             });
         let overlay = state.active_overlay();
         let modal_open = overlay.is_some() || preview.is_some();
-        self.has_modal_text = modal_open || layout.banner.is_some();
+        let tooltip = super::workspace_tooltip(state, layout, self.scale_factor);
+        self.has_modal_text = modal_open || layout.banner.is_some() || tooltip.is_some();
         self.build_banner_text(state, layout, theme);
         if modal_open {
             if overlay == Some(ActiveOverlay::FailureRecipients)
@@ -649,12 +681,30 @@ impl TextRenderer {
                     font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
                     color: theme.text_primary,
-                    bold: true,
+                    bold: false,
                 });
             }
         }
+        if let Some((label, rect)) = tooltip {
+            let scale = self.scale_factor;
+            let wrap = rect.height > 25. * scale;
+            let spec = ChromeLineSpec {
+                text: label,
+                left: rect.x + 5. * scale,
+                top: rect.y + 2. * scale,
+                bounds: rect,
+                max_w: rect.width - 10. * scale,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+                color: theme.text_primary,
+                bold: false,
+            };
+            if let Some(item) = self.build_chrome_text(spec, !wrap, wrap) {
+                self.modal_items.push(item);
+            }
+        }
         if self.has_modal_text {
-            let modal_areas: Vec<TextArea<'_>> = self
+            let mut modal_areas: Vec<TextArea<'_>> = self
                 .modal_items
                 .iter()
                 .map(|item| TextArea {
@@ -668,7 +718,24 @@ impl TextRenderer {
                 })
                 .collect();
 
-            if let Err(err) = self.modal_renderer.prepare(
+            if !self.modal_glyphs.is_empty() {
+                modal_areas.push(TextArea {
+                    buffer: &self.toolbar_glyph_buffer,
+                    left: 0.,
+                    top: 0.,
+                    scale: 1.,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: screen_w as i32,
+                        bottom: screen_h as i32,
+                    },
+                    default_color: theme.text_primary.to_glyphon_color(),
+                    custom_glyphs: &self.modal_glyphs,
+                });
+            }
+
+            if let Err(err) = self.modal_renderer.prepare_with_custom(
                 device,
                 queue,
                 &mut self.font_system,
@@ -676,6 +743,7 @@ impl TextRenderer {
                 &self.viewport,
                 modal_areas,
                 &mut self.swash_cache,
+                super::workbench_icons::rasterize,
             ) {
                 tracing::warn!(%err, "glyphon modal text prepare failed");
             }
@@ -728,13 +796,23 @@ impl TextRenderer {
         centered: bool,
         wrap: bool,
     ) -> Option<ChromeTextItem> {
+        self.build_chrome_text_in_family(spec, centered, wrap, Family::SansSerif)
+    }
+
+    fn build_chrome_text_in_family(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        centered: bool,
+        wrap: bool,
+        family: Family<'_>,
+    ) -> Option<ChromeTextItem> {
         if spec.max_w <= 1.0 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
             return None;
         }
         let s = self.scale_factor;
         let metrics = Metrics::new(spec.font_size_logical * s, spec.line_height_logical * s);
         let mut attrs = Attrs::new()
-            .family(Family::SansSerif)
+            .family(family)
             .color(spec.color.to_glyphon_color());
         if spec.bold {
             attrs = attrs.weight(Weight::BOLD);
@@ -1034,7 +1112,7 @@ mod tests {
         state.recap.focus(true);
         state.recap.journal(&page, false, false, &state.panes);
         state.persistence_health = Some(PersistenceHealth::TemporarySnapshotRejected);
-        layout.banner = Some(Rect::new(800., 700., 350., 28.));
+        layout.persistence_notice = Some(Rect::new(0., 0., 1200., 25.));
         let mut painted = super::super::PresentedRecap::default();
         renderer.prepare(
             &device,
@@ -1046,7 +1124,11 @@ mod tests {
             800.,
         );
         renderer.publish_recap(&mut painted, &state);
-        assert!(renderer.has_modal_text);
+        assert!(
+            renderer.chrome_items.iter().any(|item| {
+                item.buffer.lines[0].text() == state.persistence_warning().unwrap()
+            })
+        );
         assert!(
             painted
                 .targets_for(workspace)

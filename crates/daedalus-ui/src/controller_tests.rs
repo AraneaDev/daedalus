@@ -3562,6 +3562,11 @@ fn ime_commit_reaches_form_opened_by_native_action_with_recap_selected() {
 fn temporary_persistence_warning_clears_on_healthy_or_legacy_reconnect() {
     use daedalus_proto::PersistenceHealth::{Durable, TemporarySnapshotRejected};
     let mut w = Workbench::new();
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(280, 600),
+        scale_factor: 1.,
+        cell: (8., 19.),
+    };
     for health in [
         Some(TemporarySnapshotRejected),
         Some(Durable),
@@ -3577,10 +3582,21 @@ fn temporary_persistence_warning_clears_on_healthy_or_legacy_reconnect() {
             agent_board: false,
         });
         w.app.handle_daemon_event(UiEvent::Connected);
+        let layout = w.app.layout_for(metrics);
         assert_eq!(
-            w.app.has_top_banner(),
+            layout.persistence_notice.is_some(),
             health == Some(TemporarySnapshotRejected)
         );
+        assert!(layout.banner.is_none());
+        if let Some(notice) = layout.persistence_notice {
+            assert!(notice.height > 25.);
+            assert!(
+                layout
+                    .panes
+                    .iter()
+                    .all(|pane| pane.outer.y >= notice.bottom())
+            );
+        }
     }
 }
 

@@ -42,7 +42,7 @@ impl TextRenderer {
             region(modal, 0.035, 0.012, 0.93, 0.072),
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
-            true,
+            false,
             false,
         );
         line(

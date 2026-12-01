@@ -180,10 +180,22 @@ fn search_frame_displays_query_case_and_received_empty_result() {
     search.set_results(32, vec![]);
     frame.state.search = Some(search);
     let labels = frame.labels(1200., 800.);
-    for expected in ["Search: compile|", "Next", "No matches"] {
+    for expected in ["Search: compile|", "No matches"] {
         assert!(labels.contains(&expected.to_owned()), "{labels:?}");
     }
     assert!(labels.iter().any(|s| s.contains("On")));
+    assert_eq!(
+        frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .map(|glyph| glyph.id)
+            .collect::<Vec<_>>(),
+        [
+            crate::renderer::workbench_icons::WorkbenchIcon::ChevronUp as u16,
+            crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
+        ]
+    );
 }
 
 #[test]
@@ -214,7 +226,11 @@ fn settings_frame_shows_selected_command_and_validation_feedback() {
         .unwrap();
     assert_eq!(
         save.buffer.lines[0].attrs_list().defaults().weight,
-        glyphon::Weight::BOLD
+        glyphon::Weight::NORMAL
+    );
+    assert_eq!(
+        save.default_color,
+        Theme::dark().border_focused.to_glyphon_color()
     );
     frame.state.settings.set_focus(Control::Executable);
     frame.state.settings.set_value(Control::Executable, "");
@@ -709,11 +725,11 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         (8., 19.),
     );
     assert!(quads.iter().any(|quad| quad.rect == [8., 771., 200., 24.]
-        && quad.color == theme.border_focused.to_array()
+        && quad.color == theme.border_focused.with_alpha(0.24).to_array()
         && quad.style[1] == 1.));
-    assert!(quads.iter().any(|quad| quad.rect == [222., 779., 8., 8.]
+    assert!(quads.iter().any(|quad| quad.rect == [223., 780., 6., 6.]
         && quad.color == theme.status_ok.to_array()
-        && quad.style[0] == 4.));
+        && quad.style[0] == 3.));
 
     let (_, workspace) = frame.state.workbench.as_mut().unwrap();
     workspace.document.widgets[1]
@@ -847,8 +863,8 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         .find(|quad| {
             let [x, y, width, height] = quad.rect;
             status.contains(x, y)
-                && width == 8.
-                && height == 8.
+                && width == 6.
+                && height == 6.
                 && quad.color == theme.status_busy.to_array()
         })
         .expect("the warning has a colored status light");
@@ -859,10 +875,14 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         .find(|item| item.buffer.lines[0].text() == "Warning · Checks pending")
         .unwrap();
     assert!(status_text.left > dot.rect[0] + dot.rect[2]);
+    assert_eq!(
+        status_text.default_color,
+        theme.text_muted.to_glyphon_color()
+    );
     let action = row.cells[4].bounds;
     assert!(quads.iter().any(|quad| quad.rect
         == [action.x, action.y + 2., action.width, action.height - 4.]
-        && quad.color == theme.border_focused.to_array()
+        && quad.color == theme.border_focused.with_alpha(0.40).to_array()
         && quad.style[1] > 0.));
     let counter = row.cells[2].bounds;
     assert!(quads.iter().any(|quad| quad.rect
@@ -872,13 +892,13 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             counter.width,
             counter.height - 4.
         ]
-        && quad.color == theme.text_primary.with_alpha(0.035).to_array()
+        && quad.color == theme.text_primary.with_alpha(0.012).to_array()
         && quad.style[0] > 0.));
     let progress = row.cells[3].bounds;
     assert!(quads.iter().any(|quad| {
         let [x, y, width, _] = quad.rect;
         progress.contains(x, y)
-            && quad.color == theme.border_focused.to_array()
+            && quad.color == theme.border_focused.with_alpha(0.62).to_array()
             && width > 0.
             && (width * 4. - (progress.width - (x - progress.x) * 2.)).abs() < 0.1
     }));
@@ -1119,10 +1139,10 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     );
     let button = row.cells[2].bounds;
     let button_surface = Rect::new(button.x, button.y + 2., button.width, button.height - 4.);
-    for bounds in [build, button_surface] {
+    for (bounds, opacity) in [(build, 1.), (button_surface, 0.40)] {
         assert!(quads.iter().any(|quad| quad.rect
             == [bounds.x, bounds.y, bounds.width, bounds.height]
-            && quad.color == accent
+            && quad.color == Rgba(accent).with_alpha(opacity).to_array()
             && quad.style[1] > 0.));
     }
     assert_eq!(
@@ -1136,8 +1156,8 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     assert!(quads.iter().any(|quad| {
         let [x, y, width, height] = quad.rect;
         status.contains(x, y)
-            && width == 8.
-            && height == 8.
+            && width == 6.
+            && height == 6.
             && quad.color == theme.status_busy.to_array()
     }));
     let progress = row.cells[1].bounds;
@@ -1147,17 +1167,19 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
         let [x, y, _, height] = quad.rect;
         x == progress.x + 4.
             && progress.contains(x, y)
-            && height == 3.
-            && quad.color == accent
+            && height == 2.
+            && quad.color == Rgba(accent).with_alpha(0.62).to_array()
             && quad.style[0] > 0.
     }));
-    for bounds in [endpoint, flat] {
-        assert!(
-            !quads
-                .iter()
-                .any(|quad| bounds.contains(quad.rect[0], quad.rect[1]))
-        );
-    }
+    assert!(quads.iter().any(|quad| quad.rect
+        == [endpoint.x, endpoint.y, endpoint.width, endpoint.height]
+        && quad.color == theme.text_primary.with_alpha(0.012).to_array()
+        && quad.style[1] == 0.));
+    assert!(
+        !quads
+            .iter()
+            .any(|quad| flat.contains(quad.rect[0], quad.rect[1]))
+    );
 
     let action = row.cells[2].bounds;
     frame.state.widget_results[0].result.label = "A refreshed report with a longer label".into();

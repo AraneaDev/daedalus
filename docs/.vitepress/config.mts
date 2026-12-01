@@ -2,12 +2,18 @@ import { defineConfig } from 'vitepress'
 
 const repository = 'https://github.com/AraneaDev/daedalus'
 const releases = `${repository}/releases/latest`
+const base = (process.env.PAGES_BASE_PATH || '/daedalus/').replace(/([^/])$/, '$1/')
 
 export default defineConfig({
   title: 'Daedalus',
   description: 'A workbench for coding agents, development services, and tests.',
-  base: process.env.PAGES_BASE_PATH || '/daedalus/',
+  base,
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
+  markdown: {
+    theme: { light: 'github-light', dark: 'github-dark-default' },
+  },
   themeConfig: {
+    logo: '/daedalus-mark.svg',
     nav: [
       { text: 'Guide', link: '/guide/getting-started' },
       { text: 'Reference', link: '/reference/actions' },

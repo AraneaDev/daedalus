@@ -441,6 +441,7 @@ fn failed_runner_tracks_each_workspaces_last_completed_runner_results() {
         });
     }
     assert_eq!(state.failed_runner(&state.workspaces[0]), Some(second_id));
+    assert!(!state.sidebar_runner_passed(&state.workspaces[0]));
     // Reconnected daemon summaries may retain a trace from before a successful run.
     state
         .panes
@@ -449,6 +450,7 @@ fn failed_runner_tracks_each_workspaces_last_completed_runner_results() {
         .summary
         .last_exit_code = Some(0);
     assert_eq!(state.failed_runner(&state.workspaces[0]), Some(first));
+    assert!(state.sidebar_runner_passed(&state.workspaces[0]));
     state.remove_session(first);
     assert_eq!(state.failed_runner(&state.workspaces[0]), None);
 }

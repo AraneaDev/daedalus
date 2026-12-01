@@ -7,11 +7,10 @@ use super::{
 };
 use crate::layout::{PaneRect, sidebar_workspace_close_rect};
 use crate::renderer::sidebar::{Badge, BadgeKind, Card};
-use crate::renderer::{
-    SidebarCards, active_external_detail_preview, banner_appearance, format_ports_summary,
-};
+use crate::renderer::workbench_icons::WorkbenchIcon;
+use crate::renderer::{SidebarCards, active_external_detail_preview, banner_appearance};
 use crate::state::WorkspaceView;
-use daedalus_proto::{PaneRole, PaneStatus};
+use daedalus_proto::PaneRole;
 
 mod footer;
 
@@ -108,8 +107,8 @@ fn sidebar_badge_line(badge: &Badge, s: f32) -> ChromeLineSpec<'_> {
     let top_inset = match badge.kind {
         BadgeKind::FailedRun => (badge.rect.height / s - CHROME_SUB_LINE_HEIGHT_LOGICAL) * 0.5,
         BadgeKind::Runner | BadgeKind::External => 2.0,
-        BadgeKind::Branch => 1.0,
-        BadgeKind::Agent | BadgeKind::Docker => 1.5,
+        BadgeKind::Branch => 0.0,
+        BadgeKind::Docker => 0.0,
     };
     let rect = badge.rect;
     ChromeLineSpec {
@@ -160,6 +159,7 @@ impl TextRenderer {
         theme: &Theme,
         cards: Option<&SidebarCards>,
     ) {
+        self.build_persistence_notice(state, layout, theme);
         self.build_sidebar_toggle_text(state, layout, theme, cards);
         self.build_sidebar_text(state, layout, theme, cards);
         self.build_compact_recap_text(state, layout, theme);
@@ -193,6 +193,42 @@ impl TextRenderer {
         }
     }
 
+    fn sidebar_glyph(
+        &mut self,
+        icon: WorkbenchIcon,
+        rect: Rect,
+        left: f32,
+        ink: crate::theme::Rgba,
+    ) {
+        let size = 14. * self.scale_factor;
+        if rect.width >= size && rect.height >= size {
+            self.workspace_glyph(icon, left, rect.y + (rect.height - size) / 2., size, ink);
+        }
+    }
+
+    fn sidebar_action(
+        &mut self,
+        rect: Rect,
+        icon: WorkbenchIcon,
+        label: &str,
+        ink: crate::theme::Rgba,
+    ) {
+        let s = self.scale_factor;
+        self.sidebar_glyph(icon, rect, rect.x + 4. * s, ink);
+        let inset = 23. * s;
+        self.push_chrome_line(ChromeLineSpec {
+            text: label,
+            left: rect.x + inset,
+            top: rect.y + (rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w: (rect.width - inset).max(0.),
+            bounds: rect,
+            font_size_logical: 13.,
+            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+            color: ink,
+            bold: false,
+        });
+    }
+
     fn build_sidebar_toggle_text(
         &mut self,
         state: &AppState,
@@ -205,19 +241,22 @@ impl TextRenderer {
         let arrows = cards.and_then(|cards| cards.list.arrows);
         if let Some(mut toggle) = layout.sidebar_toggle {
             if state.active_workspace_id.is_some() {
-                let button = crate::layout::settings_button(toggle, arrows, s);
-                self.push_chrome_button(ChromeLineSpec {
-                    text: "Settings",
-                    bounds: button,
-                    left: button.x + 3. * s,
-                    top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                    max_w: button.width - 6. * s,
-                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                    color: theme.text_primary,
-                    bold: false,
-                });
-                let mut left = button.x;
+                let mut left = arrows.map_or(toggle.right(), |(up, _)| up.x);
+                if layout.workspace_toolbar(s).is_none() {
+                    let button = crate::layout::settings_button(toggle, arrows, s);
+                    self.push_chrome_button(ChromeLineSpec {
+                        text: "Settings",
+                        bounds: button,
+                        left: button.x + 3. * s,
+                        top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                        max_w: button.width - 6. * s,
+                        font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                        line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                        color: theme.text_primary,
+                        bold: false,
+                    });
+                    left = button.x;
+                }
                 let primary = layout.run_tests_button.or(layout.launch_button);
                 for (target, label) in [
                     (layout.launch_button, "Launch"),
@@ -228,6 +267,16 @@ impl TextRenderer {
                     ),
                 ] {
                     let Some(target) = target else { continue };
+                    if layout.launch_button == Some(target) {
+                        self.sidebar_action(
+                            target,
+                            WorkbenchIcon::Launch,
+                            "Launch",
+                            theme.border_focused,
+                        );
+                        left = target.x;
+                        continue;
+                    }
                     self.push_chrome_button(ChromeLineSpec {
                         text: label,
                         bounds: target,
@@ -241,7 +290,7 @@ impl TextRenderer {
                         } else {
                             theme.text_primary
                         },
-                        bold: primary == Some(target),
+                        bold: false,
                     });
                     left = target.x;
                 }
@@ -249,17 +298,53 @@ impl TextRenderer {
             } else if let Some((up, _)) = arrows {
                 toggle.width = (up.x - toggle.x).max(0.0);
             }
+            if layout.workspace_toolbar(s).is_some() {
+                let x = toggle.x + 10. * s;
+                let icon = if layout.sidebar.is_some() {
+                    WorkbenchIcon::ChevronDown
+                } else {
+                    WorkbenchIcon::ChevronRight
+                };
+                self.sidebar_glyph(icon, toggle, x, theme.text_muted);
+                self.push_chrome_line(ChromeLineSpec {
+                    text: if toggle.width >= 111. * s {
+                        "Workspaces"
+                    } else {
+                        "List"
+                    },
+                    left: x + 20. * s,
+                    top: toggle.y + (toggle.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                    max_w: (toggle.width - 30. * s).max(0.),
+                    bounds: toggle,
+                    font_size_logical: 14.,
+                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                    color: theme.text_primary,
+                    bold: false,
+                });
+                return;
+            }
             let inset = (toggle.width * 0.12).clamp(3.0 * s, 10.0 * s);
             let max_w = (toggle.width - 2.0 * inset).max(1.0);
             let workspace = state
                 .active_workspace()
                 .filter(|_| layout.workspace_header.is_none());
-            let labels = workspace_disclosure_labels(
-                layout.sidebar.is_some(),
-                workspace.map(|ws| ws.name.as_str()),
-                workspace.and_then(|ws| ws.git_branch.as_deref()),
-                state.remote_host.as_deref(),
-            );
+            let labels = if layout.workspace_header.is_some() && layout.sidebar.is_some() {
+                [
+                    Some("Workspaces".into()),
+                    Some("List".into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                ]
+            } else {
+                workspace_disclosure_labels(
+                    layout.sidebar.is_some(),
+                    workspace.map(|ws| ws.name.as_str()),
+                    workspace.and_then(|ws| ws.git_branch.as_deref()),
+                    state.remote_host.as_deref(),
+                )
+            };
             for label in labels.into_iter().flatten() {
                 // Shape candidates before choosing one. The chrome uses a
                 // proportional font, while terminal cell widths are monospace.
@@ -273,7 +358,7 @@ impl TextRenderer {
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                     color: theme.text_primary,
-                    bold: true,
+                    bold: layout.workspace_toolbar(s).is_none(),
                 };
                 if let Some(item) = self.build_chrome_item(spec, false)
                     && item.buffer.layout_runs().all(|run| run.line_w <= max_w)
@@ -322,8 +407,10 @@ impl TextRenderer {
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 use crate::sidebar_content::SidebarRow;
                 let status_label;
+                let repository = matches!(row, SidebarRow::Repository(_));
                 let (text, color, bold) = match row {
                     SidebarRow::Workspace(_) => continue,
+                    SidebarRow::Repository(text) => (text, theme.text_muted, false),
                     SidebarRow::Heading(text) => (text, theme.text_muted, true),
                     SidebarRow::Detail(text, None) => (text, theme.text_muted, false),
                     SidebarRow::Detail(text, Some(level)) => {
@@ -335,12 +422,16 @@ impl TextRenderer {
                         )
                     }
                 };
+                if repository {
+                    self.sidebar_glyph(WorkbenchIcon::Folder, *rect, rect.x + 4. * s, color);
+                }
+                let inset = if repository { 24. } else { 5. } * s;
                 self.push_chrome_line(ChromeLineSpec {
                     text,
                     bounds: *rect,
-                    left: rect.x + 5.0 * s,
-                    top: rect.y,
-                    max_w: (rect.width - 10.0 * s).max(1.0),
+                    left: rect.x + inset,
+                    top: rect.y + (rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                    max_w: (rect.width - inset - 5. * s).max(1.),
                     font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
                     color,
@@ -353,32 +444,16 @@ impl TextRenderer {
 
             let new_btn = cards.list.new_workspace;
             if new_btn.y < sidebar.bottom() {
-                self.push_chrome_button(ChromeLineSpec {
-                    text: "+ Workspace",
-                    left: new_btn.x + 8.0 * s,
-                    top: new_btn.y + (new_btn.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                    max_w: new_btn.width - 12.0 * s,
-                    bounds: new_btn,
-                    font_size_logical: CHROME_BTN_FONT_SIZE_LOGICAL,
-                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                    color: theme.text_primary,
-                    bold: false,
-                });
+                self.sidebar_action(new_btn, WorkbenchIcon::Add, "Workspace", theme.text_primary);
             }
-
             let new_wt_btn = cards.list.new_worktree;
             if new_wt_btn.y < sidebar.bottom() {
-                self.push_chrome_button(ChromeLineSpec {
-                    text: "+ Worktree",
-                    left: new_wt_btn.x + 8.0 * s,
-                    top: new_wt_btn.y + (new_wt_btn.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                    max_w: new_wt_btn.width - 12.0 * s,
-                    bounds: new_wt_btn,
-                    font_size_logical: CHROME_BTN_FONT_SIZE_LOGICAL,
-                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                    color: theme.border_focused,
-                    bold: true,
-                });
+                self.sidebar_action(
+                    new_wt_btn,
+                    WorkbenchIcon::Branch,
+                    "Worktree",
+                    theme.text_primary,
+                );
             }
             self.build_sidebar_recap_text(state, theme, sidebar, cards);
         }
@@ -413,11 +488,45 @@ impl TextRenderer {
             return;
         };
         let s = self.scale_factor;
-        let mut top = cards.list.new_worktree.bottom() + 12.0 * s;
+        let mut top = cards.list.new_worktree.bottom() + 10. * s;
         let height = CHROME_SUB_LINE_HEIGHT_LOGICAL * s;
-        let left = cards.list.new_workspace.x + 4.0 * s;
-        let width = (cards.list.new_worktree.right() - left).max(1.0);
-        if top + height * 2.0 > sidebar.bottom() {
+        let left = sidebar.x + 10. * s;
+        let width = (sidebar.width - 20. * s).max(0.);
+        if !ws.bound_ports.is_empty() || !ws.containers.is_empty() {
+            let service_title = if state.connection == crate::state::ConnectionState::Connected {
+                "Workspace services"
+            } else {
+                "Last known services"
+            };
+            let glyph_width = self.cell_w * CHROME_SUB_FONT_SIZE_LOGICAL / self.font_size_logical;
+            let columns = (width / glyph_width) as usize;
+            for (index, label) in std::iter::once(service_title.to_owned())
+                .chain(service_observations(ws, columns))
+                .enumerate()
+            {
+                if top + height > sidebar.bottom() {
+                    return;
+                }
+                self.push_chrome_line(ChromeLineSpec {
+                    text: &label,
+                    bounds: Rect::new(left, top, width, height),
+                    left,
+                    top,
+                    max_w: width,
+                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+                    color: if index == 0 {
+                        theme.text_primary
+                    } else {
+                        theme.text_muted
+                    },
+                    bold: false,
+                });
+                top += height;
+            }
+            top += 6. * s;
+        }
+        if top + height * 2. > sidebar.bottom() {
             return;
         }
         let lines = state.recap_rows(ws);
@@ -448,44 +557,10 @@ impl TextRenderer {
                 } else {
                     theme.text_muted
                 },
-                bold: selected || index == 0,
+                bold: false,
             });
             self.recap_drawn |= index > 0;
             top += height;
-        }
-        if let Some(ws) = state.active_workspace() {
-            top += 10. * s;
-            let service_title = if state.connection == crate::state::ConnectionState::Connected {
-                "Workspace services"
-            } else {
-                "Last known services"
-            };
-            let glyph_width = self.cell_w * CHROME_SUB_FONT_SIZE_LOGICAL / self.font_size_logical;
-            let columns = (width / glyph_width) as usize;
-            for (i, label) in std::iter::once(service_title.to_owned())
-                .chain(service_observations(ws, columns))
-                .enumerate()
-            {
-                if top + height > sidebar.bottom() {
-                    break;
-                }
-                self.push_chrome_line(ChromeLineSpec {
-                    text: &label,
-                    bounds: Rect::new(left, top, width, height),
-                    left,
-                    top,
-                    max_w: width,
-                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                    color: if i == 0 {
-                        theme.border_focused
-                    } else {
-                        theme.text_primary
-                    },
-                    bold: i == 0,
-                });
-                top += height;
-            }
         }
     }
 
@@ -533,9 +608,44 @@ impl TextRenderer {
                     } else {
                         theme.text_primary
                     },
-                    bold: selected || i == 0,
+                    bold: false,
                 });
             }
+        }
+    }
+
+    fn build_persistence_notice(
+        &mut self,
+        state: &AppState,
+        layout: &WorkspaceLayout,
+        theme: &Theme,
+    ) {
+        use crate::layout::{
+            PERSISTENCE_NOTICE_HORIZONTAL_INSET, PERSISTENCE_NOTICE_LINE_HEIGHT,
+            PERSISTENCE_NOTICE_VERTICAL_INSET,
+        };
+        let (Some(notice), Some(message)) =
+            (layout.persistence_notice, state.persistence_warning())
+        else {
+            return;
+        };
+        let s = self.scale_factor;
+        let inset = PERSISTENCE_NOTICE_HORIZONTAL_INSET * s;
+        let top = notice.y + PERSISTENCE_NOTICE_VERTICAL_INSET * s;
+        let height = (notice.height - (2. * PERSISTENCE_NOTICE_VERTICAL_INSET + 1.) * s).max(0.);
+        let spec = ChromeLineSpec {
+            text: message,
+            left: notice.x + inset,
+            top,
+            max_w: notice.width - 2. * inset,
+            bounds: Rect::new(notice.x, top, notice.width, height),
+            font_size_logical: 13.,
+            line_height_logical: PERSISTENCE_NOTICE_LINE_HEIGHT,
+            color: theme.status_busy,
+            bold: false,
+        };
+        if let Some(item) = self.build_chrome_text(spec, false, true) {
+            self.chrome_items.push(item);
         }
     }
 
@@ -551,7 +661,7 @@ impl TextRenderer {
             && let (_, Some((msg, color))) = banner_appearance(state, theme)
             && !msg.is_empty()
         {
-            let mut line = ChromeLineSpec {
+            self.push_modal_line(ChromeLineSpec {
                 text: &msg,
                 left: banner.x + 10.0 * s,
                 top: banner.y + (banner.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
@@ -561,23 +671,7 @@ impl TextRenderer {
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                 color,
                 bold: true,
-            };
-            if state.connection == crate::state::ConnectionState::Connected
-                && state.toast.is_some()
-                && state.persistence_warning().is_some()
-            {
-                let indicator_width = (84.0 * s).min(line.max_w * 0.4);
-                self.push_modal_line(ChromeLineSpec {
-                    text: "Temporary",
-                    max_w: indicator_width,
-                    color: theme.status_busy,
-                    ..line
-                });
-                let offset = indicator_width + 8.0 * s;
-                line.left += offset;
-                line.max_w -= offset;
-            }
-            self.push_modal_line(line);
+            });
         }
     }
 
@@ -624,110 +718,89 @@ impl TextRenderer {
         let s = self.scale_factor;
         let row_rect = card.rect;
         let is_active = state.active_workspace_id == Some(ws.id);
-        let left_x = row_rect.x + 22.0 * s;
-
-        let name_max_w = card.title_width;
-        let title_size = if is_active && card.full {
-            16.0
-        } else {
-            CHROME_FONT_SIZE_LOGICAL
-        };
-        let glyph_width = self.cell_w * title_size / self.font_size_logical;
-        let title = truncate_right_with_ellipsis(&ws.name, (name_max_w / glyph_width) as usize);
+        let title = Rect::new(
+            row_rect.x + 9. * s,
+            row_rect.y + 5. * s,
+            row_rect.width - 9. * s,
+            19. * s,
+        );
+        self.sidebar_glyph(WorkbenchIcon::Folder, title, title.x, theme.text_muted);
+        let left = row_rect.x + 29. * s;
         self.push_chrome_line(ChromeLineSpec {
-            text: &title,
-            left: left_x,
-            top: row_rect.y + 6.0 * s,
-            max_w: name_max_w,
-            bounds: Rect::new(left_x, row_rect.y, name_max_w, row_rect.height),
-            font_size_logical: title_size,
-            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+            text: &ws.name,
+            left,
+            top: title.y,
+            max_w: card.title_width,
+            bounds: Rect::new(left, title.y, card.title_width, title.height),
+            font_size_logical: 14.,
+            line_height_logical: 19.,
             color: theme.text_primary,
-            bold: is_active,
+            bold: false,
         });
 
-        // Compact `×` close button in top-right corner
-        let close_rect = sidebar_workspace_close_rect(row_rect, s);
-        self.push_chrome_button(ChromeLineSpec {
-            text: "×",
-            left: close_rect.x + 4.0 * s,
-            top: close_rect.y + 1.0 * s,
-            max_w: (close_rect.width - 4.0 * s).max(1.0),
-            bounds: close_rect,
-            font_size_logical: CHROME_BTN_FONT_SIZE_LOGICAL,
-            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-            color: theme.text_muted,
-            bold: true,
-        });
+        let close = sidebar_workspace_close_rect(row_rect, s);
+        self.sidebar_glyph(
+            WorkbenchIcon::Close,
+            close,
+            close.x + (close.width - 14. * s) / 2.,
+            theme.text_muted,
+        );
 
         for badge in &card.badges {
-            self.push_chrome_button(sidebar_badge_line(badge, s));
+            if badge.kind == BadgeKind::Branch {
+                self.sidebar_glyph(
+                    WorkbenchIcon::Branch,
+                    badge.rect,
+                    badge.rect.x - 20. * s,
+                    badge.color,
+                );
+                let spec = ChromeLineSpec {
+                    text: &badge.label,
+                    left: badge.rect.x,
+                    top: badge.rect.y,
+                    max_w: badge.rect.width,
+                    bounds: badge.rect,
+                    font_size_logical: 11.,
+                    line_height_logical: 16.,
+                    color: badge.color,
+                    bold: false,
+                };
+                if let Some(item) =
+                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
+                {
+                    self.chrome_items.push(item);
+                }
+            } else {
+                self.push_chrome_button(sidebar_badge_line(badge, s));
+            }
         }
         if !card.full {
             return;
         }
-        if let Some(sub_max_w) = card.subtitle_width {
-            let dir_name = ws
-                .root_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(".");
-            let agent_status = state
-                .workspace_panes(ws)
-                .rev()
-                .find(|p| p.role == PaneRole::Agent)
-                .map(|p| match p.status {
-                    PaneStatus::Starting => "starting",
-                    PaneStatus::Idle => "idle",
-                    PaneStatus::Busy => "busy",
-                    PaneStatus::Exited { .. } => "exited",
-                })
-                .unwrap_or("none");
-            let subtitle = if card
-                .badges
-                .iter()
-                .any(|badge| badge.kind == super::super::sidebar::BadgeKind::Agent)
-            {
-                dir_name.to_owned()
-            } else {
-                format!("{dir_name} · Agent {agent_status}")
-            };
-            self.push_chrome_line(ChromeLineSpec {
-                text: &subtitle,
-                left: left_x,
-                top: row_rect.y + 34.0 * s,
-                max_w: sub_max_w,
-                bounds: Rect::new(left_x, row_rect.y + 32.0 * s, sub_max_w, 18.0 * s),
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                color: theme.text_muted,
-                bold: false,
-            });
-        }
-
-        // Line 3: Bound ports summary + Docker container health
-        let (ports_label, has_ports) = format_ports_summary(&ws.bound_ports);
-        let ports_left = left_x;
-        let ports_max_w = (card.ports_width - 12. * s).max(1.);
+        let status = Rect::new(
+            row_rect.x + 41. * s,
+            row_rect.y + 43. * s,
+            card.status_width,
+            16. * s,
+        );
         self.push_chrome_line(ChromeLineSpec {
-            text: &ports_label,
-            left: ports_left,
-            top: row_rect.y + 64.0 * s,
-            max_w: ports_max_w,
-            bounds: Rect::new(ports_left, row_rect.y + 64.0 * s, ports_max_w, 16.0 * s),
-            font_size_logical: CHROME_BADGE_FONT_SIZE_LOGICAL,
-            line_height_logical: CHROME_BADGE_LINE_HEIGHT_LOGICAL,
-            color: if has_ports {
-                theme.status_ok
-            } else {
-                theme.text_muted
-            },
+            text: &card.status,
+            left: status.x,
+            top: status.y,
+            max_w: status.width,
+            bounds: status,
+            font_size_logical: 11.,
+            line_height_logical: 16.,
+            color: theme.text_muted,
             bold: false,
         });
 
         // Line 5 (active workspace only): truncated external status detail preview
-        if is_active && let Some(preview) = active_external_detail_preview(ws) {
-            let detail_left = left_x;
+        if is_active
+            && row_rect.height >= crate::sidebar_content::workspace_card_height(ws) * s
+            && let Some(preview) = active_external_detail_preview(ws)
+        {
+            let detail_left = left;
             let detail_max_w = (row_rect.right() - detail_left - 8.0 * s).max(1.0);
             let approx_char_w = (CHROME_BADGE_FONT_SIZE_LOGICAL * s * 0.62).max(1.0);
             let max_chars = ((detail_max_w / approx_char_w).floor() as usize).max(8);
@@ -735,9 +808,9 @@ impl TextRenderer {
             self.push_chrome_line(ChromeLineSpec {
                 text: &truncated,
                 left: detail_left,
-                top: row_rect.y + 112.0 * s,
+                top: row_rect.y + 88.0 * s,
                 max_w: detail_max_w,
-                bounds: Rect::new(detail_left, row_rect.y + 110.0 * s, detail_max_w, 17.0 * s),
+                bounds: Rect::new(detail_left, row_rect.y + 86.0 * s, detail_max_w, 17.0 * s),
                 font_size_logical: CHROME_BADGE_FONT_SIZE_LOGICAL,
                 line_height_logical: CHROME_BADGE_LINE_HEIGHT_LOGICAL,
                 color: theme.text_muted,
@@ -835,6 +908,7 @@ mod tests {
                 .sidebar
                 .map(|rect| SidebarCards::new(&state, rect, 1., &theme, None));
             renderer.chrome_items.clear();
+            renderer.toolbar_glyphs.clear();
             renderer.recap_drawn = false;
             renderer.build_chrome_items(&state, &layout, &theme, cards.as_ref());
             let labels: Vec<_> = renderer
@@ -848,7 +922,14 @@ mod tests {
                     .position(|text| *text == label)
                     .unwrap_or_else(|| panic!("Missing {label} at {width}px in {labels:?}"))
             };
-            assert_eq!(labels.contains(&"+ Workspace"), width > 500.);
+            assert_eq!(labels.contains(&"Workspace"), width > 500.);
+            assert_eq!(
+                renderer
+                    .toolbar_glyphs
+                    .iter()
+                    .any(|glyph| glyph.id == WorkbenchIcon::Add as u16),
+                width > 500.,
+            );
             assert!(index("Since you left") < index("No runner terminal open"));
             assert!(!labels.contains(&"Workspace refreshed"));
             renderer.modal_items.clear();
@@ -862,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_banner_renders_temporary_indicator_and_error_in_separate_colors() {
+    fn narrow_persistence_notice_wraps_full_warning_separately_from_error() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(
             &device,
@@ -879,7 +960,7 @@ mod tests {
             Some(daedalus_proto::PersistenceHealth::TemporarySnapshotRejected);
         state.show_toast("Save failed", true);
         let theme = Theme::dark();
-        let layout = crate::layout::compute_layout(&crate::layout::LayoutInput {
+        let mut layout = crate::layout::compute_layout(&crate::layout::LayoutInput {
             window_w: 280.,
             window_h: 600.,
             scale_factor: 1.,
@@ -891,25 +972,36 @@ mod tests {
             focused_role: state.focused_role,
             runner_has_failure: false,
         });
+        let warning = state.persistence_warning().unwrap();
+        let notice =
+            crate::layout::persistence_notice_rect(Rect::new(0., 0., 280., 600.), 1., warning);
+        layout.persistence_notice = Some(notice);
+        renderer.build_persistence_notice(&state, &layout, &theme);
         renderer.build_banner_text(&state, &layout, &theme);
-        let items = &renderer.modal_items;
-        assert_eq!(items.len(), 2);
-        for (item, label, color) in [
-            (&items[0], "Temporary", theme.status_busy),
-            (&items[1], "Save failed", theme.status_err),
-        ] {
-            assert_eq!(item.buffer.lines[0].text(), label);
-            assert_eq!(item.default_color, color.to_glyphon_color());
-            let run = item.buffer.layout_runs().next().unwrap();
-            assert_eq!(run.glyphs.len(), label.len(), "clipped {label}");
-            assert!(item.left + run.line_w <= 280.);
-        }
-        assert!(
-            items[0]
-                .buffer
-                .layout_runs()
-                .all(|run| items[0].left + run.line_w <= items[1].left)
+        let warning_item = renderer.chrome_items.first().unwrap();
+        let error_item = renderer.modal_items.first().unwrap();
+        assert_eq!(error_item.buffer.lines[0].text(), "Save failed");
+        assert_eq!(
+            error_item.default_color,
+            theme.status_err.to_glyphon_color()
         );
+        assert_eq!(warning_item.buffer.lines[0].text(), warning);
+        assert_eq!(
+            warning_item.default_color,
+            theme.status_busy.to_glyphon_color()
+        );
+        let lines: Vec<_> = warning_item.buffer.layout_runs().collect();
+        assert!(lines.len() > 1);
+        assert!(
+            lines
+                .iter()
+                .all(|line| warning_item.left + line.line_w <= 280.)
+        );
+        assert_eq!(
+            lines.last().unwrap().glyphs.last().unwrap().end,
+            warning.len()
+        );
+        assert!(notice.bottom() < error_item.top);
     }
 
     #[test]
@@ -1161,8 +1253,12 @@ mod tests {
             .collect();
         assert_eq!(indices, [0, 2, 1, 3]);
         // Shared directory prefixes no longer consume sidebar space.
-        assert_eq!(scene.rows[0], SidebarRow::Heading("one/api".into()));
-        assert!(scene.rows.contains(&SidebarRow::Heading("two/api".into())));
+        assert_eq!(scene.rows[0], SidebarRow::Repository("one/api".into()));
+        assert!(
+            scene
+                .rows
+                .contains(&SidebarRow::Repository("two/api".into()))
+        );
         assert!(
             scene
                 .rows
@@ -1213,10 +1309,10 @@ mod tests {
         let mut runner = state.panes[&agent].summary.clone();
         runner.id = PaneId::new();
         runner.role = PaneRole::Runner;
-        runner.last_exit_code = Some(12);
+        runner.last_exit_code = Some(0);
         state.register_pane(runner.clone(), false);
         runner.id = PaneId::new();
-        runner.last_exit_code = Some(0);
+        runner.last_exit_code = Some(12);
         state.register_pane(runner, false);
 
         for scale in [1.0, 1.5, 2.0] {
@@ -1238,7 +1334,7 @@ mod tests {
                 badge.rect,
                 crate::layout::sidebar_failed_run_rect(card.rect, scale)
             );
-            assert!(card.rect.x + 22. * scale + card.title_width < badge.rect.x);
+            assert!(card.rect.x + 29. * scale + card.title_width < badge.rect.x);
             assert!(badge.rect.right() <= sidebar_workspace_close_rect(card.rect, scale).x);
         }
     }
@@ -1255,7 +1351,7 @@ mod tests {
         for sidebar in [full, compact] {
             let cards = SidebarCards::new(&state, sidebar, 1.0, &theme, None);
             assert!(cards.cards[0].badges.is_empty());
-            assert_eq!(cards.cards[0].title_width, cards.cards[0].rect.width - 46.0);
+            assert_eq!(cards.cards[0].title_width, cards.cards[0].rect.width - 61.0);
         }
         let ws = state.active_workspace_mut().unwrap();
         ws.git_branch = Some("main".into());
@@ -1281,17 +1377,18 @@ mod tests {
         for (sidebar, full_size) in [(full, true), (compact, false)] {
             let cards = SidebarCards::new(&state, sidebar, 1.0, &theme, None);
             let card = &cards.cards[0];
-            assert_eq!(card.full, full_size);
-            assert_eq!(card.title_width, card.rect.width - 96.0);
+            assert!(card.full);
+            assert_eq!(card.title_width, card.rect.width - 113.0);
             assert_eq!(card.badges[0].kind, BadgeKind::Runner);
             assert_eq!(card.badges[0].label, "Passed");
+            assert_eq!(card.status, "Needs reply");
+            assert_eq!(card.badges[1].kind, BadgeKind::Branch);
             if full_size {
-                assert_eq!(card.badges.len(), 5);
-                assert!(card.badges[1].rect.y - card.badges[2].rect.bottom() >= 8.0);
-                assert!(card.badges[3].label.ends_with("second"));
-                assert!(card.badges[4].label.ends_with("last"));
+                assert_eq!(card.badges.len(), 4);
+                assert!(card.badges[2].label.ends_with("second"));
+                assert!(card.badges[3].label.ends_with("last"));
             } else {
-                assert_eq!(card.badges.len(), 1);
+                assert_eq!(card.badges.len(), 2);
             }
             let mut quads = Vec::new();
             collect_sidebar_quads(&mut quads, &state, sidebar, &theme, 1.0, 1.0, &cards);
@@ -1301,16 +1398,11 @@ mod tests {
                 assert_eq!(line.text, badge.label);
                 assert!(rect.contains(line.left, line.top));
                 assert!(rect.bottom() <= card.rect.bottom());
-                assert!(quads.iter().any(|quad| {
+                let shaped_backdrop = quads.iter().any(|quad| {
                     quad.rect == [rect.x, rect.y, rect.width, rect.height]
-                        && quad.color
-                            == match badge.kind {
-                                BadgeKind::Agent => badge.color.with_alpha(0.15),
-                                BadgeKind::Branch => theme.bg_window,
-                                _ => theme.bg_pane,
-                            }
-                            .to_array()
-                }));
+                        && quad.color == theme.bg_pane.to_array()
+                });
+                assert_eq!(shaped_backdrop, badge.kind != BadgeKind::Branch);
             }
         }
     }

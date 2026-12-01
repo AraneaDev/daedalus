@@ -29,8 +29,10 @@ async function askWorkspace() {
 async function listRecentProjects() {
   const opening = ++recentProjectsOpening;
   const isCurrent = () => byId("create-workspace").open && recentProjectsOpening === opening;
+  const recent = byId("recent-projects");
   const list = byId("recent-list");
-  list.textContent = "Loading recent projects…";
+  recent.hidden = true;
+  list.replaceChildren();
   try {
     const projects = rpc(await execute("workspace.recent"), "RecentProjects");
     if (!isCurrent()) return;
@@ -54,9 +56,13 @@ async function listRecentProjects() {
       node.title = root;
       return node;
     });
-    list.replaceChildren(...(nodes.length ? nodes : [element("p", "No recent projects.")]));
+    list.replaceChildren(...nodes);
+    recent.hidden = nodes.length === 0;
   } catch (error) {
-    if (isCurrent()) list.textContent = error.message;
+    if (isCurrent()) {
+      list.textContent = error.message;
+      recent.hidden = false;
+    }
   }
 }
 
@@ -76,7 +82,10 @@ function currentReviewBaseline(workspace) {
 function startReview({ workspace, name, root, preset, inspection, from }) {
   const baseline = currentReviewBaseline(workspace);
   review = { workspace, name, root, inspection, preset, baseline, conflict: null, failed: [], from, fieldSequence: 0 };
-  byId("review-context").textContent = inspection.host + " · " + root;
+  const context = byId("review-context");
+  const folder = element("span", root);
+  folder.className = "mono";
+  context.replaceChildren(name + " · " + inspection.host + " · ", folder);
   byId("review-status").textContent = "";
   byId("review-back").hidden = from !== "create-workspace" || Boolean(workspace);
   byId("load-baseline").hidden = true;
@@ -158,7 +167,13 @@ function addAssignment(assignment = {}, launch = false) {
   for (const [value, label] of Object.entries(reviewLabels)) role.add(new Option(label, value));
   role.value = assignment.role ?? "runner";
 
-  const legend = element("legend", reviewLabels[role.value]);
+  const legend = element("legend");
+  const legendName = element("span", reviewLabels[role.value]);
+  legendName.id = fieldId + "-legend";
+  const availability = element("span");
+  availability.className = "assignment-status";
+  legend.append(legendName, availability);
+  field.setAttribute("aria-labelledby", legendName.id);
   const title = element("input");
   title.required = true;
   title.value = assignment.name ?? "New assignment";
@@ -169,32 +184,38 @@ function addAssignment(assignment = {}, launch = false) {
   start.type = "checkbox";
   start.checked = launch;
 
-  field.append(legend);
-  const [roleLabel] = labeledInput(field, "Role", fieldId + "-role", role);
-  const [titleLabel] = labeledInput(field, "Assignment name", fieldId + "-name", title);
-  const [exeLabel] = labeledInput(field, "", fieldId + "-exe", executable);
-  const args = assignmentArguments(field, fieldId, () => reviewLabels[role.value] + " argument ",
-    assignment.argv?.slice(1), updateSetupTools);
-  const footer = element("div");
-  footer.className = "assignment-footer";
+  const command = element("div");
+  command.className = "review-assignment-command";
+  const executableEditor = reviewAssignmentField("Executable", fieldId + "-exe", executable);
   const check = element("label");
   check.className = "checkbox";
   const checkText = element("span");
-  const availability = element("span");
-  availability.className = "assignment-status";
   check.append(start, checkText);
-  footer.append(check, availability, button("Remove", () => {
+  command.append(executableEditor, check);
+
+  const identity = element("div");
+  identity.className = "review-assignment-identity";
+  const roleEditor = reviewAssignmentField("Role", fieldId + "-role", role);
+  const titleEditor = reviewAssignmentField("Name", fieldId + "-name", title);
+  identity.append(roleEditor, titleEditor);
+
+  const argumentsEditor = element("div");
+  argumentsEditor.className = "review-assignment-arguments";
+  const args = assignmentArguments(argumentsEditor, fieldId, () => reviewLabels[role.value] + " argument ",
+    assignment.argv?.slice(1), updateSetupTools);
+  const remove = button("Remove", () => {
     field.remove();
     byId("add-assignment").focus();
     updateSetupTools();
-  }));
-  field.append(footer);
+  });
+  argumentsEditor.append(remove);
+  field.append(legend, command, identity, argumentsEditor);
   function updateRole() {
     const label = reviewLabels[role.value];
-    legend.textContent = label;
-    roleLabel.textContent = label + " role";
-    titleLabel.textContent = label + " assignment name";
-    exeLabel.textContent = label + " executable";
+    legendName.textContent = label;
+    role.setAttribute("aria-label", label + " role");
+    title.setAttribute("aria-label", label + " assignment name");
+    executable.setAttribute("aria-label", label + " executable");
     args.updateLabels();
     checkText.textContent = "Start " + label.toLowerCase();
   }
@@ -207,6 +228,13 @@ function addAssignment(assignment = {}, launch = false) {
   updateRole();
   byId("review-fields").append(field);
   return title;
+}
+
+function reviewAssignmentField(label, id, input) {
+  const editor = element("div");
+  editor.className = "workspace-composer-field";
+  labeledInput(editor, label, id, input);
+  return editor;
 }
 
 function readAssignments() {
@@ -250,6 +278,7 @@ function updateSetupTools() {
     const name = readExecutable();
     const defaultShell = name === "shell" && /^manifest-agent-*$/.test(field.dataset.id) && field.inputs.role.value === "agent" && !field.inputs.args.read().length;
     availability.textContent = !name ? "Enter executable" : defaultShell ? "Default shell" : available.has(name) ? "Available on daemon host" : checked.has(name) ? "Missing on daemon host" : "Availability not checked";
+    availability.dataset.attention = String(!name || (!defaultShell && !available.has(name)));
     if (name && !defaultShell && checked.has(name) && !available.has(name)) missing.add(name);
   }
   const items = [];

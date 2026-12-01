@@ -2,6 +2,7 @@ use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, Rect,
     TextRenderer, Theme,
 };
+use crate::renderer::workbench_icons::WorkbenchIcon;
 
 impl TextRenderer {
     pub(super) fn build_settings_items(&mut self, state: &AppState, theme: &Theme, w: f32, h: f32) {
@@ -10,6 +11,19 @@ impl TextRenderer {
         let dialog = &state.settings;
         let layout = dialog.layout(modal, dpi);
         let scale = layout.unit;
+        let title_icon = Rect::new(
+            layout.title.x + 11.0 * scale,
+            layout.title.y,
+            14.0 * scale,
+            layout.title.height,
+        );
+        self.modal_icon(
+            WorkbenchIcon::Settings,
+            title_icon,
+            14.0 * scale,
+            theme.text_primary,
+        );
+        let title_indent = 21.0 * scale;
         let glyph_width =
             self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
@@ -33,10 +47,14 @@ impl TextRenderer {
         };
         line(
             dialog.dialog_title(),
-            layout.title,
+            Rect {
+                x: layout.title.x + title_indent,
+                width: (layout.title.width - title_indent).max(0.0),
+                ..layout.title
+            },
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
-            true,
+            false,
             false,
         );
         let section = layout.section;
@@ -54,7 +72,7 @@ impl TextRenderer {
             },
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
-            true,
+            false,
             false,
         );
         if !position.is_empty() {
@@ -118,8 +136,8 @@ impl TextRenderer {
                 &title,
                 text_rect,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
-                theme.text_primary,
-                true,
+                widget.text_color(theme),
+                false,
                 !widget.shows_status_light(),
             );
         }
@@ -147,7 +165,7 @@ impl TextRenderer {
                     } else {
                         theme.text_primary
                     },
-                    active,
+                    false,
                     !in_rail,
                 );
                 if dispatch {
@@ -204,7 +222,7 @@ impl TextRenderer {
                     value,
                     CHROME_FONT_SIZE_LOGICAL,
                     theme.text_primary,
-                    active,
+                    false,
                     false,
                 );
                 continue;
@@ -226,9 +244,7 @@ impl TextRenderer {
                 theme.text_primary
             } else if !enabled {
                 theme.text_muted
-            } else if c.primary() {
-                theme.bg_window
-            } else if active {
+            } else if c.primary() || active {
                 theme.border_focused
             } else {
                 theme.text_primary
@@ -238,7 +254,7 @@ impl TextRenderer {
                 r,
                 CHROME_FONT_SIZE_LOGICAL,
                 color,
-                active || (enabled && c.primary()),
+                false,
                 !read_only,
             );
         }

@@ -42,7 +42,8 @@ daedalus-ui --dir . --agent shell
 ```
 
 The UI starts the local daemon and opens the agent terminal. Select a named tab to switch terminals.
-Choose **Split** or press `Ctrl+Shift+Z`, then drag the dividers to resize the panes.
+Choose **Split terminals** or press `Ctrl+Shift+Z` (`Cmd+Shift+Z` on macOS),
+then drag the dividers to resize the panes.
 Use the shell preset to try the workbench immediately. To use Claude, Codex or agy, install the
 corresponding CLI and choose its preset with the agent picker.
 Select a preset or press `Enter` in the picker to add an agent in this workspace.

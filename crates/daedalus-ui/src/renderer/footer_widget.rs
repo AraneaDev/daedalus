@@ -11,7 +11,7 @@ use daedalus_proto::workbench::{
 pub(super) struct FooterWidget<'a> {
     name: &'a str,
     display: Option<&'a WidgetDisplay>,
-    pub(super) action: Option<&'a NamedAction>,
+    action: Option<&'a NamedAction>,
     result: Option<&'a WidgetResult>,
 }
 
@@ -88,7 +88,18 @@ impl<'a> FooterWidget<'a> {
         }
     }
 
-    pub(super) fn status_color(&self, theme: &Theme, neutral: Rgba) -> Rgba {
+    pub(super) fn text_color(&self, theme: &Theme) -> Rgba {
+        match self.style() {
+            WidgetStyle::Button => theme.border_focused,
+            WidgetStyle::Badge => self.status_color(theme, theme.text_primary),
+            WidgetStyle::Led if self.status_presentation() == WidgetStatusPresentation::Text => {
+                self.status_color(theme, theme.text_primary)
+            }
+            WidgetStyle::Led => theme.text_primary,
+        }
+    }
+
+    fn status_color(&self, theme: &Theme, neutral: Rgba) -> Rgba {
         status_color(self.result.map(|result| result.level), theme, neutral)
     }
 
@@ -127,22 +138,24 @@ impl<'a> FooterWidget<'a> {
                     (appearance.surface, accent)
                 });
         let accent = custom_accent.unwrap_or(theme.border_focused);
-        let (fill, edge) = match (surface, self.style()) {
-            (WidgetSurface::Flat, _) => (None, None),
-            (WidgetSurface::Outline, _) => (None, Some(accent)),
-            (WidgetSurface::Automatic, WidgetStyle::Button) => {
-                (Some(accent.with_alpha(0.13)), Some(accent))
-            }
-            (WidgetSurface::Automatic, WidgetStyle::Led) => (None, custom_accent),
-            (WidgetSurface::Automatic, _) => {
-                (Some(theme.text_primary.with_alpha(0.055)), custom_accent)
-            }
+        let radius = 5. * scale;
+        let (fill, edge) = match surface {
+            WidgetSurface::Flat => (None, None),
+            WidgetSurface::Outline => (None, Some(accent)),
+            WidgetSurface::Automatic if self.style() == WidgetStyle::Button => (
+                Some(accent.with_alpha(0.035)),
+                Some(accent.with_alpha(if custom_accent.is_some() { 0.30 } else { 0.24 })),
+            ),
+            WidgetSurface::Automatic => (
+                Some(theme.text_primary.with_alpha(0.012)),
+                custom_accent.map(|accent| accent.with_alpha(0.20)),
+            ),
         };
         if let Some(fill) = fill {
-            quads.push(QuadInstance::new(bounds, fill).rounded(7. * scale, 0., 0.));
+            quads.push(QuadInstance::new(bounds, fill).rounded(radius, 0., 0.));
         }
         if let Some(edge) = edge {
-            quads.push(QuadInstance::new(bounds, edge).rounded(7. * scale, scale, 0.));
+            quads.push(QuadInstance::new(bounds, edge).rounded(radius, scale, 0.));
         }
         if let Some(row) = row {
             paint_cells(quads, row, theme, accent, scale);
@@ -187,14 +200,14 @@ fn paint_cells(
             WidgetFooterCellKind::Button => push_control(
                 quads,
                 control,
-                accent.with_alpha(0.13),
-                accent,
+                accent.with_alpha(0.035),
+                accent.with_alpha(0.40),
                 scale,
-                6. * scale,
+                4. * scale,
             ),
             WidgetFooterCellKind::Counter => quads.push(
-                QuadInstance::new(control, theme.text_primary.with_alpha(0.035)).rounded(
-                    6. * scale,
+                QuadInstance::new(control, theme.text_primary.with_alpha(0.012)).rounded(
+                    4. * scale,
                     0.,
                     0.,
                 ),
@@ -204,16 +217,18 @@ fn paint_cells(
                     bounds.x + inset,
                     bounds.bottom() - 5. * scale,
                     bounds.width - 2. * inset,
-                    3. * scale,
+                    2. * scale,
                 );
                 let radius = track.height * 0.5;
-                quads
-                    .push(QuadInstance::new(track, theme.border_unfocused).rounded(radius, 0., 0.));
+                quads.push(
+                    QuadInstance::new(track, theme.border_unfocused.with_alpha(0.72))
+                        .rounded(radius, 0., 0.),
+                );
                 if let Some(value) = value.filter(|_| max > 0) {
                     let width = track.width * (value.min(max) as f32 / max as f32);
                     if width > 0. {
                         let filled = Rect { width, ..track };
-                        quads.push(QuadInstance::new(filled, accent).rounded(
+                        quads.push(QuadInstance::new(filled, accent.with_alpha(0.62)).rounded(
                             radius.min(width * 0.5),
                             0.,
                             0.,
@@ -242,19 +257,13 @@ fn paint_status_light(
     color: Rgba,
     scale: f32,
 ) {
-    let size = STATUS_DOT_SIZE_LOGICAL * scale;
+    let reserved = STATUS_DOT_SIZE_LOGICAL * scale;
+    let size = 6. * scale;
     let dot = Rect::new(
-        bounds.x + inset,
+        bounds.x + inset + (reserved - size) * 0.5,
         bounds.y + (bounds.height - size) * 0.5,
         size,
         size,
     );
-    let halo = Rect::new(
-        dot.x - 2. * scale,
-        dot.y - 2. * scale,
-        size + 4. * scale,
-        size + 4. * scale,
-    );
-    quads.push(QuadInstance::new(halo, color.with_alpha(0.11)).rounded(halo.width * 0.5, 0., 0.));
     quads.push(QuadInstance::new(dot, color).rounded(size * 0.5, 0., 0.));
 }

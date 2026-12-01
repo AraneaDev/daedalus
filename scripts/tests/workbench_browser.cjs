@@ -66,19 +66,32 @@ async function main() {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(launchUrl);
-    const iconPath = await page.locator('link[rel="icon"]').getAttribute("href");
+    const iconPath = await page.locator('link[rel="icon"][type="image/png"]').getAttribute("href");
     assert.equal(iconPath, "/daedalus.png");
     const iconResponse = await page.request.get(new URL(iconPath, launchUrl).href);
     assert.equal(iconResponse.status(), 200);
     assert.equal(iconResponse.headers()["content-type"], "image/png");
     assert.deepEqual(await iconResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.png")));
+    const vectorPath = await page.locator('link[rel="icon"][type="image/svg+xml"]').getAttribute("href");
+    assert.equal(vectorPath, "/favicon.svg");
+    const vectorResponse = await page.request.get(new URL(vectorPath, launchUrl).href);
+    assert.equal(vectorResponse.status(), 200);
+    assert.equal(vectorResponse.headers()["content-type"], "image/svg+xml; charset=utf-8");
+    assert.deepEqual(await vectorResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.svg")));
+    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings"]) {
+      const path = `/workbench-icons/${icon}.svg`;
+      const response = await page.request.get(new URL(path, launchUrl).href);
+      assert.equal(response.status(), 200);
+      assert.equal(response.headers()["content-type"], "image/svg+xml; charset=utf-8");
+      assert.deepEqual(await response.body(), readFileSync(join(__dirname, "../../assets", path)));
+    }
     const brandIcon = page.locator("img.brand-mark");
     assert.equal(await brandIcon.getAttribute("src"), iconPath);
     assert.equal(await brandIcon.evaluate(async (icon) => {
       await icon.decode();
       return icon.naturalWidth;
     }), 256);
-    await page.getByText("No open workspaces.").waitFor();
+  await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
     const workspace = cli(["workspace", "create", "Browser parity", "--dir", project]);
     const shell = "/bin/sh";
     const first = cli(["pane", "spawn", workspace, "--shell", shell]);
@@ -90,7 +103,7 @@ async function main() {
 
     await page.keyboard.press("Control+k");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
-    await page.getByLabel("Search commands").fill("change theme");
+    await page.getByRole("searchbox", { name: "Search commands" }).fill("change theme");
     await page.keyboard.press("Enter");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "hidden" });
 
@@ -148,7 +161,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Close terminal" }).click();
     const closedInBrowser = await closeReply;
     assert(closedInBrowser.ok(), await closedInBrowser.text());
-    await page.getByText("This workspace has no open terminals.").waitFor();
+    await page.getByRole("heading", { name: "No terminals open", exact: true }).waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, []);
     const events = JSON.parse(cli(["rpc", "events", "--after", "0"]));
     assert.deepEqual(events.events
@@ -209,19 +222,20 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
     return body.result.value;
   }
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByLabel("Workspace name").fill("Saved from browser");
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   await settings.getByText("Shared settings saved.").waitFor({ timeout: 10000 });
   const before = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(before.document.name, "Saved from browser");
 
-  await settings.getByRole("button", { name: "Widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");
   await widget.getByLabel("Pin to workspace").check();
+  await widget.getByRole("button", { name: "Elements", exact: true }).click();
   await widget.getByRole("button", { name: "Add element" }).click();
   await widget.getByLabel("Label text").fill("Browser marker");
   await widget.getByRole("button", { name: "Save widget" }).click();
@@ -233,7 +247,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   await page.getByRole("region", { name: "Pinned widgets" }).getByText("Browser marker").waitFor();
 
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
-  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  const sharing = page.getByRole("dialog", { name: "Workspace settings" });
   await sharing.getByLabel("Workspace TOML file").setInputFiles({
     name: "import.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Browser import"\n'),
   });
@@ -314,8 +328,10 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   await report.waitFor({ state: "hidden" });
   assert(!(await readBoard()).tasks.some((task) => task.id === claimed.id));
   await control("Activity").click();
-  await board.getByText("Terminal output verified", { exact: true }).waitFor();
-  await control("Create follow-up").click();
+  await control("Completed · browser-worker").click();
+  const resultDetails = board.getByRole("region", { name: "Result details" });
+  await resultDetails.getByText("Terminal output verified", { exact: true }).waitFor();
+  await control("Create follow-up", resultDetails).click();
   await compose.waitFor();
   assert.equal(await compose.getByLabel("Goal", { exact: true }).inputValue(), claimed.goal);
   assert.equal(await compose.getByLabel("Done when").inputValue(), completion);
@@ -407,6 +423,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   await attention(board).getByRole("button", { name: "Review revision", exact: true }).click();
   const reviewToggle = board.getByRole("button", { name: "Hide plan details", exact: true });
   assert(await reviewToggle.evaluate((button) => button === document.activeElement));
+  await board.getByRole("button", { name: "Task details · Build patch", exact: true }).click();
   await board.getByText("Commit and test summary", { exact: true }).waitFor();
   await board.getByRole("button", { name: "Approve revision 1" }).click();
   await board.getByText("Revision 1 approved.").waitFor();

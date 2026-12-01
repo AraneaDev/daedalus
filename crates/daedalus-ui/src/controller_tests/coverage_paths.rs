@@ -1,5 +1,5 @@
 use super::*;
-use daedalus_ui::layout::{Rect, overlays, settings_button, sidebar_workspace_close_rect};
+use daedalus_ui::layout::{Rect, overlays, sidebar_workspace_close_rect};
 use daedalus_ui::sidebar_content::SidebarRow;
 
 fn metrics() -> ViewportMetrics {
@@ -103,17 +103,18 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
 }
 
 #[test]
-fn pointer_opens_workspace_settings_from_the_sidebar_heading() {
+fn pointer_opens_workspace_settings_from_the_toolbar() {
+    use daedalus_ui::layout::WorkspaceControl;
+
     let mut workbench = Workbench::new();
     let app = &mut workbench.app;
     app.state
-        .set_workspaces(vec![workspace("Sidebar controls")]);
+        .set_workspaces(vec![workspace("Toolbar controls")]);
     app.state.sidebar_override = Some(true);
 
     let layout = app.layout_for(metrics());
-    let header = layout.sidebar_toggle.unwrap();
-    let arrows = layout.sidebar_content.unwrap().arrows;
-    click(app, settings_button(header, arrows, 1.));
+    let toolbar = layout.workspace_toolbar(1.).unwrap();
+    click(app, toolbar.rect(WorkspaceControl::Settings));
     assert!(app.state.settings.open);
 }
 
@@ -125,7 +126,13 @@ fn pointer_switches_layout_and_focus_and_releases_resized_divider() {
 
     let layout = app.layout_for(metrics());
     assert!(app.state.zoomed);
-    click(app, layout.layout_button.unwrap());
+    click(
+        app,
+        layout
+            .workspace_toolbar(1.)
+            .unwrap()
+            .rect(daedalus_ui::layout::WorkspaceControl::TerminalLayout),
+    );
     assert!(!app.state.zoomed);
 
     let layout = app.layout_for(metrics());
@@ -239,4 +246,34 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
         .handle_daemon_event(UiEvent::PaneClosed { pane_id: agent });
     workbench.app.handle_ui_action(UiAction::PasteClipboard);
     assert!(workbench.idle());
+}
+
+#[test]
+fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolbar() {
+    use daedalus_ui::{layout::WorkspaceControl, theme::ThemeName};
+
+    let mut workbench = Workbench::new();
+    let app = &mut workbench.app;
+    assert!(app.state.active_workspace().is_none());
+    app.handle_ui_action(UiAction::ToggleCommandPalette);
+    app.handle_ui_action(UiAction::CommandPaletteSetQuery(
+        "switch to light theme".into(),
+    ));
+    assert_eq!(app.state.palette_len(), 1);
+    app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(app.ui_config.theme, ThemeName::DaedalusLight);
+    assert_eq!(app.preferences.theme(), Some(ThemeName::DaedalusLight));
+
+    app.next_theme();
+    assert_eq!(app.ui_config.theme, ThemeName::CatppuccinMocha);
+    app.state.set_workspaces(vec![workspace("Toolbar theme")]);
+    let toolbar = app.layout_for(metrics()).workspace_toolbar(1.).unwrap();
+    let control = WorkspaceControl::Theme;
+    assert_eq!(control.label(&app.state), "Switch to light theme");
+    click(app, toolbar.rect(control));
+    assert_eq!(app.ui_config.theme, ThemeName::DaedalusLight);
+    assert_eq!(control.label(&app.state), "Switch to dark theme");
+    click(app, toolbar.rect(control));
+    assert_eq!(app.ui_config.theme, ThemeName::DaedalusDark);
+    assert_eq!(app.preferences.theme(), Some(ThemeName::DaedalusDark));
 }
