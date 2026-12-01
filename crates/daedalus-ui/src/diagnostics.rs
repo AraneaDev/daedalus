@@ -53,7 +53,7 @@ impl DaedalusApp {
         let workspace = self.state.workspaces.iter().find(|workspace| {
             Some(workspace.id) == target && Some(workspace.id) == self.state.active_workspace_id
         });
-        let agents = workspace.map_or_else(Vec::new, |workspace| {
+        let mut agents = workspace.map_or_else(Vec::new, |workspace| {
             self.state
                 .workspace_panes(workspace)
                 .filter(|pane| {
@@ -63,12 +63,33 @@ impl DaedalusApp {
                 .map(|pane| {
                     (
                         pane.id,
-                        self.state.failure_recipient_label(pane.id),
+                        self.state
+                            .session_name(pane.id)
+                            .unwrap_or("Agent")
+                            .to_owned(),
                         pane.agent_state.unwrap_or(AgentState::Idle),
                     )
                 })
                 .collect()
         });
+        let ids: Vec<_> = agents
+            .iter()
+            .map(|(id, _, _)| id.0.simple().to_string())
+            .collect();
+        for (index, (_, label, _)) in agents.iter_mut().enumerate() {
+            let id = &ids[index];
+            let mut end = 8;
+            while end < id.len()
+                && ids
+                    .iter()
+                    .enumerate()
+                    .any(|(i, other)| i != index && other.starts_with(&id[..end]))
+            {
+                end += 1;
+            }
+            label.push_str(" · ");
+            label.push_str(&id[..end]);
+        }
         let focused = self.state.pane_id_for_role(PaneRole::Agent);
         let statuses =
             workspace.map_or(&[][..], |workspace| workspace.external_statuses.as_slice());

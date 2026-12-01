@@ -956,6 +956,15 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #agent-state-form { margin-top: var(--space-3); padding-block-start: var(--space-2); border-top: 1px solid var(--line); }
 .workspace-status-form h4, .workspace-status-sources h4 { margin: 0; font-size: 13px; font-weight: 400; }
 #agent-state-form .workspace-composer-field:first-child { grid-column: 1 / -1; }
+#status-agent-empty { margin: 0; color: var(--muted); }
+#status-agent-empty:empty { position: absolute; }
+.status-agent-field { position: relative; }
+#status-agent-display {
+  flex-direction: row-reverse; justify-content: space-between;
+  min-width: 0; min-height: 34px; padding-block: var(--space-1);
+}
+#status-agent-selection { min-width: 0; overflow-wrap: anywhere; }
+#status-agent-pane { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
 .workspace-status-actions button, #clear-status-controls button { min-height: 36px; margin: 0; padding-block: 4px; font-size: 13px; }
 .workspace-status-sources { margin-block: 10px; padding-block: 8px; border-block: 1px solid var(--line); }
 .workspace-status-sources h4 { margin: 0 0 var(--space-1); font-size: 13px; }
@@ -968,6 +977,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 @media (max-width: 360px) {
   #publish-status-form .workspace-status-actions button { padding-inline: var(--space-1); gap: var(--space-1); }
   #agent-state-form .workspace-status-actions > * { grid-column: 1 / -1; }
+  .status-agent-field {
+    grid-template-columns: minmax(0, 1fr); gap: 0; min-height: 44px; padding-block-start: var(--space-1);
+  }
+  .status-agent-field > #status-agent-display { min-height: 0; padding-block-start: 0; }
 }
 @media (max-width: 743px) {
   #settings:has(#status-editor-back:not([hidden])) { scroll-padding-block-end: 100px; }
@@ -984,10 +997,12 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 @media (max-width: 780px), (pointer: coarse) {
   #settings-diagnostics button, #diagnostics-footer button, #settings-status-editor button,
-  #settings-status-editor :is(input, select) { min-height: 44px; }
+  #settings-status-editor :is(input, select), #status-agent-display { min-height: 44px; }
 }
 @media (forced-colors: active) {
   .workspace-composer-field:has(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
+  #status-agent-display { display: none; }
+  #status-agent-pane { position: static; height: auto; opacity: 1; }
 }
 @media (max-width: 780px), (pointer: coarse) {
   #commands #command-results button, .command-query-row #command-query,

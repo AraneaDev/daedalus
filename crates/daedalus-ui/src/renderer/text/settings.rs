@@ -455,6 +455,13 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
+            if matches!(c, Control::StatusAgentPane | Control::ChooseStatusAgent(_))
+                && let Some((name, suffix)) = label.rsplit_once(" · ")
+            {
+                // Keep the pane ID visible even when the Agent name is shortened.
+                let columns = ((r.width - 44. * scale) / glyph_width).floor().max(1.) as usize;
+                label = super::label_with_trailing_detail(name, suffix, columns);
+            }
             if let Some(expanded) = dialog.status_picker_expanded(c) {
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp

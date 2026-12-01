@@ -5705,6 +5705,65 @@ for (const heldAction of ["workspace.state", "status.publish"]) {
   });
 }
 
+test("Workspace status keeps the Agent picker usable when the roster changes on a phone", async (t) => {
+  const [agent, runner] = userWorkspace.panes;
+  const name = "ReleaseVerificationAgentWithAnUnbrokenNameThatMustRemainReadableOnPhones";
+  const { page, state } = await start(t, { ...userWorkspace, panes: [runner] });
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Manage status" }).click();
+  const status = page.getByRole("region", { name: "Publish workspace status", exact: true });
+  const empty = status.getByText("No agent terminal available.", { exact: true });
+  const picker = status.getByRole("combobox", { name: "Agent terminal", exact: true });
+  const source = status.getByRole("textbox", { name: "Source", exact: true });
+  assert.equal(await empty.count(), 1);
+  assert(await empty.isVisible());
+  assert.equal(await picker.count(), 0);
+  assert(await status.getByRole("button", { name: "Publish status" }).isEnabled());
+  await source.fill("ci.fixture");
+
+  state.workspace = { ...userWorkspace, panes: [{ ...agent, session_name: name }, runner] };
+  await page.evaluate(() => refreshWorkspace(true));
+  await picker.press("ArrowDown");
+  assert.equal(await picker.inputValue(), agent.id);
+  await picker.scrollIntoViewIfNeeded();
+  assert(await picker.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.height >= 44 &&
+      document.elementFromPoint(bounds.right - 18, bounds.top + bounds.height / 2) === node;
+  }));
+  const selection = status.locator("#status-agent-selection");
+  const label = name + " · " + agent.id.slice(0, 8);
+  assert.equal(await selection.textContent(), label);
+  assert(await selection.evaluate((node) => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return text.getClientRects().length > 1 && node.scrollWidth <= node.clientWidth;
+  }));
+  await status.getByRole("combobox", { name: "Agent state", exact: true }).focus();
+  state.workspace = { ...userWorkspace, panes: [runner] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert(await empty.isVisible());
+  assert(await source.evaluate((node) => node === document.activeElement));
+  assert.equal(await source.inputValue(), "ci.fixture");
+
+  state.workspace = { ...userWorkspace, panes: [{ ...agent, session_name: name }, runner] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert(await status.getByRole("button", { name: "Set agent state" }).isDisabled());
+  assert.equal(await selection.textContent(), label + " · unavailable");
+
+  const duplicate = { ...agent, id: agent.id.slice(0, 8) + "-ffff-4fff-8fff-ffffffffffff", session_name: name };
+  state.workspace = { ...userWorkspace, panes: [{ ...agent, session_name: name }, duplicate, runner] };
+  await page.evaluate(() => refreshWorkspace(true));
+  const labels = await picker.locator("option").allTextContents();
+  assert.equal(new Set(labels.slice(1)).size, 2);
+  assert(labels.slice(1).every((choice) => choice.length > label.length));
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal(await picker.evaluate((node) => getComputedStyle(node).opacity), "1");
+  await picker.press("ArrowDown");
+  assert([agent.id, duplicate.id].includes(await picker.inputValue()));
+});
+
 for (const refreshBeforeSubmit of [false, true]) {
   test(`Manage status requires a new Agent choice after the selected terminal exits (${refreshBeforeSubmit ? "refresh" : "submit"})`, async (t) => {
     const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
@@ -5725,12 +5784,13 @@ for (const refreshBeforeSubmit of [false, true]) {
       assert.equal(await page.locator("#status-editor-feedback").getAttribute("data-error"), "true");
     }
     assert(await submit.isDisabled());
-    assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+    const unavailable = "Agent · " + secondPane.slice(0, 8) + " · unavailable";
+    assert.equal(await picker.locator("option:checked").textContent(), unavailable);
     assert(!calls.some(({ request }) => request.action === "status.set_agent"));
     state.workspace = workspace;
     await page.evaluate(() => refreshWorkspace(true));
     assert(await submit.isDisabled());
-    assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
+    assert.equal(await picker.locator("option:checked").textContent(), unavailable);
     await picker.selectOption(fixture.pane);
     await submit.click();
     await page.getByText("Agent state updated.", { exact: true }).waitFor();

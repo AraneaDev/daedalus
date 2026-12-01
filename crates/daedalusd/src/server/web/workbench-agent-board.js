@@ -589,7 +589,7 @@ function availableAgentPanes(view, workspace = activeWorkspace) {
 }
 function renderJoinPicker(view, workspace = activeWorkspace) {
   const available = availableAgentPanes(view, workspace);
-  byId("join-agent").disabled = !updateAgentPicker("join-agent-pane", available);
+  byId("join-agent").disabled = !updateAgentPicker("join-agent-pane", paneOptions(available));
   byId("join-agent-hint").textContent = available.length ? "Choose an open Agent terminal." :
     "Start an Agent terminal in the workspace to register another participant.";
 }

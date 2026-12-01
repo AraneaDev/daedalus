@@ -236,14 +236,22 @@ impl SettingsDialog {
             .map(|(id, label, _)| (id, label))
             .eq(agents.iter().map(|(id, label, _)| (id, label)));
         panel.agents = agents;
-        if panel.agents.is_empty()
-            && matches!(
+        if panel.agents.is_empty() {
+            if matches!(
                 panel.open_picker,
                 Some(Control::StatusAgentPane | Control::AgentStateChoice)
-            )
-        {
-            panel.open_picker = None;
-            self.focus = Control::StatusSource;
+            ) {
+                panel.open_picker = None;
+            }
+            if matches!(
+                self.focus.status_picker(),
+                Some(Control::StatusAgentPane | Control::AgentStateChoice)
+            ) || self.focus == Control::SetAgentStatus
+            {
+                self.focus = Control::StatusSource;
+                self.from_end = 0;
+                self.select_all = false;
+            }
         } else if target_changed && panel.open_picker == Some(Control::AgentStateChoice) {
             panel.open_picker = None;
             self.focus = Control::AgentStateChoice;
@@ -708,6 +716,29 @@ mod tests {
     use super::*;
     use daedalus_proto::WorkspaceId;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    #[test]
+    fn a_closed_agent_picker_recovers_focus_when_the_last_agent_exits() {
+        let mut dialog = SettingsDialog::default();
+        let pane = PaneId::new();
+        dialog.activate(Control::StatusPage);
+        dialog.sync_status_targets(
+            vec![(pane, "Review Agent".into(), AgentState::Idle)],
+            Some(pane),
+            &[],
+        );
+        dialog.set_focus(Control::AgentStateChoice);
+        assert_eq!(dialog.focus, Control::AgentStateChoice);
+
+        dialog.sync_status_targets(Vec::new(), None, &[]);
+        assert_eq!(dialog.focus, Control::StatusSource);
+        assert!(
+            dialog
+                .control_order()
+                .any(|control| control == Control::StatusNoAgents)
+        );
+        assert!(!dialog.enabled(Control::SetAgentStatus));
+    }
 
     #[test]
     fn status_selectors_reveal_choices_and_escape_restores_the_trigger() {

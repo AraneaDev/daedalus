@@ -713,8 +713,13 @@
         </form>
         <form id="agent-state-form" class="workspace-status-form" aria-labelledby="agent-state-heading" data-agent-action="status.set_agent">
           <h4 id="agent-state-heading" class="dialog-icon" data-icon="terminal-actions">Agent state</h4>
-          <div class="workspace-status-actions">
-            <div class="workspace-composer-field"><label for="status-agent-pane">Agent terminal</label><select id="status-agent-pane" required></select></div>
+          <p id="status-agent-empty" role="status"></p>
+          <div id="status-agent-options" class="workspace-status-actions">
+            <div class="workspace-composer-field status-agent-field">
+              <label for="status-agent-pane">Agent terminal</label>
+              <span id="status-agent-display" class="dialog-icon" data-icon="chevron-down" aria-hidden="true"><span id="status-agent-selection"></span></span>
+              <select id="status-agent-pane" required></select>
+            </div>
             <div class="workspace-composer-field">
               <label for="status-agent-state">Agent state</label>
               <select id="status-agent-state"><option value="idle">Idle</option><option value="thinking">Thinking</option><option value="waiting_for_approval">Waiting for approval</option><option value="error">Error</option></select>

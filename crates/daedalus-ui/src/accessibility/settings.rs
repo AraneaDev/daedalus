@@ -100,6 +100,11 @@ pub(super) fn fields(
             _ if settings.is_import_review_text(control) => {
                 named(Role::Label, settings.label(control))
             }
+            _ if control == Control::StatusNoAgents => {
+                let mut status = named(Role::Status, settings.label(control));
+                status.set_live(Live::Polite);
+                status
+            }
             _ if read_only => {
                 let mut text = Node::new(Role::Label);
                 text.set_value(settings.label(control));

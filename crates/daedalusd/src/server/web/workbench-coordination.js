@@ -345,16 +345,15 @@ function resetAgentPicker(id) {
   control.value = "";
 }
 
-function updateAgentPicker(id, panes) {
+function updateAgentPicker(id, options, placeholder = "Choose an Agent terminal") {
   const control = byId(id);
   const prior = control.value;
-  const options = paneOptions(panes);
   if (prior) {
     if (options.some(([pane]) => pane === prior)) delete control.dataset.unavailableAgent;
     else control.dataset.unavailableAgent = control.selectedOptions[0]?.textContent ?? prior;
   }
   const unavailable = control.dataset.unavailableAgent;
-  fillSelect(control, [["", unavailable ? unavailable + " · unavailable" : "Choose an Agent terminal", true], ...options], prior);
+  fillSelect(control, [["", unavailable ? unavailable + " · unavailable" : placeholder, true], ...options], prior);
   return Boolean(control.value);
 }
 
@@ -394,7 +393,7 @@ on("status-editor-back", "click", () => {
 
 function renderStatusEditor() {
   if (!ownsStatusTarget(statusTarget) || !activeWorkspace) return;
-  updateAgentPicker("status-agent-pane", eligibleAgentPanes(activeWorkspace));
+  updateStatusAgentPicker(eligibleAgentPanes(activeWorkspace));
   const statuses = activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
@@ -410,8 +409,31 @@ function renderStatusEditor() {
   updateStatusControls();
 }
 
+function updateStatusAgentPicker(agents) {
+  const options = byId("status-agent-options");
+  if (!agents.length && options.contains(document.activeElement)) {
+    byId("external-status-source").focus();
+  }
+  const ids = agents.map(({ id }) => id.replaceAll("-", ""));
+  const choices = agents.map((pane, index) => {
+    const id = ids[index];
+    let end = 8;
+    while (end < id.length && ids.some((other, i) => i !== index && other.startsWith(id.slice(0, end)))) end++;
+    return [pane.id, (paneSessionName(pane) ?? "Agent") + " · " + id.slice(0, end)];
+  });
+  updateAgentPicker("status-agent-pane", choices, "Choose an Agent");
+  options.hidden = !agents.length;
+  const empty = byId("status-agent-empty");
+  const message = agents.length ? "" : "No agent terminal available.";
+  if (empty.textContent !== message) empty.textContent = message;
+}
+
 function updateStatusControls() {
   const blocked = !ownsStatusTarget(statusTarget) || statusActionPending;
+  const agent = byId("status-agent-pane");
+  const selection = byId("status-agent-selection");
+  const label = agent.selectedOptions[0]?.textContent ?? "";
+  if (selection.textContent !== label) selection.textContent = label;
   byId("submit-external-status").disabled = blocked;
   byId("clear-external-status-source").disabled = blocked || !valueOf("external-status-source").trim();
   byId("submit-agent-state").disabled = blocked || !valueOf("status-agent-pane");
@@ -497,7 +519,7 @@ on("agent-state-form", "submit", (event) => {
     if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
     const workspace = rpc(await statusRequest("workspace.state", { workspace_id: view.workspace }), "WorkspaceResolved");
     if (!isCurrent() || workspace.id !== view.workspace) return;
-    updateAgentPicker("status-agent-pane", eligibleAgentPanes(workspace));
+    updateStatusAgentPicker(eligibleAgentPanes(workspace));
     if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
       throw new Error("Select an available agent terminal.");
     }

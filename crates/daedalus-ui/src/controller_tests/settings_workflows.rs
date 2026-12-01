@@ -2640,6 +2640,33 @@ fn status_request(w: &mut Workbench) -> (WorkbenchOperation, ClientMessage) {
 }
 
 #[test]
+fn workspace_status_distinguishes_agents_with_the_same_name_and_short_id() {
+    let mut listing = workspace("Status Agent IDs");
+    let first = &mut listing.panes[0];
+    first.id = PaneId("12345678-1000-4000-8000-000000000001".parse().unwrap());
+    first.session_name = Some("Review Agent".into());
+    let mut second = first.clone();
+    second.id = PaneId("12345678-2000-4000-8000-000000000001".parse().unwrap());
+    listing.panes.push(second);
+    let mut w = status_client(listing);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    apply_control(&mut w, Control::StatusAgentPane);
+    let settings = &w.app.state.settings;
+    let labels: Vec<_> = settings
+        .control_order()
+        .filter(|control| matches!(control, Control::ChooseStatusAgent(_)))
+        .map(|control| settings.label(control))
+        .collect();
+    assert_eq!(
+        labels,
+        ["Review Agent · 123456781", "Review Agent · 123456782"]
+    );
+}
+
+#[test]
 fn workspace_status_blocks_duplicate_writes_without_locking_navigation() {
     let workspace = workspace("Status feedback");
     let id = workspace.id;

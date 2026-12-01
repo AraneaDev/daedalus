@@ -2814,7 +2814,7 @@ function renderFailureAvailability() {
 
 function updateFailureAgents(workspace, initial = false) {
   const agents = eligibleAgentPanes(workspace);
-  updateAgentPicker("failure-agent", agents);
+  updateAgentPicker("failure-agent", paneOptions(agents));
   if (initial && agents.length === 1) byId("failure-agent").value = agents[0].id;
   renderFailureAvailability();
 }
