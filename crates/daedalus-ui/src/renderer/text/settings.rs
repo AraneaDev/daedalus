@@ -200,7 +200,7 @@ impl TextRenderer {
                 }
                 continue;
             }
-            let active = dialog.focus == c || dialog.page_selected(c);
+            let selected = dialog.page_selected(c);
             if c.is_settings_navigation() {
                 let in_rail = layout.rail.is_some();
                 let dispatch = in_rail && c == crate::settings::Control::AgentDispatch;
@@ -315,7 +315,7 @@ impl TextRenderer {
                 theme.text_primary
             } else if !enabled {
                 theme.text_muted
-            } else if c.primary() || active {
+            } else if c.primary() || selected {
                 theme.border_focused
             } else {
                 theme.text_primary

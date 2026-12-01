@@ -161,7 +161,7 @@ impl OverlayQuads<'_> {
                 continue;
             }
             let border = if state.setup_review.focus == control {
-                theme.border_focused
+                theme.text_muted
             } else {
                 theme.border_unfocused
             };
@@ -219,7 +219,7 @@ impl OverlayQuads<'_> {
                 theme.bg_header
             };
             let border = if focused {
-                theme.border_focused
+                theme.text_muted
             } else {
                 theme.border_unfocused
             };
@@ -312,7 +312,7 @@ impl OverlayQuads<'_> {
                     Rgba::new(0., 0., 0., 0.)
                 };
                 let border = if focused {
-                    theme.border_focused
+                    theme.text_muted
                 } else if layout.rail.is_none() {
                     theme.border_unfocused
                 } else {
@@ -350,7 +350,7 @@ impl OverlayQuads<'_> {
             let field = Rect::new(rect.x, rect.y, rect.width, rect.height);
             let primary = control.primary() && state.settings.enabled(control);
             let border = if state.settings.focus == control {
-                theme.border_focused
+                theme.text_muted
             } else if primary {
                 theme.border_focused.with_alpha(0.42)
             } else {
@@ -413,7 +413,7 @@ impl OverlayQuads<'_> {
                     query.bottom() - border_w,
                     (query.width - 2. * inset).max(0.),
                     border_w,
-                    theme.border_focused,
+                    theme.text_muted,
                 ));
             }
         }
@@ -455,7 +455,7 @@ impl OverlayQuads<'_> {
             if state.worktree_modal.missing_branch() {
                 theme.status_err
             } else {
-                theme.border_focused
+                theme.text_muted
             },
             border_w,
             6.0 * s,
@@ -539,12 +539,7 @@ impl OverlayQuads<'_> {
         } else {
             decline
         };
-        push_inner_focus(
-            self.quads,
-            focused,
-            self.border_w,
-            self.theme.border_focused,
-        );
+        push_inner_focus(self.quads, focused, self.border_w, self.theme.text_muted);
     }
 
     fn close_workspace(&mut self) {
@@ -636,7 +631,7 @@ impl OverlayQuads<'_> {
             .focused_control(connected)
             .and_then(|control| close_modal_control_rect(control, modal, &state.close_modal, s))
         {
-            push_inner_focus(quads, rect, border_w, theme.border_focused);
+            push_inner_focus(quads, rect, border_w, theme.text_muted);
         }
     }
 
@@ -671,7 +666,7 @@ impl OverlayQuads<'_> {
             self.quads,
             buttons[focused],
             self.border_w,
-            self.theme.border_focused,
+            self.theme.text_muted,
         );
     }
 
@@ -697,7 +692,7 @@ impl OverlayQuads<'_> {
                 };
                 push_rect_border(quads, rect, border_w, border);
             }
-            push_rect_border(quads, bar, border_w, theme.border_focused);
+            push_rect_border(quads, bar, border_w, theme.text_muted);
         } else if let Some(panel) = layout.preview_panel(state, s)
             && let Some((_, image)) = &state.image_preview
         {

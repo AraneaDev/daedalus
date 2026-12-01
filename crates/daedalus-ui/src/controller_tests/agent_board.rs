@@ -116,8 +116,8 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .collect::<Vec<_>>();
     assert_eq!(added.len(), 1, "focus adds one underline");
     let [x, y, width, height] = added[0].rect;
-    assert_eq!(added[0].color, theme.border_focused.to_array());
-    assert_eq!(height, 2.);
+    assert_eq!(added[0].color, theme.text_muted.to_array());
+    assert_eq!(height, 1.);
     assert!(x > approve.x && y > approve.y);
     assert!(y + height <= approve.bottom() && width < approve.width / 2.);
 

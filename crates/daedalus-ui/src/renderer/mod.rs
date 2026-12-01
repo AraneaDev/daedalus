@@ -1603,7 +1603,7 @@ pub(crate) mod tests {
             let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
             assert!(controls.iter().any(|(focused, ..)| *focused));
             for (focused, rect, idle) in controls {
-                let expected = if focused { theme.border_focused } else { idle };
+                let expected = if focused { theme.text_muted } else { idle };
                 let outline = [
                     rect.x + inset,
                     rect.y + inset,
