@@ -53,7 +53,7 @@
     </div>
   </header>
   <p id="workspace-connection-status" class="connection-notice" role="status" aria-atomic="true"></p>
-  <p id="persistence-status" class="connection-notice" role="status" aria-atomic="true"></p>
+  <p id="persistence-status" role="status" aria-atomic="true"></p>
   <div class="layout">
     <div class="rail">
       <div class="rail-header">
@@ -82,9 +82,9 @@
           <ol id="events"></ol>
         </details>
         <div class="rail-tools" role="group" aria-label="Workspace tools">
-          <button id="add-terminal" type="button" data-agent-action="terminal.spawn" hidden>Add terminal</button>
-          <button id="open-sharing" type="button" data-agent-action="sharing.repo_status">Sharing</button>
-          <button id="open-activity" type="button" data-agent-action="workspace.activity" hidden>Activity</button>
+          <button id="add-terminal" class="rail-icon" data-icon="add" type="button" aria-label="Add terminal" title="Add terminal" data-agent-action="terminal.spawn" hidden></button>
+          <button id="open-sharing" type="button" aria-controls="settings" data-agent-action="sharing.repo_status">Sharing</button>
+          <button id="open-activity" class="rail-icon" data-icon="activity" type="button" aria-label="Activity" title="Activity" data-agent-action="workspace.activity" hidden></button>
           <button id="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
         </div>
       </nav>
@@ -104,7 +104,10 @@
           <section id="terminal-area" aria-labelledby="terminal-heading">
             <h2 id="terminal-heading" class="sr-only">Terminal</h2>
             <header class="terminal-header">
-              <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
+              <div class="terminal-tabs">
+                <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
+                <span id="terminal-history" role="status" aria-atomic="true" hidden></span>
+              </div>
               <div id="terminal-actions" class="terminal-bar controls">
                 <button id="toggle-search" class="terminal-icon-button" type="button" title="Find" aria-expanded="false" aria-controls="search-form"><span class="sr-only">Find</span></button>
                 <button id="older-output" class="terminal-icon-button" type="button" title="Older output" data-agent-action="terminal.scrollback">
@@ -136,6 +139,15 @@
                 <p id="search-result" role="status" aria-live="polite"></p>
               </div>
             </form>
+            <div class="terminal-preview-anchor">
+              <section id="image-peek" aria-labelledby="image-peek-heading" hidden>
+                <header>
+                  <button id="close-image-peek" class="dialog-icon" data-icon="close" type="button" aria-label="Close image preview" title="Close image preview"></button>
+                  <h3 id="image-peek-heading">Image preview</h3>
+                </header>
+                <canvas id="image-preview" role="img" aria-label="Image from the workspace"></canvas>
+              </section>
+            </div>
             <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
               <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
               <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
@@ -368,12 +380,6 @@
     <div id="manifest-actions" class="button-list"></div>
   </dialog>
 
-  <dialog id="diagnostics" aria-labelledby="diagnostics-heading">
-    <header><h2 id="diagnostics-heading">Diagnostics</h2><button type="button" data-close>Close</button></header>
-    <p id="diagnostics-status" role="status"></p>
-    <ul id="diagnostic-results" data-agent-action="session.inspect"></ul>
-  </dialog>
-
   <dialog id="worktrees" aria-labelledby="worktrees-heading">
     <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">Worktrees</h2>
     <form id="worktree-form" class="workspace-composer" data-agent-action="worktree.create">
@@ -496,7 +502,6 @@
       <label for="image-path">PNG path in the workspace</label>
       <input id="image-path" type="text" required>
       <p id="image-status" role="status"></p>
-      <canvas id="image-preview" role="img" aria-label="Image from the workspace" hidden></canvas>
       <div class="dialog-actions">
         <button type="button" data-close>Close</button>
         <button type="submit" class="primary">Load preview</button>
@@ -520,6 +525,7 @@
       <button type="button" data-settings-section="launch">Launch presets</button>
       <button type="button" data-settings-section="pane">Pane widgets</button>
       <button type="button" data-settings-section="widgets" data-agent-action="widget.results">Custom widgets</button>
+      <button type="button" data-settings-section="diagnostics" data-agent-action="session.inspect">Diagnostics</button>
       <button type="button" data-settings-section="preferences">Preferences</button>
       <button type="button" data-settings-section="templates" data-agent-action="widget.template.list">Templates</button>
     </nav>
@@ -571,8 +577,67 @@
         <div class="controls">
           <button id="new-widget" type="button" data-agent-action="widget.create">New widget</button>
           <button id="load-widget-results" type="button" data-agent-action="widget.results">Refresh widget list</button>
+          <button id="open-settings-sharing" type="button" aria-controls="settings-sharing" data-agent-action="sharing.repo_status">Import / export</button>
         </div>
         <div id="widget-settings-list" class="product-list"></div>
+      </section>
+      <section id="settings-sharing" aria-labelledby="sharing-heading" hidden>
+        <h3 id="sharing-heading" tabindex="-1">Workspace sharing</h3>
+        <p id="sharing-repo-status" data-agent-action="sharing.repo_status"></p>
+        <form id="sharing-form" class="workspace-composer">
+          <div class="workspace-composer-field">
+            <label for="sharing-target">Apply to</label>
+            <select id="sharing-target"><option value="current">Current workspace</option><option value="new">New workspace</option></select>
+          </div>
+          <div id="sharing-new-root" class="workspace-composer-field" hidden>
+            <label for="sharing-root">Directory on daemon host</label><input id="sharing-root" type="text">
+          </div>
+          <fieldset id="sharing-source-options">
+            <legend>Import source</legend>
+            <div class="sharing-source-choices">
+              <label class="checkbox"><input name="sharing-source" type="radio" value="file" checked> Local TOML file</label>
+              <label class="checkbox"><input name="sharing-source" type="radio" value="repo"> Repository configuration</label>
+            </div>
+            <div id="sharing-file-field" class="workspace-composer-field">
+              <label for="sharing-file">Workspace TOML file</label>
+              <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain">
+            </div>
+            <label class="checkbox" id="sharing-linked-label" hidden><input id="sharing-linked" type="checkbox"> Link to repository for updates</label>
+          </fieldset>
+          <div class="dialog-actions">
+            <button id="sharing-preview" type="submit" data-agent-action="sharing.preview_import">Preview import</button>
+            <button id="export-workspace" type="button" data-agent-action="sharing.export">Export workspace TOML</button>
+          </div>
+        </form>
+        <p id="sharing-status" role="status"></p>
+        <section id="sharing-review" aria-label="Import review" hidden>
+          <p id="sharing-summary"></p>
+          <div id="sharing-conflicts"></div>
+          <section id="sharing-review-proposed" aria-labelledby="sharing-proposed-heading" hidden>
+            <h3 id="sharing-proposed-heading">Proposed setup</h3>
+            <dl id="sharing-review-items"></dl>
+          </section>
+          <details>
+            <summary>Compare current and proposed settings</summary>
+            <div id="sharing-comparison" class="comparison"></div>
+          </details>
+          <div class="dialog-actions">
+            <button id="resolve-sharing" type="button" data-agent-action="sharing.resolve_import" hidden>Review resolutions</button>
+            <button id="apply-sharing" type="button" class="primary" data-agent-action="sharing.apply_import">Apply reviewed import</button>
+          </div>
+        </section>
+      </section>
+      <section id="settings-diagnostics" aria-labelledby="diagnostics-heading" hidden>
+        <h3 id="diagnostics-heading">Diagnostics and activity</h3>
+        <p class="diagnostics-description">Daemon, session and attributed activity.</p>
+        <div class="diagnostics-actions">
+          <button id="diagnostics-refresh" type="button">Refresh diagnostics</button>
+          <button id="diagnostics-copy" type="button" disabled>Copy diagnostics</button>
+          <button id="diagnostics-theme" type="button"></button>
+          <button id="diagnostics-workspace-status" type="button" data-agent-action="status.publish">Workspace status</button>
+        </div>
+        <p id="diagnostics-status" role="status"></p>
+        <div id="diagnostic-results" data-agent-action="session.inspect"></div>
       </section>
       <section id="settings-templates" aria-label="Widget template library" hidden>
         <h3>Widget templates</h3>
@@ -591,6 +656,13 @@
       <button type="button" data-close>Cancel</button>
       <button type="submit" form="shared-settings-form" class="primary" id="settings-save" aria-label="Save shared settings">Save</button>
       <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" hidden>Save &amp; launch</button>
+    </footer>
+    <footer id="diagnostics-footer" class="dialog-actions" hidden>
+      <button type="button" data-close>Cancel</button>
+    </footer>
+    <footer id="sharing-footer" class="dialog-actions" hidden>
+      <button id="sharing-back" type="button">Back</button>
+      <button type="button" data-close>Cancel</button>
     </footer>
   </dialog>
 
@@ -659,41 +731,6 @@
     <div id="widget-action-result"></div>
   </dialog>
 
-  <dialog id="sharing" aria-labelledby="sharing-heading">
-    <header><h2 id="sharing-heading">Sharing</h2><button type="button" data-close>Close</button></header>
-    <p id="sharing-repo-status" data-agent-action="sharing.repo_status"></p>
-    <button id="export-workspace" type="button" data-agent-action="sharing.export">Export workspace TOML</button>
-    <form id="sharing-form">
-      <label for="sharing-target">Apply to</label>
-      <select id="sharing-target"><option value="current">Current workspace</option><option value="new">New workspace</option></select>
-      <div id="sharing-new-root" hidden>
-        <label for="sharing-root">Directory on daemon host</label><input id="sharing-root" type="text">
-      </div>
-      <fieldset>
-        <legend>Import source</legend>
-        <label class="checkbox"><input name="sharing-source" type="radio" value="file" checked> Local TOML file</label>
-        <label class="checkbox"><input name="sharing-source" type="radio" value="repo"> Repository configuration</label>
-        <label for="sharing-file">Workspace TOML file</label>
-        <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain">
-        <label class="checkbox" id="sharing-linked-label" hidden><input id="sharing-linked" type="checkbox"> Link to repository for updates</label>
-      </fieldset>
-      <button id="sharing-preview" type="submit" data-agent-action="sharing.preview_import">Preview import</button>
-    </form>
-    <p id="sharing-status" role="status"></p>
-    <section id="sharing-review" aria-label="Import review" hidden>
-      <p id="sharing-summary"></p>
-      <div id="sharing-conflicts"></div>
-      <details>
-        <summary>Compare current and proposed settings</summary>
-        <div id="sharing-comparison" class="comparison"></div>
-      </details>
-      <div class="dialog-actions">
-        <button id="resolve-sharing" type="button" data-agent-action="sharing.resolve_import" hidden>Review resolutions</button>
-        <button id="apply-sharing" type="button" class="primary" data-agent-action="sharing.apply_import">Apply reviewed import</button>
-      </div>
-    </section>
-  </dialog>
-
   <dialog id="status-editor" aria-labelledby="status-editor-heading">
     <header><h2 id="status-editor-heading">Manage status</h2><button type="button" data-close>Close</button></header>
     <p id="status-editor-feedback" role="status"></p>
@@ -715,10 +752,13 @@
   </dialog>
 
   <dialog id="workspace-journal" aria-labelledby="journal-heading">
-    <header><h2 id="journal-heading">Workspace activity</h2><button type="button" data-close>Close</button></header>
+    <header>
+      <h2 id="journal-heading">Workspace activity</h2>
+      <button id="refresh-journal" type="button" data-agent-action="workspace.activity">Check for new activity</button>
+      <button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button>
+    </header>
     <p id="journal-status" role="status"></p>
-    <button id="refresh-journal" type="button" data-agent-action="workspace.activity">Check for new activity</button>
-    <ol id="journal-list"></ol>
+    <ol id="journal-list" role="list"></ol>
   </dialog>
 
   <dialog id="client-local-approval" aria-labelledby="client-local-title" aria-describedby="client-local-requester client-local-target">

@@ -4,13 +4,13 @@ let sharingTarget;
 let sharingReview;
 let sharingGeneration = 0;
 let sharingOpening = 0;
+let sharingPreservesSettingsDraft = false;
 function syncSharingControls() {
   const create = valueOf("sharing-target") === "new";
   const repository = document.querySelector('input[name="sharing-source"]:checked').value === "repo";
   byId("sharing-new-root").hidden = !create;
   byId("sharing-root").required = create;
-  byId("sharing-file").hidden = repository;
-  byId("sharing-file").labels[0].hidden = repository;
+  byId("sharing-file-field").hidden = repository;
   byId("sharing-file").required = !repository;
   byId("sharing-linked-label").hidden = !repository;
   byId("sharing-preview").dataset.agentAction = create ? "sharing.preview_creation" : "sharing.preview_import";
@@ -22,9 +22,13 @@ function clearSharingReview() {
   byId("sharing-status").textContent = "";
   byId("sharing-conflicts").replaceChildren();
   byId("sharing-comparison").replaceChildren();
+  byId("sharing-review-items").replaceChildren();
 }
-async function showSharing() {
+function showSharing() {
+  const settings = byId("settings");
+  if (settings.dataset.busy) return;
   sharingOpening++;
+  sharingPreservesSettingsDraft = settings.open;
   sharingTarget = workspaceId;
   byId("sharing-form").reset();
   byId("sharing-target").options[0].disabled = !sharingTarget;
@@ -34,15 +38,26 @@ async function showSharing() {
   byId("sharing-repo-status").textContent = sharingTarget ? "Checking repository configuration…" : "";
   clearSharingReview();
   syncSharingControls();
-  showDialog("sharing");
-  if (sharingTarget) await refreshRepoStatus(sharingTarget);
+  void showSettings("sharing");
+  byId("settings-content").scrollTop = 0;
+  byId("sharing-heading").focus({ preventScroll: true });
+  if (sharingTarget) void refreshRepoStatus(sharingTarget);
 }
 function captureSharingView(target, reviewScoped = false) {
   const opening = sharingOpening;
   const generation = sharingGeneration;
   const selection = workspaceGeneration;
-  return () => byId("sharing").open && sharingTarget === target && workspaceId === target &&
-    sharingOpening === opening && workspaceGeneration === selection && (!reviewScoped || sharingGeneration === generation);
+  const sectionGeneration = browserSettings.sectionGeneration;
+  return () => byId("settings").open && browserSettings.section === "sharing" && sharingTarget === target && workspaceId === target &&
+    sharingOpening === opening && workspaceGeneration === selection && browserSettings.sectionGeneration === sectionGeneration &&
+    (!reviewScoped || sharingGeneration === generation);
+}
+function inSharing(trigger, run) {
+  const isCurrent = captureSharingView(sharingTarget);
+  return inDialog("settings", "sharing-status", trigger, async () => {
+    try { await run(); }
+    catch (error) { if (isCurrent()) throw error; }
+  });
 }
 async function refreshRepoStatus(target, isCurrent = captureSharingView(target)) {
   try {
@@ -54,26 +69,38 @@ async function refreshRepoStatus(target, isCurrent = captureSharingView(target))
     if (isCurrent()) byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
   }
 }
-on("open-sharing", "click", () => void showSharing());
+on("open-sharing", "click", showSharing);
+on("open-settings-sharing", "click", showSharing);
+on("sharing-back", "click", () => {
+  void showSettings(workspaceId ? "widgets" : "preferences");
+  const focus = workspaceId ? byId("open-settings-sharing") :
+    byId("settings-sections").querySelector('[data-settings-section="preferences"]');
+  focus.focus();
+});
 on("sharing-form", "input", () => {
   clearSharingReview();
   syncSharingControls();
 });
 on("export-workspace", "click", (event) => {
-  void inDialog("sharing", "sharing-status", event.currentTarget, async () => {
-    if (!sharingTarget || sharingTarget !== workspaceId) throw new Error("Open Sharing in the workspace you want to export.");
-    const text = await actionRpc("sharing.export", { workspace_id: sharingTarget }, "WorkbenchToml");
-    downloadToml(text, "daedalus-workspace.toml");
+  const target = sharingTarget;
+  const isCurrent = captureSharingView(target);
+  void inSharing(event.currentTarget, async () => {
+    if (!target || target !== workspaceId) throw new Error("Open Sharing in the workspace you want to export.");
+    const text = await actionRpc("sharing.export", { workspace_id: target }, "WorkbenchToml");
+    if (isCurrent()) downloadToml(text, "daedalus-workspace.toml");
   });
 });
 on("sharing-form", "submit", (event) => {
   event.preventDefault();
+  if (byId("settings").dataset.busy) return;
   const data = new FormData(event.currentTarget);
   clearSharingReview();
-  const generation = sharingGeneration;
-  void inDialog("sharing", "sharing-status", event.submitter, async () => {
+  const target = sharingTarget;
+  const isCurrent = captureSharingView(target, true);
+  void inSharing(event.submitter, async () => {
     const repository = data.get("sharing-source") === "repo";
     const source = repository ? "Repo" : { Text: await readTomlFile(byId("sharing-file"), "Choose a workspace TOML file.") };
+    if (!isCurrent()) return;
     const linked = repository && byId("sharing-linked").checked;
     const create = valueOf("sharing-target") === "new";
     let preview;
@@ -82,10 +109,10 @@ on("sharing-form", "submit", (event) => {
       if (!root) throw new Error("Enter the directory on the daemon host.");
       preview = await actionRpc("sharing.preview_creation", { root_dir: root, source, linked }, "WorkspaceCreationPreview");
     } else {
-      if (!sharingTarget || sharingTarget !== workspaceId) throw new Error("Open Sharing in the workspace you want to update.");
-      preview = await actionRpc("sharing.preview_import", { workspace_id: sharingTarget, source, linked }, "WorkspaceImportPreview");
+      if (!target) throw new Error("Open Sharing in the workspace you want to update.");
+      preview = await actionRpc("sharing.preview_import", { workspace_id: target, source, linked }, "WorkspaceImportPreview");
     }
-    if (generation !== sharingGeneration) return;
+    if (!isCurrent()) return;
     sharingReview = { create, preview, choices: Object.create(null) };
     renderSharingReview();
     byId("sharing-review").querySelector("input:not(:disabled), button:not([hidden]):not(:disabled)")?.focus();
@@ -104,17 +131,61 @@ function compareDocuments(current, proposed) {
   }
   return columns;
 }
+
+function sharingReviewItems(current, proposed) {
+  const rows = [];
+  function append(label, value, notes = []) {
+    const body = element("dd");
+    body.append(value);
+    if (notes.length) body.append(element("p", notes.join(" · ")));
+    rows.push(element("dt", label), body);
+  }
+  function command(label, { argv, env, timeout_seconds: timeout }, trigger) {
+    const notes = [trigger];
+    if (env?.length) notes.push("Environment names · " + env.join(", "));
+    if (timeout != null) notes.push("Timeout · " + timeout + "s");
+    append(label, element("code", stringifyWorkbenchJson(argv)), notes);
+  }
+  if (!current || stringifyWorkbenchJson(current.layout) !== stringifyWorkbenchJson(proposed.layout)) {
+    append("Layout", proposed.layout?.split_view ? "Split view" : "Focused agent");
+  }
+  for (const assignment of proposed.assignments ?? []) {
+    append(assignment.name, element("code", stringifyWorkbenchJson(assignment.argv)));
+  }
+  for (const widget of proposed.widgets ?? []) {
+    const definition = currentDefinition(proposed, widget);
+    for (const source of definition?.sources ?? []) {
+      if (source.kind !== "command") continue;
+      const { interval_seconds: interval, on_runner_completion: onCompletion } = source.refresh ?? {};
+      const trigger = interval != null ? "Every " + interval + "s" + (onCompletion ? " and on runner completion" : "")
+        : onCompletion ? "On runner completion" : "Manual refresh";
+      command(widget.name + " · " + source.id, source.command, trigger);
+    }
+    for (const action of definition?.actions ?? []) {
+      if (action.kind === "command") {
+        command(widget.name + " · " + action.label, action.command, action.run_in_runner ? "Manual runner launch" : "Manual action");
+      }
+    }
+  }
+  return rows;
+}
+
 function renderSharingReview() {
   const { create, preview, choices } = sharingReview;
   const conflicts = preview.conflicts ?? [];
   const target = create ? preview.incoming : preview.proposed;
   const commandCount = target.assignments?.length ?? 0;
   const widgetCount = target.widgets?.length ?? 0;
+  const templateCount = target.templates?.length ?? 0;
   byId("sharing-review").hidden = false;
   byId("sharing-summary").textContent =
     target.name + " · " + commandCount + (commandCount === 1 ? " launch assignment" : " launch assignments") +
     " · " + widgetCount + (widgetCount === 1 ? " widget" : " widgets") +
+    " · " + templateCount + (templateCount === 1 ? " template" : " templates") +
     (create ? " · " + preview.root_dir : "") + (preview.linked ? " · Linked to repository" : "");
+  const reviewItems = sharingReviewItems(preview.current, target);
+  byId("sharing-review-items").replaceChildren(...reviewItems);
+  byId("sharing-review-proposed").hidden = reviewItems.length === 0;
   byId("sharing-comparison").replaceChildren(...compareDocuments(preview.current, target));
   byId("apply-sharing").disabled = Boolean(conflicts.length);
   byId("apply-sharing").dataset.agentAction = create ? "sharing.apply_creation" : "sharing.apply_import";
@@ -124,9 +195,8 @@ function renderSharingReview() {
     const field = element("fieldset");
     field.className = "import-conflict";
     field.append(element("legend", conflict.path));
-    const base = element("details");
-    base.append(element("summary", "Previous shared value"), element("pre", conflict.base ?? "No value"));
-    field.append(base);
+    const pair = element("div");
+    pair.className = "sharing-conflict-choices";
     for (const [value, label] of [["local", "Keep local"], ["incoming", "Use incoming"]]) {
       const radio = element("input");
       radio.type = "radio";
@@ -137,8 +207,13 @@ function renderSharingReview() {
       const option = element("label");
       option.className = "checkbox";
       option.append(radio, document.createTextNode(" " + label));
-      field.append(option, element("pre", conflict[value] ?? "No value"));
+      const column = element("div");
+      column.append(option, element("pre", conflict[value] ?? "No value"));
+      pair.append(column);
     }
+    const base = element("details");
+    base.append(element("summary", "Previous shared value"), element("pre", conflict.base ?? "No value"));
+    field.append(pair, base);
     return field;
   }));
   byId("sharing-status").textContent = conflicts.length ? "A choice is required for each conflict." :
@@ -153,18 +228,20 @@ function applyImportFields(review) {
   };
 }
 on("resolve-sharing", "click", (event) => {
-  void inDialog("sharing", "sharing-status", event.currentTarget, async () => {
+  const isCurrent = captureSharingView(sharingTarget, true);
+  void inSharing(event.currentTarget, async () => {
     const review = sharingReview;
     if (!review?.preview.conflicts.every(({ path }) => Object.hasOwn(review.choices, path))) {
       throw new Error("Choose a local or incoming value for each conflict.");
     }
     try {
       const resolved = await actionRpc("sharing.resolve_import", applyImportFields(review), "WorkspaceImportPreview");
-      if (review !== sharingReview) return;
+      if (!isCurrent()) return;
       review.preview = resolved;
       renderSharingReview();
       byId("apply-sharing").focus();
     } catch (error) {
+      if (!isCurrent()) return;
       if (error.code === "invalid_request") {
         clearSharingReview();
         throw new Error("The workspace or repository changed. Preview the import again.");
@@ -174,19 +251,28 @@ on("resolve-sharing", "click", (event) => {
   });
 });
 on("apply-sharing", "click", (event) => {
-  void inDialog("sharing", "sharing-status", event.currentTarget, async () => {
+  void inSharing(event.currentTarget, async () => {
     const review = sharingReview;
     if (!review || review.preview.conflicts?.length) throw new Error("Review the proposed changes before applying the import.");
     if (review.create) {
+      const isCurrent = captureSharingView(sharingTarget, true);
+      const opening = sharingOpening;
+      const sectionGeneration = browserSettings.sectionGeneration;
       try {
         const workspace = await actionRpc("sharing.apply_creation", { preview: review.preview }, "WorkbenchCreated");
+        if (!isCurrent()) return;
         clearSharingReview();
         await chooseWorkspace(workspace.id);
+        if (!byId("settings").open || browserSettings.section !== "sharing" ||
+            sharingOpening !== opening || browserSettings.sectionGeneration !== sectionGeneration || workspaceId !== workspace.id) return;
         sharingTarget = workspace.id;
+        void showSettings("sharing");
         byId("sharing-target").options[0].disabled = false;
         byId("export-workspace").disabled = false;
         byId("sharing-status").textContent = "Workspace created from the reviewed settings.";
+        byId("sharing-preview").focus();
       } catch (error) {
+        if (!isCurrent()) return;
         if (error.code === "invalid_request") {
           clearSharingReview();
           throw new Error("Review the workspace and repository configuration again before creating it.");
@@ -212,14 +298,21 @@ on("apply-sharing", "click", (event) => {
       throw error;
     }
     const conflict = result.WorkbenchConflict;
-    recordSettings(target, conflict ?? rpc(result, "Workbench"));
+    const state = conflict ?? rpc(result, "Workbench");
+    recordSettings(target, state);
     if (!isCurrent()) return;
     clearSharingReview();
     if (conflict) throw new Error("Workspace settings changed. Preview the import again.");
+    if (!sharingPreservesSettingsDraft) replaceSettingsDraft(cachedSettingsState(target));
+    else if (browserSettings.baseline?.revision < state.revision) {
+      browserSettings.conflict = state;
+      settingsStatus("Workspace settings were imported. Load the current settings before saving a draft.");
+    }
     const canShowFeedback = captureSharingView(target, true);
     await refreshWorkspace(true);
     if (!canShowFeedback()) return;
     byId("sharing-status").textContent = "Workspace settings imported.";
+    byId("sharing-preview").focus();
     void refreshRepoStatus(target, canShowFeedback);
   });
 });
@@ -265,14 +358,18 @@ function updateAgentPicker(id, panes) {
 }
 
 let statusTarget;
-on("open-status-editor", "click", () => {
+function showWorkspaceStatus() {
+  if (!workspaceId) return;
   statusTarget = { workspace: workspaceId, generation: workspaceGeneration };
   byId("publish-status-form").reset();
   resetAgentPicker("status-agent-pane");
   byId("status-editor-feedback").textContent = "";
   renderStatusEditor();
-  swapDialog("workspace-menu", "status-editor");
-});
+  if (byId("workspace-menu").open) swapDialog("workspace-menu", "status-editor");
+  else showDialog("status-editor");
+}
+on("open-status-editor", "click", showWorkspaceStatus);
+on("diagnostics-workspace-status", "click", showWorkspaceStatus);
 function renderStatusEditor() {
   if (statusTarget?.workspace !== workspaceId || !activeWorkspace) return;
   renderStatusAgentPicker(activeWorkspace);

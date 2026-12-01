@@ -655,6 +655,9 @@ function setPane(id, { automatic = false } = {}) {
   if (!automatic) terminal.paneSelection++;
   if (paneId === id) return;
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
+  const imagePeek = byId("image-peek");
+  const previewHadFocus = imagePeek.contains(document.activeElement);
+  imagePeek.hidden = true;
   paneId = id;
   updateInputAvailability();
   if (paneId && workspaceId) storageSet(localStorage, "daedalus.browser.pane." + workspaceId, paneId);
@@ -680,6 +683,7 @@ function setPane(id, { automatic = false } = {}) {
     const create = activeWorkspace ? "add-terminal" : "new-workspace";
     (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
+  if (id && previewHadFocus) focusTerminalCapture();
   if (id) void pollTerminal();
   document.dispatchEvent(new CustomEvent("workbench:pane"));
 }
@@ -911,9 +915,13 @@ function updateTerminalMeta() {
   take.querySelector(".sr-only").textContent = take.title;
   before.disabled = !grid || oldestHistoryOffset(grid) <= terminal.historyOffset;
   back.hidden = !terminal.historyOffset;
+  const history = byId("terminal-history");
+  history.hidden = !terminal.historyOffset;
+  const position = terminal.historyOffset ? "[SCROLL -" + terminal.historyOffset + "]" : "";
+  if (history.textContent !== position) history.textContent = position;
   byId("terminal-meta").textContent = grid
     ? grid.cols + " × " + grid.rows + (grid.activity?.title ? " · " + grid.activity.title : "") +
-      (terminal.historyOffset ? " · History" : "") + (terminal.owner && !own ? " · Size controlled by another session" : "")
+      (terminal.owner && !own ? " · Size controlled by another session" : "")
     : paneId ? "Loading terminal…" : "";
 }
 
@@ -1450,54 +1458,134 @@ async function refreshPersistence(epoch, force) {
   }
 }
 
-let diagnosticsOpening = 0;
-async function showDiagnostics() {
-  const dialog = byId("diagnostics");
-  if (dialog.open) return;
+let diagnosticsRequest = 0;
+let diagnosticsReport;
+const diagnosticsRefreshMessage = "The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.";
+const diagnosticsWorkspaceMessage = "The workspace changed. Refresh diagnostics to try again.";
+
+function showDiagnostics() {
+  void showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
+}
+
+function diagnosticsSections(session, state) {
+  const sections = [];
+  if (state) {
+    const { workspace, board } = state;
+    sections.push(["Workspace", [
+      [workspace.name, workspace.root_dir].filter(Boolean).join(" · "),
+      "Workspace ID · " + workspace.id,
+      "Workbench revision · " + state.workbench_revision,
+      "Open terminals · " + workspace.panes.length,
+      "Agent board · " + board.participants + " participants, " + board.proposals + " proposals, " + board.tasks + " tasks",
+    ]]);
+  }
+  const sessionLines = [
+    "Connection · Connected",
+    "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
+    "Session ID · " + session.session_id,
+  ];
+  if (Object.hasOwn(persistenceDescriptions, session.persistence_health)) {
+    sessionLines.push(persistenceDescriptions[session.persistence_health]);
+  }
+  sections.push(["Daemon session", sessionLines]);
+  if (state) {
+    const activityLines = actionEvents.filter((event) => event.workspace_id === state.workspace.id)
+      .slice(-10).reverse().map(({ action, origin }) => (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"));
+    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."]]);
+  }
+  return sections;
+}
+
+function clearDiagnosticsReport() {
+  diagnosticsReport = null;
+  byId("diagnostics-copy").disabled = true;
+  byId("diagnostic-results").replaceChildren();
+}
+
+async function refreshDiagnostics() {
+  const dialog = byId("settings");
+  if (!dialog.open || byId("settings-diagnostics").hidden) return;
+  const { view, sectionGeneration } = browserSettings;
   const target = workspaceId;
   const generation = workspaceGeneration;
-  const opening = ++diagnosticsOpening;
-  const isCurrent = () => dialog.open && opening === diagnosticsOpening && target === workspaceId && generation === workspaceGeneration;
+  const ticket = ++diagnosticsRequest;
+  const isCurrentPanel = () => dialog.open && view === browserSettings.view &&
+    sectionGeneration === browserSettings.sectionGeneration && ticket === diagnosticsRequest;
+  const isCurrentWorkspace = () => target === workspaceId && generation === workspaceGeneration;
+  const isCurrent = () => isCurrentPanel() && isCurrentWorkspace();
   const startingEpoch = eventCursor?.epoch;
   const connectionChanged = (...replyEpochs) => new Set([startingEpoch, eventCursor?.epoch, ...replyEpochs].filter(Boolean)).size > 1;
-  const refreshMessage = "The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.";
   const results = byId("diagnostic-results");
   const status = byId("diagnostics-status");
-  results.replaceChildren();
+  byId("diagnostics-workspace-status").disabled = !target;
+  clearDiagnosticsReport();
+  results.setAttribute("aria-busy", "true");
   status.textContent = "Loading diagnostics…";
-  if (byId("workspace-menu").open) swapDialog("workspace-menu", "diagnostics");
-  else showDialog("diagnostics");
   try {
     const [inspection, workspace] = await Promise.all([
       inspectSession(),
       target ? execute("workspace.inspect", { workspace_id: target }, { includeEpoch: true }) : null,
     ]);
     if (!isCurrent()) return;
-    if (connectionChanged(inspection.epoch, workspace?.epoch)) {
-      status.textContent = refreshMessage;
+    const coherent = () => !connectionChanged(inspection.epoch, workspace?.epoch);
+    if (!coherent()) {
+      status.textContent = diagnosticsRefreshMessage;
       return;
     }
     observePersistence(inspection);
-    const { session } = inspection;
-    const state = workspace?.value;
-    const lines = [
-      "Session origin · " + (originLabels[session.origin] ?? "Unknown"),
-      "Session ID · " + session.session_id,
-    ];
-    if (Object.hasOwn(persistenceDescriptions, session.persistence_health)) lines.push(persistenceDescriptions[session.persistence_health]);
-    if (state) lines.push(
-      "Workspace ID · " + state.workspace.id,
-      "Workbench revision · " + state.workbench_revision,
-      "Open terminals · " + state.workspace.panes.length,
-      "Agent board · " + state.board.participants + " participants, " + state.board.tasks + " tasks",
-    );
-    results.replaceChildren(...lines.map((line) => element("li", line)));
+    const sections = diagnosticsSections(inspection.session, workspace?.value);
+    results.replaceChildren(...sections.map(([title, lines], index) => {
+      const section = element("section");
+      const heading = element("h3", title);
+      heading.id = "diagnostics-section-" + index;
+      section.setAttribute("aria-labelledby", heading.id);
+      const list = element("ul");
+      list.replaceChildren(...lines.map((line) => element("li", line)));
+      section.append(heading, list);
+      return section;
+    }));
+    diagnosticsReport = {
+      text: sections.map(([title, lines]) => [title, ...lines].join("\n")).join("\n\n"),
+      isCurrent: () => isCurrent() && coherent(),
+      isCurrentWorkspace,
+    };
+    byId("diagnostics-copy").disabled = false;
     status.textContent = "";
   } catch (error) {
-    if (isCurrent()) status.textContent = connectionChanged() ? refreshMessage : error.message;
+    if (isCurrent()) status.textContent = connectionChanged() ? diagnosticsRefreshMessage : error.message;
+  } finally {
+    if (isCurrentPanel()) {
+      results.removeAttribute("aria-busy");
+      if (!isCurrentWorkspace()) status.textContent = diagnosticsWorkspaceMessage;
+    }
   }
 }
-on("workspace-diagnostics", "click", () => void showDiagnostics());
+
+function invalidateDiagnosticsReport() {
+  if (!byId("settings").open || byId("settings-diagnostics").hidden || !diagnosticsReport || diagnosticsReport.isCurrent()) return;
+  const message = diagnosticsReport.isCurrentWorkspace() ? diagnosticsRefreshMessage : diagnosticsWorkspaceMessage;
+  clearDiagnosticsReport();
+  byId("diagnostics-status").textContent = message;
+}
+
+async function copyDiagnostics() {
+  invalidateDiagnosticsReport();
+  const report = diagnosticsReport;
+  if (!report?.isCurrent()) return;
+  let message = "Copied diagnostics to clipboard.";
+  try {
+    await localClipboardWrite(report.text);
+  } catch {
+    message = "Could not copy diagnostics to the clipboard.";
+  }
+  if (report.isCurrent()) byId("diagnostics-status").textContent = message;
+}
+
+on("workspace-diagnostics", "click", showDiagnostics);
+on("diagnostics-refresh", "click", () => void refreshDiagnostics());
+on("diagnostics-copy", "click", () => void copyDiagnostics());
+document.addEventListener("workbench:events", invalidateDiagnosticsReport);
+document.addEventListener("workbench:workspace", invalidateDiagnosticsReport);
 
 let worktreeView;
 function showWorktrees(event) {
@@ -1876,27 +1964,45 @@ on("failure-form", "submit", (event) => {
   });
 });
 
-let imageWorkspace;
+let imageTarget;
 on("open-image", "click", () => {
-  imageWorkspace = workspaceId;
+  imageTarget = { workspace: workspaceId, generation: terminal.generation };
   byId("image-form").reset();
   byId("image-status").textContent = "";
-  byId("image-preview").hidden = true;
+  byId("image-peek").hidden = true;
   swapDialog("terminal-menu", "image-dialog");
 });
 on("image-form", "submit", (event) => {
   event.preventDefault();
+  const target = imageTarget;
   void inDialog("image-dialog", "image-status", event.submitter, async () => {
-    const canvas = byId("image-preview");
-    canvas.hidden = true;
+    const isCurrent = () => target?.workspace === workspaceId && target?.generation === terminal.generation;
+    const changed = "The terminal changed. Reopen Terminal actions to preview an image.";
+    if (!isCurrent()) throw new Error(changed);
     const image = rpc(await execute("terminal.preview_image", {
-      workspace_id: imageWorkspace, path: byId("image-path").value,
+      workspace_id: target.workspace, path: byId("image-path").value,
     }), "ImagePreview");
+    if (!isCurrent()) throw new Error(changed);
+    const canvas = byId("image-preview");
     canvas.width = image.width;
     canvas.height = image.height;
     canvas.getContext("2d").putImageData(new ImageData(Uint8ClampedArray.from(image.rgba), image.width, image.height), 0, 0);
-    canvas.hidden = false;
+    byId("image-dialog").close();
+    if (!byId("search-form").hidden) toggleSearch(false);
+    byId("image-peek").hidden = false;
+    byId("close-image-peek").focus({ preventScroll: true });
   });
+});
+function closeImagePeek() {
+  byId("image-peek").hidden = true;
+  focusTerminalCapture();
+}
+on("close-image-peek", "click", closeImagePeek);
+on("image-peek", "keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeImagePeek();
 });
 
 function setUtilityAction(control, icon, label) {
@@ -1923,6 +2029,7 @@ function setTheme(theme) {
   const value = theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") :
     theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = value;
+  byId("diagnostics-theme").textContent = "Theme · daedalus-" + value;
   if (value === "light") setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
   (value === "light" ? ansiLight : ansiDark).forEach((color, index) => document.documentElement.style.setProperty("--ansi-" + index, color));
@@ -1934,6 +2041,10 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 });
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 on("theme", "click", toggleTheme);
+on("diagnostics-theme", "click", () => {
+  toggleTheme();
+  syncBrowserPreferences();
+});
 
 async function refreshAll(forcePersistence = false) {
   const eventRead = refreshEvents().then((page) => {

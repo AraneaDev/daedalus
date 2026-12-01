@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::{PaneId, PaneRole};
 use daedalus_ui::{
     bridge::{TerminalResizeOutcome, UiCommand},
-    layout::{LayoutInput, WorkspaceLayout, compute_split_layout},
+    layout::{LayoutInput, Rect, WorkspaceLayout, compute_split_layout, persistence_notice_rect},
     state::ConnectionState,
 };
 use std::sync::Arc;
@@ -65,9 +65,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn has_top_banner(&self) -> bool {
-        self.state.connection != ConnectionState::Connected
-            || self.state.toast.is_some()
-            || self.state.persistence_warning().is_some()
+        self.state.connection != ConnectionState::Connected || self.state.toast.is_some()
+    }
+
+    fn persistence_notice(&self, bounds: Rect, scale: f32) -> Option<Rect> {
+        self.state
+            .persistence_warning()
+            .map(|warning| persistence_notice_rect(bounds, scale, warning))
     }
 
     pub(super) fn viewport_metrics(&self) -> Option<ViewportMetrics> {
@@ -106,7 +110,6 @@ impl DaedalusApp {
         let cargo = cargo_presets.contains(&true);
         let show_footer =
             (cargo || widget_document.is_some()) && size.height as f32 >= footer_height * 5.;
-        use daedalus_ui::layout::Rect;
         let width = size.width as f32;
         let full_height = size.height as f32;
         let header =
@@ -115,8 +118,17 @@ impl DaedalusApp {
             } else {
                 0.
             };
+        let footer = if show_footer { footer_height } else { 0. };
+        let notice_bounds = Rect::new(
+            0.,
+            header,
+            width,
+            (full_height - header - footer - 1.).max(0.),
+        );
+        let notice = self.persistence_notice(notice_bounds, scale_factor);
+        let content_top = notice.map_or(header, |rect| rect.bottom());
         let terminal_width = width;
-        let height = (full_height - header - if show_footer { footer_height } else { 0. }).max(1.);
+        let height = (full_height - content_top - footer).max(1.);
         let mut layout = compute_split_layout(
             &LayoutInput {
                 window_w: terminal_width,
@@ -132,9 +144,12 @@ impl DaedalusApp {
             },
             &self.pointer.splits,
         );
+        layout.persistence_notice = notice;
         if header > 0. {
             layout.workspace_header = Some(Rect::new(0., 0., width, header));
-            let shift = |rect: &mut Rect| rect.y += header;
+        }
+        if content_top > 0. {
+            let shift = |rect: &mut Rect| rect.y += content_top;
             for rect in [
                 &mut layout.sidebar,
                 &mut layout.sidebar_toggle,
@@ -156,7 +171,7 @@ impl DaedalusApp {
             }
         }
         if show_footer {
-            let bar = Rect::new(0., header + height, terminal_width, footer_height);
+            let bar = Rect::new(0., content_top + height, terminal_width, footer_height);
             if cargo {
                 layout.cargo_bar = Some(bar);
                 layout.cargo_presets = cargo_presets;
@@ -171,15 +186,21 @@ impl DaedalusApp {
     pub(super) fn layout_for(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
         let scale_factor = metrics.scale_factor;
         if daedalus_ui::agent_board::is_visible(&self.state) {
-            use daedalus_ui::{agent_board, layout::Rect};
-            let bounds = Rect::new(
+            use daedalus_ui::agent_board;
+            let mut bounds = Rect::new(
                 0.,
                 0.,
                 metrics.size.width as f32,
                 metrics.size.height as f32,
             );
+            let notice = self.persistence_notice(bounds, scale_factor);
+            if let Some(rect) = notice {
+                bounds.y += rect.height;
+                bounds.height -= rect.height;
+            }
             return WorkspaceLayout {
                 agent_board: Some(agent_board::layout(&self.state, bounds, scale_factor)),
+                persistence_notice: notice,
                 ..WorkspaceLayout::default()
             };
         }

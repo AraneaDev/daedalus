@@ -13,11 +13,13 @@ Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
 In **Workspace settings**, use **Workspace** for the name and terminal layout, **Launch presets**
 for saved commands, and **Pane widgets** or **Custom widgets** to configure workbench controls.
-**Sharing** previews a local file or the daemon-host repository configuration before applying it.
+Open **Import / export** under **Custom widgets** to preview a local file or the daemon-host
+repository configuration before applying it. The workspace rail's **Sharing** button opens
+the same view.
 When a preview reports conflicts, choose which values to keep and review the result before saving.
 **Agent Board** opens a workspace view for participants, approvals, inboxes, and task results.
-Dispatch requires approval by default. Workspace activity and connection diagnostics show
-attribution and state changes from the UI and command-line clients.
+Dispatch requires approval by default. **Activity** shows workspace changes, and **Diagnostics**
+in **Workspace settings** shows the current daemon session and recent workbench actions.
 ![Browser workbench showing terminal output and the Find controls](../screenshots/browser-workbench.png)
 
 ## Connect through SSH

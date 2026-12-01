@@ -3,7 +3,7 @@
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
 const browserSettings = { workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0, launch: null };
-const settingsTabs = ["preferences", "widgets", "templates"];
+const settingsTabs = ["preferences", "widgets", "sharing", "diagnostics", "templates"];
 const settingsDraftTabs = ["shared", "launch", "pane"];
 let widgetResultCache;
 let editorState;
@@ -114,17 +114,25 @@ function showSettingsDraft(section) {
 }
 
 function showSettingsSection(section) {
-  if (browserSettings.section !== section) browserSettings.sectionGeneration++;
+  const changed = browserSettings.section !== section;
+  if (changed) {
+    browserSettings.sectionGeneration++;
+    if (browserSettings.section === "sharing") clearSharingReview();
+  }
   browserSettings.section = section;
   for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section;
   showSettingsDraft(section);
+  byId("diagnostics-footer").hidden = section !== "diagnostics";
+  byId("sharing-footer").hidden = section !== "sharing";
+  const railSection = section === "sharing" ? "widgets" : section;
   for (const control of byId("settings-sections").querySelectorAll("button")) {
-    if (control.dataset.settingsSection === section) control.setAttribute("aria-current", "true");
+    if (control.dataset.settingsSection === railSection) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
   }
   byId("load-settings-current").hidden = !browserSettings.conflict ||
     (section !== "widgets" && !settingsDraftTabs.includes(section));
   if (section === "widgets") renderWidgetSettings();
+  if (section === "diagnostics" && changed && byId("settings").open) void refreshDiagnostics();
   if (section === "templates") {
     renderLibrary();
     void refreshLibrary();
@@ -157,7 +165,12 @@ function currentWidgetSettingsView() {
   return view && browserSettings.section === "widgets" && isCurrentSettingsView(view) ? view : null;
 }
 
-async function showSettings() {
+async function showSettings(section, opener) {
+  const open = byId("settings").open;
+  if (open && browserSettings.view && isCurrentSettingsView(browserSettings.view)) {
+    if (section) showSettingsSection(section);
+    return;
+  }
   const workspace = workspaceId;
   const view = { workspace, generation: workspaceGeneration };
   Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null });
@@ -169,8 +182,12 @@ async function showSettings() {
   }
   clearSettingsLaunch();
   syncBrowserPreferences();
-  showSettingsSection(workspace ? "shared" : "preferences");
-  showDialog("settings");
+  showSettingsSection(section ?? (workspace ? "shared" : "preferences"));
+  if (!open) {
+    if (opener) swapDialog(opener, "settings");
+    else showDialog("settings");
+  }
+  if (section === "diagnostics") void refreshDiagnostics();
   settingsStatus(workspace ? "Loading workspace settings…" : "");
   if (!workspace) return;
   try {

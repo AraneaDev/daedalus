@@ -159,6 +159,7 @@ impl TextRenderer {
         theme: &Theme,
         cards: Option<&SidebarCards>,
     ) {
+        self.build_persistence_notice(state, layout, theme);
         self.build_sidebar_toggle_text(state, layout, theme, cards);
         self.build_sidebar_text(state, layout, theme, cards);
         self.build_compact_recap_text(state, layout, theme);
@@ -613,6 +614,41 @@ impl TextRenderer {
         }
     }
 
+    fn build_persistence_notice(
+        &mut self,
+        state: &AppState,
+        layout: &WorkspaceLayout,
+        theme: &Theme,
+    ) {
+        use crate::layout::{
+            PERSISTENCE_NOTICE_HORIZONTAL_INSET, PERSISTENCE_NOTICE_LINE_HEIGHT,
+            PERSISTENCE_NOTICE_VERTICAL_INSET,
+        };
+        let (Some(notice), Some(message)) =
+            (layout.persistence_notice, state.persistence_warning())
+        else {
+            return;
+        };
+        let s = self.scale_factor;
+        let inset = PERSISTENCE_NOTICE_HORIZONTAL_INSET * s;
+        let top = notice.y + PERSISTENCE_NOTICE_VERTICAL_INSET * s;
+        let height = (notice.height - (2. * PERSISTENCE_NOTICE_VERTICAL_INSET + 1.) * s).max(0.);
+        let spec = ChromeLineSpec {
+            text: message,
+            left: notice.x + inset,
+            top,
+            max_w: notice.width - 2. * inset,
+            bounds: Rect::new(notice.x, top, notice.width, height),
+            font_size_logical: 13.,
+            line_height_logical: PERSISTENCE_NOTICE_LINE_HEIGHT,
+            color: theme.status_busy,
+            bold: false,
+        };
+        if let Some(item) = self.build_chrome_text(spec, false, true) {
+            self.chrome_items.push(item);
+        }
+    }
+
     pub(super) fn build_banner_text(
         &mut self,
         state: &AppState,
@@ -625,7 +661,7 @@ impl TextRenderer {
             && let (_, Some((msg, color))) = banner_appearance(state, theme)
             && !msg.is_empty()
         {
-            let mut line = ChromeLineSpec {
+            self.push_modal_line(ChromeLineSpec {
                 text: &msg,
                 left: banner.x + 10.0 * s,
                 top: banner.y + (banner.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
@@ -635,23 +671,7 @@ impl TextRenderer {
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                 color,
                 bold: true,
-            };
-            if state.connection == crate::state::ConnectionState::Connected
-                && state.toast.is_some()
-                && state.persistence_warning().is_some()
-            {
-                let indicator_width = (84.0 * s).min(line.max_w * 0.4);
-                self.push_modal_line(ChromeLineSpec {
-                    text: "Temporary",
-                    max_w: indicator_width,
-                    color: theme.status_busy,
-                    ..line
-                });
-                let offset = indicator_width + 8.0 * s;
-                line.left += offset;
-                line.max_w -= offset;
-            }
-            self.push_modal_line(line);
+            });
         }
     }
 
@@ -923,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_banner_renders_temporary_indicator_and_error_in_separate_colors() {
+    fn narrow_persistence_notice_wraps_full_warning_separately_from_error() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(
             &device,
@@ -940,7 +960,7 @@ mod tests {
             Some(daedalus_proto::PersistenceHealth::TemporarySnapshotRejected);
         state.show_toast("Save failed", true);
         let theme = Theme::dark();
-        let layout = crate::layout::compute_layout(&crate::layout::LayoutInput {
+        let mut layout = crate::layout::compute_layout(&crate::layout::LayoutInput {
             window_w: 280.,
             window_h: 600.,
             scale_factor: 1.,
@@ -952,25 +972,36 @@ mod tests {
             focused_role: state.focused_role,
             runner_has_failure: false,
         });
+        let warning = state.persistence_warning().unwrap();
+        let notice =
+            crate::layout::persistence_notice_rect(Rect::new(0., 0., 280., 600.), 1., warning);
+        layout.persistence_notice = Some(notice);
+        renderer.build_persistence_notice(&state, &layout, &theme);
         renderer.build_banner_text(&state, &layout, &theme);
-        let items = &renderer.modal_items;
-        assert_eq!(items.len(), 2);
-        for (item, label, color) in [
-            (&items[0], "Temporary", theme.status_busy),
-            (&items[1], "Save failed", theme.status_err),
-        ] {
-            assert_eq!(item.buffer.lines[0].text(), label);
-            assert_eq!(item.default_color, color.to_glyphon_color());
-            let run = item.buffer.layout_runs().next().unwrap();
-            assert_eq!(run.glyphs.len(), label.len(), "clipped {label}");
-            assert!(item.left + run.line_w <= 280.);
-        }
-        assert!(
-            items[0]
-                .buffer
-                .layout_runs()
-                .all(|run| items[0].left + run.line_w <= items[1].left)
+        let warning_item = renderer.chrome_items.first().unwrap();
+        let error_item = renderer.modal_items.first().unwrap();
+        assert_eq!(error_item.buffer.lines[0].text(), "Save failed");
+        assert_eq!(
+            error_item.default_color,
+            theme.status_err.to_glyphon_color()
         );
+        assert_eq!(warning_item.buffer.lines[0].text(), warning);
+        assert_eq!(
+            warning_item.default_color,
+            theme.status_busy.to_glyphon_color()
+        );
+        let lines: Vec<_> = warning_item.buffer.layout_runs().collect();
+        assert!(lines.len() > 1);
+        assert!(
+            lines
+                .iter()
+                .all(|line| warning_item.left + line.line_w <= 280.)
+        );
+        assert_eq!(
+            lines.last().unwrap().glyphs.last().unwrap().end,
+            warning.len()
+        );
+        assert!(notice.bottom() < error_item.top);
     }
 
     #[test]

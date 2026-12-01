@@ -681,7 +681,7 @@ impl TextRenderer {
                     font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                     line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
                     color: theme.text_primary,
-                    bold: true,
+                    bold: false,
                 });
             }
         }
@@ -1112,7 +1112,7 @@ mod tests {
         state.recap.focus(true);
         state.recap.journal(&page, false, false, &state.panes);
         state.persistence_health = Some(PersistenceHealth::TemporarySnapshotRejected);
-        layout.banner = Some(Rect::new(800., 700., 350., 28.));
+        layout.persistence_notice = Some(Rect::new(0., 0., 1200., 25.));
         let mut painted = super::super::PresentedRecap::default();
         renderer.prepare(
             &device,
@@ -1124,7 +1124,11 @@ mod tests {
             800.,
         );
         renderer.publish_recap(&mut painted, &state);
-        assert!(renderer.has_modal_text);
+        assert!(
+            renderer.chrome_items.iter().any(|item| {
+                item.buffer.lines[0].text() == state.persistence_warning().unwrap()
+            })
+        );
         assert!(
             painted
                 .targets_for(workspace)

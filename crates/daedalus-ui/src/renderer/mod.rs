@@ -405,9 +405,7 @@ pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Optio
             },
         ))
     } else {
-        state
-            .persistence_warning()
-            .map(|message| (message.to_owned(), theme.status_busy))
+        None
     };
     (theme.bg_header, message)
 }
@@ -1025,13 +1023,7 @@ pub(crate) mod tests {
         assert!(banner_appearance(&state, &theme).1.is_none());
         state.persistence_health =
             Some(daedalus_proto::PersistenceHealth::TemporarySnapshotRejected);
-        assert!(
-            banner_appearance(&state, &theme)
-                .1
-                .unwrap()
-                .0
-                .contains("Workspace changes are temporary")
-        );
+        assert!(banner_appearance(&state, &theme).1.is_none());
         state.show_toast("Workspace opened", false);
         let message = banner_appearance(&state, &theme).1.unwrap().0;
         assert_eq!(message, "Workspace opened");

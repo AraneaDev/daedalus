@@ -310,6 +310,24 @@ pub(super) fn collect_prepared_quads(
         }
     }
 
+    if let Some(notice) = layout.persistence_notice {
+        quads.push(QuadInstance::new(notice, theme.bg_header));
+        quads.push(QuadInstance::from_xywh(
+            notice.x,
+            notice.y,
+            (2. * s).min(notice.width),
+            notice.height,
+            theme.status_busy,
+        ));
+        quads.push(QuadInstance::from_xywh(
+            notice.x,
+            notice.bottom() - border_w,
+            notice.width,
+            border_w,
+            theme.border_unfocused,
+        ));
+    }
+
     let base_quad_count = quads.len() as u32;
 
     if let Some(banner) = layout.banner {

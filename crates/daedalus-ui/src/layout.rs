@@ -13,6 +13,9 @@ const FOCUSED_HEADER_LOGICAL_HEIGHT: f32 = 34.0;
 const TAB_LABEL_PADDING: f32 = 10.0;
 const TAB_CLOSE_LOGICAL_WIDTH: f32 = 28.0;
 pub const BANNER_LOGICAL_HEIGHT: f32 = 24.0;
+pub const PERSISTENCE_NOTICE_LINE_HEIGHT: f32 = 18.;
+pub const PERSISTENCE_NOTICE_HORIZONTAL_INSET: f32 = 12.;
+pub const PERSISTENCE_NOTICE_VERTICAL_INSET: f32 = 3.;
 pub const VIEWPORT_LOGICAL_PAD: f32 = 6.0;
 pub const AGENT_WIDTH_RATIO: f32 = 0.55;
 // Below this width the right column cannot comfortably fit the Runner title and action.
@@ -225,7 +228,39 @@ pub struct WorkspaceLayout {
     pub sidebar_toggle: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub banner: Option<Rect>,
+    pub persistence_notice: Option<Rect>,
     pub panes: Vec<PaneRect>,
+}
+
+pub fn persistence_notice_rect(available: Rect, scale: f32, warning: &str) -> Rect {
+    let text_width = (available.width / scale - 2. * PERSISTENCE_NOTICE_HORIZONTAL_INSET).max(1.);
+    // Reserve enough lines for chrome fonts whose average advance varies by platform.
+    let columns = (text_width / 8.5).max(1.) as usize;
+    let mut lines = 1;
+    let mut used = 0;
+    for word in warning.split_whitespace() {
+        let length = word.chars().count();
+        if used > 0 && used + 1 + length > columns {
+            lines += 1;
+            used = 0;
+        }
+        if length > columns {
+            lines += (length - 1) / columns;
+            used = (length - 1) % columns + 1;
+        } else {
+            used += length + usize::from(used > 0);
+        }
+    }
+    let height = (lines as f32 * PERSISTENCE_NOTICE_LINE_HEIGHT
+        + 2. * PERSISTENCE_NOTICE_VERTICAL_INSET
+        + 1.)
+        * scale;
+    Rect::new(
+        available.x,
+        available.y,
+        available.width,
+        height.min(available.height),
+    )
 }
 
 impl WorkspaceLayout {
@@ -1187,6 +1222,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         stacked: canvas.stacked,
         sidebar: canvas.sidebar,
         banner: canvas.banner,
+        persistence_notice: None,
         panes,
     }
 }

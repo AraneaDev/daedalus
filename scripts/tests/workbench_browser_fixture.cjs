@@ -821,8 +821,113 @@ for (const action of ["workspace.list", "workspace.state"]) {
 async function openDiagnostics(page) {
   await page.getByRole("button", { name: "Launch and workspace actions" }).click();
   await page.getByRole("button", { name: "Diagnostics", exact: true }).click();
-  return page.getByRole("dialog", { name: "Diagnostics" });
+  return page.getByRole("dialog", { name: "Workspace settings" });
 }
+
+test("Diagnostics stays in Workspace settings and discards a read after leaving the tab", async (t) => {
+  const { page, state } = await start(t);
+  const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
+  await opener.click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const tab = settings.getByRole("button", { name: "Diagnostics", exact: true });
+  const diagnostics = settings.getByRole("region", { name: "Diagnostics and activity" });
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  await tab.press("Enter");
+  await poll(() => pending);
+  assert.equal(await tab.getAttribute("aria-current"), "true");
+  await settings.getByRole("button", { name: "Preferences", exact: true }).press("Enter");
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  const hiddenPanel = settings.locator("#settings-diagnostics");
+  assert.equal(await hiddenPanel.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+
+  state.workbenchRevision = 42;
+  await tab.press("Enter");
+  await diagnostics.getByText("Workbench revision · 42", { exact: true }).waitFor();
+  const theme = diagnostics.getByRole("button", { name: /^Theme · daedalus-/ });
+  const previous = await theme.textContent();
+  await theme.press("Enter");
+  assert.notEqual(await theme.textContent(), previous);
+  const workspaceStatus = diagnostics.getByRole("button", { name: "Workspace status" });
+  await workspaceStatus.press("Enter");
+  const status = page.getByRole("dialog", { name: "Manage status" });
+  await status.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  assert(await settings.isVisible());
+  await page.waitForFunction(() => document.activeElement?.id === "diagnostics-workspace-status");
+  await settings.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+  await page.waitForFunction(() => document.activeElement?.id === "open-settings");
+
+  await page.getByRole("button", { name: "Search commands", exact: true }).press("Enter");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("searchbox", { name: "Search commands" }).fill("Diagnostics");
+  await palette.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter");
+  await diagnostics.getByText("Workbench revision · 42", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+  await page.waitForFunction(() => document.activeElement?.id === "open-commands");
+});
+
+test("Diagnostics refreshes in place and copies only the current structured report", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (page) => page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async (text) => { window.fixtureDiagnosticsCopy = text; },
+    } });
+  }));
+  const dialog = await openDiagnostics(page);
+  const workspace = dialog.getByRole("region", { name: "Workspace", exact: true });
+  await workspace.getByText("Fixture project · /fixture/project", { exact: true }).waitFor();
+  await workspace.getByText("Workbench revision · 12", { exact: true }).waitFor();
+  const refresh = dialog.getByRole("button", { name: "Refresh diagnostics" });
+  const copy = dialog.getByRole("button", { name: "Copy diagnostics" });
+  assert(await copy.isEnabled());
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.inspect", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  await refresh.press("Enter");
+  await poll(() => pending);
+  assert(await copy.isDisabled());
+  state.workbenchRevision = 42;
+  await refresh.press("Enter");
+  await workspace.getByText("Workbench revision · 42", { exact: true }).waitFor();
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  assert.equal(await workspace.getByText("Workbench revision · 12", { exact: true }).count(), 0);
+  await copy.press("Enter");
+  await dialog.getByText("Copied diagnostics to clipboard.", { exact: true }).waitFor();
+  const clipboard = await page.evaluate(() => window.fixtureDiagnosticsCopy);
+  assert.match(clipboard, /Fixture project · \/fixture\/project/);
+  assert.match(clipboard, /Workbench revision · 42/);
+  assert.match(clipboard, /Session origin · Human \(authenticated\)/);
+  assert.doesNotMatch(clipboard, /Workbench revision · 12/);
+
+  state.daemonCursor = { ...fixture.cursor, epoch: "77777777-7777-4777-8777-777777777777" };
+  state.workbenchRevision = 43;
+  await page.evaluate(() => refreshAll());
+  await dialog.getByText("The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.").waitFor();
+  assert(await copy.isDisabled());
+  assert.equal(await workspace.getByText("Workbench revision · 42", { exact: true }).count(), 0);
+  await refresh.press("Enter");
+  await workspace.getByText("Workbench revision · 43", { exact: true }).waitFor();
+});
 
 for (const outcome of ["success", "failure"]) {
   test(`a delayed Diagnostics ${outcome} cannot publish into a reopened dialog`, async (t) => {
@@ -884,7 +989,7 @@ for (const action of ["session.inspect", "workspace.inspect"]) {
     await afterBrowserReply(page, await delayed);
     assert.equal(await dialog.getByText(warning, { exact: true }).count(), 0);
     assert.equal(await dialog.getByText("Workbench revision · 12", { exact: true }).count(), 0);
-    await dialog.getByText("The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.").waitFor();
+    await dialog.getByText("The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.").waitFor();
     await dialog.getByRole("button", { name: "Close" }).click();
     await openDiagnostics(page);
     await dialog.getByText("Workspace changes are saved.", { exact: true }).waitFor();
@@ -901,7 +1006,7 @@ test("Diagnostics rejects mixed reply epochs before the event feed observes a re
     await route.fulfill({ response, json: body });
   }, { times: 1 });
   const dialog = await openDiagnostics(page);
-  await dialog.getByText("The daemon connection changed while reading diagnostics. Reopen Diagnostics to refresh.").waitFor();
+  await dialog.getByText("The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.").waitFor();
   assert.equal(await dialog.getByText("Workbench revision · 12", { exact: true }).count(), 0);
 });
 
@@ -913,6 +1018,18 @@ test("persistence warning survives operation notices and clears on a healthy dae
   const warning = "Workspace changes are temporary. Repair the rejected snapshot and restart the daemon.";
   await notice.getByText(warning, { exact: true }).waitFor();
   assert.equal(await notice.getAttribute("role"), "status");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator('html[data-theme="dark"]').waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const bar = await notice.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [node.offsetHeight, style.borderInlineStartWidth, style.borderInlineStartColor, style.color];
+  });
+  assert.deepEqual(bar, [25, "2px", "rgb(234, 189, 118)", "rgb(234, 189, 118)"]);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await notice.getByText(warning, { exact: true }).waitFor();
+  assert((await notice.boundingBox()).height > 25);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.evaluate(() => announce("Independent operation failed.", true));
   await notice.getByText(warning, { exact: true }).waitFor();
   const dialog = await openDiagnostics(page);
@@ -2019,9 +2136,9 @@ for (const transition of ["Live output", "terminal input"]) {
     });
     assert(await cursor.evaluate((node) => node.getBoundingClientRect().top >
       document.getElementById("terminal-viewport").getBoundingClientRect().bottom));
-    const meta = page.locator("#terminal-meta");
+    const scrollPosition = page.locator(".terminal-header").getByRole("status");
     await page.getByRole("button", { name: "Older output" }).click();
-    await meta.getByText(/History/).waitFor();
+    await scrollPosition.getByText(/^\[SCROLL -\d+\]$/).waitFor();
     await viewport.evaluate((node) => { node.scrollTop = 0; });
     if (transition === "Live output") await page.getByRole("button", { name: transition }).click();
     else {
@@ -2029,6 +2146,7 @@ for (const transition of ["Live output", "terminal input"]) {
       await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
     }
     await cursor.waitFor({ state: "attached" });
+    await scrollPosition.waitFor({ state: "hidden" });
     await page.waitForFunction(() => {
       const node = document.querySelector("#screen .terminal-cursor");
       if (!node) return false;
@@ -2598,7 +2716,7 @@ test("runner traces are forwarded to the chosen agent and diagnostics show authe
   assert.equal(data.agent_pane_id, fixture.pane);
   await page.getByRole("button", { name: "Workspace actions" }).click();
   await page.getByRole("button", { name: "Diagnostics" }).click();
-  const diagnostics = page.getByRole("dialog", { name: "Diagnostics" });
+  const diagnostics = page.getByRole("region", { name: "Diagnostics and activity" });
   await diagnostics.getByText("Session origin · Human (authenticated)").waitFor();
   await diagnostics.getByText("Workbench revision · 12").waitFor();
 });
@@ -2898,11 +3016,38 @@ test("settings preserve a stale draft and widget preview and create use the revi
 });
 
 test("sharing previews a browser file and requires a reviewed conflict resolution before apply", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.assignments = [{ id: "agent", name: "Coding agent", role: "agent", argv: ["codex", "one two"] }];
+    state.settings.document.templates = [{ id: "checks-template", name: "Checks template", definition: {
+      sources: [{ id: "check", kind: "command", command: { argv: ["cargo", "check"], env: ["RUST_LOG"], timeout_seconds: 30 },
+        refresh: { interval_seconds: 120, on_runner_completion: true } }],
+      actions: [{ id: "test", label: "Run tests", kind: "command", command: { argv: ["cargo", "test"] }, run_in_runner: true }],
+    } }];
+    state.settings.document.widgets = [{ id: "checks", name: "Checks", template: "checks-template", pinned: false }];
+  });
+  await page.setViewportSize({ width: 1200, height: 800 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
-  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  const sharing = page.getByRole("dialog", { name: "Workspace settings" });
   await sharing.getByText("Repository configuration is available to review.").waitFor();
+  assert.equal((await sharing.boundingBox()).width, 940);
+  const panel = sharing.getByRole("region", { name: "Workspace sharing" });
+  const rail = sharing.getByRole("navigation", { name: "Settings sections" });
+  assert.equal(await rail.getByRole("button", { name: "Custom widgets" }).getAttribute("aria-current"), "true");
+  assert((await panel.boundingBox()).x > (await rail.boundingBox()).x);
+  await sharing.getByRole("button", { name: "Back", exact: true }).click();
+  const internalEntry = sharing.getByRole("button", { name: "Import / export", exact: true });
+  assert(await internalEntry.evaluate((node) => node === document.activeElement));
+  await rail.getByRole("button", { name: "Workspace", exact: true }).click();
+  await sharing.getByLabel("Workspace name").fill("Unsaved workspace draft");
+  await rail.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await internalEntry.press("Enter");
+  assert(await panel.getByRole("heading", { name: "Workspace sharing" }).evaluate((node) => node === document.activeElement));
+  const previewButton = await sharing.getByRole("button", { name: "Preview import" }).boundingBox();
+  const exportButton = await sharing.getByRole("button", { name: "Export workspace TOML" }).boundingBox();
+  assert.equal(previewButton.height, 36);
+  assert.equal(previewButton.y, exportButton.y);
+  assert.equal(previewButton.width, exportButton.width);
   assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
     { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';
@@ -2911,6 +3056,18 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
+  const summary = sharing.getByRole("region", { name: "Proposed setup" });
+  await summary.getByText('["codex","one two"]', { exact: true }).waitFor();
+  await summary.getByText("Every 120s and on runner completion", { exact: false }).waitFor();
+  await summary.getByText("Environment names · RUST_LOG", { exact: false }).waitFor();
+  await summary.getByText("Manual runner launch", { exact: false }).waitFor();
+  assert(await sharing.getByRole("button", { name: "Apply reviewed import" }).isDisabled());
+  const local = sharing.getByRole("radio", { name: "Keep local" });
+  const incoming = sharing.getByRole("radio", { name: "Use incoming" });
+  assert.equal((await local.boundingBox()).y, (await incoming.boundingBox()).y);
+  await page.setViewportSize({ width: 350, height: 720 });
+  assert(await sharing.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert((await local.boundingBox()).y < (await incoming.boundingBox()).y);
   await sharing.getByRole("radio", { name: "Use incoming" }).check();
   await sharing.getByRole("button", { name: "Review resolutions" }).click();
   await sharing.getByText("Review complete. Apply the proposed workspace settings.").waitFor();
@@ -2924,6 +3081,39 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   const download = page.waitForEvent("download");
   await sharing.getByRole("button", { name: "Export workspace TOML" }).click();
   assert.equal((await download).suggestedFilename(), "daedalus-workspace.toml");
+  await rail.getByRole("button", { name: "Workspace", exact: true }).click();
+  assert.equal(await sharing.getByLabel("Workspace name").inputValue(), "Unsaved workspace draft");
+  await sharing.getByRole("button", { name: "Load current settings" }).click();
+  assert.equal(await sharing.getByLabel("Workspace name").inputValue(), "Imported project");
+});
+
+test("a delayed Sharing preview cannot publish after leaving its settings section", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  const { page } = await start(t);
+  await page.route("**/api/v2/actions/sharing.preview_import", async (route) => {
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("radio", { name: "Repository configuration" }).check();
+  await settings.getByRole("button", { name: "Preview import" }).click();
+  await poll(() => pending);
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  await settings.getByRole("heading", { name: "Browser preferences" }).waitFor();
+  const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await late);
+  assert.equal(await settings.locator("#sharing-status").textContent(), "");
+  assert.equal(await settings.locator("#sharing-review").isVisible(), false);
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Import / export" }).click();
+  assert.equal(await settings.getByRole("region", { name: "Import review" }).count(), 0);
 });
 
 for (const conflict of [false, true]) {
@@ -2944,7 +3134,7 @@ for (const conflict of [false, true]) {
       } });
     }, { times: 1 });
     await page.getByRole("button", { name: "Sharing", exact: true }).click();
-    const sharing = page.getByRole("dialog", { name: "Sharing" });
+    const sharing = page.getByRole("dialog", { name: "Workspace settings" });
     await sharing.getByLabel("Workspace TOML file").setInputFiles({
       name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Imported project"\n'),
     });
@@ -2979,7 +3169,7 @@ for (const template of [false, true]) {
       buffer: Buffer.concat([Buffer.from('version = 1\nname = "Bad '), Buffer.from([0xff]), Buffer.from('"\n')]),
     };
     await page.getByRole("button", { name: template ? "Workspace settings" : "Sharing", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: template ? "Workspace settings" : "Sharing" });
+    const dialog = page.getByRole("dialog", { name: "Workspace settings" });
     if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
     await dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file").setInputFiles(file);
     await dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" }).click();
@@ -3798,14 +3988,17 @@ test("repository creation uses its reviewed payload and status actions keep jour
   const { page, calls, state } = await start(t, null);
   await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
-  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  const sharing = page.getByRole("dialog", { name: "Workspace settings" });
   await sharing.getByLabel("Directory on daemon host").fill("/fixture/new");
   await sharing.getByRole("radio", { name: "Repository configuration" }).check();
   await sharing.getByLabel("Link to repository for updates").check();
   await sharing.getByRole("button", { name: "Preview import" }).click();
+  await sharing.getByRole("region", { name: "Proposed setup" }).getByText("Focused agent", { exact: true }).waitFor();
   await sharing.getByRole("button", { name: "Create reviewed workspace" }).click();
   await sharing.getByText("Workspace created from the reviewed settings.").waitFor();
   assert.deepEqual(state.appliedCreation, { root_dir: "/fixture/new", linked: true, incoming: { ...state.settings.document, name: "Shared checkout" } });
+  await sharing.getByRole("button", { name: "Back", exact: true }).click();
+  await sharing.getByRole("button", { name: "Import / export", exact: true }).waitFor();
   await sharing.getByRole("button", { name: "Close", exact: true }).click();
   state.workspace = { ...state.workspace, panes: userWorkspace.panes };
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -5140,15 +5333,24 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
   await terminal.getByRole("button", { name: "Start terminal" }).click();
   await page.getByText("Agent replaced.").waitFor();
   await output.getByText("Replacement output", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Find", exact: true }).click();
   await tools.click();
   await page.getByRole("button", { name: "Preview workspace PNG" }).click();
   const image = page.getByRole("dialog", { name: "Preview workspace PNG" });
   await image.getByLabel("PNG path in the workspace").fill("reports/plot.png");
   await image.getByRole("button", { name: "Load preview" }).click();
-  const canvas = image.getByRole("img", { name: "Image from the workspace" });
+  const preview = page.locator("#terminal-area").getByRole("region", { name: "Image preview", exact: true });
+  const canvas = preview.getByRole("img", { name: "Image from the workspace" });
   await canvas.waitFor();
+  await image.waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("button", { name: "Find", exact: true }).getAttribute("aria-expanded"), "false");
   assert.deepEqual(await canvas.evaluate((node) => Array.from(node.getContext("2d").getImageData(0, 0, 1, 1).data)),
     [17, 93, 185, 255]);
+  const closePreview = preview.getByRole("button", { name: "Close image preview", exact: true });
+  assert(await closePreview.evaluate((node) => node === document.activeElement));
+  await closePreview.press("Escape");
+  await preview.waitFor({ state: "hidden" });
+  assert(await page.locator("#terminal-capture").evaluate((node) => node === document.activeElement));
 
   for (const action of ["terminal.spawn", "terminal.replace_agent"]) {
     const { workspace_id, cols, rows, ...fields } = calls.find(({ request }) => request.action === action).request;
@@ -5162,6 +5364,31 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
     { action: "terminal.snapshot", pane_id: fixture.pane });
   assert.deepEqual(calls.find(({ request }) => request.action === "terminal.preview_image").request,
     { action: "terminal.preview_image", workspace_id: fixture.workspace, path: "reports/plot.png" });
+});
+
+test("a delayed PNG preview cannot appear in a different terminal", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let received = false;
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.preview_image", async (route) => {
+      const response = await route.fetch();
+      received = true;
+      await held;
+      await route.fulfill({ response });
+    });
+  });
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Preview workspace PNG" }).click();
+  const image = page.getByRole("dialog", { name: "Preview workspace PNG" });
+  await image.getByLabel("PNG path in the workspace").fill("reports/plot.png");
+  await image.getByRole("button", { name: "Load preview" }).click();
+  await poll(() => received);
+  await page.evaluate((id) => setPane(id), secondPane);
+  release();
+  await image.getByText("The terminal changed. Reopen Terminal actions to preview an image.", { exact: true }).waitFor();
+  assert(!(await page.locator("#image-peek").isVisible()));
 });
 
 for (const replace of [false, true]) {

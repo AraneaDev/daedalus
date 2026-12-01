@@ -247,7 +247,7 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   await page.getByRole("region", { name: "Pinned widgets" }).getByText("Browser marker").waitFor();
 
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
-  const sharing = page.getByRole("dialog", { name: "Sharing" });
+  const sharing = page.getByRole("dialog", { name: "Workspace settings" });
   await sharing.getByLabel("Workspace TOML file").setInputFiles({
     name: "import.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Browser import"\n'),
   });
