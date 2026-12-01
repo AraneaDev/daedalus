@@ -5705,6 +5705,66 @@ for (const heldAction of ["workspace.state", "status.publish"]) {
   });
 }
 
+test("Workspace status starts with the current Agent and keeps a state draft across refreshes", async (t) => {
+  const [agent, runner] = userWorkspace.panes;
+  const primary = { ...agent, session_name: "Primary Agent", agent_state: "thinking" };
+  const review = { ...agent, id: spawnedPane, session_name: "Review Agent", agent_state: "waiting_for_approval" };
+  const workspace = { ...userWorkspace, panes: [primary, review, runner] };
+  const { page, state, calls } = await start(t, workspace);
+  const tabs = page.getByRole("navigation", { name: "Terminals" });
+  await tabs.getByRole("button", { name: "Primary Agent", exact: true }).click();
+  await tabs.getByRole("button", { name: "Runner", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Manage status" }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
+  const picker = status.getByRole("combobox", { name: "Agent terminal", exact: true });
+  const draft = status.getByRole("combobox", { name: "Agent state", exact: true });
+  assert.equal(await picker.inputValue(), primary.id);
+  assert.equal(await draft.inputValue(), "thinking");
+  await picker.selectOption(review.id);
+  assert.equal(await draft.inputValue(), "waiting_for_approval");
+  await draft.selectOption("error");
+
+  state.workspace = { ...workspace, panes: [primary, { ...review, agent_state: "idle" }, runner] };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await picker.inputValue(), review.id);
+  assert.equal(await draft.inputValue(), "error");
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
+  assert.equal(await picker.inputValue(), review.id);
+  assert.equal(await draft.inputValue(), "error");
+  assert(!calls.some(({ request }) => request.action === "status.set_agent"));
+  await status.getByRole("button", { name: "Set agent state", exact: true }).click();
+  await settings.getByText("Agent state updated.", { exact: true }).waitFor();
+  const writes = calls.filter(({ request }) => request.action === "status.set_agent");
+  assert.deepEqual(writes.map(({ request }) => [request.pane_id, request.state]), [[review.id, "error"]]);
+});
+
+test("Workspace status cannot retarget an open Settings dialog to a replacement workspace", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Manage status" }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const replacement = "88888888-8888-4888-8888-888888888888";
+  state.workspace = { ...userWorkspace, id: replacement,
+    panes: userWorkspace.panes.map((pane) => ({ ...pane, workspace_id: replacement })) };
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.waitForFunction((id) => activeWorkspace?.id === id, replacement);
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
+  for (const name of ["Publish status", "Clear source", "Set agent state"]) {
+    assert(await settings.getByRole("button", { name, exact: true }).isDisabled());
+  }
+  await settings.getByText("Workspace changed. Reopen Settings to edit status.", { exact: true }).waitFor();
+  assert(!calls.some(({ request }) => request.action.startsWith("status.")));
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Manage status" }).click();
+  assert(await settings.getByRole("button", { name: "Publish status", exact: true }).isEnabled());
+  assert(await settings.getByRole("button", { name: "Set agent state", exact: true }).isEnabled());
+});
+
 test("Workspace status keeps the Agent picker usable when the roster changes on a phone", async (t) => {
   const [agent, runner] = userWorkspace.panes;
   const name = "ReleaseVerificationAgentWithAnUnbrokenNameThatMustRemainReadableOnPhones";
@@ -5724,7 +5784,6 @@ test("Workspace status keeps the Agent picker usable when the roster changes on 
 
   state.workspace = { ...userWorkspace, panes: [{ ...agent, session_name: name }, runner] };
   await page.evaluate(() => refreshWorkspace(true));
-  await picker.press("ArrowDown");
   assert.equal(await picker.inputValue(), agent.id);
   await picker.scrollIntoViewIfNeeded();
   assert(await picker.evaluate((node) => {
@@ -5789,6 +5848,9 @@ for (const refreshBeforeSubmit of [false, true]) {
     assert(!calls.some(({ request }) => request.action === "status.set_agent"));
     state.workspace = workspace;
     await page.evaluate(() => refreshWorkspace(true));
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: "Back", exact: true }).click();
+    await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
     assert(await submit.isDisabled());
     assert.equal(await picker.locator("option:checked").textContent(), unavailable);
     await picker.selectOption(fixture.pane);

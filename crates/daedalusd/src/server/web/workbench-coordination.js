@@ -365,20 +365,34 @@ function isStatusEditorVisible() {
 }
 
 function ownsStatusTarget(target) {
-  return target && target === statusTarget && target.workspace === workspaceId && target.generation === workspaceGeneration;
+  const settings = target?.settings;
+  return settings && target === statusTarget && settings === browserSettings.view &&
+    target.workspace === settings.workspace && target.generation === settings.generation &&
+    target.workspace === workspaceId && target.generation === workspaceGeneration &&
+    activeWorkspace?.id === target.workspace;
 }
 
 function showWorkspaceStatus() {
   if (!workspaceId) return;
-  void showSettings("status-editor", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  if (byId("settings").open && !isCurrentSettingsView(browserSettings.view)) {
+    showSettingsSection("status-editor");
+  } else {
+    void showSettings("status-editor", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  }
   byId("external-status-source").focus();
 }
 
 function resetStatusEditor() {
-  statusTarget = { workspace: workspaceId, generation: workspaceGeneration };
+  const settings = browserSettings.view;
+  const sameSettings = settings && statusTarget?.settings === settings &&
+    statusTarget.workspace === workspaceId && statusTarget.generation === workspaceGeneration;
+  statusTarget = { workspace: workspaceId, generation: workspaceGeneration, settings,
+    agentInitialized: Boolean(sameSettings && statusTarget.agentInitialized) };
   byId("publish-status-form").reset();
-  byId("agent-state-form").reset();
-  resetAgentPicker("status-agent-pane");
+  if (!sameSettings) {
+    byId("agent-state-form").reset();
+    resetAgentPicker("status-agent-pane");
+  }
   const feedback = byId("status-editor-feedback");
   feedback.textContent = statusActionPending ? "Waiting for the previous status update…" : "";
   delete feedback.dataset.error;
@@ -392,8 +406,18 @@ on("status-editor-back", "click", () => {
 });
 
 function renderStatusEditor() {
-  if (!ownsStatusTarget(statusTarget) || !activeWorkspace) return;
-  updateStatusAgentPicker(eligibleAgentPanes(activeWorkspace));
+  if (!ownsStatusTarget(statusTarget)) {
+    const settings = statusTarget?.settings;
+    if (settings && (settings.workspace !== workspaceId || settings.generation !== workspaceGeneration)) {
+      const feedback = byId("status-editor-feedback");
+      const message = "Workspace changed. Reopen Settings to edit status.";
+      if (feedback.textContent !== message) feedback.textContent = message;
+      feedback.dataset.error = "true";
+    }
+    updateStatusControls();
+    return;
+  }
+  updateStatusAgentPicker(activeWorkspace);
   const statuses = activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
@@ -409,7 +433,8 @@ function renderStatusEditor() {
   updateStatusControls();
 }
 
-function updateStatusAgentPicker(agents) {
+function updateStatusAgentPicker(workspace) {
+  const agents = eligibleAgentPanes(workspace);
   const options = byId("status-agent-options");
   if (!agents.length && options.contains(document.activeElement)) {
     byId("external-status-source").focus();
@@ -422,10 +447,26 @@ function updateStatusAgentPicker(agents) {
     return [pane.id, (paneSessionName(pane) ?? "Agent") + " · " + id.slice(0, end)];
   });
   updateAgentPicker("status-agent-pane", choices, "Choose an Agent");
+  if (!statusTarget.agentInitialized && agents.length) {
+    const active = workspace.panes.find(({ id, role }) => id === paneId && role === "agent");
+    const remembered = splitSelections.get(workspace.id)?.agent;
+    const preferred = active ?? workspace.panes.find(({ id, role }) => id === remembered && role === "agent") ??
+      workspace.panes.findLast(({ role }) => role === "agent");
+    const agent = agents.find(({ id }) => id === preferred?.id) ?? agents[0];
+    statusTarget.agentInitialized = true;
+    byId("status-agent-pane").value = agent.id;
+    loadStatusAgentDraft(agent);
+  }
   options.hidden = !agents.length;
   const empty = byId("status-agent-empty");
   const message = agents.length ? "" : "No agent terminal available.";
   if (empty.textContent !== message) empty.textContent = message;
+}
+
+function loadStatusAgentDraft(agent) {
+  const control = byId("status-agent-state");
+  control.value = agent?.agent_state ?? "idle";
+  if (!control.value) control.value = "idle";
 }
 
 function updateStatusControls() {
@@ -482,7 +523,7 @@ async function runStatusAction(run, focusField = "external-status-source") {
     }
   } finally {
     statusActionPending = false;
-    if (statusTarget !== view) feedback.textContent = "";
+    if (statusTarget !== view && ownsStatusTarget(statusTarget)) feedback.textContent = "";
     updateStatusControls();
   }
 }
@@ -499,7 +540,11 @@ on("clear-external-status-source", "click", () => {
   const source = valueOf("external-status-source").trim();
   if (source) clearWorkspaceStatus(source);
 });
-on("status-agent-pane", "change", updateStatusControls);
+on("status-agent-pane", "change", () => {
+  const pane = valueOf("status-agent-pane");
+  loadStatusAgentDraft(eligibleAgentPanes().find(({ id }) => id === pane));
+  updateStatusControls();
+});
 on("publish-status-form", "submit", (event) => {
   event.preventDefault();
   void runStatusAction(async ({ workspace }, _isCurrent, statusRequest) => {
@@ -519,7 +564,7 @@ on("agent-state-form", "submit", (event) => {
     if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
     const workspace = rpc(await statusRequest("workspace.state", { workspace_id: view.workspace }), "WorkspaceResolved");
     if (!isCurrent() || workspace.id !== view.workspace) return;
-    updateStatusAgentPicker(eligibleAgentPanes(workspace));
+    updateStatusAgentPicker(workspace);
     if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
       throw new Error("Select an available agent terminal.");
     }
@@ -529,10 +574,7 @@ on("agent-state-form", "submit", (event) => {
   }, "status-agent-pane");
 });
 document.addEventListener("workbench:workspace", () => {
-  if (isStatusEditorVisible()) {
-    renderStatusEditor();
-    updateStatusControls();
-  }
+  if (isStatusEditorVisible()) renderStatusEditor();
 });
 
 const journalReplays = new Map();
