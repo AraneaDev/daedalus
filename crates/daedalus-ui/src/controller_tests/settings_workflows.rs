@@ -2664,24 +2664,26 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         .state
         .settings
         .set_value(Control::StatusDetail, "  Platform checks  ");
-    for level in [
-        StatusLevel::Ok,
-        StatusLevel::Warn,
-        StatusLevel::Error,
-        StatusLevel::Info,
+    for (level, label) in [
+        (StatusLevel::Error, "Error"),
+        (StatusLevel::Ok, "OK"),
+        (StatusLevel::Info, "Info"),
+        (StatusLevel::Warn, "Warning"),
     ] {
         apply_control(&mut w, Control::StatusLevelChoice);
+        apply_control(&mut w, Control::ChooseStatusLevel(level));
         assert_eq!(
             w.app.state.settings.label(Control::StatusLevelChoice),
-            format!("Level · {level:?}")
+            format!("Level · {label}")
         );
+        assert!(w.idle());
     }
     apply_control(&mut w, Control::PublishStatus);
     assert!(matches!(
         w.command(),
         UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
             if matches!(request.as_ref(), ClientMessage::PublishExternalStatus {
-                workspace_id: Some(target), source, label, detail: Some(detail), level: StatusLevel::Info, ..
+                workspace_id: Some(target), source, label, detail: Some(detail), level: StatusLevel::Warn, ..
             } if *target == id && source == "release.fixture" && label == "Verification" && detail == "Platform checks")
     ));
     apply_control(&mut w, Control::ClearStatus);
@@ -2698,7 +2700,9 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         AgentState::Idle,
     ] {
         apply_control(&mut w, Control::AgentStateChoice);
+        apply_control(&mut w, Control::ChooseAgentState(state));
         assert_eq!(w.app.state.settings.diagnostics.agent, Some((agent, state)));
+        assert!(w.idle());
     }
     apply_control(&mut w, Control::SetAgentStatus);
     assert!(matches!(
@@ -2722,6 +2726,8 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
 
 #[test]
 fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
+    use daedalus_proto::AgentState;
+
     let mut workspace = workspace("Status retargeting");
     let original = workspace.panes[0].id;
     let mut new_agent = workspace.panes[0].clone();
@@ -2734,14 +2740,22 @@ fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
     assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
     apply_control(&mut w, Control::StatusPage);
     apply_control(&mut w, Control::AgentStateChoice);
+    apply_control(&mut w, Control::ChooseAgentState(AgentState::Thinking));
     w.app
         .state
         .settings
         .set_value(Control::StatusLabel, "Keep this draft");
     let stale_submit = w.app.state.settings.activate(Control::SetAgentStatus);
     assert!(matches!(stale_submit, SettingsAction::Workbench { .. }));
+    apply_control(&mut w, Control::AgentStateChoice);
+    let stale_choice = Control::ChooseAgentState(AgentState::Thinking);
+    w.app.state.settings.set_focus(stale_choice);
+
     w.app
         .handle_daemon_event(UiEvent::PaneClosed { pane_id: original });
+    assert_eq!(w.app.state.settings.focus, Control::AgentStateChoice);
+    assert!(!w.app.state.settings.enabled(stale_choice));
+    apply_control(&mut w, stale_choice);
     assert!(!w.app.state.settings.enabled(Control::SetAgentStatus));
     apply_control(&mut w, Control::SetAgentStatus);
     w.app.handle_settings_action(stale_submit);
@@ -2751,11 +2765,12 @@ fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
         Some("Keep this draft")
     );
     apply_control(&mut w, Control::AgentStateChoice);
+    apply_control(&mut w, Control::ChooseAgentState(AgentState::Error));
     apply_control(&mut w, Control::SetAgentStatus);
     assert!(matches!(
         w.command(),
         UiCommand::Workbench { request, .. }
-            if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == replacement)
+            if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), state: AgentState::Error, .. } if id == replacement)
     ));
 }
 
@@ -2786,7 +2801,13 @@ fn status_editor_selects_a_live_agent_without_switching_terminals() {
         })
         .unwrap();
     apply_control(&mut w, choose);
-    assert!(!w.app.state.settings.status_agent_picker_open());
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .status_picker_expanded(Control::StatusAgentPane),
+        Some(false)
+    );
     assert!(
         w.app
             .state

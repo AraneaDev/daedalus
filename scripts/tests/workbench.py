@@ -664,6 +664,8 @@ def exercise_workspace_status(ui, cli):
     ui.click_control("Label", button=False)
     ui.type_text("release ready")
     ui.click_control("Level · Info")
+    ui.click_control("Warning")
+    ui.wait_focus("Level · Warning")
     ui.click_control("Publish status")
 
     def has_status(marker="desktop.manual:release ready"):
@@ -704,8 +706,13 @@ def exercise_workspace_status(ui, cli):
         "cleared all sources on the workspace",
         lambda: not has_status() and not has_status(secondary),
     )
-    click_status_action("Agent · idle")
-    ui.wait_control("Agent · thinking")
+    click_status_action("Agent state · Idle")
+    ui.key("Tab")
+    ui.wait_focus("Idle")
+    ui.key("Down")
+    ui.wait_focus("Thinking")
+    ui.key("Return")
+    ui.wait_focus("Agent state · Thinking")
     ui.click_control("Set agent state")
     ui.key("Escape")
 

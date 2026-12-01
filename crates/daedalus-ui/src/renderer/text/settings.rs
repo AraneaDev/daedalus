@@ -455,6 +455,49 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
+            if let Some(expanded) = dialog.status_picker_expanded(c) {
+                let icon = if expanded {
+                    WorkbenchIcon::ChevronUp
+                } else {
+                    WorkbenchIcon::ChevronDown
+                };
+                navigation_icons.push((
+                    icon,
+                    Rect::new(r.right() - 24. * scale, r.y, 14. * scale, r.height),
+                    theme.text_muted,
+                ));
+                line(
+                    &label,
+                    Rect {
+                        width: r.width - 22. * scale,
+                        ..r
+                    },
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if let Some(selected) = dialog.status_picker_option_selected(c) {
+                if selected {
+                    navigation_icons.push((
+                        WorkbenchIcon::Check,
+                        Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                        color,
+                    ));
+                }
+                let inset = 21. * scale;
+                line(
+                    &label,
+                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
             if matches!(
                 c,
                 Control::ClearListedStatus(_) | Control::ClearAllStatusSources
@@ -498,13 +541,6 @@ impl TextRenderer {
                 Control::CustomBack | Control::StatusBack => Some(WorkbenchIcon::ChevronLeft),
                 Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
-                Control::StatusAgentPane if dialog.status_agent_picker_open() => {
-                    Some(WorkbenchIcon::ChevronUp)
-                }
-                Control::StatusAgentPane => Some(WorkbenchIcon::ChevronDown),
-                Control::ChooseStatusAgent(index) if dialog.status_agent_option_selected(index) => {
-                    Some(WorkbenchIcon::Check)
-                }
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
                 Control::DiagnosticRefresh | Control::DiagnosticCopy => {
                     let icon = if c == Control::DiagnosticRefresh {

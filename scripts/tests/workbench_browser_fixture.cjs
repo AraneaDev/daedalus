@@ -1288,6 +1288,13 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   assert(await settings.evaluate((control) => control.scrollWidth <= control.clientWidth));
   assert((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height >= 44);
   await assertAligned();
+  for (const button of [publishButton, clearButton]) {
+    assert.equal(await button.evaluate((node) => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return text.getClientRects().length;
+    }), 1, "The action label fits on one line at 320px");
+  }
   await settings.getByRole("button", { name: "Back", exact: true }).press("Enter");
   assert(await settings.isVisible());
   await page.waitForFunction(() => document.activeElement?.id === "diagnostics-workspace-status");

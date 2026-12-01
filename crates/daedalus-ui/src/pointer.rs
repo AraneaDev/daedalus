@@ -108,14 +108,13 @@ impl DaedalusApp {
             .controls
             .into_iter()
             .filter(|(control, _)| {
-                matches!(
-                    control,
-                    Control::StatusAgentPane
-                        | Control::ChooseStatusAgent(_)
-                        | Control::SetAgentStatus
-                        | Control::ClearListedStatus(_)
-                        | Control::ClearAllStatusSources
-                )
+                control.status_picker().is_some()
+                    || matches!(
+                        control,
+                        Control::SetAgentStatus
+                            | Control::ClearListedStatus(_)
+                            | Control::ClearAllStatusSources
+                    )
             })
             .collect();
         Some(PaintedStatusControls {

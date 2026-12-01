@@ -140,11 +140,11 @@ pub(super) fn fields(
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
-                if control == Control::StatusAgentPane {
-                    button.set_expanded(settings.status_agent_picker_open());
+                if let Some(expanded) = settings.status_picker_expanded(control) {
+                    button.set_expanded(expanded);
                 }
-                if let Control::ChooseStatusAgent(index) = control {
-                    button.set_toggled(if settings.status_agent_option_selected(index) {
+                if let Some(selected) = settings.status_picker_option_selected(control) {
+                    button.set_toggled(if selected {
                         Toggled::True
                     } else {
                         Toggled::False

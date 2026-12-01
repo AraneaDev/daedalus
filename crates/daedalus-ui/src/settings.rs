@@ -4,7 +4,7 @@ use crate::{
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
-use daedalus_proto::{PaneId, ProjectSetupBaseline, WorkspaceId};
+use daedalus_proto::{AgentState, PaneId, ProjectSetupBaseline, StatusLevel, WorkspaceId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
@@ -70,9 +70,11 @@ pub enum Control {
     StatusLabel,
     StatusDetail,
     StatusLevelChoice,
+    ChooseStatusLevel(StatusLevel),
     PublishStatus,
     ClearStatus,
     AgentStateChoice,
+    ChooseAgentState(AgentState),
     SetAgentStatus,
     SelectAssignment(usize),
     SelectWidget(usize),
@@ -994,6 +996,7 @@ impl SettingsDialog {
     }
 
     fn apply_control(&mut self, c: Control) -> SettingsAction {
+        self.dismiss_status_picker_outside(c);
         self.focus = c;
         self.from_end = 0;
         self.select_all = false;
@@ -1012,7 +1015,6 @@ impl SettingsDialog {
                 return SettingsAction::RefreshDiagnostics;
             }
             StatusPage => {
-                self.close_status_agent_picker();
                 self.page = Page::Status;
                 self.focus = StatusSource;
             }
@@ -1076,19 +1078,17 @@ impl SettingsDialog {
             return SettingsAction::None;
         }
         match key {
-            Key::Named(NamedKey::Escape)
-                if self.is_status_page() && self.status_agent_picker_open() =>
-            {
-                return self.activate(StatusAgentPane);
+            Key::Named(NamedKey::Escape) => {
+                if let Some(trigger) = self.status_picker_trigger() {
+                    return self.activate(trigger);
+                }
+                return SettingsAction::Cancel;
             }
-            Key::Named(NamedKey::Escape) => return SettingsAction::Cancel,
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
-                if self.is_status_page()
-                    && self.status_agent_picker_open()
-                    && matches!(self.focus, StatusAgentPane | ChooseStatusAgent(_)) =>
+                if self.status_picker_trigger().is_some() =>
             {
-                self.focus_status_agent_option(*direction == NamedKey::ArrowDown);
+                self.focus_status_picker_option(*direction == NamedKey::ArrowDown);
             }
             Key::Named(NamedKey::Tab) => {
                 let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
@@ -1098,6 +1098,7 @@ impl SettingsDialog {
                 } else {
                     1
                 }) % enabled.len()];
+                self.dismiss_status_picker_outside(self.focus);
                 self.select_all = self.focus.field_label().is_some();
                 self.from_end = 0;
             }
