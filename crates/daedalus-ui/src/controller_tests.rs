@@ -1264,27 +1264,22 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
         vec![entry.clone()],
         vec![entry.id.clone()],
     ));
-    assert!(!w.app.state.settings.open);
-    let UiCommand::LaunchAssignment {
-        workspace_id,
-        assignment,
-        cols,
-        rows,
-        navigation,
-        ..
-    } = w.command()
-    else {
+    assert!(w.app.state.settings.open);
+    let UiCommand::LaunchSettingsPresets(launch) = w.command() else {
         panic!("expected runner launch");
     };
-    assert_eq!(workspace_id, id);
-    assert_eq!(assignment, entry);
-    assert_eq!((cols, rows), (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
+    assert_eq!(launch.workspace_id, id);
+    assert_eq!(launch.assignments, std::slice::from_ref(&entry));
+    assert_eq!(launch.size, (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
     w.app.handle_daemon_event(UiEvent::AssignmentStarted {
         workspace_id: id,
         pane_id: runner,
         assignment: entry.clone(),
-        navigation,
+        navigation: launch.navigation,
     });
+    w.app
+        .workspace_presets_launched(id, launch.request_id, Ok(Vec::new()));
+    assert!(!w.app.state.settings.open);
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     assert_eq!(assignments::load_bindings(id).unwrap()[&runner], entry.id);
     w.app.state.session_names.clear();
@@ -1305,13 +1300,15 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
         vec![entry.id.clone()],
     ));
     assert!(w.app.state.settings.open);
+    assert_eq!(
+        w.app.state.settings.focus,
+        daedalus_ui::settings::Control::RetryPresetLaunch
+    );
     assert!(
         w.app
             .state
             .settings
-            .error
-            .as_deref()
-            .unwrap()
+            .label(daedalus_ui::settings::Control::PresetLaunchFailure(0))
             .contains("Reconnect")
     );
     w.app.settings_key(&Key::Named(NamedKey::Escape));
@@ -2712,11 +2709,16 @@ fn save_and_launch_waits_for_confirmation_and_preserves_failed_drafts() {
         request_id: retry_id,
         result: Ok(()),
     });
+    assert!(w.app.state.settings.open);
+    let UiCommand::LaunchSettingsPresets(launch) = w.command() else {
+        panic!("expected the saved Runner to launch");
+    };
+    assert_eq!(launch.workspace_id, id);
+    assert_eq!(launch.assignments, [entry]);
+    assert!(w.app.state.settings.is_saving());
+    w.app
+        .workspace_presets_launched(id, launch.request_id, Ok(Vec::new()));
     assert!(!w.app.state.settings.open);
-    assert!(
-        matches!(w.command(), UiCommand::LaunchAssignment { workspace_id, assignment, .. }
-            if workspace_id == id && assignment == entry)
-    );
     assert!(w.idle());
 }
 

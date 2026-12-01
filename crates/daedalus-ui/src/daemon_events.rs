@@ -320,6 +320,13 @@ impl DaedalusApp {
             } => {
                 self.workspace_settings_saved(workspace_id, request_id, result);
             }
+            UiEvent::SettingsPresetsLaunched {
+                workspace_id,
+                request_id,
+                result,
+            } => {
+                self.workspace_presets_launched(workspace_id, request_id, result);
+            }
             UiEvent::RunnerFailureTrace {
                 pane_id,
                 ticket,

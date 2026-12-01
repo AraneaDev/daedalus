@@ -540,7 +540,7 @@ impl TextRenderer {
                 }
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
-                Control::CustomRefresh => Some(WorkbenchIcon::Refresh),
+                Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
                 Control::CustomRemove => Some(WorkbenchIcon::Close),
                 Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
                     Some(WorkbenchIcon::Save)
@@ -594,7 +594,7 @@ impl TextRenderer {
                 .as_deref()
                 .or(forwarding.as_deref())
                 .unwrap_or_default()
-        } else if dialog.status_feedback().is_some() {
+        } else if dialog.status_feedback().is_some() || dialog.preset_launch_feedback().is_some() {
             dialog.hint()
         } else if dialog.error.is_none() && state.widget_action_in_view() {
             crate::state::WIDGET_ACTION_PROGRESS
@@ -611,7 +611,10 @@ impl TextRenderer {
                 layout.hint,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
                 if dialog.error.is_some()
-                    || dialog.status_feedback().is_some_and(|(_, failed)| failed)
+                    || dialog
+                        .status_feedback()
+                        .or_else(|| dialog.preset_launch_feedback())
+                        .is_some_and(|(_, failed)| failed)
                 {
                     theme.status_err
                 } else if let Some(result) =

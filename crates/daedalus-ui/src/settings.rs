@@ -13,6 +13,7 @@ mod assignments;
 mod choices;
 mod custom;
 mod diagnostics;
+mod preset_launch;
 pub use diagnostics::DiagnosticSection;
 mod layout;
 pub use layout::SettingsLayout;
@@ -24,6 +25,7 @@ pub enum SettingsAction {
     Cancel,
     Save(Vec<Assignment>),
     Launch(Vec<Assignment>, Vec<String>),
+    RetryPresetLaunch,
     SaveWidgets(WorkspaceWidgets),
     InspectWidget(usize),
     OpenAgents,
@@ -180,6 +182,10 @@ pub enum Control {
     Role,
     ChooseRole(PaneRole),
     LaunchAfterSaving,
+    PresetLaunchFailure(usize),
+    PreviousLaunchFailures,
+    NextLaunchFailures,
+    RetryPresetLaunch,
     Executable,
     Argument(usize),
     DropArgument(usize),
@@ -287,6 +293,7 @@ pub struct SettingsDialog {
     pub output_opener: Option<crate::state::OutputOpener>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
+    preset_launch: preset_launch::PresetLaunch,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
     pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
@@ -314,7 +321,9 @@ pub struct SettingsDialog {
 
 impl SettingsDialog {
     pub fn is_saving(&self) -> bool {
-        self.pending_save.is_some() || self.pending_pane_widgets.is_some()
+        self.pending_save.is_some()
+            || self.pending_pane_widgets.is_some()
+            || self.preset_launch.pending.is_some()
     }
 
     pub fn start_pane_widget_save(&mut self, workspace_id: WorkspaceId) -> u64 {
@@ -452,7 +461,11 @@ impl SettingsDialog {
     pub fn is_read_only_text(&self, control: Control) -> bool {
         matches!(
             control,
-            DiagnosticHeading(_) | DiagnosticLine(_) | StatusNoAgents | StatusSourcesEmpty
+            DiagnosticHeading(_)
+                | DiagnosticLine(_)
+                | StatusNoAgents
+                | StatusSourcesEmpty
+                | PresetLaunchFailure(_)
         ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
             || (self.is_custom_page()
@@ -527,7 +540,10 @@ impl SettingsDialog {
         if self.select_all && self.focus.field_label().is_some() {
             description.push_str(" All text selected.");
         }
-        if self.is_saving() {
+        if let Some((message, _)) = self.preset_launch_feedback() {
+            description.push(' ');
+            description.push_str(message);
+        } else if self.is_saving() {
             description.push_str(" Saving workspace settings.");
         } else if let Some(error) = &self.error {
             description.push(' ');
@@ -551,11 +567,16 @@ impl SettingsDialog {
     }
 
     pub(crate) fn hint(&self) -> &str {
-        if self.is_saving() {
+        if self.preset_launch.pending.is_some() {
+            "Starting terminals…"
+        } else if self.is_saving() {
             "Saving workspace settings…"
         } else if let Some(error) = &self.error {
             error
-        } else if let Some((message, _)) = self.status_feedback() {
+        } else if let Some((message, _)) = self
+            .status_feedback()
+            .or_else(|| self.preset_launch_feedback())
+        {
             message
         } else if self.is_custom_page() && self.custom.is_reviewing_import() {
             "Reviewing workspace configuration…"
@@ -1005,7 +1026,12 @@ impl SettingsDialog {
             || self.is_custom_page()
             || matches!(
                 control,
-                AddArgument | DropArgument(_) | ServiceWidget | RunnerWidget
+                AddArgument
+                    | DropArgument(_)
+                    | ServiceWidget
+                    | RunnerWidget
+                    | PreviousLaunchFailures
+                    | NextLaunchFailures
             )
         {
             // Ignore queued platform actions addressed to a previous set of rows.
@@ -1527,6 +1553,51 @@ mod tests {
         assert_eq!(entries[0].argv, ["cargo", "check", "--all-targets"]);
         assert_eq!(entries[0].id, saved.id);
         assert_eq!(id, [saved.id]);
+    }
+
+    #[test]
+    fn failed_launches_offer_a_focused_retry_in_launch_presets() {
+        let mut dialog = SettingsDialog::default();
+        let entry = crate::assignments::CargoPreset::Check.assignment();
+        let workspace = WorkspaceId::new();
+        dialog.begin(vec![entry.clone()]);
+        assert!(!dialog.enabled(RetryPresetLaunch));
+        let request = dialog.start_preset_launch(workspace);
+        assert!(dialog.is_saving());
+        assert_eq!(dialog.hint(), "Starting terminals…");
+        assert!(!dialog.finish_preset_launch(workspace, request + 1, Ok(Vec::new())));
+        assert!(dialog.finish_preset_launch(
+            workspace,
+            request,
+            Ok(vec![(entry.clone(), "Executable missing".into())])
+        ));
+        assert!(dialog.open);
+        assert_eq!(dialog.focus, RetryPresetLaunch);
+        assert!(dialog.enabled(RetryPresetLaunch));
+        assert_eq!(dialog.failed_presets(), vec![entry]);
+        assert!(
+            dialog
+                .label(PresetLaunchFailure(0))
+                .contains("Executable missing")
+        );
+        let layout = dialog.layout(dialog.modal_rect(550., 420., 1.), 1.);
+        let (_, retry_rect) = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == RetryPresetLaunch)
+            .expect("focus keeps Retry visible at this window size");
+        assert!(retry_rect.width <= 192. * layout.unit);
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            SettingsAction::RetryPresetLaunch
+        ));
+
+        let request = dialog.start_preset_launch(workspace);
+        dialog.fail_uncertain_preset_launch();
+        assert_eq!(dialog.focus, Cancel);
+        assert!(!dialog.enabled(RetryPresetLaunch));
+        assert!(!dialog.finish_preset_launch(workspace, request, Ok(Vec::new())));
+        assert!(dialog.hint().contains("Check which terminals started"));
     }
 
     #[test]

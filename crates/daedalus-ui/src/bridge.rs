@@ -150,6 +150,18 @@ pub enum AssignmentLaunch {
     ReviewedRunner,
 }
 
+#[derive(Debug, Clone)]
+pub struct SettingsPresetLaunch {
+    pub workspace_id: WorkspaceId,
+    pub request_id: u64,
+    pub assignments: Vec<crate::assignments::Assignment>,
+    pub retry: Option<daedalus_proto::ProjectSetupBaseline>,
+    pub size: (u16, u16),
+    pub navigation: u64,
+}
+
+pub type PresetLaunchResult = Result<Vec<(crate::assignments::Assignment, String)>, String>;
+
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
@@ -201,6 +213,7 @@ pub enum UiCommand {
         expected: daedalus_proto::ProjectSetupBaseline,
         navigation: u64,
     },
+    LaunchSettingsPresets(SettingsPresetLaunch),
     LaunchStoredSetup {
         workspace_id: WorkspaceId,
         navigation: u64,
@@ -466,6 +479,11 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         request_id: u64,
         result: Result<(), String>,
+    },
+    SettingsPresetsLaunched {
+        workspace_id: WorkspaceId,
+        request_id: u64,
+        result: PresetLaunchResult,
     },
     ActionFeedCapability(bool),
     ActionFeedPage {
@@ -1074,6 +1092,9 @@ async fn handle_command(
                 navigation,
             )
             .await?;
+        }
+        UiCommand::LaunchSettingsPresets(request) => {
+            setup::launch_settings_presets(conn, sink, request).await?;
         }
         UiCommand::LaunchStoredSetup {
             workspace_id,

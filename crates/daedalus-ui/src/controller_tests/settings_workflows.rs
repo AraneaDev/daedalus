@@ -3008,24 +3008,53 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
     w.app.workspace_settings_saved(id, rejected, Ok(()));
     assert!(w.idle());
     w.app.workspace_settings_saved(id, confirmed, Ok(()));
+    assert!(w.app.state.settings.open);
+    let UiCommand::LaunchSettingsPresets(initial) = w.command() else {
+        panic!("expected the marked presets to launch");
+    };
+    assert_eq!(initial.workspace_id, id);
+    assert!(initial.retry.is_none());
+    assert_eq!(
+        initial
+            .assignments
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["claude", "agy"],
+    );
+    let failed = initial.assignments[1].clone();
+    assert!(w.idle());
+    w.app.workspace_presets_launched(
+        id,
+        initial.request_id,
+        Ok(vec![(failed.clone(), "Executable missing".into())]),
+    );
+    assert_eq!(w.app.state.settings.focus, Control::RetryPresetLaunch);
+    apply_control(&mut w, Control::SelectAssignment(1));
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .checkbox_checked(Control::LaunchAfterSaving),
+        Some(false)
+    );
+    apply_control(&mut w, Control::RetryPresetLaunch);
+    let UiCommand::LaunchSettingsPresets(retry) = w.command() else {
+        panic!("expected a retry without another save");
+    };
+    assert_eq!(retry.workspace_id, id);
+    assert_eq!(retry.assignments, [failed]);
+    assert_eq!(retry.retry.unwrap().assignments, Some(entries));
+    assert_ne!(retry.request_id, initial.request_id);
+    w.app
+        .workspace_presets_launched(id, initial.request_id, Ok(Vec::new()));
+    assert!(w.app.state.settings.open);
+    w.app.handle_daemon_event(UiEvent::SettingsPresetsLaunched {
+        workspace_id: id,
+        request_id: retry.request_id,
+        result: Ok(Vec::new()),
+    });
     assert!(!w.app.state.settings.open);
-
-    let mut batch_navigation = None;
-    for name in ["claude", "agy"] {
-        let entry = entries.iter().find(|entry| entry.name == name).unwrap();
-        let UiCommand::LaunchAssignment {
-            workspace_id,
-            assignment,
-            navigation,
-            ..
-        } = w.command()
-        else {
-            panic!("expected a marked preset to launch");
-        };
-        assert_eq!(workspace_id, id);
-        assert_eq!(&assignment, entry);
-        assert_eq!(*batch_navigation.get_or_insert(navigation), navigation);
-    }
     assert!(w.idle());
 }
 

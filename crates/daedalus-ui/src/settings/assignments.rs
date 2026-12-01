@@ -120,11 +120,15 @@ impl SettingsDialog {
         if !self.assignments.is_empty() {
             rows.push(vec![LaunchAfterSaving, Remove]);
         }
+        self.preset_launch_rows(&mut rows);
         rows.push(vec![Cancel, Save, Launch]);
         rows
     }
 
     pub(super) fn assignment_label(&self, c: Control) -> Option<String> {
+        if let Some(label) = self.preset_launch_label(c) {
+            return Some(label);
+        }
         let draft = self.assignments.drafts.get(self.assignments.selected);
         Some(match c {
             SelectAssignment(index) => {
@@ -165,6 +169,9 @@ impl SettingsDialog {
     }
 
     pub(super) fn assignment_enabled(&self, c: Control) -> bool {
+        if let Some(enabled) = self.preset_launch_enabled(c) {
+            return enabled;
+        }
         match c {
             Prev | Next => self.assignments.drafts.len() > 1,
             SelectAssignment(index) => index < self.assignments.len(),
@@ -184,6 +191,12 @@ impl SettingsDialog {
                 !self.assignments.drafts.is_empty()
             }
             _ => true,
+        }
+    }
+
+    pub fn clear_launch_marks(&mut self) {
+        for draft in &mut self.assignments.drafts {
+            draft.launch_after_saving = false;
         }
     }
 
@@ -288,6 +301,10 @@ impl SettingsDialog {
                 }
                 self.focus = Argument(self.assignments.argument_page * PAGE_SIZE);
                 self.select_all = true;
+            }
+            RetryPresetLaunch => return SettingsAction::RetryPresetLaunch,
+            PreviousLaunchFailures | NextLaunchFailures => {
+                self.page_launch_failures(c == NextLaunchFailures);
             }
             Save | Launch => {
                 let mut values = Vec::new();

@@ -104,6 +104,10 @@ impl ProjectSetups {
         }
     }
 
+    pub fn daemon_backed(&self) -> bool {
+        self.daemon_backed
+    }
+
     pub fn load(&self, id: WorkspaceId) -> Result<Vec<Assignment>, String> {
         self.load_or(id, Vec::new())
     }

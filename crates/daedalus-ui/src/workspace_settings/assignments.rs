@@ -80,19 +80,8 @@ impl DaedalusApp {
         assignment: Assignment,
         launch: AssignmentLaunch,
     ) -> bool {
-        let size = self.launch_pane_size();
+        let (cols, rows) = self.launch_pane_size();
         let navigation = self.state.advance_terminal_navigation();
-        self.queue_assignment(workspace_id, assignment, launch, size, navigation)
-    }
-
-    pub(super) fn queue_assignment(
-        &self,
-        workspace_id: WorkspaceId,
-        assignment: Assignment,
-        launch: AssignmentLaunch,
-        (cols, rows): (u16, u16),
-        navigation: u64,
-    ) -> bool {
         self.send_command(UiCommand::LaunchAssignment {
             workspace_id,
             launch: if assignment.role == PaneRole::Runner

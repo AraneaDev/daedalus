@@ -2,7 +2,8 @@ use super::rpc::{RpcConnection, RpcError};
 use super::typed_actions;
 use super::workspace::{emit_spawned_pane, load_workspace};
 use super::{
-    AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, UiEvent, UiEventSink,
+    AssignmentLaunch, DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS, PaneSelection, SettingsPresetLaunch,
+    UiEvent, UiEventSink,
 };
 use crate::assignments::{self, Assignment};
 use crate::state::AgentPreset;
@@ -62,14 +63,19 @@ pub(super) async fn launch_assignment(
     (cols, rows): (u16, u16),
     navigation: u64,
 ) -> Result<(), RpcError> {
-    let agent_preset = if assignment.role == PaneRole::Agent {
-        assignment
-            .argv
-            .first()
-            .and_then(|program| AgentPreset::from_executable(program))
-    } else {
-        None
-    };
+    let pane = start_assignment(conn, workspace_id, &assignment, launch, (cols, rows)).await?;
+    let pane_id =
+        publish_assignment_started(conn, sink, workspace_id, assignment, pane, navigation);
+    snapshot(conn, sink, pane_id).await
+}
+
+async fn start_assignment(
+    conn: &RpcConnection,
+    workspace_id: WorkspaceId,
+    assignment: &Assignment,
+    launch: AssignmentLaunch,
+    (cols, rows): (u16, u16),
+) -> Result<PaneSummary, RpcError> {
     let use_saved_runner = match launch {
         AssignmentLaunch::Direct | AssignmentLaunch::ReviewedAssignment => false,
         AssignmentLaunch::SavedRunner => conn.capabilities.runner_assignment_supported,
@@ -129,6 +135,25 @@ pub(super) async fn launch_assignment(
             .then(|| assignment.argv.clone());
         spawn(conn, workspace_id, assignment.role, command, cols, rows).await?
     };
+    Ok(summary)
+}
+
+fn publish_assignment_started(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    workspace_id: WorkspaceId,
+    assignment: Assignment,
+    summary: PaneSummary,
+    navigation: u64,
+) -> PaneId {
+    let agent_preset = if assignment.role == PaneRole::Agent {
+        assignment
+            .argv
+            .first()
+            .and_then(|program| AgentPreset::from_executable(program))
+    } else {
+        None
+    };
     let pane_id = summary.id;
     emit_spawned_pane(conn, sink, summary, agent_preset, PaneSelection::Preserve);
     sink.emit(UiEvent::AssignmentStarted {
@@ -137,7 +162,171 @@ pub(super) async fn launch_assignment(
         assignment,
         navigation,
     });
-    snapshot(conn, sink, pane_id).await
+    pane_id
+}
+
+pub(super) async fn launch_settings_presets(
+    conn: &RpcConnection,
+    sink: &Arc<dyn UiEventSink>,
+    request: SettingsPresetLaunch,
+) -> Result<(), RpcError> {
+    const CHANGED: &str = "Launch presets changed. Reopen Settings to review the saved presets.";
+    const UNKNOWN: &str =
+        "Could not confirm all launches. Check which terminals started before trying again.";
+    let SettingsPresetLaunch {
+        workspace_id,
+        request_id,
+        assignments,
+        retry,
+        size,
+        navigation,
+    } = request;
+    let emit = |result| {
+        sink.emit(UiEvent::SettingsPresetsLaunched {
+            workspace_id,
+            request_id,
+            result,
+        })
+    };
+    let mut failures = Vec::new();
+    let mut started = Vec::new();
+    let mut confirmed = true;
+
+    if let Some(expected) = &retry
+        && conn.supports("setup.launch_reviewed")
+    {
+        let action = ActionRequest::LaunchReviewed {
+            workspace_id,
+            expected: expected.clone(),
+            launch: assignments
+                .iter()
+                .map(|assignment| assignment.id.clone())
+                .collect(),
+            cols: size.0,
+            rows: size.1,
+        };
+        let result = match conn.action(action).await {
+            Ok(ActionValue::Setup(result)) => result,
+            Ok(_) => {
+                emit(Err(UNKNOWN.into()));
+                return Ok(());
+            }
+            Err(RpcError::Proto(error)) => {
+                emit(Err(error.to_string()));
+                return Ok(());
+            }
+            Err(error) => {
+                emit(Err(UNKNOWN.into()));
+                return Err(error);
+            }
+        };
+        if !result.committed {
+            emit(Err(CHANGED.into()));
+            return Ok(());
+        }
+        if result.outcomes.len() != assignments.len() {
+            emit(Err(UNKNOWN.into()));
+            return Ok(());
+        }
+        let mut outcomes: std::collections::HashMap<_, _> = result
+            .outcomes
+            .into_iter()
+            .map(|outcome| (outcome.assignment_id.clone(), outcome))
+            .collect();
+        if outcomes.len() != assignments.len()
+            || assignments.iter().any(|assignment| {
+                outcomes
+                    .get(&assignment.id)
+                    .is_none_or(|outcome| outcome.role != assignment.role)
+            })
+        {
+            emit(Err(UNKNOWN.into()));
+            return Ok(());
+        }
+        for assignment in assignments {
+            let outcome = outcomes.remove(&assignment.id).unwrap();
+            if let Some(pane) = outcome.pane {
+                started.push(publish_assignment_started(
+                    conn,
+                    sink,
+                    workspace_id,
+                    assignment,
+                    pane,
+                    navigation,
+                ));
+            } else {
+                let reason = match outcome.error_code.as_deref() {
+                    Some("spawn_failed") => "Could not start the executable.",
+                    Some("workspace_not_found") => "Workspace is no longer open.",
+                    Some("unauthorized") => "Launch was not authorized.",
+                    Some("invalid_request") => "The saved command is invalid.",
+                    _ => "Could not start the terminal.",
+                };
+                failures.push((assignment, reason.into()));
+            }
+        }
+    } else {
+        if let Some(expected) = retry
+            && conn.capabilities.project_setup_supported
+        {
+            match load_workspace(conn, workspace_id).await {
+                Ok(workspace) if workspace.setup == expected.assignments => {}
+                Ok(_) => {
+                    emit(Err(CHANGED.into()));
+                    return Ok(());
+                }
+                Err(RpcError::Proto(error)) => {
+                    emit(Err(error.to_string()));
+                    return Ok(());
+                }
+                Err(error) => {
+                    emit(Err(UNKNOWN.into()));
+                    return Err(error);
+                }
+            }
+        }
+        for assignment in assignments {
+            let launch = if assignment.role == PaneRole::Runner {
+                AssignmentLaunch::ReviewedRunner
+            } else {
+                AssignmentLaunch::Direct
+            };
+            match start_assignment(conn, workspace_id, &assignment, launch, size).await {
+                Ok(pane) => started.push(publish_assignment_started(
+                    conn,
+                    sink,
+                    workspace_id,
+                    assignment,
+                    pane,
+                    navigation,
+                )),
+                Err(RpcError::Proto(ProtoError::Internal(_))) => {
+                    confirmed = false;
+                    break;
+                }
+                Err(RpcError::Proto(error)) => failures.push((assignment, error.to_string())),
+                Err(error) => {
+                    emit(Err(UNKNOWN.into()));
+                    return Err(error);
+                }
+            }
+        }
+    }
+    emit(if confirmed {
+        Ok(failures)
+    } else {
+        Err(UNKNOWN.into())
+    });
+    // Once a pane starts, a later snapshot error stays separate from its launch result.
+    let mut snapshot_error = None;
+    for pane in started {
+        match snapshot(conn, sink, pane).await {
+            Ok(()) | Err(RpcError::Proto(ProtoError::PaneNotFound(_))) => {}
+            Err(error @ RpcError::Proto(_)) => snapshot_error = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    snapshot_error.map_or(Ok(()), Err)
 }
 
 enum SetupSaveError {

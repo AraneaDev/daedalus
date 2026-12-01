@@ -341,7 +341,7 @@ impl OverlayQuads<'_> {
                     4. * unit,
                 );
             }
-            if output_row.is_some() {
+            if output_row.is_some() || matches!(control, Control::PresetLaunchFailure(_)) {
                 continue;
             }
             if control == Control::Cancel

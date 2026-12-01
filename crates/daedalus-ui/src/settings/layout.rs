@@ -223,6 +223,11 @@ impl SettingsDialog {
                     Rect::new(content_left, y, row_width, OUTPUT_ROW * unit),
                 ));
             } else {
+                let row_width = if matches!(row.as_slice(), [Control::RetryPresetLaunch]) {
+                    row_width.min(192. * unit)
+                } else {
+                    row_width
+                };
                 push_row(&mut controls, row, content_left, y, row_width, unit);
             }
         }

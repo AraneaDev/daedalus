@@ -64,7 +64,10 @@ pub(super) fn fields(
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
-    } else if let Some((message, failed)) = settings.status_feedback() {
+    } else if let Some((message, failed)) = settings
+        .status_feedback()
+        .or_else(|| settings.preset_launch_feedback())
+    {
         let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
         status.set_live(if failed {
             Live::Assertive

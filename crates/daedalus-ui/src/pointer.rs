@@ -98,7 +98,8 @@ impl DaedalusApp {
     ) -> Option<PaintedSettingsControls> {
         use daedalus_ui::settings::Control;
         let settings = &self.state.settings;
-        let role_open = settings.picker_expanded(Control::Role) == Some(true);
+        let assignment_layout_changed = settings.picker_expanded(Control::Role) == Some(true)
+            || settings.preset_launch_feedback().is_some();
         let assignments = settings.is_assignments_page();
         if self.state.active_overlay() != Some(ActiveOverlay::Settings)
             || !(assignments || settings.is_status_page())
@@ -113,9 +114,12 @@ impl DaedalusApp {
             .controls
             .into_iter()
             .filter(|(control, _)| {
-                // Opening the role picker shifts the controls beneath it.
-                role_open
-                    || matches!(control, Control::LaunchAfterSaving | Control::Launch)
+                // The picker and launch results can move the visible assignment rows.
+                assignment_layout_changed
+                    || matches!(
+                        control,
+                        Control::LaunchAfterSaving | Control::Launch | Control::RetryPresetLaunch
+                    )
                     || (!assignments && control.picker().is_some())
                     || matches!(
                         control,

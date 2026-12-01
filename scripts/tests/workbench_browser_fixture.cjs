@@ -6004,6 +6004,41 @@ for (const mode of ["open preset", "marked presets", "save only"]) {
   });
 }
 
+test("Launch presets retry only the failed preset on a phone", async (t) => {
+  const assignments = [
+    { id: "agent", name: "Review", role: "agent", argv: ["cat"] },
+    { id: "runner", name: "Checks", role: "runner", argv: ["missing-check"] },
+  ];
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+  // This fixture emits a single Runner failure on the second setup request.
+  state.launches = 1;
+  state.settings.document.assignments = assignments;
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  for (const name of ["Review · Agent", "Checks · Runner"]) {
+    await settings.getByRole("button", { name, exact: true }).click();
+    await settings.getByRole("checkbox", { name: "Launch after saving" }).check();
+  }
+  await settings.getByRole("button", { name: "Save and launch selected", exact: true }).click();
+  await settings.getByText("Shared settings saved. Some terminals failed to start.").waitFor();
+  await settings.getByText(/Runner · Spawn failed/i).waitFor();
+  const retry = settings.getByRole("button", { name: "Retry failed launches", exact: true });
+  assert((await retry.boundingBox()).height >= 44);
+  assert(await retry.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
+  await retry.click();
+  await settings.getByText("Shared settings saved and selected terminals started.").waitFor();
+  const writes = calls.filter(({ request }) =>
+    ["setup.save_and_launch", "setup.launch_reviewed"].includes(request.action)).map(({ request }) => request);
+  assert.deepEqual(writes.map(({ action, launch }) => [action, launch]), [
+    ["setup.save_and_launch", ["agent", "runner"]],
+    ["setup.launch_reviewed", ["runner"]],
+  ]);
+  assert.deepEqual(writes[1].expected.assignments, assignments);
+});
+
 test("Launch presets create editable Agent and command drafts with the same phone shortcuts", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 320, height: 480 });
