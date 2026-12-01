@@ -3,7 +3,7 @@
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
 const browserSettings = { workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0, launch: null };
-const settingsTabs = ["preferences", "widgets", "sharing", "diagnostics", "templates"];
+const settingsTabs = ["preferences", "widgets", "sharing", "diagnostics", "status-editor", "templates"];
 const settingsDraftTabs = ["shared", "launch", "pane"];
 let widgetResultCache;
 let editorState;
@@ -64,7 +64,8 @@ function recordSettings(workspace, state) {
 function settingsStatus(text) { byId("settings-status").textContent = text; }
 
 const widgetSurfaces = createWidgetSurfaces({
-  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus, currentWidgetSettingsView,
+  actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
+  currentWidgetSettingsView, openWidgetSettings,
 });
 
 function readBrowserPreference(key, fallback) {
@@ -122,9 +123,10 @@ function showSettingsSection(section) {
   browserSettings.section = section;
   for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section;
   showSettingsDraft(section);
-  byId("diagnostics-footer").hidden = section !== "diagnostics";
+  byId("diagnostics-footer").hidden = section !== "diagnostics" && section !== "status-editor";
+  byId("status-editor-back").hidden = section !== "status-editor";
   byId("sharing-footer").hidden = section !== "sharing";
-  const railSection = section === "sharing" ? "widgets" : section;
+  const railSection = section === "sharing" ? "widgets" : section === "status-editor" ? "diagnostics" : section;
   for (const control of byId("settings-sections").querySelectorAll("button")) {
     if (control.dataset.settingsSection === railSection) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
@@ -133,6 +135,7 @@ function showSettingsSection(section) {
     (section !== "widgets" && !settingsDraftTabs.includes(section));
   if (section === "widgets") renderWidgetSettings();
   if (section === "diagnostics" && changed && byId("settings").open) void refreshDiagnostics();
+  if (section === "status-editor" && (changed || !byId("settings").open)) resetStatusEditor();
   if (section === "templates") {
     renderLibrary();
     void refreshLibrary();
@@ -173,6 +176,7 @@ async function showSettings(section, opener) {
   }
   const workspace = workspaceId;
   const view = { workspace, generation: workspaceGeneration };
+  if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
   Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null });
   byId("settings-save").disabled = true;
   byId("settings-save-launch").disabled = true;
@@ -184,8 +188,8 @@ async function showSettings(section, opener) {
   syncBrowserPreferences();
   showSettingsSection(section ?? (workspace ? "shared" : "preferences"));
   if (!open) {
-    if (opener) swapDialog(opener, "settings");
-    else showDialog("settings");
+    if (typeof opener === "string") swapDialog(opener, "settings");
+    else showDialog("settings", opener);
   }
   if (section === "diagnostics") void refreshDiagnostics();
   settingsStatus(workspace ? "Loading workspace settings…" : "");
@@ -201,6 +205,15 @@ async function showSettings(section, opener) {
   }
 }
 on("open-settings", "click", () => void showSettings());
+
+function openWidgetSettings(widgetId, origin) {
+  const opening = showSettings("widgets", origin);
+  if (widgetId) {
+    browserSettings.widgetSelection = widgetId;
+    renderWidgetSettings();
+  }
+  return opening;
+}
 
 function replaceSettingsDraft(state) {
   browserSettings.baseline = state;
@@ -531,38 +544,52 @@ function stableList(parent, signature, render, selector = "button, input, select
   }
 }
 
-function displayedWidgetActions(display = {}) {
-  const actions = (display.elements ?? []).filter(({ kind }) => kind === "button").map(({ action }) => action);
-  if (display.primary_action) actions.push(display.primary_action);
-  return new Set(actions);
-}
-
 function renderWidgetSettings() {
   const state = browserSettings.baseline;
   const parent = byId("widget-settings-list");
-  if (!state) {
-    parent.textContent = "Load workspace settings to manage widgets.";
-    parent.dataset.signature = "";
+  const picker = byId("widget-settings-picker");
+  const widgets = state?.document.widgets ?? [];
+  const selected = Math.max(0, widgets.findIndex(({ id }) => id === browserSettings.widgetSelection));
+  const widget = widgets[selected];
+  picker.hidden = !widget;
+  const choices = widgets.map(({ id, name }) => [id, name]);
+  stableList(picker, JSON.stringify(choices), () => choices.map(([id, name]) => {
+    const choice = button(name, () => {
+      browserSettings.widgetSelection = id;
+      renderWidgetSettings();
+    });
+    choice.dataset.focusKey = id;
+    choice.setAttribute("aria-controls", parent.id);
+    return choice;
+  }), "button", byId("new-widget"));
+  if (!widget) {
+    const message = state ? "This workspace has no widgets." : "Load workspace settings to manage widgets.";
+    stableList(parent, message, () => [element("p", message)], undefined, byId("new-widget"));
     return;
   }
-  const widgets = state.document.widgets;
+  browserSettings.widgetSelection = widget.id;
+  for (const [index, control] of [...picker.children].entries()) {
+    if (index === selected) control.setAttribute("aria-current", "true");
+    else control.removeAttribute("aria-current");
+  }
   const cache = currentWidgetResultCache();
   const results = browserSettings.workspace === cache.workspace &&
     cachedSettingsState(cache.workspace)?.revision === state.revision ? cache.results : null;
-  const signature = stringifyWorkbenchJson([state.revision, widgets, results ? [...results] : []]);
-  stableList(parent, signature, () => widgets.length ? widgets.map((widget, index) => {
+  const value = results?.get(widget.id);
+  const signature = stringifyWorkbenchJson([state.revision, widget, selected, widgets.length, value]);
+  stableList(parent, signature, () => {
     const card = element("article");
     card.dataset.focusGroup = widget.id;
     card.append(element("h3", widget.name));
-    card.append(element("p", widget.id + (widget.pinned ? " · Pinned" : "")));
-    card.append(renderWidgetResult(results?.get(widget.id)));
+    if (widget.pinned) card.append(element("p", "Pinned"));
+    card.append(renderWidgetResult(value));
     const controls = element("div");
     controls.className = "controls";
     const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
-    const earlier = button("Move earlier", move(index), "widget.move");
-    earlier.disabled = index === 0;
-    const later = button("Move later", move(index + 2), "widget.move");
-    later.disabled = index === widgets.length - 1;
+    const earlier = button("Move earlier", move(selected), "widget.move");
+    earlier.disabled = selected === 0;
+    const later = button("Move later", move(selected + 2), "widget.move");
+    later.disabled = selected === widgets.length - 1;
     const definition = currentDefinition(state.document, widget);
     controls.append(
       button("Edit widget", () => openWidgetEditor("widget", widget, definition), "widget.update"),
@@ -589,14 +616,18 @@ function renderWidgetSettings() {
       button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove"),
     );
     if (definition?.actions?.length) {
-      const displayed = displayedWidgetActions(definition.display);
+      const { elements = [], primary_action: primary } = definition.display ?? {};
+      const buttonActions = new Set(elements.filter(({ kind }) => kind === "button").map(({ action }) => action));
       const direct = element("details");
       direct.append(element("summary", "Other declared actions"));
       const list = element("div");
       list.className = "button-list";
       for (const action of definition.actions) {
-        if (displayed.has(action.id)) {
-          controls.append(button(action.label, () => void widgetSurfaces.invokeWidget(widget.id, state.revision, action.id, browserSettings.workspace), "widget.activate"));
+        const elementAction = buttonActions.has(action.id);
+        if (elementAction || action.id === primary) {
+          controls.append(button(action.label, () => void widgetSurfaces.invokeWidget(
+            widget.id, state.revision, elementAction ? action.id : null, browserSettings.workspace
+          ), "widget.activate"));
         } else {
           list.append(button(action.label, () => void widgetSurfaces.invokeWidget(widget.id, state.revision, action.id, browserSettings.workspace, true), "widget.invoke"));
         }
@@ -607,17 +638,24 @@ function renderWidgetSettings() {
       }
     }
     card.append(controls);
-    return card;
-  }) : [element("p", "This workspace has no widgets.")]);
+    return [card];
+  }, undefined, picker.children[selected]);
 }
 
 function widgetOperation(action, fields, trigger, message) {
+  const restoreFocus = document.activeElement === trigger;
   void inDialog("settings", "settings-status", trigger, async () => {
     const workspace = currentSettingsWorkspace();
     const result = await execute(action, { workspace_id: workspace, revision: browserSettings.baseline.revision, ...fields });
     const committed = adoptSettingsReply(result, workspace, "Workspace settings changed. Load the current widgets before trying again.");
     if (!committed) return;
+    if (action === "widget.duplicate") browserSettings.widgetSelection = fields.new_id;
     renderWidgetSettings();
+    if (restoreFocus && !trigger.isConnected && document.activeElement === document.body &&
+        byId("settings").open && browserSettings.section === "widgets") {
+      const selected = byId("widget-settings-picker").querySelector('[aria-current="true"]');
+      (selected ?? byId("new-widget")).focus({ preventScroll: true });
+    }
     settingsStatus(message);
     void refreshWorkspaceSurface(workspace, true);
   });
@@ -644,7 +682,19 @@ on("load-widget-results", "click", (event) => {
 function emptyDefinition() {
   return { sources: [], rules: [], actions: [], display: { summary: [], details: [], elements: [] } };
 }
+const widgetDefinitionEdits = new Set();
+const widgetFieldEditors = [["summary", "widget-bar-fields"], ["details", "widget-detail-fields"]];
+
 function showWidgetEditorPage(page) {
+  if (page === "advanced") {
+    try { commitWidgetDefinitionEdits(); }
+    catch (error) {
+      byId("widget-editor-status").textContent = error.message;
+      return;
+    }
+  }
+  if (page === "definition" && !widgetDefinitionEdits.size) loadWidgetDefinitionFields();
+  if (page === "appearance") renderWidgetAppearanceSample();
   for (const section of byId("widget-editor-content").children) {
     section.hidden = section.dataset.widgetPage !== page;
   }
@@ -681,6 +731,7 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   editorState = {
     kind, item, existing, originalId: existing ? item.id : null,
     workspace: browserSettings.workspace, revision: baseline?.revision, conflict: null, connection,
+    urlActionId: crypto.randomUUID(),
   };
   updateEditorMode();
   byId("widget-pinned-label").hidden = kind === "template";
@@ -708,19 +759,172 @@ function populateEditor(item, defined) {
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
   setValue("widget-name", item?.name ?? "");
   byId("widget-pinned").checked = Boolean(item?.pinned);
-  setValue("widget-style", display.style ?? "badge");
+  widgetAppearanceOption("style").value = display.style ?? "badge";
   setValue("widget-icon", display.icon);
   setValue("widget-primary-action", display.primary_action);
   setValue("widget-accent", appearance.accent);
   setValue("widget-width", appearance.width);
-  setValue("widget-density", appearance.density ?? "standard");
-  setValue("widget-surface", appearance.surface ?? "automatic");
-  setValue("widget-status-option", appearance.status ?? "light_and_text");
+  widgetAppearanceOption("density").value = appearance.density ?? "standard";
+  widgetAppearanceOption("surface").value = appearance.surface ?? "automatic";
+  widgetAppearanceOption("status-option").value = appearance.status ?? "light_and_text";
   for (const [id, value] of Object.entries({
     sources, rules, actions, summary: display.summary ?? [], details: display.details ?? [],
   })) setValue("widget-" + id, stringifyWorkbenchJson(value, 2));
+  widgetDefinitionEdits.clear();
+  loadWidgetDefinitionFields();
   byId("widget-elements").replaceChildren();
   (display.elements ?? []).forEach((entry) => addWidgetElement(entry));
+  renderWidgetAppearanceSample();
+}
+
+function widgetAppearanceOption(name) {
+  return byId("widget-form").elements.namedItem("widget-" + name);
+}
+function widgetEditorAppearance() {
+  return {
+    icon: valueOf("widget-icon").trim() || null,
+    style: widgetAppearanceOption("style").value,
+    appearance: {
+      accent: valueOf("widget-accent").trim() || null,
+      width: valueOf("widget-width") ? Number(valueOf("widget-width")) : null,
+      density: widgetAppearanceOption("density").value,
+      surface: widgetAppearanceOption("surface").value,
+      status: widgetAppearanceOption("status-option").value,
+    },
+  };
+}
+function renderWidgetAppearanceSample() {
+  const name = valueOf("widget-name").trim() || "Widget";
+  const display = widgetEditorAppearance();
+  const actions = display.style === "button" ? [{ id: "sample", label: name }] : [];
+  if (actions.length) display.primary_action = "sample";
+  byId("widget-appearance-preview").replaceChildren(widgetSurfaces.renderWidgetStripItem(
+    name, { display, actions }, { label: "Ready", level: "ok", details: [] }));
+}
+on("widget-editor-appearance", "input", renderWidgetAppearanceSample);
+
+function availableWidgetEditorArray(name) {
+  try { return readJsonArray("widget-" + name, name); }
+  catch { return null; }
+}
+function loadWidgetDefinitionFields() {
+  const sources = availableWidgetEditorArray("sources");
+  const source = sources?.[0];
+  const command = source?.kind === "command" && Array.isArray(source.command?.argv) ? source : null;
+  const inlineValue = (value) => typeof value === "string" && value.trim() === value && !/[\r\n]/.test(value);
+  const editable = Boolean(sources && (sources.length === 0 || (sources.length === 1 &&
+    ((command && inlineValue(command.command.argv[0])) || (source?.kind === "published" && inlineValue(source.key))))));
+  byId("widget-quick-source").hidden = !editable;
+  byId("widget-quick-source").disabled = !editable;
+  byId("widget-quick-source-note").hidden = editable;
+  setValue("widget-executable", command?.command.argv[0]);
+  setValue("widget-arguments", command ? stringifyWorkbenchJson(command.command.argv.slice(1)) : "");
+  setValue("widget-published-key", source?.kind === "published" ? source.key : "");
+  setValue("widget-refresh-seconds", command?.refresh?.interval_seconds);
+  setValue("widget-command-output", command?.output?.kind ?? "exit_status");
+  for (const [name, id] of widgetFieldEditors) {
+    const fields = availableWidgetEditorArray(name);
+    const simple = fields?.every((field) => typeof field?.source === "string" && typeof field.field === "string" &&
+      !/[:,\r\n]/.test(field.source) && !/[,\r\n]/.test(field.field) && !field.field.startsWith('"') &&
+      field.source.trim() === field.source && field.field.trim() === field.field);
+    byId(id).disabled = !simple;
+    byId(id).placeholder = simple ? "source:field" : "Edit in Advanced";
+    setValue(id, simple ? fields.map(({ source, field }) => source + ":" + field).join(", ") : "");
+  }
+  const actions = availableWidgetEditorArray("actions");
+  byId("widget-open-url").disabled = !actions;
+  setValue("widget-open-url", actions?.find((action) => action?.kind === "open_url")?.url);
+  setWidgetClickOptions(actions, valueOf("widget-primary-action"));
+}
+function widgetActionsWithUrl(actions) {
+  const index = actions.findIndex((action) => action?.kind === "open_url");
+  const url = valueOf("widget-open-url").trim();
+  const updated = [...actions];
+  if (index >= 0) {
+    if (url) updated[index] = { ...updated[index], url };
+    else updated.splice(index, 1);
+  } else if (url) {
+    updated.push({ id: editorState.urlActionId, label: "Open link", kind: "open_url", url });
+  }
+  return updated;
+}
+function setWidgetClickOptions(actions, selected) {
+  const select = byId("widget-on-click");
+  select.disabled = !actions;
+  select.replaceChildren(new Option("View details", ""));
+  for (const action of actions ?? []) {
+    if (action?.id && action.label) select.add(new Option(action.label, action.id));
+  }
+  if (selected && ![...select.options].some(({ value }) => value === selected)) {
+    select.add(new Option("Configured action · " + selected, selected));
+  }
+  select.value = selected;
+}
+on("widget-quick-source", "input", () => widgetDefinitionEdits.add("sources"));
+for (const [name, id] of widgetFieldEditors) on(id, "input", () => widgetDefinitionEdits.add(name));
+on("widget-on-click", "input", () => widgetDefinitionEdits.add("click"));
+on("widget-open-url", "input", () => {
+  widgetDefinitionEdits.add("url");
+  const actions = availableWidgetEditorArray("actions");
+  if (!actions) return;
+  const selected = valueOf("widget-on-click");
+  const previous = actions.find((action) => action?.kind === "open_url")?.id ?? editorState.urlActionId;
+  setWidgetClickOptions(widgetActionsWithUrl(actions), !valueOf("widget-open-url").trim() && selected === previous ? "" : selected);
+});
+
+function editWidgetSource(previous) {
+  const executable = valueOf("widget-executable").trim();
+  const key = valueOf("widget-published-key").trim();
+  if (executable && key) throw new Error("Choose an executable or a published status key.");
+  const id = previous?.id ?? "main";
+  if (key) return [{ id, kind: "published", key }];
+  const args = valueOf("widget-arguments").trim() ? readJsonArray("widget-arguments", "Arguments") : [];
+  if (!args.every((value) => typeof value === "string")) throw new Error("Arguments must be a JSON array of strings.");
+  const interval = valueOf("widget-refresh-seconds");
+  if (interval && (!Number.isInteger(Number(interval)) || !byId("widget-refresh-seconds").validity.valid)) {
+    throw new Error("Use a positive refresh interval in seconds.");
+  }
+  const kind = valueOf("widget-command-output");
+  if (!executable) {
+    if (args.length || interval || kind !== "exit_status") throw new Error("Enter an executable for the command settings.");
+    return [];
+  }
+  const source = previous?.kind === "command" ? previous : {};
+  const refresh = { ...source.refresh };
+  if (interval) refresh.interval_seconds = Number(interval);
+  else delete refresh.interval_seconds;
+  return [{
+    ...source, id, kind: "command", command: { ...source.command, argv: [executable, ...args] },
+    refresh, output: source.output?.kind === kind ? source.output : { kind },
+  }];
+}
+function editWidgetFields(input, previous) {
+  const retained = [...previous];
+  return input.split(",").filter((entry) => entry.trim()).map((entry) => {
+    const separator = entry.indexOf(":");
+    const source = separator < 0 ? "" : entry.slice(0, separator).trim();
+    const field = entry.slice(separator + 1).trim();
+    if (!source || !field || field.startsWith('"')) throw new Error("Use comma-separated source:field selectors, or edit the fields in Advanced.");
+    const match = retained.findIndex((entry) => entry.source === source && entry.field === field);
+    return match < 0 ? { source, field } : retained.splice(match, 1)[0];
+  });
+}
+function commitWidgetDefinitionEdits() {
+  const values = [];
+  if (widgetDefinitionEdits.has("sources")) {
+    const [source] = readJsonArray("widget-sources", "Sources");
+    values.push(["sources", editWidgetSource(source)]);
+  }
+  if (widgetDefinitionEdits.has("url")) {
+    if (!byId("widget-open-url").validity.valid) throw new Error("Enter a complete URL.");
+    values.push(["actions", widgetActionsWithUrl(readJsonArray("widget-actions", "Actions"))]);
+  }
+  for (const [name, id] of widgetFieldEditors) {
+    if (widgetDefinitionEdits.has(name)) values.push([name, editWidgetFields(valueOf(id), readJsonArray("widget-" + name, name))]);
+  }
+  for (const [name, value] of values) setValue("widget-" + name, stringifyWorkbenchJson(value, 2));
+  if (widgetDefinitionEdits.has("click") || widgetDefinitionEdits.has("url")) setValue("widget-primary-action", valueOf("widget-on-click"));
+  widgetDefinitionEdits.clear();
 }
 
 const widgetElementOptions = [["label", "Label"], ["status", "Status"], ["counter", "Counter"], ["progress", "Progress"], ["button", "Button"]];
@@ -741,7 +945,8 @@ function addWidgetElement(entry = { kind: "label" }) {
     if (other) {
       group.parentElement.insertBefore(direction < 0 ? group : other, direction < 0 ? other : group);
       updateElementOrder();
-      (direction < 0 ? up : down).focus();
+      const moved = direction < 0 ? up : down;
+      (moved.disabled ? (direction < 0 ? down : up) : moved).focus();
     }
   }
   const up = button("Move up", () => move(-1));
@@ -817,22 +1022,17 @@ function readJsonArray(id, label) {
   throw new Error(label + " must be a JSON array.");
 }
 function editorDefinition() {
+  commitWidgetDefinitionEdits();
   return {
     sources: readJsonArray("widget-sources", "Sources"),
     rules: readJsonArray("widget-rules", "Rules"),
     actions: readJsonArray("widget-actions", "Actions"),
     display: {
-      icon: valueOf("widget-icon").trim() || null,
-      style: valueOf("widget-style"),
+      ...widgetEditorAppearance(),
       primary_action: valueOf("widget-primary-action").trim() || null,
       summary: readJsonArray("widget-summary", "Summary fields"),
       details: readJsonArray("widget-details", "Detail fields"),
       elements: [...byId("widget-elements").children].map((node) => node.elementData()),
-      appearance: {
-        accent: valueOf("widget-accent").trim() || null,
-        width: valueOf("widget-width") ? Number(valueOf("widget-width")) : null,
-        density: valueOf("widget-density"), surface: valueOf("widget-surface"), status: valueOf("widget-status-option"),
-      },
     },
   };
 }
@@ -861,7 +1061,7 @@ on("back-widget-editor", "click", () => {
 function editorDraft() {
   // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
   return JSON.stringify([...byId("widget-form").querySelectorAll("input, select, textarea")].map((field) =>
-    field.type === "checkbox" ? field.checked : [field.value, field.validity.badInput]));
+    ["checkbox", "radio"].includes(field.type) ? field.checked : [field.value, field.validity.badInput]));
 }
 on("widget-form", "submit", (event) => {
   event.preventDefault();
@@ -871,8 +1071,8 @@ on("widget-form", "submit", (event) => {
     if (previous.workspace !== workspaceId) throw new Error("The workspace changed. Reopen Settings.");
     const generation = workspaceGeneration;
     const isCurrent = () => editorState === previous && byId("widget-editor").open && generation === workspaceGeneration;
-    const submitted = editorDraft();
     const item = { id: valueOf("widget-id").trim(), name: valueOf("widget-name").trim(), definition: editorDefinition() };
+    const submitted = editorDraft();
     if (!item.name || !item.id) throw new Error("Enter a name and ID.");
     let saved;
     if (previous.kind === "template") {
@@ -900,6 +1100,7 @@ on("widget-form", "submit", (event) => {
       recordSettings(previous.workspace, saved);
       if (!isCurrent()) return;
       browserSettings.baseline = saved;
+      browserSettings.widgetSelection = item.id;
     }
     const message = previous.kind === "template" ? "Template saved." : "Widget saved.";
     if (editorDraft() !== submitted) {
@@ -913,6 +1114,9 @@ on("widget-form", "submit", (event) => {
       return;
     }
     returnToSettings();
+    if (previous.kind === "widget" && browserSettings.section === "widgets") {
+      byId("widget-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
+    }
     settingsStatus(message);
   });
 });

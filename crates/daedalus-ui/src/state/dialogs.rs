@@ -2,6 +2,29 @@ use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
 use crate::input::UiAction;
 use daedalus_proto::{Assignment, PaneId, WorkspaceId};
 
+#[derive(Debug, Default)]
+pub struct CloseTerminalModalState {
+    pub target: Option<PaneId>,
+    pub confirm_focused: bool,
+    session: u64,
+}
+
+impl CloseTerminalModalState {
+    pub fn open(&mut self, pane: PaneId) {
+        self.session = self.session.wrapping_add(1);
+        self.target = Some(pane);
+        self.confirm_focused = false;
+    }
+
+    pub fn close(&mut self) {
+        self.target = None;
+    }
+
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
     Launch { assignment: Assignment, saved: bool },
@@ -90,6 +113,7 @@ pub struct ActionPaletteState {
     pub session_actions: Option<Vec<SessionAction>>,
     pub global: bool,
     pub query: String,
+    pub query_focused: bool,
     pub commands: Vec<GlobalCommand>,
     pub context: (Option<WorkspaceId>, Option<PaneId>),
     session: u64,
@@ -103,6 +127,7 @@ impl ActionPaletteState {
         self.session_actions = None;
         self.global = false;
         self.query.clear();
+        self.query_focused = true;
         self.commands.clear();
         self.context = (None, None);
     }
@@ -122,6 +147,7 @@ impl ActionPaletteState {
 
     pub fn set_query(&mut self, query: String) {
         self.query = query.chars().take(240).collect();
+        self.query_focused = true;
         self.selected_index = 0;
     }
 
@@ -135,6 +161,7 @@ impl ActionPaletteState {
                 remove_last_grapheme(&mut self.query);
             }
         }
+        self.query_focused = true;
         self.selected_index = 0;
     }
 
@@ -325,10 +352,43 @@ impl WorktreeModalState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloseWorkspaceControl {
+    Compose,
+    Worktree,
+    Force,
+    #[default]
+    Cancel,
+    Confirm,
+}
+
+impl CloseWorkspaceControl {
+    pub const ALL: [Self; 5] = [
+        Self::Compose,
+        Self::Worktree,
+        Self::Force,
+        Self::Cancel,
+        Self::Confirm,
+    ];
+
+    pub fn enabled(self, modal: &CloseWorkspaceModalState, connected: bool) -> bool {
+        modal.open
+            && !modal.submitting
+            && match self {
+                Self::Compose => !modal.compose_teardown_unavailable,
+                Self::Worktree => modal.is_worktree,
+                Self::Force => modal.is_worktree && modal.is_dirty && modal.remove_worktree,
+                Self::Cancel => true,
+                Self::Confirm => connected && modal.workspace_id.is_some(),
+            }
+    }
+}
+
 /// State of the centered "Close Workspace" confirmation & worktree cleanup modal (`Ctrl+Shift+D` or sidebar `×`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CloseWorkspaceModalState {
     session: u64,
+    focus: CloseWorkspaceControl,
     pub submitting: bool,
     pub open: bool,
     pub workspace_id: Option<WorkspaceId>,
@@ -344,6 +404,34 @@ pub struct CloseWorkspaceModalState {
 }
 
 impl CloseWorkspaceModalState {
+    pub fn focused_control(&self, connected: bool) -> Option<CloseWorkspaceControl> {
+        [self.focus, CloseWorkspaceControl::Cancel]
+            .into_iter()
+            .find(|control| control.enabled(self, connected))
+    }
+
+    pub fn focus_control(&mut self, control: CloseWorkspaceControl, connected: bool) {
+        if control.enabled(self, connected) {
+            self.focus = control;
+        }
+    }
+
+    pub fn cycle_focus(&mut self, backwards: bool, connected: bool) {
+        let Some(current) = self.focused_control(connected) else {
+            return;
+        };
+        let available: Vec<_> = CloseWorkspaceControl::ALL
+            .into_iter()
+            .filter(|control| control.enabled(self, connected))
+            .collect();
+        let index = available
+            .iter()
+            .position(|&control| control == current)
+            .unwrap_or_default();
+        let step = if backwards { available.len() - 1 } else { 1 };
+        self.focus = available[(index + step) % available.len()];
+    }
+
     pub fn session(&self) -> u64 {
         self.session
     }
@@ -360,6 +448,7 @@ impl CloseWorkspaceModalState {
     /// Opens the modal populated with defaults for `ws`.
     pub fn open_for_workspace(&mut self, ws: &WorkspaceView) {
         self.session += 1;
+        self.focus = CloseWorkspaceControl::Cancel;
         self.submitting = false;
         self.open = true;
         self.workspace_id = Some(ws.id);

@@ -1647,6 +1647,7 @@ function composeTeardownAvailable(workspace) {
 function updateComposeCloseOption(workspace) {
   const available = composeTeardownAvailable(workspace);
   byId("compose-option").hidden = !available;
+  byId("compose-close-unavailable").hidden = available;
   const checkbox = byId("compose-down");
   checkbox.disabled = !available;
   if (!available) checkbox.checked = false;
@@ -1655,12 +1656,15 @@ function confirmWorkspaceClose(workspace, origin) {
   if (!workspace) return;
   closingWorkspace = workspace;
   const label = workspaceLabel(workspace, [...sidebarWorkspaces.values()]);
-  byId("close-workspace-name").textContent = "Stop the terminals in " + label + ".";
+  byId("close-workspace-name").textContent = label;
+  const branch = byId("close-workspace-branch");
+  branch.textContent = workspace.git_branch ?? "";
+  branch.hidden = !branch.textContent;
   byId("workspace-close-status").textContent = "";
   byId("workspace-close-form").reset();
   updateComposeCloseOption(closingWorkspace);
   byId("remove-worktree-option").hidden = !closingWorkspace.git_status?.is_worktree;
-  byId("force-worktree-option").hidden = true;
+  updateForceOption();
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "workspace-close-dialog");
   else showDialog("workspace-close-dialog", origin);
 }
@@ -1671,8 +1675,10 @@ document.addEventListener("workbench:workspace", ({ detail }) => {
   }
 });
 function updateForceOption() {
+  const dirty = Boolean(closingWorkspace?.git_status?.dirty);
+  byId("close-workspace-dirty").hidden = !dirty;
   byId("force-worktree").checked = false;
-  byId("force-worktree-option").hidden = !(byId("remove-worktree").checked && closingWorkspace?.git_status?.dirty);
+  byId("force-worktree-option").hidden = !(byId("remove-worktree").checked && dirty);
 }
 on("remove-worktree", "change", updateForceOption);
 on("workspace-close-form", "submit", (event) => {

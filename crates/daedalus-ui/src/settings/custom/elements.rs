@@ -51,15 +51,13 @@ impl SettingsDialog {
                 CustomElementRemove,
             ]);
         }
-        rows.push(vec![CustomElementsBack, Cancel]);
+        rows.push(vec![CustomBack, CustomPreview, CustomSave]);
         rows
     }
 
     pub(super) fn element_label(&self, control: Control) -> Option<String> {
         let draft = self.custom.draft.as_ref()?;
         Some(match control {
-            CustomElements => format!("Elements · {} ›", draft.elements.len()),
-            CustomElementsBack => "Back to form".into(),
             CustomElementAddLabel => "+ Label".into(),
             CustomElementAddStatus => "+ Status".into(),
             CustomElementAddCounter => "+ Counter".into(),
@@ -150,14 +148,6 @@ impl SettingsDialog {
         }
         let index = draft.editing_element.unwrap_or_default();
         match control {
-            CustomElements => {
-                draft.editing_element = Some(0);
-                self.focus = CustomElementAddLabel;
-            }
-            CustomElementsBack => {
-                draft.editing_element = None;
-                self.focus = CustomElements;
-            }
             CustomElementPrev => draft.editing_element = Some(index - 1),
             CustomElementNext => draft.editing_element = Some(index + 1),
             CustomElementEarlier | CustomElementLater => {

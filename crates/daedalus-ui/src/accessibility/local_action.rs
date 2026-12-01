@@ -23,10 +23,11 @@ pub(super) fn append(
         let mut button = named(Role::Button, label);
         button.set_bounds(bounds(rect));
         button.add_action(Action::Click);
+        button.add_action(Action::Focus);
         dialog.push_child(id);
         nodes.push((id, button));
     }
-    base
+    NodeId(base.0 + u64::from(state.local_prompt_approve_focused))
 }
 
 pub(super) fn action(
@@ -34,15 +35,17 @@ pub(super) fn action(
     request: &ActionRequest,
     controls: &TerminalControls,
 ) -> Option<UiAction> {
-    if request.action != Action::Click {
-        return None;
-    }
     let base = controls.local_prompt_base(state.local_prompt.as_ref()?.approval_id)?;
-    if request.target_node == base {
-        Some(UiAction::DecideLocalAction(false))
+    let approve = if request.target_node == base {
+        false
     } else if request.target_node == NodeId(base.0 + 1) {
-        Some(UiAction::DecideLocalAction(true))
+        true
     } else {
-        None
+        return None;
+    };
+    match request.action {
+        Action::Click => Some(UiAction::DecideLocalAction(approve)),
+        Action::Focus => Some(UiAction::FocusLocalAction(Some(approve))),
+        _ => None,
     }
 }

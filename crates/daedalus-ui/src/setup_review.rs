@@ -142,7 +142,7 @@ impl SetupReview {
             return format!("Install command   {}", self.command_line().format(&command));
         }
         if self.tool().is_some() {
-            return "Install on the daemon host, then choose Check again.".into();
+            return "Install on the daemon host, then choose Check executables.".into();
         }
         "Tools are ready. Choose which commands to start when the workspace opens.".into()
     }
@@ -192,7 +192,7 @@ impl SetupReview {
             ),
             Control::Back => "Back".into(),
             Control::Cancel => "Cancel".into(),
-            Control::Check => "Check again".into(),
+            Control::Check => "Check executables".into(),
             Control::Open => "Open workspace".into(),
         }
     }

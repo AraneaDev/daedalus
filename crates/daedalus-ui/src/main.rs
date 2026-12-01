@@ -52,6 +52,7 @@ enum ScrollTarget {
     Settings,
     AgentBoard,
     Recipients,
+    LocalApproval,
     Actions,
     Pane(PaneId),
     TerminalMouse(PaneId),
@@ -455,11 +456,16 @@ impl DaedalusApp {
     fn forward_runner_failure_to_agent(&mut self) {
         match self.state.failure_recipient_choices() {
             Err(message) => self.show_toast(message, true),
-            Ok(choices) if choices.agents.len() == 1 => self.send_failure_to_recipient(choices),
-            Ok(choices) => {
-                self.state.failure_recipients = Some(choices);
-                self.request_redraw();
-            }
+            Ok(choices) => self.offer_failure_recipients(choices),
+        }
+    }
+
+    fn offer_failure_recipients(&mut self, choices: daedalus_ui::state::FailureRecipients) {
+        if choices.agents.len() == 1 {
+            self.send_failure_to_recipient(choices);
+        } else {
+            self.state.failure_recipients = Some(choices);
+            self.request_redraw();
         }
     }
 
@@ -533,6 +539,22 @@ impl DaedalusApp {
                     self.decide_local_action(prompt.approval_id, approved);
                 }
             }
+            UiAction::FocusLocalAction(approve) => {
+                if self.state.local_prompt.is_some() {
+                    self.state.local_prompt_approve_focused =
+                        approve.unwrap_or(!self.state.local_prompt_approve_focused);
+                    self.request_redraw();
+                }
+            }
+            UiAction::ActivateLocalAction => {
+                if let Some(prompt) = &self.state.local_prompt {
+                    self.decide_local_action(
+                        prompt.approval_id,
+                        self.state.local_prompt_approve_focused,
+                    );
+                }
+            }
+            UiAction::ScrollLocalAction(lines) => self.scroll_local_prompt(lines),
             UiAction::FocusRole(role) => {
                 self.state.focus_role_shortcut(role);
                 self.claim_focused_terminal_size();
@@ -622,6 +644,8 @@ impl DaedalusApp {
             | UiAction::CommandPaletteText(_)
             | UiAction::CommandPaletteBackspace
             | UiAction::CommandPaletteSetQuery(_)
+            | UiAction::CommandPaletteFocusQuery
+            | UiAction::CommandPaletteCycleFocus
             | UiAction::ActionPaletteUp
             | UiAction::ActionPaletteDown
             | UiAction::ActionPaletteConfirm
@@ -646,6 +670,9 @@ impl DaedalusApp {
             | UiAction::CloseModalToggleWorktree
             | UiAction::CloseModalToggleForce
             | UiAction::CloseModalConfirm
+            | UiAction::CloseModalActivate
+            | UiAction::CloseModalCycleFocus(_)
+            | UiAction::CloseModalFocus(_)
             | UiAction::CloseModalCancel => self.handle_dialog_action(action),
             UiAction::ToggleSearch
             | UiAction::PasteSearchQuery
@@ -660,6 +687,7 @@ impl DaedalusApp {
             | UiAction::SearchPrev
             | UiAction::SearchCancel => self.handle_search_action(action),
             UiAction::CloseTerminal
+            | UiAction::TerminalClose(_)
             | UiAction::ScrollPageUp
             | UiAction::ScrollPageDown
             | UiAction::ScrollToBottom
@@ -805,6 +833,7 @@ impl DaedalusApp {
                 ActiveOverlay::FailureRecipients
                 | ActiveOverlay::AgentPicker
                 | ActiveOverlay::CloseWorkspace
+                | ActiveOverlay::CloseTerminal
                 | ActiveOverlay::LocalAction,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()
@@ -964,7 +993,7 @@ impl DaedalusApp {
                 }
             }
             HitTarget::CloseSession(id) => {
-                self.send_command(UiCommand::ClosePane(id));
+                self.open_terminal_close(id);
             }
             HitTarget::SelectSession(id) => {
                 if let Some(pane) = self.state.panes.get(&id) {
@@ -992,6 +1021,12 @@ impl DaedalusApp {
     ) {
         let scale = metrics.map_or(1., |metrics| metrics.scale_factor);
         match overlay {
+            ActiveOverlay::LocalAction => {
+                let steps =
+                    self.wheel_scroll
+                        .steps(ScrollTarget::LocalApproval, delta, 19. * scale);
+                self.scroll_local_prompt(steps.saturating_neg());
+            }
             ActiveOverlay::FailureRecipients => {
                 if let Some(choices) = &mut self.state.failure_recipients {
                     let steps = self.wheel_scroll.steps(

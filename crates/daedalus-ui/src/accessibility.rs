@@ -5,6 +5,7 @@ mod setup_review;
 pub(super) use setup_review::setup_action;
 mod active_workspace;
 mod choice_dialogs;
+mod close_terminal;
 mod close_workspace;
 mod dividers;
 mod local_action;
@@ -38,6 +39,7 @@ const PICKER: NodeId = NodeId(7);
 const ACTIONS: NodeId = NodeId(8);
 const WORKTREE: NodeId = NodeId(9);
 const CLOSE: NodeId = NodeId(10);
+const CLOSE_TERMINAL: NodeId = NodeId(30);
 const LOCAL_ACTION: NodeId = NodeId(26);
 const FAILURE_RECIPIENTS: NodeId = NodeId(16);
 const SEARCH: NodeId = NodeId(11);
@@ -121,6 +123,9 @@ pub(super) fn action(
     if overlay == Some(ActiveOverlay::CloseWorkspace) {
         return close_workspace::action(state, request, controls);
     }
+    if overlay == Some(ActiveOverlay::CloseTerminal) {
+        return close_terminal::action(state, request, controls);
+    }
     if overlay != Some(ActiveOverlay::Worktree) {
         return None;
     }
@@ -203,7 +208,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     } else if overlay == Some(ActiveOverlay::SetupReview) {
         (
             SETUP_REVIEW,
-            "Review environment",
+            "Review setup",
             format!(
                 "{} on {}. {}",
                 state.setup_review.name,
@@ -277,6 +282,13 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             "Enter to confirm. Escape to cancel.".to_owned()
         });
         (CLOSE, "Close workspace", detail.join(". "))
+    } else if overlay == Some(ActiveOverlay::CloseTerminal) {
+        let target = state.closing_terminal_label();
+        let description = target.map_or_else(
+            || "The daemon will stop this terminal’s process.".to_owned(),
+            |name| format!("{name}. The daemon will stop this terminal’s process."),
+        );
+        (CLOSE_TERMINAL, "Close terminal?", description)
     } else if let Some(search) = &state.search {
         let mut detail = if search.query.is_empty() {
             "Type a search query.".to_string()
@@ -1633,12 +1645,12 @@ mod tests {
                 Some(accesskit::Toggled::False),
             ),
             ("Cancel", UiAction::CloseModalCancel, None),
-            ("Confirm close", UiAction::CloseModalConfirm, None),
+            ("Close workspace", UiAction::CloseModalConfirm, None),
         ] {
             let (id, node) = update
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some(label))
+                .find(|(id, node)| dialog.children().contains(id) && node.label() == Some(label))
                 .unwrap();
             assert!(dialog.children().contains(id));
             assert!(node.bounds().is_some());
@@ -1654,6 +1666,21 @@ mod tests {
             requests.push(request);
         }
         assert_eq!(update.focus, requests[3].target_node);
+
+        use daedalus_ui::state::CloseWorkspaceControl;
+        let focus_request = ActionRequest {
+            action: Action::Focus,
+            ..requests[4].clone()
+        };
+        assert_eq!(
+            super::action(&state, &focus_request, &controls),
+            Some(UiAction::CloseModalFocus(CloseWorkspaceControl::Confirm))
+        );
+        state
+            .close_modal
+            .focus_control(CloseWorkspaceControl::Confirm, true);
+        let focused = workbench_tree(&state, 400., 300., 1.25, &mut controls);
+        assert_eq!(focused.focus, requests[4].target_node);
 
         state.connection = ConnectionState::Reconnecting;
         assert_eq!(super::action(&state, &requests[4], &controls), None);
@@ -1823,6 +1850,52 @@ mod tests {
         assert_eq!(controls.action(&state, &select_second), None);
         state.remove_session(first);
         assert_eq!(render(&state, &mut controls).focus, OPEN_SETTINGS);
+    }
+
+    #[test]
+    fn terminal_close_confirmation_is_modal_cancel_focused_and_rejects_stale_clicks() {
+        use daedalus_ui::{input::TerminalCloseAction, layout::overlays::confirmation_rects};
+        let mut state = agent_workspace();
+        state.connection = ConnectionState::Connected;
+        let pane = state.focused_pane_id().unwrap();
+        state.terminal_close_modal.open(pane);
+        let mut controls = TerminalControls::default();
+        let tree = workbench_tree(&state, 1280., 800., 1., &mut controls);
+        let modal = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == CLOSE_TERMINAL)
+            .unwrap();
+        let (frame, [cancel, confirm]) = confirmation_rects(1280., 800., 1.);
+        assert!(modal.1.is_modal());
+        assert_eq!(modal.1.bounds(), Some(bounds(frame)));
+        let find = |label| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap()
+        };
+        assert_eq!(tree.focus, find("Cancel").0);
+        assert_eq!(find("Cancel").1.bounds(), Some(bounds(cancel)));
+        let close = find("Close terminal");
+        assert_eq!(close.1.bounds(), Some(bounds(confirm)));
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: close.0,
+            data: None,
+        };
+        assert_eq!(
+            super::action(&state, &request, &controls),
+            Some(UiAction::TerminalClose(TerminalCloseAction::Confirm))
+        );
+        state.connection = ConnectionState::Reconnecting;
+        assert_eq!(super::action(&state, &request, &controls), None);
+        state.connection = ConnectionState::Connected;
+        state.terminal_close_modal.close();
+        state.terminal_close_modal.open(pane);
+        workbench_tree(&state, 1280., 800., 1., &mut controls);
+        assert_eq!(super::action(&state, &request, &controls), None);
     }
 
     #[test]

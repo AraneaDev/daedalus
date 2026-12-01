@@ -132,7 +132,7 @@ mod tests {
                 dependency_install: None,
             },
         );
-        let mut dialog = named(Role::Dialog, "Review environment");
+        let mut dialog = named(Role::Dialog, "Review setup");
         let mut nodes = Vec::new();
         let focus = fields(
             &state.setup_review,

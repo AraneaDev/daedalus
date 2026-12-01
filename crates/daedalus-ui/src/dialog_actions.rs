@@ -292,7 +292,8 @@ impl DaedalusApp {
                 if !active {
                     return;
                 }
-                self.send_command(UiCommand::ClosePane(id))
+                self.open_terminal_close(id);
+                return;
             }
             SessionAction::ViewFailure(pane_id, _) => {
                 if !self.has_runner_failure(workspace, pane_id) {
@@ -440,11 +441,27 @@ impl DaedalusApp {
                 self.state.action_palette.commands = self.state.global_palette_commands();
                 self.request_redraw();
             }
+            UiAction::CommandPaletteFocusQuery if self.state.action_palette.global => {
+                self.state.action_palette.query_focused = true;
+                self.request_redraw();
+            }
+            UiAction::CommandPaletteCycleFocus if self.state.action_palette.global => {
+                let palette = &mut self.state.action_palette;
+                if !palette.commands.is_empty() {
+                    palette.query_focused = !palette.query_focused;
+                    self.request_redraw();
+                }
+            }
             UiAction::CommandPaletteText(_)
             | UiAction::CommandPaletteBackspace
-            | UiAction::CommandPaletteSetQuery(_) => {}
+            | UiAction::CommandPaletteSetQuery(_)
+            | UiAction::CommandPaletteFocusQuery
+            | UiAction::CommandPaletteCycleFocus => {}
             UiAction::ActionPaletteUp | UiAction::ActionPaletteDown => {
                 let count = self.state.palette_len();
+                if count > 0 {
+                    self.state.action_palette.query_focused = false;
+                }
                 if action == UiAction::ActionPaletteUp {
                     self.state.action_palette.move_up(count);
                 } else {
@@ -535,6 +552,22 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::CloseModalConfirm => self.confirm_close_workspace(),
+            UiAction::CloseModalActivate => {
+                let connected = self.state.connection == ConnectionState::Connected;
+                if let Some(control) = self.state.close_modal.focused_control(connected) {
+                    self.handle_dialog_action(control.action());
+                }
+            }
+            UiAction::CloseModalCycleFocus(backwards) => {
+                let connected = self.state.connection == ConnectionState::Connected;
+                self.state.close_modal.cycle_focus(backwards, connected);
+                self.request_redraw();
+            }
+            UiAction::CloseModalFocus(control) => {
+                let connected = self.state.connection == ConnectionState::Connected;
+                self.state.close_modal.focus_control(control, connected);
+                self.request_redraw();
+            }
             UiAction::CloseModalCancel => {
                 if self.state.close_modal.submitting {
                     return;

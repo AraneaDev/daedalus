@@ -358,94 +358,126 @@ function updateAgentPicker(id, panes) {
 }
 
 let statusTarget;
+let statusActionPending = false;
+
+function isStatusEditorVisible() {
+  return byId("settings").open && !byId("settings-status-editor").hidden;
+}
+
+function ownsStatusTarget(target) {
+  return target && target === statusTarget && target.workspace === workspaceId && target.generation === workspaceGeneration;
+}
+
 function showWorkspaceStatus() {
   if (!workspaceId) return;
+  void showSettings("status-editor", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  byId("external-status-source").focus();
+}
+
+function resetStatusEditor() {
   statusTarget = { workspace: workspaceId, generation: workspaceGeneration };
   byId("publish-status-form").reset();
+  byId("agent-state-form").reset();
   resetAgentPicker("status-agent-pane");
   byId("status-editor-feedback").textContent = "";
   renderStatusEditor();
-  if (byId("workspace-menu").open) swapDialog("workspace-menu", "status-editor");
-  else showDialog("status-editor");
 }
 on("open-status-editor", "click", showWorkspaceStatus);
 on("diagnostics-workspace-status", "click", showWorkspaceStatus);
+on("status-editor-back", "click", () => {
+  showSettingsSection("diagnostics");
+  byId("diagnostics-workspace-status").focus();
+});
+
 function renderStatusEditor() {
-  if (statusTarget?.workspace !== workspaceId || !activeWorkspace) return;
-  renderStatusAgentPicker(activeWorkspace);
+  if (!ownsStatusTarget(statusTarget) || !activeWorkspace) return;
+  updateAgentPicker("status-agent-pane", eligibleAgentPanes(activeWorkspace));
   const statuses = activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
-    const clear = (source, label) => button(label, (event) => {
-      void inDialog("status-editor", "status-editor-feedback", event.currentTarget, async () => {
-        if (statusTarget?.workspace !== workspaceId) throw new Error("Open this form in the workspace that owns the status.");
-        await execute("status.clear", { workspace_id: statusTarget.workspace, source });
-        await refreshWorkspace(true);
-        renderStatusEditor();
-        byId("status-editor-feedback").textContent = "Status cleared.";
-      }).finally(updateStatusAgentSubmit);
-    }, "status.clear");
+    const clear = (source, label) => button(label, () => clearWorkspaceStatus(source), "status.clear");
     return statuses.length
       ? [...statuses.map(({ source, label }) => clear(source, "Clear " + label + " · " + source)), clear(null, "Clear all external statuses")]
       : [element("p", "No external status has been published.")];
   });
+  updateStatusControls();
 }
-function renderStatusAgentPicker(workspace) {
-  updateAgentPicker("status-agent-pane", eligibleAgentPanes(workspace));
-  updateStatusAgentSubmit();
+
+function updateStatusControls() {
+  const blocked = !ownsStatusTarget(statusTarget) || statusActionPending;
+  byId("submit-external-status").disabled = blocked;
+  byId("clear-external-status-source").disabled = blocked || !valueOf("external-status-source").trim();
+  byId("submit-agent-state").disabled = blocked || !valueOf("status-agent-pane");
+  for (const control of byId("clear-status-controls").querySelectorAll("button")) control.disabled = blocked;
+  const panel = byId("settings-status-editor");
+  if (statusActionPending) panel.setAttribute("aria-busy", "true");
+  else panel.removeAttribute("aria-busy");
 }
-function updateStatusAgentSubmit() {
-  byId("submit-agent-state").disabled = statusTarget?.workspace !== workspaceId ||
-    statusTarget?.generation !== workspaceGeneration || !valueOf("status-agent-pane") ||
-    Boolean(byId("status-editor").dataset.busy);
+
+async function runStatusAction(run) {
+  const view = statusTarget;
+  const isCurrent = () => isStatusEditorVisible() && ownsStatusTarget(view);
+  if (!isCurrent() || statusActionPending) return;
+  const feedback = byId("status-editor-feedback");
+  statusActionPending = true;
+  feedback.textContent = "";
+  updateStatusControls();
+  try {
+    const message = await run(view, isCurrent);
+    if (isCurrent()) feedback.textContent = message ?? "";
+  } catch (error) {
+    if (isCurrent()) feedback.textContent = error.message;
+  } finally {
+    statusActionPending = false;
+    updateStatusControls();
+  }
 }
-on("status-agent-pane", "change", () => {
-  if (statusTarget?.workspace === workspaceId) renderStatusAgentPicker(activeWorkspace);
+
+function clearWorkspaceStatus(source) {
+  void runStatusAction(async ({ workspace }) => {
+    await execute("status.clear", { workspace_id: workspace, source });
+    await refreshWorkspace(true);
+    return "Status cleared.";
+  });
+}
+on("external-status-source", "input", updateStatusControls);
+on("clear-external-status-source", "click", () => {
+  const source = valueOf("external-status-source").trim();
+  if (source) clearWorkspaceStatus(source);
 });
+on("status-agent-pane", "change", updateStatusControls);
 on("publish-status-form", "submit", (event) => {
   event.preventDefault();
-  void inDialog("status-editor", "status-editor-feedback", event.submitter, async () => {
-    if (statusTarget?.workspace !== workspaceId) throw new Error("Open this form in the workspace that owns the status.");
+  void runStatusAction(async ({ workspace }) => {
     await execute("status.publish", {
-      workspace_id: statusTarget.workspace, source: valueOf("external-status-source").trim(), level: valueOf("external-status-level"),
+      workspace_id: workspace, source: valueOf("external-status-source").trim(), level: valueOf("external-status-level"),
       label: valueOf("external-status-label").trim(), detail: valueOf("external-status-detail").trim() || null,
     });
     await refreshWorkspace(true);
-    renderStatusEditor();
-    byId("status-editor-feedback").textContent = "Status published.";
-  }).finally(updateStatusAgentSubmit);
+    return "Status published.";
+  });
 });
 on("agent-state-form", "submit", (event) => {
   event.preventDefault();
-  const view = statusTarget;
   const pane = valueOf("status-agent-pane");
   const state = valueOf("status-agent-state");
-  const isCurrent = () => view && statusTarget === view && workspaceId === view.workspace &&
-    workspaceGeneration === view.generation &&
-    byId("status-editor").open;
-  void inDialog("status-editor", "status-editor-feedback", null, async () => {
-    updateStatusAgentSubmit();
-    try {
-      if (!isCurrent()) return;
-      if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
-      const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
-      if (!isCurrent() || workspace.id !== view.workspace) return;
-      renderStatusAgentPicker(workspace);
-      if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
-        throw new Error("Select an available agent terminal.");
-      }
-      await execute("status.set_agent", { pane_id: pane, state });
-      await refreshWorkspace(true);
-      if (isCurrent()) byId("status-editor-feedback").textContent = "Agent state updated.";
-    } catch (error) {
-      if (isCurrent()) throw error;
+  void runStatusAction(async (view, isCurrent) => {
+    if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
+    const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
+    if (!isCurrent() || workspace.id !== view.workspace) return;
+    updateAgentPicker("status-agent-pane", eligibleAgentPanes(workspace));
+    if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
+      throw new Error("Select an available agent terminal.");
     }
-  }).finally(updateStatusAgentSubmit);
+    await execute("status.set_agent", { pane_id: pane, state });
+    await refreshWorkspace(true);
+    return "Agent state updated.";
+  });
 });
 document.addEventListener("workbench:workspace", () => {
-  if (byId("status-editor").open) {
+  if (isStatusEditorVisible()) {
     renderStatusEditor();
-    updateStatusAgentSubmit();
+    updateStatusControls();
   }
 });
 

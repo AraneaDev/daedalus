@@ -1,16 +1,17 @@
 use super::TextRenderer;
 use super::{
-    AppState, CHROME_BTN_FONT_SIZE_LOGICAL, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL,
-    CHROME_SUB_FONT_SIZE_LOGICAL, CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec,
-    MODAL_TITLE_FONT_SIZE_LOGICAL, MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout,
-    label_with_trailing_detail, truncate_left_with_ellipsis,
+    AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
+    CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, MODAL_TITLE_FONT_SIZE_LOGICAL,
+    MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout, label_with_trailing_detail,
+    truncate_left_with_ellipsis,
 };
 use crate::layout::overlays::{
     action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
-    picker_content_scale, picker_item_rect, preset_picker_layout, search_controls,
-    worktree_button_rects, worktree_content_scale, worktree_input_rect, worktree_modal_rect,
+    command_palette_query_rect, picker_content_scale, picker_item_rect, preset_picker_layout,
+    search_controls, worktree_button_rects, worktree_content_scale, worktree_input_rect,
+    worktree_modal_rect,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{AgentPreset, FailureRecipients, GlobalCommand, SearchState};
@@ -33,8 +34,7 @@ impl PickerKind {
             Self::Preset if s < device_scale => ("Add agent", "Enter · Shift+Enter replaces"),
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
             Self::Action => ("Workspace actions", "↑↓ choose · Enter runs · Esc"),
-            Self::Global if s < device_scale => ("Command palette", "Type to search · Enter runs"),
-            Self::Global => ("Command palette", "Type to search · ↑↓ choose · Enter runs"),
+            Self::Global => ("Command palette", "Search commands"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
         };
@@ -144,7 +144,7 @@ impl TextRenderer {
                 } else {
                     theme.text_muted
                 },
-                bold: selected,
+                bold: false,
             });
         }
     }
@@ -186,32 +186,67 @@ impl TextRenderer {
         let [title, hint] = kind.header(modal, theme, self.scale_factor);
         let s = picker_content_scale(modal, self.scale_factor);
         let font_scale = s / self.scale_factor;
-        let query = &state.action_palette.query;
-        let query_label = format!("Search: {query}");
-        let hint = if global && !query.is_empty() {
-            ChromeLineSpec {
-                text: &query_label,
-                color: theme.text_primary,
-                ..hint
-            }
-        } else {
-            hint
-        };
-        self.push_modal_line(title);
         if global {
-            let search_icon = Rect::new(hint.left, hint.top, 14.0 * s, 17.0 * s);
-            self.modal_icon(
-                WorkbenchIcon::Search,
-                search_icon,
-                14.0 * s,
-                theme.text_muted,
-            );
             self.push_modal_line(ChromeLineSpec {
-                left: hint.left + 20.0 * s,
-                max_w: (hint.max_w - 20.0 * s).max(0.0),
-                ..hint
+                left: modal.x + 12. * s,
+                top: modal.y + 3. * s,
+                font_size_logical: 14. * font_scale,
+                line_height_logical: 20. * font_scale,
+                ..title
+            });
+            let query_rect = command_palette_query_rect(modal, self.scale_factor);
+            let text_x = query_rect.x + 24. * s;
+            let max_w = (query_rect.right() - text_x - 8. * s).max(0.);
+            let icon = Rect::new(
+                query_rect.x + 5. * s,
+                query_rect.y,
+                14. * s,
+                query_rect.height,
+            );
+            self.modal_icon(WorkbenchIcon::Search, icon, 14. * s, theme.text_muted);
+            let query = &state.action_palette.query;
+            let text = if query.is_empty() {
+                hint.text.to_owned()
+            } else if state.action_palette.query_focused {
+                let glyph_width = self.cell_w * CHROME_SUB_FONT_SIZE_LOGICAL * font_scale
+                    / self.font_size_logical;
+                let columns = ((max_w / glyph_width) as usize).saturating_sub(1);
+                format!("{}│", truncate_left_with_ellipsis(query, columns))
+            } else {
+                query.clone()
+            };
+            self.push_modal_line(ChromeLineSpec {
+                text: &text,
+                left: text_x,
+                top: query_rect.y + (query_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                max_w,
+                bounds: query_rect,
+                color: if query.is_empty() {
+                    theme.text_muted
+                } else {
+                    theme.text_primary
+                },
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                bold: false,
             });
         } else {
+            let indent = if !palette {
+                self.modal_icon(
+                    WorkbenchIcon::Launch,
+                    Rect::new(title.left, title.top, 14.0 * s, 20.0 * s),
+                    14.0 * s,
+                    theme.text_primary,
+                );
+                20.0 * s
+            } else {
+                0.0
+            };
+            self.push_modal_line(ChromeLineSpec {
+                left: title.left + indent,
+                max_w: (title.max_w - indent).max(1.0),
+                ..title
+            });
             self.push_modal_line(hint);
         }
 
@@ -281,14 +316,6 @@ impl TextRenderer {
                 );
                 self.modal_icon(icon, area, 14.0 * s, theme.text_muted);
             }
-            let prefix = if global {
-                ""
-            } else if selected {
-                "▸ "
-            } else {
-                "  "
-            };
-            let label = format!("{prefix}{label}");
             let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
             self.push_modal_line(ChromeLineSpec {
                 text: &label,
@@ -303,7 +330,7 @@ impl TextRenderer {
                 } else {
                     theme.text_muted
                 },
-                bold: selected && !global,
+                bold: false,
             });
         }
     }
@@ -340,7 +367,7 @@ impl TextRenderer {
         });
 
         self.push_modal_line(ChromeLineSpec {
-            text: "Branch name",
+            text: "Branch",
             left: input_rect.x,
             top: input_rect.y - 22.0 * s,
             max_w: input_rect.width,
@@ -439,24 +466,19 @@ impl TextRenderer {
 
         let (cancel, create) = worktree_button_rects(modal, dpi);
         let enabled = state.can_create_worktree();
-        let hints_fit = create.width >= 110.0 * s;
         for (rect, label, color) in [
-            (
-                cancel,
-                if hints_fit { "Cancel (Esc)" } else { "Cancel" },
-                theme.text_primary,
-            ),
+            (cancel, "Cancel", theme.text_primary),
             (
                 create,
                 if state.connection != crate::state::ConnectionState::Connected {
                     "Waiting for daemon"
-                } else if hints_fit {
-                    "Create (Enter)"
+                } else if create.width >= 110.0 * s {
+                    "Create worktree"
                 } else {
                     "Create"
                 },
                 if enabled {
-                    theme.bg_window
+                    theme.border_focused
                 } else {
                     theme.text_muted
                 },
@@ -468,10 +490,10 @@ impl TextRenderer {
                 top: rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
                 max_w: (rect.width - 16.0 * s).max(1.0),
                 bounds: rect,
-                font_size_logical: CHROME_BTN_FONT_SIZE_LOGICAL * font_scale,
+                font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                 color,
-                bold: enabled && rect == create,
+                bold: false,
             });
         }
     }
@@ -527,7 +549,7 @@ impl TextRenderer {
             font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
             color: theme.text_primary,
-            bold: true,
+            bold: false,
         });
 
         if cm.is_dirty {
@@ -536,7 +558,7 @@ impl TextRenderer {
                 text: if metrics.compact {
                     "Uncommitted changes"
                 } else {
-                    "⚠ Worktree has uncommitted changes"
+                    "Worktree has uncommitted changes"
                 },
                 left: warn_rect.x + 10.0 * s,
                 top: warn_rect.y + (warn_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
@@ -545,7 +567,7 @@ impl TextRenderer {
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
                 color: theme.status_busy,
-                bold: true,
+                bold: false,
             });
         }
 
@@ -565,7 +587,7 @@ impl TextRenderer {
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                     line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
                     color,
-                    bold: checked == Some(true),
+                    bold: false,
                 });
             };
 
@@ -627,7 +649,7 @@ impl TextRenderer {
             top: cancel_rect.y + (cancel_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
             max_w: (cancel_rect.width - 2.0 * button_pad).max(1.0),
             bounds: cancel_rect,
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+            font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
             color: theme.text_primary,
             bold: false,
@@ -638,7 +660,7 @@ impl TextRenderer {
             text: if cm.submitting {
                 "Closing…"
             } else if metrics.compact {
-                "Close (Enter)"
+                "Close"
             } else {
                 "Close workspace"
             },
@@ -646,13 +668,9 @@ impl TextRenderer {
             top: confirm_rect.y + (confirm_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
             max_w: (confirm_rect.width - 2.0 * button_pad).max(1.0),
             bounds: confirm_rect,
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+            font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-            color: if cm.remove_worktree {
-                theme.status_err
-            } else {
-                theme.border_focused
-            },
+            color: theme.status_err,
             bold: false,
         });
 
@@ -660,7 +678,7 @@ impl TextRenderer {
             return;
         }
         self.push_modal_line(ChromeLineSpec {
-            text: "Enter: Confirm · Esc: Cancel",
+            text: "Tab to move · Enter to select · Esc to cancel",
             left: modal.x + 16.0 * s,
             top: modal.bottom() - 20.0 * s,
             max_w: (modal.width - 32.0 * s).max(1.0),
@@ -672,9 +690,95 @@ impl TextRenderer {
         });
     }
 
+    pub(super) fn build_close_terminal_items(
+        &mut self,
+        state: &AppState,
+        theme: &Theme,
+        width: f32,
+        height: f32,
+    ) {
+        let (modal, [cancel, confirm]) =
+            crate::layout::overlays::confirmation_rects(width, height, self.scale_factor);
+        let metrics = close_modal_metrics(modal, self.scale_factor);
+        let s = metrics.scale;
+        let font_scale = s / self.scale_factor;
+        let inset = if metrics.compact { 8. } else { 16. } * s;
+        let icon = Rect::new(modal.x + inset, modal.y, 14. * s, metrics.header_height * s);
+        self.modal_icon(WorkbenchIcon::Close, icon, 14. * s, theme.text_primary);
+        self.push_modal_line(ChromeLineSpec {
+            text: "Close terminal?",
+            top: modal.y + (metrics.header_height - 19.) * s * 0.5,
+            left: icon.right() + 6. * s,
+            max_w: (modal.right() - icon.right() - inset - 6. * s).max(0.),
+            bounds: modal,
+            font_size_logical: 14. * font_scale,
+            line_height_logical: 19. * font_scale,
+            color: theme.text_primary,
+            bold: false,
+        });
+        let content_top = modal.y + (metrics.header_height + 8.) * s;
+        let content = Rect::new(
+            modal.x + inset,
+            content_top,
+            (modal.width - 2. * inset).max(0.),
+            (cancel.y - content_top - 5. * s).max(0.),
+        );
+        let summary = "The daemon will stop this terminal’s process.";
+        let detail = state.closing_terminal_label();
+        let text = detail
+            .as_ref()
+            .map_or_else(|| summary.to_owned(), |label| format!("{summary}\n{label}"));
+        if let Some(item) = self.build_chrome_text(
+            ChromeLineSpec {
+                text: &text,
+                top: content.y,
+                left: content.x,
+                max_w: content.width,
+                bounds: content,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                color: theme.text_primary,
+                bold: false,
+            },
+            false,
+            true,
+        ) {
+            self.modal_items.push(item);
+        }
+        let enabled = state
+            .terminal_close_modal
+            .target
+            .is_some_and(|id| state.can_close_terminal(id));
+        for (text, rect, color) in [
+            ("Cancel", cancel, theme.text_primary),
+            (
+                "Close terminal",
+                confirm,
+                if enabled {
+                    theme.status_err
+                } else {
+                    theme.text_muted
+                },
+            ),
+        ] {
+            self.push_modal_button(ChromeLineSpec {
+                text,
+                left: rect.x,
+                top: rect.y,
+                max_w: rect.width - 4. * s,
+                bounds: rect,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                color,
+                bold: false,
+            });
+        }
+    }
+
     pub(super) fn build_local_action_items(
         &mut self,
         prompt: &daedalus_proto::actions_v2::client_local::Prompt,
+        scroll_row: usize,
         theme: &Theme,
         width: f32,
         height: f32,
@@ -713,13 +817,18 @@ impl TextRenderer {
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
             });
         }
-        if let Some(item) = self.build_chrome_text(
+        let line_height = CHROME_LINE_HEIGHT_LOGICAL * s;
+        let full_bounds = Rect {
+            height: (target.chars().count() as f32 * line_height).max(target_bounds.height),
+            ..target_bounds
+        };
+        if let Some(mut item) = self.build_chrome_text(
             ChromeLineSpec {
                 text: &target,
                 left: target_bounds.x,
                 top: target_bounds.y,
                 max_w: target_bounds.width,
-                bounds: target_bounds,
+                bounds: full_bounds,
                 color: theme.text_primary,
                 bold: false,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
@@ -728,11 +837,43 @@ impl TextRenderer {
             false,
             true,
         ) {
+            let total_rows = item.buffer.layout_runs().count();
+            let mut visible_bounds = target_bounds;
+            let hint_height = CHROME_SUB_LINE_HEIGHT_LOGICAL * s;
+            let fits_hint = target_bounds.height >= line_height + hint_height;
+            if fits_hint && total_rows as f32 * line_height > target_bounds.height {
+                visible_bounds.height -= hint_height;
+            }
+            let visible_rows = (visible_bounds.height / line_height).floor().max(1.) as usize;
+            visible_bounds.height = visible_bounds.height.min(visible_rows as f32 * line_height);
+            self.local_prompt_scroll_limit = total_rows.saturating_sub(visible_rows);
+            let first_row = scroll_row.min(self.local_prompt_scroll_limit);
+            item.top -= first_row as f32 * line_height;
+            item.bounds = super::rect_to_bounds(visible_bounds);
             self.modal_items.push(item);
+            if fits_hint && self.local_prompt_scroll_limit > 0 {
+                let hint = format!(
+                    "{}–{} of {} lines · ↑↓",
+                    first_row + 1,
+                    first_row + visible_rows,
+                    total_rows
+                );
+                self.push_modal_line(ChromeLineSpec {
+                    text: &hint,
+                    left: target_bounds.x,
+                    top: visible_bounds.bottom(),
+                    bounds: target_bounds,
+                    max_w: target_bounds.width,
+                    color: theme.text_muted,
+                    bold: false,
+                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                });
+            }
         }
-        for (text, rect) in [
-            ("Decline · Esc", decline),
-            ("Approve · Ctrl+Enter", approve),
+        for (text, rect, color) in [
+            ("Decline", decline, theme.text_primary),
+            ("Approve", approve, theme.border_focused),
         ] {
             self.push_modal_button(ChromeLineSpec {
                 text,
@@ -742,7 +883,7 @@ impl TextRenderer {
                 bounds: rect,
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
-                color: theme.text_primary,
+                color,
                 bold: false,
             });
         }

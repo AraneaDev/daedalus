@@ -110,7 +110,7 @@ impl TextRenderer {
             false,
         );
         for (control, rect) in form.controls(modal) {
-            let active = control == form.focus;
+            let primary = control == crate::workspace_form::Control::Save;
             let columns = ((rect.width - 8.0 * scale) / glyph_width) as usize;
             let label = form.visible_label(control, columns);
             line(
@@ -119,12 +119,12 @@ impl TextRenderer {
                 14.0,
                 if !form.enabled(control) {
                     theme.text_muted
-                } else if active {
+                } else if primary {
                     theme.border_focused
                 } else {
                     theme.text_primary
                 },
-                active,
+                false,
                 matches!(
                     control,
                     crate::workspace_form::Control::Cancel

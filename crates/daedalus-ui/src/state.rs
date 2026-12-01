@@ -16,8 +16,8 @@ mod search;
 mod widgets;
 
 pub use dialogs::{
-    ActionPaletteState, CloseWorkspaceModalState, GlobalCommand, PickerState, SessionAction,
-    WorktreeModalState,
+    ActionPaletteState, CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState,
+    GlobalCommand, PickerState, SessionAction, WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;
@@ -138,6 +138,7 @@ pub enum ActiveOverlay {
     AgentPicker,
     Worktree,
     CloseWorkspace,
+    CloseTerminal,
     LocalAction,
     Search,
 }
@@ -183,7 +184,11 @@ pub struct AppState {
     pub picker: PickerState,
     pub worktree_modal: WorktreeModalState,
     pub close_modal: CloseWorkspaceModalState,
+    pub terminal_close_modal: CloseTerminalModalState,
     pub local_prompt: Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>,
+    pub local_prompt_approve_focused: bool,
+    pub local_prompt_scroll: usize,
+    pub local_prompt_scroll_limit: usize,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
@@ -239,6 +244,10 @@ impl AppState {
             (self.picker.open, ActiveOverlay::AgentPicker),
             (self.worktree_modal.open, ActiveOverlay::Worktree),
             (self.close_modal.open, ActiveOverlay::CloseWorkspace),
+            (
+                self.terminal_close_modal.target.is_some(),
+                ActiveOverlay::CloseTerminal,
+            ),
             (self.search.is_some(), ActiveOverlay::Search),
         ]
         .into_iter()
@@ -294,7 +303,11 @@ impl AppState {
             picker: PickerState::default(),
             worktree_modal: WorktreeModalState::default(),
             close_modal: CloseWorkspaceModalState::default(),
+            terminal_close_modal: CloseTerminalModalState::default(),
             local_prompt: None,
+            local_prompt_approve_focused: false,
+            local_prompt_scroll: 0,
+            local_prompt_scroll_limit: 0,
             search: None,
             spawning_workspaces: HashSet::new(),
             toast: None,
@@ -429,6 +442,7 @@ impl AppState {
     fn retire_workspace_navigation(&mut self) {
         self.picker.close();
         self.worktree_modal.close();
+        self.terminal_close_modal.close();
         self.advance_terminal_navigation();
     }
 
@@ -791,7 +805,25 @@ impl AppState {
             .collect()
     }
 
+    pub fn can_close_terminal(&self, id: PaneId) -> bool {
+        self.connection == ConnectionState::Connected
+            && self.panes.contains_key(&id)
+            && self
+                .active_workspace()
+                .is_some_and(|workspace| workspace.panes.contains(&id))
+    }
+
+    pub fn closing_terminal_label(&self) -> Option<String> {
+        let target = self.terminal_close_modal.target?;
+        self.terminal_tabs(self.active_workspace()?)
+            .into_iter()
+            .find_map(|(id, name)| (id == target).then_some(name))
+    }
+
     pub fn remove_session(&mut self, id: PaneId) {
+        if self.terminal_close_modal.target == Some(id) {
+            self.terminal_close_modal.close();
+        }
         let focused = self.focused_pane_id() == Some(id);
         self.session_names.remove(&id);
         self.panes.remove(&id);
@@ -884,7 +916,21 @@ impl AppState {
         let runner = self
             .pane_id_for_role(PaneRole::Runner)
             .ok_or("Runner pane is not available")?;
-        if !self.runner_has_failure() {
+        self.failure_recipient_choices_for(ws.id, runner)
+    }
+
+    pub fn failure_recipient_choices_for(
+        &self,
+        workspace: WorkspaceId,
+        runner: PaneId,
+    ) -> Result<FailureRecipients, &'static str> {
+        let ws = self
+            .active_workspace()
+            .filter(|ws| ws.id == workspace)
+            .ok_or("The source workspace has changed")?;
+        if !self.workspace_panes(ws).any(|pane| {
+            pane.id == runner && pane.role == PaneRole::Runner && pane.has_failure_trace
+        }) {
             return Err("No failure trace captured in Runner pane yet");
         }
         let agents: Vec<_> = self

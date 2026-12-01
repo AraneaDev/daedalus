@@ -1,5 +1,5 @@
 use super::{PaneRect, Rect};
-use crate::state::{AgentPreset, CloseWorkspaceModalState};
+use crate::state::{AgentPreset, CloseWorkspaceControl, CloseWorkspaceModalState};
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
 pub(crate) const PICKER_HEADER_LOGICAL_HEIGHT: f32 = 50.0;
@@ -105,6 +105,17 @@ pub fn picker_item_rect(modal: Rect, index: usize, scale_factor: f32) -> Rect {
     let w = (modal.width - 2.0 * pad).max(0.0);
     let y = modal.y + PICKER_HEADER_LOGICAL_HEIGHT * s + (index as f32) * picker_row_stride(s);
     Rect::new(x, y, w, PICKER_ITEM_LOGICAL_HEIGHT * s)
+}
+
+pub fn command_palette_query_rect(modal: Rect, scale_factor: f32) -> Rect {
+    let s = picker_content_scale(modal, scale_factor);
+    let pad = PICKER_PAD_LOGICAL * s;
+    Rect::new(
+        modal.x + pad,
+        modal.y + 26. * s,
+        (modal.width - 2. * pad).max(0.),
+        22. * s,
+    )
 }
 
 /// Computes the centered physical-pixel rectangle of the "New Git Worktree" modal.
@@ -357,8 +368,28 @@ pub fn close_modal_confirm_rect(modal: Rect, scale_factor: f32) -> Rect {
     Rect::new(cancel.right() + gap, cancel.y, btn_w, cancel.height)
 }
 
+pub fn close_modal_control_rect(
+    control: CloseWorkspaceControl,
+    dialog: Rect,
+    modal: &CloseWorkspaceModalState,
+    scale: f32,
+) -> Option<Rect> {
+    match control {
+        CloseWorkspaceControl::Compose => Some(close_modal_compose_rect(dialog, modal, scale)),
+        CloseWorkspaceControl::Worktree => close_modal_worktree_rect(dialog, modal, scale),
+        CloseWorkspaceControl::Force => close_modal_force_rect(dialog, modal, scale),
+        CloseWorkspaceControl::Cancel => Some(close_modal_cancel_rect(dialog, scale)),
+        CloseWorkspaceControl::Confirm => Some(close_modal_confirm_rect(dialog, scale)),
+    }
+}
+
 /// Shared geometry for the approval panel and its accessible controls.
 pub fn local_action_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 2]) {
+    confirmation_rects(width, height, scale)
+}
+
+/// Shared geometry for compact confirmations, their painting and action targets.
+pub fn confirmation_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 2]) {
     let modal = close_workspace_modal_rect(width, height, scale);
     (
         modal,

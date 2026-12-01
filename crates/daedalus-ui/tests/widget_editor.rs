@@ -182,7 +182,7 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.set_value(CustomElementCaption, "Coverage");
     for invalid_maximum in ["0", "9223372036854775808"] {
         dialog.set_value(CustomElementMax, invalid_maximum);
-        dialog.activate(CustomElementsBack);
+        dialog.activate(CustomEditorDefinition);
         dialog.set_value(CustomName, "Build");
         assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
         assert!(dialog.error.as_deref().unwrap().contains("maximum"));
@@ -195,7 +195,7 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.activate(CustomElementAddButton);
     dialog.activate(CustomElementAddLabel);
     dialog.activate(CustomElementRemove);
-    dialog.activate(CustomElementsBack);
+    dialog.activate(CustomEditorDefinition);
     dialog.set_value(CustomName, "");
     dialog.activate(CustomAdvanced);
     dialog.activate(CustomApplyDefinition);
@@ -302,11 +302,11 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     for label in ["Badge", "Standard", "Automatic surface", "Light + text"] {
         assert!(dialog.page_selected(control(&dialog, label)));
     }
-    let back = control(&dialog, "Back to form");
+    let back = control(&dialog, "Definition");
     dialog.set_value(accent, "purple");
     dialog.activate(back);
     assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
-    assert_eq!(dialog.heading(), "Widget appearance");
+    assert_eq!(dialog.heading(), "Appearance");
     assert_eq!(dialog.focus, accent);
     assert_eq!(dialog.invalid_field, Some(accent));
     assert!(dialog.error.as_deref().unwrap().contains("#RRGGBB"));

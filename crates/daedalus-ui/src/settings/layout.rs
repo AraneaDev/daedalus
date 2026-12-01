@@ -15,6 +15,9 @@ const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
+const OUTPUT_HEADER: f32 = 44.;
+const OUTPUT_ROW: f32 = 24.;
+const OUTPUT_FOOTER: f32 = 64.;
 
 pub struct SettingsLayout {
     pub modal: Rect,
@@ -42,17 +45,28 @@ pub(crate) struct AppearanceSample {
 impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
         let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
-        let height = (h - 24. * dpi).max(1.).min(MAX_HEIGHT * dpi);
+        let preferred_height = if self.is_standalone_output() {
+            let rows = self.detail_line_count().min(self.detail_page_size());
+            (OUTPUT_HEADER + 46. + rows as f32 * OUTPUT_ROW + OUTPUT_FOOTER).clamp(220., MAX_HEIGHT)
+        } else {
+            MAX_HEIGHT
+        };
+        let height = (h - 24. * dpi).max(1.).min(preferred_height * dpi);
         Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height)
     }
 
     pub fn layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
+        if self.is_standalone_output() {
+            return self.output_layout(modal, dpi);
+        }
+        let widget_editor = self.widget_editor_page().is_some();
+        let header = if widget_editor { 38. } else { HEADER };
         let has_navigation = !self.is_standalone_output();
         let wide = has_navigation && modal.width >= WIDE_WIDTH * dpi;
         let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
-        let section_y = HEADER
+        let section_y = header
             + if wide || !has_navigation {
                 10.
             } else if compact_nav {
@@ -74,11 +88,11 @@ impl SettingsDialog {
             modal.x + MARGIN * unit,
             modal.y,
             modal.width - 2. * MARGIN * unit,
-            HEADER * unit,
+            header * unit,
         );
         let content_left = modal.x
             + if wide {
-                (NAV_WIDTH + 2. * MARGIN) * unit
+                (NAV_WIDTH + if widget_editor { 31. } else { 2. * MARGIN }) * unit
             } else {
                 MARGIN * unit
             };
@@ -110,15 +124,20 @@ impl SettingsDialog {
         }
 
         let mut controls = Vec::new();
+        let rail_inset = if widget_editor { 13. } else { 9. };
         let rail = wide.then(|| {
             Rect::new(
-                modal.x + 9. * unit,
-                modal.y + (HEADER + 9.) * unit,
+                modal.x + rail_inset * unit,
+                modal.y + (header + rail_inset) * unit,
                 NAV_WIDTH * unit,
-                modal.height - (HEADER + 18.) * unit,
+                modal.height - (header + 2. * rail_inset) * unit,
             )
         });
         if wide {
+            let item_start = if widget_editor { 22. } else { MARGIN };
+            let item_stride = if widget_editor { 38. } else { ROW };
+            let item_height = if widget_editor { 34. } else { 36. };
+            let item_width = NAV_WIDTH - 2. * (item_start - rail_inset);
             for (index, &control) in navigation.iter().enumerate() {
                 let separation = if control == Control::AgentDispatch {
                     12.
@@ -128,10 +147,16 @@ impl SettingsDialog {
                 controls.push((
                     control,
                     Rect::new(
-                        modal.x + MARGIN * unit,
-                        modal.y + (72. + index as f32 * ROW + separation) * unit,
-                        (NAV_WIDTH - MARGIN * 0.5) * unit,
-                        36. * unit,
+                        modal.x + item_start * unit,
+                        modal.y
+                            + (header + item_start + index as f32 * item_stride + separation)
+                                * unit,
+                        (if widget_editor {
+                            item_width
+                        } else {
+                            NAV_WIDTH - MARGIN * 0.5
+                        }) * unit,
+                        item_height * unit,
                     ),
                 ));
             }
@@ -144,7 +169,7 @@ impl SettingsDialog {
                     &mut controls,
                     row,
                     title.x,
-                    modal.y + (60. + index as f32 * ROW) * unit,
+                    modal.y + (header + 6. + index as f32 * ROW) * unit,
                     width,
                     unit,
                 );
@@ -165,7 +190,9 @@ impl SettingsDialog {
                 unit,
             );
         }
-        let actions_width = if has_navigation {
+        let actions_width = if widget_editor {
+            width.min(400. * unit)
+        } else if has_navigation {
             width
         } else {
             width.min(160. * unit)
@@ -221,6 +248,78 @@ impl SettingsDialog {
         self.layout(modal, 1.).controls.into_iter()
     }
 
+    fn output_layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
+        let unit = dpi.min(modal.width / 296.).min(modal.height / 184.);
+        let inset = MARGIN * unit;
+        let width = modal.width - 2. * inset;
+        let x = modal.x + inset;
+        let title = Rect::new(x, modal.y, width, OUTPUT_HEADER * unit);
+        let summary_height = if self.output_runner.is_none() || !self.position_label().is_empty() {
+            28.
+        } else {
+            0.
+        };
+        let section = Rect::new(x, title.bottom() + 10. * unit, width, summary_height * unit);
+        let guidance_height = if self.custom.action_output {
+            0.
+        } else {
+            30. * unit
+        };
+        let guidance = Rect::new(x, section.bottom(), width, guidance_height);
+        let footer_top = modal.bottom() - OUTPUT_FOOTER * unit;
+        let pitch = OUTPUT_ROW * unit;
+        let top = guidance.bottom();
+        let visible = (((footer_top - top) / pitch).floor() as usize).max(1);
+        let rows = self.rows();
+        let (actions, rows) = rows[1..].split_last().expect("output actions");
+        let max_first_row = rows.len().saturating_sub(visible);
+        let first_row = self.first_row.min(max_first_row);
+        let scrollbar_width = if max_first_row > 0 { 10. * unit } else { 0. };
+        let mut controls = Vec::new();
+        for (index, controls_row) in rows.iter().skip(first_row).take(visible).enumerate() {
+            let body = Rect::new(
+                x,
+                top + index as f32 * pitch,
+                width - scrollbar_width,
+                pitch,
+            );
+            controls.extend(controls_row.iter().map(|&control| (control, body)));
+        }
+        let actions_width = width.min(136. * unit * actions.len() as f32);
+        push_row(
+            &mut controls,
+            actions,
+            x + width - actions_width,
+            modal.bottom() - 46. * unit,
+            actions_width,
+            unit,
+        );
+        let scrollbar = (max_first_row > 0).then(|| {
+            let track = Rect::new(x + width - 3. * unit, top, 3. * unit, footer_top - top);
+            let thumb_height = track.height * visible as f32 / rows.len() as f32;
+            let offset = (track.height - thumb_height) * first_row as f32 / max_first_row as f32;
+            (
+                track,
+                Rect::new(track.x, track.y + offset, track.width, thumb_height),
+            )
+        });
+        SettingsLayout {
+            modal,
+            unit,
+            title,
+            section,
+            guidance,
+            navigation: section,
+            hint: Rect::new(x, footer_top, width, 18. * unit),
+            rail: None,
+            preview: None,
+            scrollbar,
+            controls,
+            first_row,
+            max_first_row,
+        }
+    }
+
     pub fn scroll_at(&mut self, steps: isize, w: f32, h: f32, dpi: f32) {
         let modal = self.modal_rect(w, h, dpi);
         let layout = self.layout(modal, dpi);
@@ -234,7 +333,11 @@ impl SettingsDialog {
         self.first_row = first_row;
         self.revision = self.revision.wrapping_add(1);
         let previous_focus = self.focus;
-        self.focus = self.page_control();
+        self.focus = if self.is_standalone_output() {
+            Control::Cancel
+        } else {
+            self.page_control()
+        };
         if self
             .layout(modal, dpi)
             .controls
@@ -312,9 +415,13 @@ fn push_row(
     let gap = 7. * unit;
     let available = width - (count - 1.) * gap;
     let weights = |control| match control {
+        ForwardOutput if row.len() == 4 => 1.6,
         Argument(_) if row.len() == 2 => 4.,
         ServicePreset | RunnerPreset if row.len() == 2 => 3.,
         ServiceWidget | RunnerWidget if row.len() == 2 => 2.,
+        CustomBack if row.len() == 3 => 1.2,
+        CustomPreview if row.len() == 3 => 1.07,
+        CustomSave if row.len() == 3 => 0.93,
         _ => 1.,
     };
     let total = row.iter().copied().map(weights).sum::<f32>();

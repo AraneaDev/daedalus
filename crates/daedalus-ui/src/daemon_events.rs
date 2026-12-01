@@ -124,6 +124,17 @@ impl DaedalusApp {
         self.sync_history_visit();
         match event {
             UiEvent::LocalPrompt(prompt) => {
+                if self
+                    .state
+                    .local_prompt
+                    .as_ref()
+                    .map(|value| value.approval_id)
+                    != prompt.as_ref().map(|value| value.approval_id)
+                {
+                    self.state.local_prompt_approve_focused = false;
+                    self.state.local_prompt_scroll = 0;
+                    self.state.local_prompt_scroll_limit = 0;
+                }
                 self.state.local_prompt = prompt;
             }
             UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),

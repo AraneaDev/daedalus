@@ -697,6 +697,10 @@ impl GpuRenderer {
             screen_h,
             cards.as_ref(),
         );
+        state.local_prompt_scroll_limit = self.text_renderer.local_prompt_scroll_limit;
+        state.local_prompt_scroll = state
+            .local_prompt_scroll
+            .min(state.local_prompt_scroll_limit);
         let board_icons = &self.text_renderer.board_icon_quads;
         if !board_icons.is_empty() {
             let at = base_quad_count as usize;
@@ -1094,7 +1098,11 @@ pub(crate) mod tests {
                 "draft",
                 theme.border_unfocused,
             ),
-            (ConnectionState::Connected, "draft", theme.border_focused),
+            (
+                ConnectionState::Connected,
+                "draft",
+                theme.border_focused.with_alpha(0.32),
+            ),
         ] {
             state.connection = connection;
             state.worktree_modal.branch_input = branch.into();
@@ -1491,7 +1499,10 @@ pub(crate) mod tests {
         let warning = close_modal_dirty_banner_rect(modal, 1.0);
         assert!(quads_modal.iter().any(|quad| quad.rect
             == [warning.x, warning.y, warning.width, warning.height]
-            && quad.color == theme.bg_pane.to_array()));
+            && quad.color == theme.status_busy.with_alpha(0.02).to_array()));
+        assert!(quads_modal.iter().any(|quad| quad.rect
+            == [warning.x, warning.y, 2., warning.height]
+            && quad.color == theme.status_busy.to_array()));
         let compose = close_modal_compose_rect(modal, &state.close_modal, 1.0);
         let worktree = close_modal_worktree_rect(modal, &state.close_modal, 1.0).unwrap();
         let force = close_modal_force_rect(modal, &state.close_modal, 1.0).unwrap();
@@ -1643,6 +1654,20 @@ pub(crate) mod tests {
                 .map(|(c, r)| (c == state.setup_review.focus, r, theme.border_unfocused))
                 .collect(),
             0.,
+        );
+        let (_, open) = state
+            .setup_review
+            .controls(crate::setup_review::modal_rect(w, h, 1.))
+            .into_iter()
+            .find(|(control, _)| *control == crate::setup_review::Control::Open)
+            .unwrap();
+        let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
+        assert!(
+            quads[base as usize..]
+                .iter()
+                .any(|q| q.rect == [open.x, open.y, open.width, open.height]
+                    && q.style[1] == 0.
+                    && q.color == selection_background(&theme).to_array())
         );
         state.setup_review.open = false;
         state.settings.begin(vec![]);

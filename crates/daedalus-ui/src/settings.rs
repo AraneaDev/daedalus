@@ -4,7 +4,7 @@ use crate::{
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
-use daedalus_proto::{ProjectSetupBaseline, WorkspaceId};
+use daedalus_proto::{PaneId, ProjectSetupBaseline, WorkspaceId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
@@ -25,11 +25,18 @@ pub enum SettingsAction {
     OpenAgents,
     RefreshDiagnostics,
     CopyDiagnostics,
+    ForwardRunnerFailure(WorkspaceId, PaneId),
     NextTheme,
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
     },
+}
+
+pub(crate) enum OutputRow<'a> {
+    Metadata(&'a str, &'a str),
+    Heading(&'a str),
+    Code(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,12 +85,12 @@ pub enum Control {
     CustomUrl,
     CustomPrimaryAction,
     CustomStyle,
+    CustomEditorDefinition,
     StyleChoice(WidgetStyle),
     DensityChoice(WidgetDensity),
     SurfaceChoice(WidgetSurface),
     StatusChoice(WidgetStatusPresentation),
     CustomAppearance,
-    CustomAppearanceBack,
     CustomAccent,
     CustomWidth,
     CustomIcon,
@@ -91,7 +98,6 @@ pub enum Control {
     CustomSurface,
     CustomStatusPresentation,
     CustomElements,
-    CustomElementsBack,
     CustomElementAddLabel,
     CustomElementAddStatus,
     CustomElementAddCounter,
@@ -113,11 +119,13 @@ pub enum Control {
     CustomDetail(usize),
     CustomDetailPrev,
     CustomDetailNext,
+    ForwardOutput,
     CustomActionPrev,
     CustomActionNext,
     CustomViewAction(usize),
     CustomRefresh,
     CustomAdvanced,
+    CustomDiscardDefinition,
     CustomDefinition,
     CustomApplyDefinition,
     CustomSave,
@@ -171,13 +179,20 @@ impl Control {
         matches!(
             self,
             AssignmentsPage | WidgetsPage | CustomWidgetsPage | AgentDispatch | DiagnosticsPage
+        ) || self.is_widget_editor_navigation()
+    }
+
+    pub fn is_widget_editor_navigation(self) -> bool {
+        matches!(
+            self,
+            CustomEditorDefinition | CustomAppearance | CustomElements | CustomAdvanced
         )
     }
 
     pub(crate) fn primary(self) -> bool {
         matches!(
             self,
-            Save | CustomSave | CustomApplyImport | CustomApplyDefinition
+            Save | CustomSave | CustomApplyImport | CustomApplyDefinition | ForwardOutput
         )
     }
     pub fn field_label(self) -> Option<String> {
@@ -238,6 +253,7 @@ struct PendingSave {
 pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
+    output_runner: Option<PaneId>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
@@ -339,8 +355,28 @@ impl SettingsDialog {
             if self.custom.action_output {
                 self.append_detail_rows(&mut rows);
             }
-            rows.push(vec![Cancel]);
+            let mut actions = if rows
+                .last()
+                .is_some_and(|row| row.contains(&CustomDetailNext))
+            {
+                rows.pop().unwrap()
+            } else {
+                Vec::new()
+            };
+            actions.push(Cancel);
+            if self.output_runner.is_some() {
+                actions.push(ForwardOutput);
+            }
+            rows.push(actions);
             return rows;
+        }
+        if self.widget_editor_page().is_some() {
+            return self.custom_rows(vec![
+                CustomEditorDefinition,
+                CustomAppearance,
+                CustomElements,
+                CustomAdvanced,
+            ]);
         }
         let mut pages = vec![AssignmentsPage, WidgetsPage];
         if self.custom_supported {
@@ -401,8 +437,14 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
+        if c == ForwardOutput {
+            return "Forward failure".into();
+        }
         if self.is_standalone_output() && c == Cancel {
             return "Close".into();
+        }
+        if c == CustomBack && self.widget_editor_page().is_some() {
+            return "Back to Settings".into();
         }
         if let Some(label) = self.diagnostic_label(c) {
             return label;
@@ -511,8 +553,21 @@ impl SettingsDialog {
     }
 
     pub fn heading(&self) -> String {
-        if self.standalone_output == Some("Runner failure") {
-            "Captured result".into()
+        if self.output_runner.is_some() {
+            String::new()
+        } else if self.is_standalone_output() {
+            self.custom
+                .preview
+                .as_ref()
+                .map_or_else(String::new, |result| {
+                    let level = match result.level {
+                        daedalus_proto::StatusLevel::Info => "Status",
+                        daedalus_proto::StatusLevel::Ok => "OK",
+                        daedalus_proto::StatusLevel::Warn => "Warning",
+                        daedalus_proto::StatusLevel::Error => "Error",
+                    };
+                    format!("{level} · {}", result.label)
+                })
         } else if self.page == Page::Diagnostics {
             "Diagnostics and activity".into()
         } else if self.page == Page::Status {
@@ -524,18 +579,17 @@ impl SettingsDialog {
                 self.custom
                     .selected()
                     .map_or_else(|| "Widget details".into(), |widget| widget.name.clone())
-            } else if self.custom.advanced {
-                "Widget definition".into()
-            } else if let Some(draft) = &self.custom.draft {
-                if draft.editing_element.is_some() {
-                    draft.selected_element().map_or_else(
-                        || "Widget elements".into(),
-                        |element| format!("Widget elements · {}", element.kind()),
-                    )
-                } else if draft.editing_appearance {
-                    "Widget appearance".into()
+            } else if let Some(page) = self.widget_editor_page() {
+                if page == CustomElements
+                    && let Some(element) = self
+                        .custom
+                        .draft
+                        .as_ref()
+                        .and_then(|draft| draft.selected_element())
+                {
+                    format!("Elements · {}", element.kind())
                 } else {
-                    "Widget editor".into()
+                    self.label(page)
                 }
             } else {
                 "Custom widgets".into()
@@ -548,7 +602,40 @@ impl SettingsDialog {
     }
 
     pub fn dialog_title(&self) -> &'static str {
-        self.standalone_output.unwrap_or("Workspace settings")
+        if self.widget_editor_page().is_some() {
+            if self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.existing)
+            {
+                "Edit widget"
+            } else {
+                "New widget"
+            }
+        } else {
+            self.standalone_output.unwrap_or("Workspace settings")
+        }
+    }
+
+    pub fn widget_editor_page(&self) -> Option<Control> {
+        if !self.is_custom_page()
+            || self.is_standalone_output()
+            || self.custom.sharing
+            || self.custom.showing_details
+        {
+            return None;
+        }
+        let draft = self.custom.draft.as_ref()?;
+        Some(if self.custom.advanced {
+            CustomAdvanced
+        } else if draft.editing_element.is_some() {
+            CustomElements
+        } else if draft.editing_appearance {
+            CustomAppearance
+        } else {
+            CustomEditorDefinition
+        })
     }
 
     pub fn is_standalone_output(&self) -> bool {
@@ -578,7 +665,8 @@ impl SettingsDialog {
         workspace: WorkspaceId,
         trace: daedalus_proto::FailureTrace,
     ) {
-        let mut details = vec![("Exit code".into(), trace.exit_code.to_string())];
+        let runner = trace.pane_id;
+        let mut details = vec![("Exit status".into(), trace.exit_code.to_string())];
         if let Some(command) = trace.command {
             details.push(("Command".into(), command));
         }
@@ -588,10 +676,10 @@ impl SettingsDialog {
                 cwd.to_string_lossy().into_owned(),
             ));
         }
-        details.push(("Output".into(), trace.output));
         if let Some(branch) = trace.git_branch {
             details.push(("Branch".into(), branch));
         }
+        details.push(("Output".into(), trace.output));
         if let Some(diff) = trace.git_diff_stat {
             details.push(("Git diff".into(), diff));
         }
@@ -608,6 +696,7 @@ impl SettingsDialog {
             details,
         });
         self.standalone_output = Some("Runner failure");
+        self.output_runner = Some(runner);
         self.focus = Cancel;
     }
 
@@ -662,7 +751,7 @@ impl SettingsDialog {
                 ],
                 Some(_) => [
                     "Set the source, look and actions.",
-                    "Run test checks the widget source.",
+                    "Preview checks the widget source.",
                 ],
                 None => [
                     "Add or edit widgets in this workspace.",
@@ -676,12 +765,16 @@ impl SettingsDialog {
         if self.is_saving() {
             return false;
         }
-        if self.is_standalone_output() && !matches!(c, Cancel | CustomDetailPrev | CustomDetailNext)
-        {
-            return false;
+        if self.is_standalone_output() {
+            if c == ForwardOutput {
+                return self.output_runner.is_some();
+            }
+            if !matches!(c, Cancel | CustomDetailPrev | CustomDetailNext) {
+                return false;
+            }
         }
         if c.is_settings_navigation() {
-            return true;
+            return c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
         }
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_enabled(c);
@@ -796,8 +889,13 @@ impl SettingsDialog {
         let previous = (self.assignments.selected, self.assignments.len());
         let previous_page = self.assignments.argument_page;
         let previous_dialog_page = self.page;
+        let previous_editor_page = self.widget_editor_page();
         let action = self.apply_control(control);
-        if previous_dialog_page != self.page {
+        if previous_dialog_page != self.page
+            || previous_editor_page != self.widget_editor_page()
+            || (self.is_standalone_output()
+                && matches!(control, CustomDetailPrev | CustomDetailNext))
+        {
             self.first_row = 0;
         }
         if previous != (self.assignments.selected, self.assignments.len()) {
@@ -827,6 +925,9 @@ impl SettingsDialog {
         self.select_all = false;
         self.error = None;
         self.invalid_field = None;
+        if c.is_widget_editor_navigation() {
+            return self.select_widget_editor_page(c);
+        }
         match c {
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
@@ -838,6 +939,14 @@ impl SettingsDialog {
             }
             StatusPage => self.page = Page::Status,
             Cancel => return SettingsAction::Cancel,
+            ForwardOutput => {
+                return match (self.widget_workspace, self.output_runner) {
+                    (Some(workspace), Some(runner)) => {
+                        SettingsAction::ForwardRunnerFailure(workspace, runner)
+                    }
+                    _ => SettingsAction::None,
+                };
+            }
             _ => {
                 return match self.page {
                     Page::Assignments => self.apply_assignment_control(c),
@@ -851,6 +960,9 @@ impl SettingsDialog {
     }
 
     fn page_control(&self) -> Control {
+        if let Some(page) = self.widget_editor_page() {
+            return page;
+        }
         match self.page {
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
@@ -967,6 +1079,82 @@ mod tests {
     use daedalus_proto::PaneRole;
 
     #[test]
+    fn widget_editor_uses_its_own_section_rail_and_keeps_draft_when_switching() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        let nav = |dialog: &SettingsDialog| {
+            dialog
+                .control_order()
+                .filter(|control| control.is_settings_navigation())
+                .collect::<Vec<_>>()
+        };
+        let parents = nav(&dialog);
+        dialog.activate(CustomNew);
+        dialog.set_value(CustomName, "Build");
+        let pages = nav(&dialog);
+        assert_eq!(
+            pages
+                .iter()
+                .map(|&page| dialog.label(page))
+                .collect::<Vec<_>>(),
+            ["Definition", "Appearance", "Elements", "Advanced"]
+        );
+        assert_eq!(dialog.dialog_title(), "New widget");
+        assert!(dialog.page_selected(pages[0]));
+        for (index, &page) in pages.iter().enumerate() {
+            dialog.activate(page);
+            assert!(dialog.page_selected(page));
+            assert_eq!(dialog.value(CustomName), Some("Build"));
+            for (w, h) in [(1050., 800.), (320., 460.)] {
+                let layout = dialog.layout(dialog.modal_rect(w, h, 1.), 1.);
+                assert_eq!(layout.title.height, 38. * layout.unit);
+                if w > 1000. {
+                    let rail = layout.rail.unwrap();
+                    assert_eq!(rail.width, 186.);
+                    assert_eq!(rail.y - layout.modal.y, 51.);
+                }
+                assert_eq!(
+                    layout
+                        .controls
+                        .iter()
+                        .filter(|(control, rect)| {
+                            control.is_settings_navigation()
+                                && (rect.right() <= layout.section.x
+                                    || rect.bottom() <= layout.section.y)
+                        })
+                        .count(),
+                    pages.len(),
+                    "section {index} at {w}px"
+                );
+            }
+        }
+        dialog.set_value(CustomDefinition, "{ invalid");
+        dialog.activate(pages[1]);
+        assert!(dialog.page_selected(pages[3]));
+        assert_eq!(dialog.focus, CustomDefinition);
+        assert_eq!(dialog.value(CustomDefinition), Some("{ invalid"));
+        assert!(dialog.error.is_some());
+        dialog.activate(CustomDiscardDefinition);
+        assert!(dialog.page_selected(pages[0]));
+        dialog.activate(pages[3]);
+        dialog.activate(CustomApplyDefinition);
+        assert!(dialog.page_selected(pages[0]));
+        dialog.activate(CustomBack);
+        assert_eq!(dialog.dialog_title(), "Workspace settings");
+        assert_eq!(nav(&dialog), parents);
+    }
+
+    #[test]
     fn settings_keeps_navigation_and_header_positions_across_pages() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(Vec::new());
@@ -1061,7 +1249,7 @@ mod tests {
         assert_eq!(rect(&end, CustomSave), Some(save));
         assert!(rect(&end, CustomPreview).is_some());
         assert!(rect(&end, CustomName).is_none());
-        assert_eq!(dialog.focus, CustomWidgetsPage);
+        assert_eq!(dialog.focus, CustomEditorDefinition);
 
         dialog.set_focus(CustomName);
         assert!(rect(&layout_for(&dialog), CustomName).is_some());
