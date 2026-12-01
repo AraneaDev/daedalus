@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.29](https://github.com/AraneaDev/daedalus/compare/v0.0.28...v0.0.29) (2026-12-01)
+
+
+### Features
+
+* refresh Daedalus visual identity ([#85](https://github.com/AraneaDev/daedalus/issues/85)) ([0e615ba](https://github.com/AraneaDev/daedalus/commit/0e615ba4baef41035027e6d0a78c4dac9c1ce22a))
+
 ## [0.0.28](https://github.com/AraneaDev/daedalus/compare/v0.0.27...v0.0.28) (2026-11-30)
 
 
