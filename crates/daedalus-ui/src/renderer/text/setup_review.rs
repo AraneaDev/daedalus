@@ -38,7 +38,7 @@ impl TextRenderer {
             }
         };
         line(
-            "Review environment",
+            "Review setup",
             region(modal, 0.035, 0.012, 0.93, 0.072),
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
@@ -46,7 +46,12 @@ impl TextRenderer {
             false,
         );
         line(
-            &format!("{}  ·  {}", review.name, review.host()),
+            &format!(
+                "{} · {} · {}",
+                review.name,
+                review.host(),
+                review.folder.display()
+            ),
             region(modal, 0.035, 0.084, 0.93, 0.052),
             super::CHROME_SUB_FONT_SIZE_LOGICAL,
             theme.text_muted,
@@ -61,7 +66,7 @@ impl TextRenderer {
                 region(modal, 0.035, y, 0.39, 0.056),
                 14.,
                 theme.text_primary,
-                true,
+                false,
                 false,
             );
             let attention = matches!(status, "Missing" | "Needs check" | "Incomplete command");
@@ -112,9 +117,7 @@ impl TextRenderer {
             };
             let color = if !review.enabled(control) {
                 theme.text_muted
-            } else if control == Control::Open {
-                theme.bg_window
-            } else if active {
+            } else if active || control == Control::Open {
                 theme.border_focused
             } else {
                 theme.text_primary
@@ -124,7 +127,7 @@ impl TextRenderer {
                 rect,
                 super::CHROME_FONT_SIZE_LOGICAL,
                 color,
-                active || control == Control::Open,
+                false,
                 !matches!(control, Control::Command(_) | Control::Dependencies),
             );
         }

@@ -886,6 +886,9 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
     w.app
         .handle_ui_action(UiAction::SendBytes(b"pwd\r".to_vec()));
     w.app.handle_ui_action(UiAction::CloseTerminal);
+    w.app.handle_ui_action(UiAction::TerminalClose(
+        daedalus_ui::input::TerminalCloseAction::Confirm,
+    ));
     let mut pending = w
         .commands
         .try_iter()
@@ -897,6 +900,146 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
     w.app
         .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
     assert!(!w.app.state.panes.contains_key(&pane));
+}
+
+#[test]
+fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
+    use daedalus_ui::layout::overlays::{action_palette_layout, command_palette_query_rect};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut w = Workbench::new();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceCreated(workspace("Command query")));
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app.commit_text("検索".into());
+    assert_eq!(w.app.state.action_palette.query, "検索");
+    assert!(w.app.state.action_palette.query_focused);
+    assert!(w.app.state.action_palette.commands.is_empty());
+    assert!(w.idle());
+
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("terminal".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    assert!(!w.app.state.action_palette.query_focused);
+    let selected = w.app.state.action_palette.selected_index;
+    let viewport = ViewportMetrics {
+        size: (320, 460).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let (modal, _) = action_palette_layout(320., 460., 1., w.app.state.palette_len(), selected);
+    let query = command_palette_query_rect(modal, 1.);
+    w.app
+        .handle_cursor_moved(query.x + 5., query.y + query.height * 0.5);
+    w.app.click_at(viewport);
+    assert!(w.app.state.action_palette.query_focused);
+    assert_eq!(w.app.state.action_palette.selected_index, selected);
+
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::Tab),
+        &Key::Named(NamedKey::Tab),
+        None,
+        false,
+    );
+    assert!(!w.app.state.action_palette.query_focused);
+    assert_eq!(w.app.state.action_palette.selected_index, selected);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("Search terminal".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.app.state.search.is_some());
+}
+
+#[test]
+fn terminal_close_confirms_the_original_pane_and_defaults_to_cancel() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let press = |app: &mut DaedalusApp, code, key, repeat| {
+        app.key_pressed(PhysicalKey::Code(code), &Key::Named(key), None, repeat);
+    };
+    let mut w = Workbench::new();
+    let ws = workspace("Terminal close");
+    let agent = ws.panes[0].id;
+    let runner = ws.panes[2].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.handle_ui_action(UiAction::CloseTerminal);
+    assert!(w.idle(), "opening confirmation must not stop the terminal");
+    press(&mut w.app, KeyCode::Enter, NamedKey::Enter, false);
+    assert!(
+        w.idle(),
+        "Enter on initial Cancel must not stop the terminal"
+    );
+
+    w.app.handle_ui_action(UiAction::CloseTerminal);
+    w.app.state.focus_role_shortcut(PaneRole::Runner);
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner));
+    press(&mut w.app, KeyCode::Tab, NamedKey::Tab, false);
+    press(&mut w.app, KeyCode::Enter, NamedKey::Enter, false);
+    assert!(matches!(w.command(), UiCommand::ClosePane(id) if id == agent));
+    press(&mut w.app, KeyCode::Enter, NamedKey::Enter, true);
+    assert!(w.idle(), "held Enter must not reach the surviving terminal");
+
+    w.app.handle_ui_action(UiAction::CloseTerminal);
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: runner });
+    press(&mut w.app, KeyCode::Escape, NamedKey::Escape, false);
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|message| matches!(message, UiCommand::ClosePane(_)))
+    );
+}
+
+#[test]
+fn local_approval_enter_uses_focused_choice_and_new_prompts_start_on_decline() {
+    use daedalus_proto::actions::ActionOrigin;
+    use daedalus_proto::actions_v2::{ActionRequest, client_local::Prompt};
+    use winit::keyboard::KeyCode;
+
+    let mut w = Workbench::new();
+    let prompt = |approval_id| {
+        UiEvent::LocalPrompt(Some(Box::new(Prompt {
+            approval_id,
+            requester: ActionOrigin::DaemonRpc,
+            request: ActionRequest::ClipboardReadText {},
+            expires_in_ms: 1000,
+        })))
+    };
+    let press = |app: &mut DaedalusApp, code: KeyCode, key| {
+        app.key_pressed(code.into(), &Key::Named(key), None, false);
+    };
+    let first = uuid::Uuid::new_v4();
+    w.app.handle_daemon_event(prompt(first));
+    press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
+    assert!(
+        matches!(w.command(), UiCommand::DecideLocalAction { approval_id, approved: false } if approval_id == first)
+    );
+
+    let second = uuid::Uuid::new_v4();
+    w.app.handle_daemon_event(prompt(second));
+    press(&mut w.app, KeyCode::Tab, NamedKey::Tab);
+    w.app.handle_daemon_event(prompt(second));
+    press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
+    assert!(
+        matches!(w.command(), UiCommand::DecideLocalAction { approval_id, approved: true } if approval_id == second)
+    );
+
+    let third = uuid::Uuid::new_v4();
+    let fourth = uuid::Uuid::new_v4();
+    w.app.handle_daemon_event(prompt(third));
+    press(&mut w.app, KeyCode::Tab, NamedKey::Tab);
+    w.app.state.local_prompt_scroll_limit = 10;
+    press(&mut w.app, KeyCode::PageDown, NamedKey::PageDown);
+    assert_eq!(w.app.state.local_prompt_scroll, 6);
+    press(&mut w.app, KeyCode::End, NamedKey::End);
+    assert_eq!(w.app.state.local_prompt_scroll, 10);
+    assert!(w.idle(), "reviewing details must not decide the approval");
+    w.app.handle_daemon_event(prompt(fourth));
+    assert_eq!(w.app.state.local_prompt_scroll, 0);
+    press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
+    assert!(
+        matches!(w.command(), UiCommand::DecideLocalAction { approval_id, approved: false } if approval_id == fourth)
+    );
 }
 
 #[test]
@@ -978,6 +1121,39 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
         .handle_daemon_event(UiEvent::WorkspaceCloseFinished(id));
     w.app.handle_ui_action(UiAction::CloseModalCancel);
     assert!(!w.app.state.close_modal.open);
+}
+
+#[test]
+fn workspace_close_keyboard_starts_on_cancel_and_requires_explicit_confirmation() {
+    use winit::keyboard::{Key, KeyCode, NamedKey};
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Project");
+    ws.compose_teardown_available = Some(false);
+    let id = ws.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+
+    w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
+    w.app.key_pressed(
+        KeyCode::Enter.into(),
+        &Key::Named(NamedKey::Enter),
+        None,
+        false,
+    );
+    assert!(!w.app.state.close_modal.open);
+    assert!(w.commands.try_recv().is_err());
+
+    w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
+    w.app
+        .key_pressed(KeyCode::Tab.into(), &Key::Named(NamedKey::Tab), None, false);
+    w.app.key_pressed(
+        KeyCode::Enter.into(),
+        &Key::Named(NamedKey::Enter),
+        None,
+        false,
+    );
+    assert!(matches!(w.command(), UiCommand::CloseWorkspace { id: closed, .. } if closed == id));
 }
 
 #[test]
@@ -1356,6 +1532,9 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     let (_, close) = w.app.layout_for(metrics).close_tab.unwrap();
     click(&mut w.app, close);
+    assert!(w.idle());
+    let (_, [_, confirm]) = daedalus_ui::layout::overlays::confirmation_rects(1440., 900., 1.);
+    click(&mut w.app, confirm);
     assert!(matches!(w.command(), UiCommand::ClosePane(id) if id == runner));
 }
 

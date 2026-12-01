@@ -1,0 +1,63 @@
+use super::{TerminalControls, bounds, named};
+use accesskit::{Action, ActionRequest, Node, NodeId, Role};
+use daedalus_ui::{
+    input::{TerminalCloseAction, UiAction},
+    layout::overlays::confirmation_rects,
+    state::AppState,
+};
+
+pub(super) fn append(
+    state: &AppState,
+    dialog: &mut Node,
+    nodes: &mut Vec<(NodeId, Node)>,
+    (width, height, scale): (f32, f32, f32),
+    controls: &mut TerminalControls,
+) -> NodeId {
+    let modal = &state.terminal_close_modal;
+    let enabled = modal.target.is_some_and(|id| state.can_close_terminal(id));
+    let base = controls.register_terminal_close(modal.session());
+    let (frame, buttons) = confirmation_rects(width, height, scale);
+    dialog.set_bounds(bounds(frame));
+    for (index, (rect, label)) in buttons
+        .into_iter()
+        .zip(["Cancel", "Close terminal"])
+        .enumerate()
+    {
+        let id = NodeId(base.0 + index as u64);
+        let mut button = named(Role::Button, label);
+        button.set_bounds(bounds(rect));
+        if index == 0 || enabled {
+            button.add_action(Action::Focus);
+            button.add_action(Action::Click);
+        } else {
+            button.set_disabled();
+        }
+        dialog.push_child(id);
+        nodes.push((id, button));
+    }
+    NodeId(base.0 + u64::from(modal.confirm_focused && enabled))
+}
+
+pub(super) fn action(
+    state: &AppState,
+    request: &ActionRequest,
+    controls: &TerminalControls,
+) -> Option<UiAction> {
+    let modal = &state.terminal_close_modal;
+    let base = controls.terminal_close_base(modal.session())?;
+    let confirm = request.target_node == NodeId(base.0 + 1);
+    if confirm {
+        if !state.can_close_terminal(modal.target?) {
+            return None;
+        }
+    } else if request.target_node != base {
+        return None;
+    }
+    let action = match request.action {
+        Action::Focus => TerminalCloseAction::Focus(confirm),
+        Action::Click if confirm => TerminalCloseAction::Confirm,
+        Action::Click => TerminalCloseAction::Cancel,
+        _ => return None,
+    };
+    Some(UiAction::TerminalClose(action))
+}

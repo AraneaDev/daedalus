@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::{PaneId, PaneRole, PaneStatus};
 use daedalus_ui::{
     bridge::UiCommand,
-    input::UiAction,
+    input::{TerminalCloseAction, UiAction},
     links::{browser_link_at, detect_link_in_row},
     selection::extract_selected_text,
 };
@@ -251,13 +251,57 @@ impl DaedalusApp {
         }
     }
 
+    pub(super) fn open_terminal_close(&mut self, pane: PaneId) {
+        if self.state.active_overlay().is_none() && self.state.can_close_terminal(pane) {
+            self.pointer.end_drag();
+            self.state.terminal_close_modal.open(pane);
+            self.request_redraw();
+        }
+    }
+
+    fn terminal_close_action(&mut self, action: TerminalCloseAction) {
+        if self.state.active_overlay() != Some(daedalus_ui::state::ActiveOverlay::CloseTerminal) {
+            return;
+        }
+        let target = self
+            .state
+            .terminal_close_modal
+            .target
+            .expect("visible terminal close");
+        let can_confirm = self.state.can_close_terminal(target);
+        let modal = &mut self.state.terminal_close_modal;
+        let action = match action {
+            TerminalCloseAction::Activate if modal.confirm_focused && can_confirm => {
+                TerminalCloseAction::Confirm
+            }
+            TerminalCloseAction::Activate => TerminalCloseAction::Cancel,
+            action => action,
+        };
+        match action {
+            TerminalCloseAction::CycleFocus => {
+                modal.confirm_focused = can_confirm && !modal.confirm_focused
+            }
+            TerminalCloseAction::Focus(confirm) => modal.confirm_focused = can_confirm && confirm,
+            TerminalCloseAction::Cancel => modal.close(),
+            TerminalCloseAction::Confirm if can_confirm => {
+                modal.close();
+                if !self.send_command(UiCommand::ClosePane(target)) {
+                    self.show_toast("Reconnect to close this terminal.", true);
+                }
+            }
+            _ => {}
+        }
+        self.request_redraw();
+    }
+
     pub(super) fn handle_terminal_action(&mut self, action: UiAction) {
         match action {
             UiAction::CloseTerminal => {
                 if let Some(id) = self.state.focused_pane_id() {
-                    self.send_command(UiCommand::ClosePane(id));
+                    self.open_terminal_close(id);
                 }
             }
+            UiAction::TerminalClose(action) => self.terminal_close_action(action),
             UiAction::ScrollPageUp | UiAction::ScrollPageDown => {
                 let Some(pane_id) = self.state.focused_pane_id() else {
                     return;

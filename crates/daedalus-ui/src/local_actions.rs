@@ -9,6 +9,18 @@ use daedalus_ui::local_document;
 use std::path::Path;
 
 impl DaedalusApp {
+    pub(super) fn scroll_local_prompt(&mut self, lines: isize) {
+        let next = self
+            .state
+            .local_prompt_scroll
+            .saturating_add_signed(lines)
+            .min(self.state.local_prompt_scroll_limit);
+        if self.state.local_prompt.is_some() && self.state.local_prompt_scroll != next {
+            self.state.local_prompt_scroll = next;
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn decide_local_action(&mut self, approval_id: uuid::Uuid, approved: bool) {
         if self
             .state

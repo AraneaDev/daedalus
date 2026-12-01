@@ -1,4 +1,4 @@
-use super::{Control, SettingsDialog};
+use super::{Control, SettingsAction, SettingsDialog};
 use crate::widget_editor::AppearanceInputError;
 use Control::*;
 use daedalus_proto::workbench::{
@@ -18,8 +18,7 @@ impl SettingsDialog {
             return vec![
                 pages,
                 vec![CustomDefinition],
-                vec![CustomApplyDefinition],
-                vec![CustomAdvanced, Cancel],
+                vec![CustomBack, CustomDiscardDefinition, CustomApplyDefinition],
             ];
         }
         if self
@@ -52,19 +51,10 @@ impl SettingsDialog {
                 ],
                 vec![CustomAccent],
                 vec![CustomIcon, CustomWidth],
-                vec![CustomAppearanceBack, CustomSave],
+                vec![CustomBack, CustomPreview, CustomSave],
             ];
         }
-        let mut presentation = vec![CustomAppearance, CustomElements];
-        if self
-            .custom
-            .draft
-            .as_ref()
-            .is_none_or(|draft| draft.elements.is_empty())
-        {
-            presentation.insert(1, CustomPrimaryAction);
-        }
-        vec![
+        let mut rows = vec![
             pages,
             vec![CustomTemplate, CustomPin],
             vec![CustomName],
@@ -74,10 +64,52 @@ impl SettingsDialog {
             vec![CustomSummary],
             vec![CustomDetails],
             vec![CustomUrl],
-            presentation,
-            vec![CustomPreview, CustomSaveTemplate, CustomAdvanced],
-            vec![CustomBack, CustomSave],
-        ]
+        ];
+        if self
+            .custom
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.elements.is_empty())
+        {
+            rows.push(vec![CustomPrimaryAction]);
+        }
+        rows.extend([
+            vec![CustomSaveTemplate],
+            vec![CustomBack, CustomPreview, CustomSave],
+        ]);
+        rows
+    }
+
+    pub(in crate::settings) fn select_widget_editor_page(
+        &mut self,
+        control: Control,
+    ) -> SettingsAction {
+        let Some(current) = self.widget_editor_page() else {
+            return SettingsAction::None;
+        };
+        if control == current {
+            return SettingsAction::None;
+        }
+        if control == CustomAdvanced {
+            return self.apply_custom_control(CustomAdvanced);
+        }
+        let draft = self.custom.draft.as_mut().expect("visible widget editor");
+        if self.custom.advanced
+            && draft
+                .build_definition()
+                .ok()
+                .and_then(|definition| serde_json::to_string(&definition).ok())
+                .as_deref()
+                != Some(self.custom.definition_json.as_str())
+        {
+            self.focus = CustomDefinition;
+            self.error = Some("Apply the definition to the draft or discard JSON edits before switching sections.".into());
+            return SettingsAction::None;
+        }
+        self.custom.advanced = false;
+        draft.editing_appearance = control == CustomAppearance;
+        draft.editing_element = (control == CustomElements).then_some(0);
+        SettingsAction::None
     }
 
     pub(super) fn definition_label(&self, control: Control) -> Option<String> {
@@ -101,7 +133,8 @@ impl SettingsDialog {
                     _ => "Exit status",
                 }
             ),
-            CustomPreview => "Run test".into(),
+            CustomEditorDefinition => "Definition".into(),
+            CustomPreview => "Preview widget".into(),
             StyleChoice(style) => match style {
                 WidgetStyle::Badge => "Badge",
                 WidgetStyle::Button => "Button",
@@ -127,7 +160,7 @@ impl SettingsDialog {
             }
             .into(),
             CustomAppearance => "Appearance".into(),
-            CustomAppearanceBack => "Back to form".into(),
+            CustomElements => "Elements".into(),
             CustomDensity => format!(
                 "Density · {} ↻",
                 match appearance
@@ -178,21 +211,10 @@ impl SettingsDialog {
                     .and_then(|draft| draft.primary_action_label())
                     .unwrap_or_else(|| "View details".into())
             ),
-            CustomAdvanced => {
-                if self.custom.advanced {
-                    "Back to form".into()
-                } else {
-                    "Advanced".into()
-                }
-            }
+            CustomAdvanced => "Advanced".into(),
+            CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
-            CustomSave => {
-                if draft.is_some_and(|draft| draft.existing) {
-                    "Save widget".into()
-                } else {
-                    "Add widget".into()
-                }
-            }
+            CustomSave => "Save widget".into(),
             CustomSaveTemplate => "Save as template".into(),
             _ => return None,
         })
@@ -214,6 +236,7 @@ impl SettingsDialog {
                 AppearanceInputError::Width => CustomWidth,
             };
             draft.editing_appearance = true;
+            draft.editing_element = None;
             self.focus = field;
             self.select_all = true;
             self.invalid_field = Some(field);
@@ -221,16 +244,6 @@ impl SettingsDialog {
         }
         match control {
             CustomTemplate => editor.choose_template(),
-            CustomAppearance | CustomAppearanceBack => {
-                if let Some(draft) = &mut editor.draft {
-                    draft.editing_appearance = control == CustomAppearance;
-                    self.focus = if draft.editing_appearance {
-                        StyleChoice(draft.definition.display.style)
-                    } else {
-                        CustomAppearance
-                    };
-                }
-            }
             StyleChoice(style) => {
                 if let Some(draft) = &mut editor.draft {
                     draft.definition.display.style = style;
@@ -297,17 +310,20 @@ impl SettingsDialog {
                 }
             }
             CustomAdvanced => {
-                if editor.advanced {
-                    editor.advanced = false;
-                    self.focus = CustomAdvanced;
-                } else if let Some(draft) = editor.draft.as_ref() {
+                if let Some(draft) = &mut editor.draft {
                     let definition = draft.build_definition()?;
                     editor.definition_json =
                         serde_json::to_string(&definition).map_err(|error| error.to_string())?;
+                    draft.editing_appearance = false;
+                    draft.editing_element = None;
                     editor.advanced = true;
                     self.focus = CustomDefinition;
                     self.select_all = true;
                 }
+            }
+            CustomDiscardDefinition => {
+                editor.advanced = false;
+                self.focus = CustomEditorDefinition;
             }
             CustomApplyDefinition => {
                 let definition = serde_json::from_str(&editor.definition_json)

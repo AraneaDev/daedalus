@@ -5,12 +5,14 @@ use super::{
 use crate::layout::overlays::{
     PICKER_HEADER_LOGICAL_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
     close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
-    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
-    close_modal_worktree_rect, close_workspace_modal_rect, picker_content_scale, picker_item_rect,
-    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect, worktree_modal_rect,
+    close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
+    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
+    command_palette_query_rect, picker_content_scale, picker_item_rect, preset_picker_layout,
+    search_controls, worktree_button_rects, worktree_content_scale, worktree_input_rect,
+    worktree_modal_rect,
 };
-use crate::state::{ActiveOverlay, AppState};
+use crate::settings::{Control, OutputRow};
+use crate::state::{ActiveOverlay, AppState, ConnectionState};
 
 fn push_modal_frame(
     quads: &mut Vec<QuadInstance>,
@@ -29,13 +31,13 @@ fn push_modal_frame(
     ));
     quads.push(
         QuadInstance::new(modal, theme.picker_bg.with_alpha(1.0)).rounded(
-            10.0 * border_w,
+            6.0 * border_w,
             0.0,
             0.12,
         ),
     );
     quads.push(QuadInstance::new(modal, theme.border_unfocused).rounded(
-        10.0 * border_w,
+        6.0 * border_w,
         border_w,
         0.0,
     ));
@@ -90,9 +92,21 @@ pub(super) fn collect_overlay_quads(
         }
         Some(ActiveOverlay::Worktree) => output.worktree(),
         Some(ActiveOverlay::CloseWorkspace) => output.close_workspace(),
+        Some(ActiveOverlay::CloseTerminal) => output.close_terminal(),
         Some(ActiveOverlay::LocalAction) => output.local_action(),
         _ => output.inline(layout),
     }
+}
+
+fn push_picker_selection(quads: &mut Vec<QuadInstance>, rect: Rect, theme: &Theme, scale: f32) {
+    quads.push(QuadInstance::new(rect, selection_background(theme)));
+    quads.push(QuadInstance::from_xywh(
+        rect.x,
+        rect.y,
+        (2.0 * scale).min(rect.width),
+        rect.height,
+        theme.border_focused,
+    ));
 }
 
 impl OverlayQuads<'_> {
@@ -119,12 +133,11 @@ impl OverlayQuads<'_> {
             (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * picker_content_scale(modal, s),
         );
         if visible.contains(&choices.selected) {
-            push_chrome_badge(
+            push_picker_selection(
                 quads,
                 picker_item_rect(modal, choices.selected - visible.start, s),
                 theme,
-                border_w,
-                theme.border_focused,
+                picker_content_scale(modal, s),
             );
         }
     }
@@ -138,7 +151,8 @@ impl OverlayQuads<'_> {
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
         let modal = crate::setup_review::modal_rect(screen_w, screen_h, s);
-        push_modal_frame(quads, modal, screen, theme, border_w, modal.height * 0.14);
+        let scale = s.min(modal.width / 400.).min(modal.height / 405.);
+        push_modal_frame(quads, modal, screen, theme, border_w, 38. * scale);
         for (control, rect) in state.setup_review.controls(modal) {
             if control == crate::setup_review::Control::Tool
                 && !state.setup_review.busy
@@ -154,15 +168,11 @@ impl OverlayQuads<'_> {
             let fill = if control == crate::setup_review::Control::Open
                 && state.setup_review.enabled(control)
             {
-                theme.border_focused
+                selection_background(theme)
             } else {
                 theme.bg_header
             };
-            push_control(quads, rect, fill, border, border_w, 6.0 * s);
-            if control == crate::setup_review::Control::Open && state.setup_review.focus == control
-            {
-                push_inner_focus(quads, rect, border_w, theme.bg_window);
-            }
+            push_control(quads, rect, fill, border, border_w, 4.0 * s);
         }
     }
 
@@ -198,12 +208,22 @@ impl OverlayQuads<'_> {
                 (rect.width - 4. * s).max(0.),
                 (rect.height - 4. * s).max(0.),
             );
-            let border = if state.workspace_form.focus == control {
+            use crate::workspace_form::Control as Field;
+            let primary = control == Field::Save && form.enabled(control);
+            let focused = form.focus == control && form.enabled(control);
+            let fill = if primary {
+                selection_background(theme)
+            } else if matches!(control, Field::Name | Field::Folder) {
+                theme.bg_pane
+            } else {
+                theme.bg_header
+            };
+            let border = if focused {
                 theme.border_focused
             } else {
                 theme.border_unfocused
             };
-            push_chrome_badge(quads, field, theme, border_w, border);
+            push_control(quads, field, fill, border, border_w, 4.0 * s);
         }
     }
 
@@ -218,7 +238,7 @@ impl OverlayQuads<'_> {
         let modal = state.settings.modal_rect(screen_w, screen_h, s);
         let layout = state.settings.layout(modal, s);
         let unit = layout.unit;
-        push_modal_frame(quads, modal, screen, theme, border_w, 54. * unit);
+        push_modal_frame(quads, modal, screen, theme, border_w, layout.title.height);
         if let Some(rail) = layout.rail {
             quads.push(
                 QuadInstance::new(rail, theme.bg_pane.with_alpha(0.83)).rounded(8. * unit, 0., 0.),
@@ -248,7 +268,30 @@ impl OverlayQuads<'_> {
             )
             .paint(quads, sample.bounds, None, theme, unit);
         }
+        let mut output_well: Option<Rect> = None;
         for (control, rect) in layout.controls {
+            let output_row = match control {
+                Control::CustomDetail(index) => state.settings.output_row(index),
+                _ => None,
+            };
+            if matches!(output_row, Some(OutputRow::Code(_))) {
+                let top = output_well.map_or(rect.y, |well| well.y);
+                output_well = Some(Rect::new(rect.x, top, rect.width, rect.bottom() - top));
+                continue;
+            }
+            if let Some(well) = output_well.take() {
+                push_control(
+                    quads,
+                    well,
+                    theme.bg_pane,
+                    theme.border_unfocused,
+                    border_w,
+                    4. * unit,
+                );
+            }
+            if matches!(output_row, Some(OutputRow::Heading(_))) {
+                continue;
+            }
             if control.is_settings_navigation() {
                 let selected = state.settings.page_selected(control);
                 let focused = state.settings.focus == control;
@@ -332,6 +375,7 @@ impl OverlayQuads<'_> {
         let s = self.s;
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
+        let global = overlay == ActiveOverlay::ActionPalette && state.action_palette.global;
         let (modal, selected) = if overlay == ActiveOverlay::ActionPalette {
             let idx = state.action_palette.selected_index;
             let (modal, visible) =
@@ -348,27 +392,39 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * picker_content_scale(modal, s),
+            (PICKER_HEADER_LOGICAL_HEIGHT - if global { 1. } else { 4. })
+                * picker_content_scale(modal, s),
         );
-
-        // Selected row highlight
-        if let Some(selected) = selected {
-            let selected_rect = picker_item_rect(modal, selected, s);
-            if overlay == ActiveOverlay::ActionPalette && state.action_palette.global {
-                quads.push(QuadInstance::new(
-                    selected_rect,
-                    selection_background(theme),
-                ));
+        if global {
+            let query = command_palette_query_rect(modal, s);
+            let scale = picker_content_scale(modal, s);
+            push_control(
+                quads,
+                query,
+                theme.bg_pane,
+                theme.border_unfocused,
+                border_w,
+                4. * scale,
+            );
+            if state.action_palette.query_focused {
+                let inset = 4. * scale;
                 quads.push(QuadInstance::from_xywh(
-                    selected_rect.x,
-                    selected_rect.y,
-                    2.0 * s,
-                    selected_rect.height,
+                    query.x + inset,
+                    query.bottom() - border_w,
+                    (query.width - 2. * inset).max(0.),
+                    border_w,
                     theme.border_focused,
                 ));
-            } else {
-                push_chrome_badge(quads, selected_rect, theme, border_w, theme.border_focused);
             }
+        }
+
+        if let Some(selected) = selected {
+            push_picker_selection(
+                quads,
+                picker_item_rect(modal, selected, s),
+                theme,
+                picker_content_scale(modal, s),
+            );
         }
     }
 
@@ -437,12 +493,12 @@ impl OverlayQuads<'_> {
             quads,
             create,
             if can_create {
-                theme.border_focused
+                selection_background(theme)
             } else {
                 theme.bg_header
             },
             if can_create {
-                theme.border_focused
+                theme.border_focused.with_alpha(0.32)
             } else {
                 theme.border_unfocused
             },
@@ -452,7 +508,7 @@ impl OverlayQuads<'_> {
     }
 
     fn local_action(&mut self) {
-        let (modal, [decline, _]) =
+        let (modal, [decline, approve]) =
             crate::layout::overlays::local_action_rects(self.screen.0, self.screen.1, self.s);
         let header = close_modal_metrics(modal, self.s);
         push_modal_frame(
@@ -470,6 +526,24 @@ impl OverlayQuads<'_> {
             self.theme.border_unfocused,
             self.border_w,
             4.0 * header.scale,
+        );
+        self.quads.push(
+            QuadInstance::new(approve, selection_background(self.theme)).rounded(
+                4.0 * header.scale,
+                0.,
+                0.,
+            ),
+        );
+        let focused = if self.state.local_prompt_approve_focused {
+            approve
+        } else {
+            decline
+        };
+        push_inner_focus(
+            self.quads,
+            focused,
+            self.border_w,
+            self.theme.border_focused,
         );
     }
 
@@ -495,7 +569,17 @@ impl OverlayQuads<'_> {
         // Dirty worktree warning banner
         if state.close_modal.is_dirty {
             let warn_rect = close_modal_dirty_banner_rect(modal, s);
-            push_chrome_badge(quads, warn_rect, theme, border_w, theme.status_busy);
+            quads.push(QuadInstance::new(
+                warn_rect,
+                theme.status_busy.with_alpha(0.02),
+            ));
+            quads.push(QuadInstance::from_xywh(
+                warn_rect.x,
+                warn_rect.y,
+                (2. * metrics.scale).min(warn_rect.width),
+                warn_rect.height,
+                theme.status_busy,
+            ));
         }
 
         // Interactive checkbox rows
@@ -533,18 +617,62 @@ impl OverlayQuads<'_> {
             );
         }
 
-        // Cancel & Confirm buttons
-        let cancel_rect = close_modal_cancel_rect(modal, s);
-        quads.push(QuadInstance::new(cancel_rect, theme.bg_header));
-        push_rect_border(quads, cancel_rect, border_w, theme.border_unfocused);
+        for rect in [
+            close_modal_cancel_rect(modal, s),
+            close_modal_confirm_rect(modal, s),
+        ] {
+            push_control(
+                quads,
+                rect,
+                theme.bg_header,
+                theme.border_unfocused,
+                border_w,
+                4. * metrics.scale,
+            );
+        }
+        let connected = state.connection == ConnectionState::Connected;
+        if let Some(rect) = state
+            .close_modal
+            .focused_control(connected)
+            .and_then(|control| close_modal_control_rect(control, modal, &state.close_modal, s))
+        {
+            push_inner_focus(quads, rect, border_w, theme.border_focused);
+        }
+    }
 
-        let confirm_rect = close_modal_confirm_rect(modal, s);
-        let confirm_accent = if state.close_modal.remove_worktree {
-            theme.status_err
-        } else {
-            theme.border_focused
-        };
-        push_chrome_badge(quads, confirm_rect, theme, border_w, confirm_accent);
+    fn close_terminal(&mut self) {
+        let (modal, buttons) =
+            crate::layout::overlays::confirmation_rects(self.screen.0, self.screen.1, self.s);
+        let metrics = close_modal_metrics(modal, self.s);
+        push_modal_frame(
+            self.quads,
+            modal,
+            self.screen,
+            self.theme,
+            self.border_w,
+            (metrics.header_height - 2.) * metrics.scale,
+        );
+        for rect in buttons {
+            push_control(
+                self.quads,
+                rect,
+                self.theme.bg_header,
+                self.theme.border_unfocused,
+                self.border_w,
+                4. * metrics.scale,
+            );
+        }
+        let state = &self.state.terminal_close_modal;
+        let confirm_enabled = state
+            .target
+            .is_some_and(|id| self.state.can_close_terminal(id));
+        let focused = usize::from(state.confirm_focused && confirm_enabled);
+        push_inner_focus(
+            self.quads,
+            buttons[focused],
+            self.border_w,
+            self.theme.border_focused,
+        );
     }
 
     fn inline(&mut self, layout: &WorkspaceLayout) {

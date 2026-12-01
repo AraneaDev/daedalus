@@ -32,19 +32,32 @@ pub(super) fn fields(
     let heading_id = id(settings, 125);
     let guidance_id = id(settings, 126);
     let error_id = id(settings, 127);
-    let mut navigation = named(Role::Navigation, "Settings sections");
+    let mut navigation = named(
+        Role::Navigation,
+        if settings.widget_editor_page().is_some() {
+            "Widget editor sections"
+        } else {
+            "Settings sections"
+        },
+    );
     navigation.set_bounds(bounds(layout.navigation));
-    let mut heading = named(Role::Heading, settings.heading());
-    heading.set_bounds(bounds(layout.section));
-    let mut guidance = named(Role::Label, settings.guidance().join(" "));
-    guidance.set_bounds(bounds(layout.guidance));
     if !settings.is_standalone_output() {
         dialog.push_child(nav_id);
     }
-    dialog.push_child(heading_id);
-    dialog.push_child(guidance_id);
-    nodes.push((heading_id, heading));
-    nodes.push((guidance_id, guidance));
+    let heading = settings.heading();
+    if !heading.is_empty() {
+        let mut heading = named(Role::Heading, heading);
+        heading.set_bounds(bounds(layout.section));
+        dialog.push_child(heading_id);
+        nodes.push((heading_id, heading));
+    }
+    let guidance = settings.guidance().join(" ");
+    if !guidance.trim().is_empty() {
+        let mut guidance = named(Role::Label, guidance);
+        guidance.set_bounds(bounds(layout.guidance));
+        dialog.push_child(guidance_id);
+        nodes.push((guidance_id, guidance));
+    }
     if let Some(error) = &settings.error {
         let mut alert = named(Role::Alert, error);
         alert.set_live(Live::Assertive);
@@ -61,6 +74,9 @@ pub(super) fn fields(
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
         let mut node = match control {
+            _ if settings.is_output_heading(control) => {
+                named(Role::Heading, settings.label(control))
+            }
             _ if settings.is_import_review_text(control) => {
                 named(Role::Label, settings.label(control))
             }
@@ -102,19 +118,21 @@ pub(super) fn fields(
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
-                if matches!(
-                    control,
-                    Control::DiagnosticsPage
-                        | Control::AssignmentsPage
-                        | Control::WidgetsPage
-                        | Control::CustomWidgetsPage
-                        | Control::SelectAssignment(_)
-                        | Control::SelectWidget(_)
-                        | Control::StyleChoice(_)
-                        | Control::DensityChoice(_)
-                        | Control::SurfaceChoice(_)
-                        | Control::StatusChoice(_)
-                ) {
+                if control.is_widget_editor_navigation()
+                    || matches!(
+                        control,
+                        Control::DiagnosticsPage
+                            | Control::AssignmentsPage
+                            | Control::WidgetsPage
+                            | Control::CustomWidgetsPage
+                            | Control::SelectAssignment(_)
+                            | Control::SelectWidget(_)
+                            | Control::StyleChoice(_)
+                            | Control::DensityChoice(_)
+                            | Control::SurfaceChoice(_)
+                            | Control::StatusChoice(_)
+                    )
+                {
                     button.set_toggled(if settings.page_selected(control) {
                         Toggled::True
                     } else {
@@ -219,6 +237,56 @@ mod tests {
             settings_action(state, &req),
             Some(SettingsAction::None)
         ));
+    }
+
+    #[test]
+    fn widget_editor_navigation_exposes_current_section_and_retires_stale_controls() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.custom_supported = true;
+        state.settings.widget_workspace = Some(daedalus_proto::WorkspaceId::new());
+        state.settings.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        click(&mut state, Control::CustomWidgetsPage);
+        click(&mut state, Control::CustomNew);
+        let tree = crate::accessibility::tree(&state, 320., 460., 1.);
+        let (_, navigation) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Navigation)
+            .unwrap();
+        assert_eq!(navigation.label(), Some("Widget editor sections"));
+        let nodes = navigation
+            .children()
+            .iter()
+            .map(|child| &tree.nodes.iter().find(|(id, _)| id == child).unwrap().1)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.label().unwrap())
+                .collect::<Vec<_>>(),
+            ["Definition", "Appearance", "Elements", "Advanced"]
+        );
+        assert_eq!(nodes[0].toggled(), Some(Toggled::True));
+        assert_eq!(tree.focus, control_id(&state.settings, Control::CustomName));
+        let old = request(
+            &state.settings,
+            Control::CustomElements,
+            Action::Click,
+            None,
+        );
+        assert!(click(&mut state, Control::CustomAppearance).is_some());
+        assert_eq!(
+            state.settings.widget_editor_page(),
+            Some(Control::CustomAppearance)
+        );
+        assert!(settings_action(&mut state, &old).is_none());
     }
 
     #[test]

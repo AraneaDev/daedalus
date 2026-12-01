@@ -27,6 +27,7 @@ pub(crate) struct TerminalControls {
     run_tests: Option<(WorkspaceId, NodeId)>,
     cargo: Option<(WorkspaceId, NodeId)>,
     close_modal: Option<(u64, NodeId)>,
+    close_terminal: Option<(u64, NodeId)>,
     local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, NodeId)>,
@@ -177,6 +178,21 @@ impl TerminalControls {
 
     pub(super) fn close_modal_base(&self, session: u64) -> Option<NodeId> {
         self.close_modal
+            .filter(|(opened, _)| *opened == session)
+            .map(|(_, base)| base)
+    }
+
+    pub(super) fn register_terminal_close(&mut self, session: u64) -> NodeId {
+        if let Some(base) = self.terminal_close_base(session) {
+            return base;
+        }
+        let base = next_control_group(&mut self.serial);
+        self.close_terminal = Some((session, base));
+        base
+    }
+
+    pub(super) fn terminal_close_base(&self, session: u64) -> Option<NodeId> {
+        self.close_terminal
             .filter(|(opened, _)| *opened == session)
             .map(|(_, base)| base)
     }

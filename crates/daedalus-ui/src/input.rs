@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::state::ActiveOverlay;
+use crate::state::{ActiveOverlay, CloseWorkspaceControl};
 use daedalus_proto::{PaneRole, TerminalModes, WorkspaceId};
 
 mod modal_keys;
@@ -39,6 +39,8 @@ pub enum UiAction {
     CommandPaletteText(String),
     CommandPaletteBackspace,
     CommandPaletteSetQuery(String),
+    CommandPaletteFocusQuery,
+    CommandPaletteCycleFocus,
     OpenSessions,
     ActionPaletteUp,
     ActionPaletteDown,
@@ -48,6 +50,7 @@ pub enum UiAction {
     OpenCloseWorkspaceModal,
     CloseWorkspaceFromSidebar(WorkspaceId),
     CloseTerminal,
+    TerminalClose(TerminalCloseAction),
     ToggleSearch,
     NewWorkspace,
     WorkspaceSettings,
@@ -89,7 +92,13 @@ pub enum UiAction {
     CloseModalToggleWorktree,
     CloseModalToggleForce,
     CloseModalConfirm,
+    CloseModalActivate,
+    CloseModalCycleFocus(bool),
+    CloseModalFocus(CloseWorkspaceControl),
     DecideLocalAction(bool),
+    FocusLocalAction(Option<bool>),
+    ActivateLocalAction,
+    ScrollLocalAction(isize),
     CloseModalCancel,
     SearchText(String),
     SearchSetQuery(String),
@@ -111,6 +120,27 @@ pub struct KeyRepeatGuard {
     consumed: HashSet<PhysicalKey>,
 }
 
+impl CloseWorkspaceControl {
+    pub fn action(self) -> UiAction {
+        match self {
+            Self::Compose => UiAction::CloseModalToggleCompose,
+            Self::Worktree => UiAction::CloseModalToggleWorktree,
+            Self::Force => UiAction::CloseModalToggleForce,
+            Self::Cancel => UiAction::CloseModalCancel,
+            Self::Confirm => UiAction::CloseModalConfirm,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalCloseAction {
+    CycleFocus,
+    Focus(bool),
+    Activate,
+    Cancel,
+    Confirm,
+}
+
 impl KeyRepeatGuard {
     pub fn press(&mut self, key: PhysicalKey, repeat: bool, action: UiAction) -> UiAction {
         if repeat && self.consumed.contains(&key) {
@@ -123,11 +153,13 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleAgentPicker
                 | UiAction::ToggleActionPalette
                 | UiAction::ToggleCommandPalette
+                | UiAction::CommandPaletteCycleFocus
                 | UiAction::OpenSessions
                 | UiAction::ActionPaletteConfirm
                 | UiAction::ActionPaletteCancel
                 | UiAction::ToggleWorktreeModal
                 | UiAction::CloseTerminal
+                | UiAction::TerminalClose(_)
                 | UiAction::OpenCloseWorkspaceModal
                 | UiAction::ToggleSearch
                 | UiAction::WorkspaceSettings
@@ -150,7 +182,10 @@ impl KeyRepeatGuard {
                 | UiAction::CloseModalToggleWorktree
                 | UiAction::CloseModalToggleForce
                 | UiAction::DecideLocalAction(_)
+                | UiAction::FocusLocalAction(_)
+                | UiAction::ActivateLocalAction
                 | UiAction::CloseModalConfirm
+                | UiAction::CloseModalActivate
                 | UiAction::CloseModalCancel
                 | UiAction::SearchCancel
         );
@@ -1188,7 +1223,7 @@ mod tests {
                 true,
                 false
             ),
-            UiAction::CloseModalConfirm
+            UiAction::CloseModalActivate
         );
         assert_eq!(
             t_linux_mode(

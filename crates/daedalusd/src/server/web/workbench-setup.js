@@ -326,25 +326,24 @@ async function ensureReviewWorkspace(target) {
   return target.workspace;
 }
 
-on("new-workspace", "click", () => void askWorkspace());
-on("workspace-form", "submit", (event) => {
-  event.preventDefault();
-  void inDialog("create-workspace", "create-status", event.submitter, async () => {
+function submitWorkspace(trigger) {
+  if (!trigger.form.reportValidity()) return;
+  void inDialog("create-workspace", "create-status", trigger, async () => {
     const name = byId("new-name").value.trim();
     const root = byId("new-directory").value.trim();
     const preset = byId("new-agent").value;
     if (!name || !root) throw new Error("Enter a workspace name and directory.");
-    if (event.submitter === byId("create-empty")) {
+    if (trigger.id === "create-empty") {
       const workspace = await createManual(name, root);
       byId("create-workspace").close();
       await chooseWorkspace(workspace.id);
-    } else if (event.submitter === byId("create-pending")) {
+    } else if (trigger.id === "create-pending") {
       const env = parseEnvironment(byId("workspace-env").value);
       const workspace = rpc(await execute("workspace.create", { name, root_dir: root, env }), "WorkspaceCreated");
       byId("workspace-env").value = "";
       byId("create-workspace").close();
       await chooseWorkspace(workspace.id);
-    } else if (event.submitter === byId("create-defaults")) {
+    } else if (trigger.id === "create-defaults") {
       const options = provisionOptions(preset);
       const result = await execute("workspace.create_and_provision", { name, root_dir: root, options });
       storageSet(sessionStorage, "daedalus.provision." + result.workspace_id, JSON.stringify(options));
@@ -356,7 +355,15 @@ on("workspace-form", "submit", (event) => {
       startReview({ name, root, preset, inspection, from: "create-workspace" });
     }
   });
+}
+on("new-workspace", "click", () => void askWorkspace());
+on("workspace-form", "submit", (event) => {
+  event.preventDefault();
+  submitWorkspace(byId("submit-create"));
 });
+for (const id of ["create-pending", "create-defaults", "create-empty"]) {
+  on(id, "click", (event) => submitWorkspace(event.currentTarget));
+}
 on("review-back", "click", () => {
   if (!byId("setup-review").dataset.busy && review?.from === "create-workspace" && !review.workspace) {
     swapDialog("setup-review", "create-workspace");

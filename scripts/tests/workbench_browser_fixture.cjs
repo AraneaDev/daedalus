@@ -611,10 +611,22 @@ async function start(t, workspace = userWorkspace, configurePage) {
     send({ result, cursor: state.daemonCursor ?? fixture.cursor });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
-  const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  let browser;
+  let page;
+  t.after(async () => {
+    try {
+      // Polling routes can still hold requests when the test ends.
+      await page?.unrouteAll({ behavior: "ignoreErrors" });
+    } finally {
+      try {
+        await browser?.close();
+      } finally {
+        server.close();
+      }
+    }
+  });
+  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
+  page = await browser.newPage({ viewport: { width: 320, height: 720 } });
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -861,8 +873,19 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   assert.notEqual(await theme.textContent(), previous);
   const workspaceStatus = diagnostics.getByRole("button", { name: "Workspace status" });
   await workspaceStatus.press("Enter");
-  const status = page.getByRole("dialog", { name: "Manage status" });
-  await status.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
+  await status.waitFor();
+  assert.equal(await page.locator("dialog[open]").count(), 1);
+  assert.equal(await tab.getAttribute("aria-current"), "true");
+  const source = status.getByLabel("Source", { exact: true });
+  assert(await source.evaluate((control) => control === document.activeElement));
+  assert(await status.getByRole("button", { name: "Clear source", exact: true }).isDisabled());
+  await source.fill("ci");
+  assert(await status.getByRole("button", { name: "Clear source", exact: true }).isEnabled());
+  await page.setViewportSize({ width: 320, height: 420 });
+  assert(await settings.evaluate((control) => control.scrollWidth <= control.clientWidth));
+  assert((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height >= 44);
+  await settings.getByRole("button", { name: "Back", exact: true }).press("Enter");
   assert(await settings.isVisible());
   await page.waitForFunction(() => document.activeElement?.id === "diagnostics-workspace-status");
   await settings.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
@@ -1136,6 +1159,38 @@ test("empty workbench keeps creation and connection recovery reachable with a co
   await page.getByRole("dialog", { name: "Workspace actions" }).waitFor();
 });
 
+test("Enter in workspace composer reviews setup and explicit create-only still validates", async (t) => {
+  const { page, calls } = await start(t);
+  const opener = page.getByRole("button", { name: "New workspace", exact: true });
+  const create = page.getByRole("dialog", { name: "New workspace", exact: true });
+  const folder = create.getByLabel("Directory on daemon host");
+  const name = create.getByLabel("Name", { exact: true });
+  const mutations = () => calls.filter(({ request }) =>
+    ["workspace.create", "workspace.create_manual", "workspace.create_and_provision"].includes(request.action));
+
+  await opener.press("Enter");
+  assert.equal(await create.locator("#workspace-advanced").getAttribute("open"), null);
+  await folder.fill("/fixture/keyboard-review");
+  await name.fill("Keyboard review");
+  await name.press("Enter");
+  const review = page.getByRole("dialog", { name: "Review setup", exact: true });
+  await review.waitFor();
+  assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === "/fixture/keyboard-review"));
+  assert.deepEqual(mutations(), []);
+
+  await review.getByRole("button", { name: "Back", exact: true }).press("Enter");
+  const createOnly = create.getByRole("button", { name: "Create only", exact: true });
+  await folder.clear();
+  await createOnly.press("Enter");
+  assert(await folder.evaluate((node) => !node.validity.valid && document.activeElement === node));
+  assert.deepEqual(mutations(), []);
+  await folder.fill("/fixture/keyboard-create");
+  await createOnly.press("Enter");
+  await create.waitFor({ state: "hidden" });
+  assert.deepEqual(mutations().map(({ request }) => [request.action, request.root_dir]),
+    [["workspace.create_manual", "/fixture/keyboard-create"]]);
+});
+
 test("workspace composer uses compact folder-first fields and omits the empty recent list", async (t) => {
   const { page, calls } = await start(t, userWorkspace, async (page) => {
     await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
@@ -1186,7 +1241,7 @@ for (const action of ["workspace.recent", "worktree.list"]) {
       const { page } = await start(t);
       const recent = action === "workspace.recent";
       const opener = recent ? page.getByRole("button", { name: "New workspace" }) : page.locator("#quick-worktrees");
-      const dialog = page.getByRole("dialog", { name: recent ? "New workspace" : "Worktrees" });
+      const dialog = page.getByRole("dialog", { name: recent ? "New workspace" : "New Git Worktree", exact: true });
       let pending = false;
       await page.route(`**/api/v2/actions/${action}`, async (route) => {
         pending = true;
@@ -2605,9 +2660,11 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
 
 test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {
   const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Workspace actions" }).click();
   await page.getByRole("button", { name: "Worktrees" }).click();
-  const dialog = page.getByRole("dialog", { name: "Worktrees" });
+  const dialog = page.getByRole("dialog", { name: "New Git Worktree", exact: true });
+  assert.equal((await dialog.boundingBox()).width, 420);
   const checkout = dialog.getByRole("button", { name: /main · Primary checkout/ });
   await checkout.waitFor();
   const branch = dialog.getByLabel("Branch", { exact: true });
@@ -2627,6 +2684,10 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   await page.getByRole("button", { name: "Close workspace" }).click();
   const close = page.getByRole("dialog", { name: "Close workspace?" });
   const teardown = close.getByLabel("Stop Compose services");
+  assert.equal(await close.locator("#close-workspace-branch").textContent(), "feature");
+  const warning = close.getByText("Worktree has uncommitted changes", { exact: true });
+  assert(await warning.isVisible());
+  assert((await warning.boundingBox()).y < (await teardown.boundingBox()).y);
   await teardown.check();
   await close.getByLabel("Remove Git worktree").check();
   const confirm = close.getByLabel("Confirm removal of a worktree with local changes");
@@ -2657,6 +2718,7 @@ for (const initiallyAvailable of [false, true]) {
     }
     assert.equal(await teardown.isVisible(), false);
     assert.equal(await teardown.isChecked(), false);
+    await close.getByText("Compose teardown unavailable", { exact: true }).waitFor();
     await close.getByRole("button", { name: "Close workspace" }).click();
     await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
     assert.equal(calls.find(({ request }) => request.action === "workspace.close").request.compose_down, false);
@@ -2709,6 +2771,16 @@ test("runner traces are forwarded to the chosen agent and diagnostics show authe
   await page.getByRole("button", { name: "Inspect runner failure" }).click();
   const failure = page.getByRole("dialog", { name: "Runner failure" });
   await failure.getByText("Expected marker was absent", { exact: false }).waitFor();
+  const dismiss = failure.locator("header").getByRole("button", { name: "Close", exact: true });
+  assert(await dismiss.evaluate((node) => node === document.activeElement));
+  await page.setViewportSize({ width: 320, height: 400 });
+  assert((await dismiss.boundingBox()).height >= 44);
+  assert(await failure.evaluate((node) => {
+    const body = node.querySelector(".tool-output-content");
+    const action = node.querySelector("#forward-failure");
+    return node.scrollWidth <= node.clientWidth && getComputedStyle(body).overflowY === "auto" &&
+      action.getBoundingClientRect().bottom <= node.getBoundingClientRect().bottom;
+  }));
   await failure.getByRole("button", { name: "Forward failure" }).click();
   await page.waitForFunction((pane) => document.getElementById("pane-id").textContent === pane, fixture.pane);
   const data = calls.find(({ request }) => request.action === "terminal.forward_failure").request;
@@ -2911,19 +2983,30 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await release.evaluate((node) => getComputedStyle(node).borderTopWidth), "0px");
   await release.getByText("Verified: 7/10").waitFor();
   assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .7);
-  const primary = strip.getByRole("button", { name: "Validate config" });
+  const primary = strip.getByRole("button", { name: "Validate config", exact: true });
   assert.equal(await primary.evaluate((node) => node.parentElement.dataset.layout), "standalone");
   await primary.getByText("Error · Needs review").waitFor();
   assert.equal(await primary.locator(".widget-strip-icon").getAttribute("aria-hidden"), "true");
-  const details = primary.locator("..").locator("summary");
+  const details = primary.locator("..").getByRole("button", { name: "Details for Validate config" });
   await details.click();
-  await primary.locator("..").getByText("Config paths").waitFor();
+  const detailSettings = page.getByRole("dialog", { name: "Workspace settings" });
+  const report = detailSettings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Validate config", exact: true }),
+  });
+  await report.getByText("Details", { exact: true }).click();
+  await report.getByText("Config paths").waitFor();
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
-  await details.click();
+  await page.keyboard.press("Escape");
+  await detailSettings.waitFor({ state: "hidden" });
+  assert(await details.evaluate((node) => node === document.activeElement));
   await primary.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("dialog", { name: "Widget output" }).getByText(/Action performed/).waitFor();
-  assert(calls.some(({ request }) => request.action === "widget.activate" && request.widget === "validate"));
+  assert(calls.some(({ request }) => request.action === "widget.activate" && request.widget === "validate" && request.action_id === null));
+  await page.keyboard.press("Escape");
+  await checksCard.getByRole("button", { name: "Run tests" }).click();
+  await page.getByRole("dialog", { name: "Widget output" }).waitFor();
+  assert(calls.some(({ request }) => request.action === "widget.activate" && request.widget === "checks" && request.action_id === "run"));
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await strip.waitFor({ state: "hidden" });
@@ -2939,6 +3022,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Checks", exact: true }).click();
   await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Checks", exact: true }) })
     .getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
@@ -2947,6 +3031,88 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await preview.getByText("Passed: 3").waitFor();
   assert.equal(await preview.getAttribute("data-surface"), "outline");
   assert.equal(await preview.getByRole("button", { name: "Run tests" }).isDisabled(), true);
+});
+
+test("pinned widget overflow keeps a compact desktop row and returns keyboard focus", async (t) => {
+  const widgets = Array.from({ length: 7 }, (_, index) => {
+    const name = "Check " + (index + 1);
+    return {
+      id: "check-" + (index + 1), name, pinned: true,
+      definition: {
+        sources: [], rules: [], actions: [{ id: "run", label: name, kind: "diff" }],
+        display: { style: "button", primary_action: "run", appearance: { width: 164 } },
+      },
+    };
+  });
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = widgets;
+  });
+  await page.setViewportSize({ width: 1440, height: 800 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const last = strip.getByRole("button", { name: "Check 7", exact: true });
+  await last.focus();
+  await page.setViewportSize({ width: 880, height: 800 });
+  const more = strip.getByRole("button", { name: "More widgets", exact: true });
+  await more.waitFor();
+  assert(await more.evaluate((node) => node === document.activeElement));
+  assert.equal(await strip.evaluate((node) => node.offsetHeight), 34);
+  assert(!(await last.isVisible()));
+  await more.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.waitFor();
+  assert.equal(await settings.getByRole("button", { name: "Custom widgets", exact: true }).getAttribute("aria-current"), "true");
+  await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: "Check 7", exact: true }).press("Enter");
+  await settings.getByRole("article").getByRole("heading", { name: "Check 7", exact: true }).waitFor();
+  assert(await settings.getByRole("article").getByRole("button", { name: "Check 7", exact: true }).isEnabled());
+  assert(!calls.some(({ request }) => request.action === "widget.activate"));
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await more.evaluate((node) => node === document.activeElement));
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await last.waitFor();
+  assert(!await more.isVisible());
+  assert(await strip.evaluate((node) => node.contains(document.activeElement)));
+  await page.setViewportSize({ width: 350, height: 800 });
+  assert(!await more.isVisible());
+  assert(await strip.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert(await last.evaluate((node) => node.offsetHeight >= 44));
+  await last.click();
+  await page.getByRole("dialog", { name: "Widget output" }).waitFor();
+  const invocation = calls.find(({ request }) => request.action === "widget.activate").request;
+  assert.deepEqual([invocation.workspace_id, invocation.revision, invocation.widget, invocation.action_id],
+    [userWorkspace.id, 3, "check-7", null]);
+});
+
+test("pinned widget readout opens its result and restores a refreshed shortcut", async (t) => {
+  const widget = { id: "health", name: "Service health", pinned: true, definition: { sources: [] } };
+  let label = "Healthy";
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [widget];
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: widget.id, result: {
+        label, level: "ok", details: [["Local server", "Listening"]],
+      } }]),
+    } }));
+  });
+  await page.setViewportSize({ width: 900, height: 800 });
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  const shortcut = pinned.getByRole("button", { name: widget.name, exact: true });
+  await pinned.getByText("OK · Healthy", { exact: true }).waitFor();
+  const original = await shortcut.elementHandle();
+  await shortcut.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const selected = settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name: widget.name, exact: true });
+  await settings.getByRole("article").getByRole("heading", { name: widget.name, exact: true }).waitFor();
+  assert.equal(await selected.getAttribute("aria-current"), "true");
+  label = "Healthy after refresh " + "long reported status ".repeat(20);
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  assert(!(await original.evaluate((node) => node.isConnected)));
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  await page.waitForFunction((name) =>
+    document.activeElement?.matches("#pinned-widgets .widget-strip-detail") && document.activeElement.textContent === name, widget.name);
+  assert.equal(await pinned.evaluate((node) => node.offsetHeight), 34);
+  assert(!calls.some(({ request }) => request.action === "widget.activate"));
 });
 
 test("widget refresh keeps focus on the same action when other widgets share its label", async (t) => {
@@ -2974,6 +3140,109 @@ test("widget refresh keeps focus on the same action when other widgets share its
   assert(await control.evaluate((node) => node === document.activeElement));
   await page.keyboard.press("Enter");
   await poll(() => calls.some(({ request }) => request.action === "widget.activate" && request.widget === "checks-1"));
+});
+
+test("widget Definition edits common sources and Appearance previews locally", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 350, height: 780 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  const save = editor.getByRole("button", { name: "Save widget" });
+  assert(await save.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === node;
+  }));
+  assert(await editor.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth + 1));
+  await editor.getByLabel("Widget name").fill("Project checks");
+  await editor.getByLabel("Executable", { exact: true }).fill("cargo");
+  await editor.getByLabel("Arguments (JSON)", { exact: true }).fill('["test","two words",""]');
+  await editor.getByLabel("Refresh seconds").fill("120");
+  await editor.getByLabel("Output", { exact: true }).selectOption("json");
+  await editor.getByLabel("Bar fields").fill("main:json.result");
+  await editor.getByLabel("Open URL").fill("https://example.test/checks");
+  await editor.getByLabel("On click").selectOption({ label: "Open link" });
+  await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+  await editor.getByRole("radio", { name: "Button", exact: true }).check();
+  await editor.getByRole("radio", { name: "Outline surface", exact: true }).check();
+  const sample = editor.getByRole("region", { name: "Appearance preview" });
+  await sample.getByText("Project checks", { exact: true }).waitFor();
+  assert.equal(await sample.locator("article").getAttribute("data-surface"), "outline");
+  assert(!calls.some(({ request }) => request.action === "widget.preview"));
+  await editor.getByRole("button", { name: "Elements", exact: true }).click();
+  const add = editor.getByRole("button", { name: "Add element" });
+  await add.click();
+  await editor.getByLabel("Label text").fill("First");
+  await add.click();
+  const second = editor.getByRole("group", { name: "Element 2" });
+  await second.getByLabel("Label text").fill("Second");
+  await second.getByRole("button", { name: "Move up" }).press("Enter");
+  const first = editor.getByRole("group", { name: "Element 1" });
+  assert.equal(await first.getByLabel("Label text").inputValue(), "Second");
+  assert(await first.getByRole("button", { name: "Move down" }).evaluate((node) => node === document.activeElement));
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByRole("heading", { name: "Project checks", exact: true }).waitFor();
+  const { definition } = calls.find(({ request }) => request.action === "widget.create").request.widget;
+  assert.deepEqual(definition.sources, [{
+    id: "main", kind: "command", command: { argv: ["cargo", "test", "two words", ""] },
+    refresh: { interval_seconds: 120 }, output: { kind: "json" },
+  }]);
+  assert.deepEqual(definition.display.summary, [{ source: "main", field: "json.result" }]);
+  assert.equal(definition.display.primary_action, definition.actions[0].id);
+  assert.equal(definition.actions[0].url, "https://example.test/checks");
+  assert.equal(definition.display.appearance.surface, "outline");
+});
+
+test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
+  const command = {
+    id: "cargo", kind: "command", command: { argv: ["cargo", "check", "one two", ""], env: ["RUST_LOG"], timeout_seconds: 30 },
+    refresh: { interval_seconds: 60, on_runner_completion: true }, output: { kind: "text", contains: "Finished" },
+  };
+  const display = { summary: [{ source: "cargo", field: "stdout", label: "Compiler output" }] };
+  const compound = {
+    sources: [command, { id: "result", kind: "published", key: "external.result" }],
+    actions: [{ id: "open", kind: "open_url", label: "Open report", url: "https://example.test/" }],
+    rules: [], display: { ...display, primary_action: "open" },
+  };
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [
+      { id: "simple", name: "Single command", pinned: false, definition: { ...compound, sources: [command] } },
+      { id: "compound", name: "Compound sources", pinned: false, definition: compound },
+    ];
+  });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const edit = async (name) => {
+    await settings.getByRole("group", { name: "Choose widget" }).getByRole("button", { name, exact: true }).click();
+    await settings.locator("article").filter({ has: page.getByRole("heading", { name, exact: true }) })
+      .getByRole("button", { name: "Edit widget" }).click();
+  };
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  await edit("Single command");
+  await editor.getByLabel("Refresh seconds").fill("90");
+  await editor.getByLabel("Bar fields").fill("cargo:stdout, cargo:exit_code");
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await editor.waitFor({ state: "hidden" });
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.update").request.widget.definition.sources,
+    [{ ...command, refresh: { ...command.refresh, interval_seconds: 90 } }]);
+  assert.deepEqual(calls.find(({ request }) => request.action === "widget.update").request.widget.definition.display.summary,
+    [...display.summary, { source: "cargo", field: "exit_code" }]);
+  await edit("Compound sources");
+  assert(!await editor.getByLabel("Executable", { exact: true }).isVisible());
+  await editor.getByRole("button", { name: "Advanced", exact: true }).click();
+  assert.deepEqual(JSON.parse(await editor.getByLabel("Sources (JSON)").inputValue()), compound.sources);
+  await editor.getByRole("button", { name: "Definition", exact: true }).click();
+  await editor.getByLabel("Widget name").fill("Compound tools");
+  await editor.getByRole("button", { name: "Save widget" }).click();
+  await settings.getByRole("heading", { name: "Compound tools", exact: true }).waitFor();
+  const { definition } = calls.find(({ request }) => request.action === "widget.update" && request.widget.id === "compound").request.widget;
+  assert.deepEqual(definition.sources, compound.sources);
+  assert.deepEqual(definition.actions, compound.actions);
+  assert.deepEqual(definition.display.summary, display.summary);
+  assert.equal(definition.display.primary_action, "open");
 });
 
 test("settings preserve a stale draft and widget preview and create use the reviewed revision", async (t) => {
@@ -4004,7 +4273,8 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByRole("button", { name: "Workspace actions" }).click();
   await page.getByRole("button", { name: "Manage status" }).click();
-  const status = page.getByRole("dialog", { name: "Manage status" });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
   await status.getByLabel("Source", { exact: true }).fill("ci");
   await status.getByLabel("Level").selectOption("ok");
   await status.getByLabel("Label", { exact: true }).fill("Verified");
@@ -4017,7 +4287,7 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByText("Agent state updated.").waitFor();
   await status.getByRole("button", { name: "Clear Verified · ci" }).click();
   await status.getByText("Status cleared.").waitFor();
-  await status.getByRole("button", { name: "Close", exact: true }).click();
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const activity = page.getByRole("dialog", { name: "Workspace activity" });
   await activity.getByText(/External status cleared/).waitFor();
@@ -4046,7 +4316,8 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
     await page.getByRole("button", { name: "Manage status" }).click();
   };
   await open();
-  const status = page.getByRole("dialog", { name: "Manage status" });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
   const picker = status.getByLabel("Agent terminal");
   const submit = status.getByRole("button", { name: "Set agent state" });
   await picker.selectOption(secondPane);
@@ -4060,9 +4331,8 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
   });
   await submit.click();
   await poll(() => delayed);
-  // Simulate dialog retirement while a preflight is pending.
-  await status.evaluate((dialog) => dialog.close());
-  await open();
+  await settings.getByRole("button", { name: "Back", exact: true }).click();
+  await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
   await picker.selectOption(fixture.pane);
   assert(await submit.isDisabled());
   const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
@@ -4083,7 +4353,7 @@ for (const refreshBeforeSubmit of [false, true]) {
     const { page, calls, state } = await start(t, workspace);
     await page.getByRole("button", { name: "Workspace actions" }).click();
     await page.getByRole("button", { name: "Manage status" }).click();
-    const status = page.getByRole("dialog", { name: "Manage status" });
+    const status = page.getByRole("region", { name: "Publish workspace status", exact: true });
     const picker = status.getByLabel("Agent terminal");
     const submit = status.getByRole("button", { name: "Set agent state" });
     await picker.selectOption(secondPane);
@@ -4239,7 +4509,7 @@ test("workspace explorer groups repositories and keeps row status, actions, and 
   assert(closeBounds.width >= 44 && closeBounds.height >= 44);
   await close.press("Enter");
   const confirm = page.getByRole("dialog", { name: "Close workspace" });
-  assert(await confirm.getByText("Stop the terminals in Second checkout.").isVisible());
+  assert(await confirm.getByText("Second checkout", { exact: true }).isVisible());
   state.workspaces[1] = { ...second, git_branch: "updated" };
   await page.evaluate(() => refreshWorkspace(true));
   assert(await page.locator("#workspaces").getByText("updated * ↑1", { exact: true }).isVisible());
@@ -4272,7 +4542,7 @@ test("workspace explorer groups repositories and keeps row status, actions, and 
   state.workspaces[1] = { ...second, name: first.name };
   await page.evaluate(() => refreshWorkspace(true));
   await rail.getByRole("button", { name: "Close Primary checkout · /fixture/two/api", exact: true }).press("Enter");
-  assert(await confirm.getByText("Stop the terminals in Primary checkout · /fixture/two/api.").isVisible());
+  assert(await confirm.getByText("Primary checkout · /fixture/two/api", { exact: true }).isVisible());
   state.workspaces.splice(1, 1);
   await page.evaluate(() => refreshWorkspace(true));
   await page.keyboard.press("Escape");
@@ -4337,7 +4607,7 @@ test("workspace chrome offers branch context, a collapsible rail and local Focus
   await divider.waitFor();
 
   await rail.getByRole("button", { name: "Worktree", exact: false }).click();
-  await page.getByRole("dialog", { name: "Worktrees" }).waitFor();
+  await page.getByRole("dialog", { name: "New Git Worktree", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await rail.getByRole("button", { name: "Worktree", exact: false }).waitFor();
   await page.setViewportSize({ width: 781, height: 440 });
@@ -4662,7 +4932,7 @@ test("a widget pane result selects the new pane in the initiating Settings view"
       id: "fixture", name: "Launch check", definition: {
         sources: [], rules: [],
         actions: [{ id: "check", label: "Start check", kind: "diff" }],
-        display: { elements: [{ kind: "button", action: "check" }] },
+        display: { primary_action: "check" },
       },
     }];
     await page.route("**/api/v2/actions/widget.activate", async (route) => {
@@ -4678,6 +4948,7 @@ test("a widget pane result selects the new pane in the initiating Settings view"
   await settings.getByRole("button", { name: "Start check" }).click();
   await settings.waitFor({ state: "hidden" });
   await page.getByTestId("terminal-output").getByText("Started runner output", { exact: false }).waitFor();
+  assert.equal(calls.find(({ request }) => request.action === "widget.activate").request.action_id, null);
   assert(calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === spawnedPane));
 });
 
@@ -4711,9 +4982,24 @@ test("template instantiation keeps the reference and separates displayed and oth
   const text = await pinned.textContent();
   assert(text.indexOf("First element") < text.indexOf("Show result"));
   assert(text.indexOf("Show result") < text.indexOf("Last element"));
+  const patch = "diff --git a/checks.txt b/checks.txt\n\n- pending\n+ verified\n+" + "a".repeat(300);
+  await page.route("**/api/v2/actions/widget.activate", async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.result = rpc("WidgetAction", {
+      Output: { label: "Action performed", level: "ok", details: [["Output", patch], ["Untracked files", "notes.txt"]] },
+    });
+    await route.fulfill({ response, json: payload });
+  }, { times: 1 });
   const action = pinned.getByRole("button", { name: "Show result" });
   await action.click();
   await result.getByText(/Action performed/).waitFor();
+  await result.getByRole("heading", { name: "Output", exact: true }).waitFor();
+  const console = result.locator("pre[aria-labelledby]");
+  assert.equal(await console.textContent(), patch);
+  assert.equal(await console.getAttribute("tabindex"), "0");
+  assert(await console.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert.deepEqual(await result.locator(".output-metadata > *").allTextContents(), ["Untracked files", "notes.txt"]);
   await result.getByRole("button", { name: "Close", exact: true }).click();
   assert(await action.evaluate((control) => document.activeElement === control));
   const { widget } = calls.find(({ request }) => request.action === "widget.create").request;
@@ -5307,6 +5593,33 @@ test("terminal launch, actions, and close use compact picker and confirmation ch
   assert(!calls.some(({ request }) => ["terminal.spawn", "terminal.close"].includes(request.action)));
 });
 
+test("workspace tools use compact modal chrome and keep touch controls reachable", async (t) => {
+  const { page } = await start(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const terminalTools = page.getByRole("button", { name: "Terminal actions", exact: true });
+  await terminalTools.click();
+  await page.getByRole("button", { name: "Preview workspace PNG", exact: true }).click();
+  const preview = page.getByRole("dialog", { name: "Preview workspace PNG" });
+  const title = preview.getByRole("heading", { name: "Preview workspace PNG" });
+  assert.deepEqual(await title.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.fontSize, style.fontWeight, node.offsetHeight];
+  }), ["14px", "400", 38]);
+  const load = preview.getByRole("button", { name: "Load preview" });
+  assert.equal((await load.boundingBox()).height, 34);
+  await page.keyboard.press("Escape");
+  await poll(() => terminalTools.evaluate((node) => node === document.activeElement));
+
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const journal = page.getByRole("dialog", { name: "Workspace activity" });
+  assert.equal(await journal.getByRole("heading").evaluate((node) => getComputedStyle(node).fontWeight), "400");
+
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert((await journal.boundingBox()).width <= 296);
+  assert((await journal.getByRole("button", { name: "Close", exact: true }).boundingBox()).height >= 44);
+  assert(await journal.evaluate((node) => node.scrollWidth <= node.clientWidth));
+});
+
 test("terminal controls spawn and replace panes, load a snapshot and render workspace PNG pixels", async (t) => {
   const { page, calls, state } = await start(t);
   state.snapshotFallback = true;
@@ -5536,6 +5849,8 @@ for (const scenario of ["manual refresh and unrelated results", "new definitions
     const pinned = page.getByRole("region", { name: "Pinned widgets", includeHidden: true });
     assert.match(await pinned.textContent(), new RegExp(fresh));
     if (scenario === "manual refresh and unrelated results") {
+      await settings.getByRole("group", { name: "Choose widget" })
+        .getByRole("button", { name: "Quality", exact: true }).click();
       const quality = cards.filter({ has: page.getByRole("heading", { name: "Quality", exact: true }) });
       assert.match(await quality.textContent(), /Cached quality/);
     }
@@ -5839,6 +6154,13 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   const cards = settings.getByRole("region", { name: "Workspace widgets" }).getByRole("article");
+  const chooser = settings.getByRole("group", { name: "Choose widget" });
+  const quality = chooser.getByRole("button", { name: "Quality", exact: true });
+  await quality.press("Enter");
+  assert.equal(await quality.getAttribute("aria-current"), "true");
+  assert(await quality.evaluate((node) => node === document.activeElement));
+  assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Quality"]);
+  await chooser.getByRole("button", { name: "Health", exact: true }).click();
   const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
   await health.getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
@@ -5851,7 +6173,10 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   const duplicate = cards.filter({ has: page.getByRole("heading", { name: "Build health copy", exact: true }) });
   await duplicate.getByRole("button", { name: "Move earlier" }).click();
   await settings.getByText("Widget moved.").waitFor();
-  assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Build health copy", "Build health", "Quality"]);
+  assert.deepEqual(await chooser.getByRole("button").allTextContents(), ["Build health copy", "Build health", "Quality"]);
+  const selectedCopy = chooser.getByRole("button", { name: "Build health copy", exact: true });
+  assert.equal(await selectedCopy.getAttribute("aria-current"), "true");
+  assert(await selectedCopy.evaluate((node) => node === document.activeElement));
 
   const resultCalls = calls.filter(({ request }) => request.action === "widget.results").length;
   await settings.getByRole("button", { name: "Refresh widget list" }).click();

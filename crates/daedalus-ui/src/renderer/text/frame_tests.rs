@@ -73,7 +73,7 @@ fn dialog_titles_and_actions_share_their_type_scale() {
     let settings = sizes(&mut frame, "Workspace settings", "Cancel");
     frame.state.settings.open = false;
     frame.state.worktree_modal.open();
-    let worktree = sizes(&mut frame, "New Git Worktree", "Cancel (Esc)");
+    let worktree = sizes(&mut frame, "New Git Worktree", "Cancel");
     assert_eq!(settings, worktree);
     assert!(settings[0] > settings[1]);
 }
@@ -85,8 +85,16 @@ fn preset_and_action_pickers_replace_the_previous_selection_and_empty_hint() {
     frame.state.picker.selected_index = 1;
     let labels = frame.labels(1200., 800.);
     assert_eq!(labels[0], "Add agent");
-    assert!(labels.contains(&format!("▸ {}", AgentPreset::ALL[1].label())));
-    assert!(labels.contains(&format!("  {}", AgentPreset::ALL[0].label())));
+    assert!(
+        labels
+            .iter()
+            .any(|label| label == AgentPreset::ALL[1].label())
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|label| label == AgentPreset::ALL[0].label())
+    );
     frame.state.picker.open = false;
     frame.state.action_palette.open = true;
     let labels = frame.labels(1200., 800.);
@@ -103,7 +111,7 @@ fn preset_and_action_pickers_replace_the_previous_selection_and_empty_hint() {
         ..Default::default()
     });
     let labels = frame.labels(1200., 800.);
-    assert_eq!(labels.last().unwrap(), "▸ Run tests · Runner F6");
+    assert_eq!(labels.last().unwrap(), "Run tests · Runner F6");
 }
 
 #[test]
@@ -196,6 +204,57 @@ fn search_frame_displays_query_case_and_received_empty_result() {
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
         ]
     );
+}
+
+#[test]
+fn runner_output_groups_metadata_and_output_in_compact_rows() {
+    let mut frame = Frame::new();
+    frame.state.settings.open_runner_failure(
+        frame.state.active_workspace_id.unwrap(),
+        daedalus_proto::FailureTrace {
+            pane_id: frame.state.focused_pane_id().unwrap(),
+            exit_code: 9,
+            command: Some("test".into()),
+            cwd: Some("/work".into()),
+            output: "Expected marker\nActual marker".into(),
+            captured_at_ms: 7,
+            git_branch: Some("work".into()),
+            git_diff_stat: Some("src/lib.rs | 2 +".into()),
+        },
+    );
+    let labels = frame.labels(1200., 800.);
+    assert!(labels.windows(2).any(|pair| pair == ["Exit status", "9"]));
+    let index = |name| labels.iter().position(|label| label == name).unwrap();
+    assert!(index("Branch") < index("Output"));
+    assert!(index("Output") < index("Expected marker"));
+    assert!(index("Actual marker") < index("Git diff"));
+    assert!(index("Git diff") < index("src/lib.rs | 2 +"));
+    let settings = &frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(1200., 800., 1.), 1.);
+    let body = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomDetail(5))
+        .unwrap()
+        .1;
+    assert!(body.height <= 26.);
+    let (quads, base) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &Theme::dark(),
+        1200.,
+        800.,
+        1.,
+        frame.renderer.cell_size(),
+    );
+    assert!(quads[base as usize..].iter().any(|quad| {
+        quad.rect[0] == body.x
+            && quad.rect[0] + quad.rect[2] == body.right()
+            && quad.rect[1] == body.y
+            && quad.rect[1] + quad.rect[3] >= body.bottom()
+            && quad.color == Theme::dark().bg_pane.to_array()
+    }));
+    assert!(labels.iter().any(|text| text == "Close"));
 }
 
 #[test]

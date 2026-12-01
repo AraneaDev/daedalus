@@ -1,9 +1,10 @@
 use super::{
-    ACTIONS, CLOSE, FAILURE_RECIPIENTS, LOCAL_ACTION, NEW_WORKSPACE, PICKER, SEARCH, SETTINGS,
-    SETUP_REVIEW, TerminalControls, WORKTREE,
+    ACTIONS, CLOSE, CLOSE_TERMINAL, FAILURE_RECIPIENTS, LOCAL_ACTION, NEW_WORKSPACE, PICKER,
+    SEARCH, SETTINGS, SETUP_REVIEW, TerminalControls, WORKTREE,
 };
 use super::{
-    close_workspace, local_action, search, settings, setup_review, workspace_form, worktree,
+    close_terminal, close_workspace, local_action, search, settings, setup_review, workspace_form,
+    worktree,
 };
 use accesskit::{Node, NodeId};
 use daedalus_ui::layout::Rect;
@@ -45,6 +46,9 @@ pub(super) fn append(
         }
         CLOSE => {
             close_workspace::append_fields(state, &mut node, nodes, width, height, scale, controls)
+        }
+        CLOSE_TERMINAL => {
+            close_terminal::append(state, &mut node, nodes, (width, height, scale), controls)
         }
         FAILURE_RECIPIENTS | PICKER | ACTIONS => {
             controls.append_choices(state, id, &mut node, nodes, (width, height, scale))

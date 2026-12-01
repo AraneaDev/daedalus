@@ -339,7 +339,7 @@ def exercise(binaries, scratch, screen):
             ui.shortcut("n")
             ui.wait_control(project_dialog)
             ui.key("Return")
-            ui.wait_control("Review environment")
+            ui.wait_control("Review setup")
             ui.click_control("Install here")
             until(
                 "tool installation", lambda: os.access(scratch / "bin/codex", os.X_OK)
@@ -352,7 +352,7 @@ def exercise(binaries, scratch, screen):
             until("agent launched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
             assert not (project / "test-runs").exists()
-            ui.wait_absent("Review environment")
+            ui.wait_absent("Review setup")
             ui.wait_control("Workspace orbit")
             ui.wait_control("Run tests")
             exercise_keyboard(ui)
@@ -421,7 +421,7 @@ def exercise(binaries, scratch, screen):
             ui.click_control("Appearance")
             ui.click_control("Spacious")
             ui.click_control("Flat surface")
-            ui.click_control("Add widget")
+            ui.click_control("Save widget")
             until(
                 "custom widget stored on the daemon",
                 lambda: (
@@ -627,8 +627,10 @@ def exercise_runner_failure(ui, project):
     ui.shortcut("u")
     ui.click_control("View failure · ", prefix=True)
     ui.wait_control("Runner failure")
-    ui.wait_control("Exit code · 9")
-    ui.wait_control("Output · parity runner failure")
+    ui.wait_control("Exit status · 9")
+    ui.wait_control("Output")
+    ui.wait_control("parity runner failure")
+    ui.wait_control("Forward failure")
     ui.click_control("Close")
     ui.wait_absent("Runner failure")
 

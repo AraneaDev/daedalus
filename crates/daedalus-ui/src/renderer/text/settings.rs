@@ -3,6 +3,7 @@ use super::{
     TextRenderer, Theme,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
+use crate::settings::{Control, OutputRow};
 
 impl TextRenderer {
     pub(super) fn build_settings_items(&mut self, state: &AppState, theme: &Theme, w: f32, h: f32) {
@@ -11,19 +12,30 @@ impl TextRenderer {
         let dialog = &state.settings;
         let layout = dialog.layout(modal, dpi);
         let scale = layout.unit;
-        let title_icon = Rect::new(
-            layout.title.x + 11.0 * scale,
-            layout.title.y,
-            14.0 * scale,
-            layout.title.height,
-        );
-        self.modal_icon(
-            WorkbenchIcon::Settings,
-            title_icon,
-            14.0 * scale,
-            theme.text_primary,
-        );
-        let title_indent = 21.0 * scale;
+        let widget_editor = dialog.widget_editor_page().is_some();
+        let title = if widget_editor {
+            Rect {
+                x: layout.title.x - 16. * scale,
+                width: layout.title.width + 16. * scale,
+                ..layout.title
+            }
+        } else {
+            layout.title
+        };
+        let title_icon = Rect::new(title.x + 11.0 * scale, title.y, 14.0 * scale, title.height);
+        if !dialog.is_standalone_output() {
+            self.modal_icon(
+                WorkbenchIcon::Settings,
+                title_icon,
+                14.0 * scale,
+                theme.text_primary,
+            );
+        }
+        let title_indent = if dialog.is_standalone_output() {
+            0.
+        } else {
+            21. * scale
+        };
         let glyph_width =
             self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
@@ -48,9 +60,9 @@ impl TextRenderer {
         line(
             dialog.dialog_title(),
             Rect {
-                x: layout.title.x + title_indent,
-                width: (layout.title.width - title_indent).max(0.0),
-                ..layout.title
+                x: title.x + title_indent,
+                width: (title.width - title_indent).max(0.0),
+                ..title
             },
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
@@ -142,6 +154,52 @@ impl TextRenderer {
             );
         }
         for &(c, r) in &layout.controls {
+            if let Control::CustomDetail(index) = c
+                && let Some(row) = dialog.output_row(index)
+            {
+                match row {
+                    OutputRow::Metadata(caption, value) => {
+                        let width = (152. * scale).min(r.width * 0.42);
+                        line(
+                            caption,
+                            Rect { width, ..r },
+                            CHROME_SUB_FONT_SIZE_LOGICAL,
+                            theme.text_muted,
+                            false,
+                            false,
+                        );
+                        line(
+                            value,
+                            Rect {
+                                x: r.x + width,
+                                width: r.width - width,
+                                ..r
+                            },
+                            CHROME_FONT_SIZE_LOGICAL,
+                            theme.text_primary,
+                            false,
+                            false,
+                        );
+                    }
+                    OutputRow::Heading(title) => line(
+                        title,
+                        r,
+                        CHROME_FONT_SIZE_LOGICAL,
+                        theme.text_primary,
+                        true,
+                        false,
+                    ),
+                    OutputRow::Code(text) => line(
+                        text,
+                        r,
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_primary,
+                        false,
+                        false,
+                    ),
+                }
+                continue;
+            }
             let active = dialog.focus == c || dialog.page_selected(c);
             if c.is_settings_navigation() {
                 let in_rail = layout.rail.is_some();
@@ -228,6 +286,19 @@ impl TextRenderer {
                 continue;
             }
             let mut label = dialog.label(c);
+            if widget_editor && r.width < 150. * scale {
+                use crate::settings::Control::*;
+                label = match c {
+                    CustomBack if r.width < 140. * scale => "Back".into(),
+                    CustomPreview if r.width < 115. * scale => "Preview".into(),
+                    CustomSave if r.width < 105. * scale => "Save".into(),
+                    CustomDiscardDefinition if r.width < 115. * scale => "Discard".into(),
+                    CustomDiscardDefinition => "Discard JSON".into(),
+                    CustomApplyDefinition if r.width < 115. * scale => "Apply".into(),
+                    CustomApplyDefinition => "Apply draft".into(),
+                    _ => label,
+                };
+            }
             if matches!(
                 c,
                 crate::settings::Control::ServiceWidget | crate::settings::Control::RunnerWidget
@@ -252,13 +323,21 @@ impl TextRenderer {
             line(
                 &label,
                 r,
-                CHROME_FONT_SIZE_LOGICAL,
+                if read_only {
+                    CHROME_FONT_SIZE_LOGICAL
+                } else {
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL
+                },
                 color,
                 false,
                 !read_only,
             );
         }
-        let hint = dialog.hint();
+        let hint = if dialog.is_standalone_output() {
+            dialog.error.as_deref().unwrap_or_default()
+        } else {
+            dialog.hint()
+        };
         if !hint.is_empty() {
             line(
                 hint,

@@ -1,5 +1,5 @@
 use super::{DaedalusApp, ViewportMetrics};
-use daedalus_ui::input::UiAction;
+use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
     action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
@@ -77,6 +77,11 @@ fn handle_overlay_click(
         if !modal.contains(x, y) {
             state.action_palette.close();
             OverlayClick::Redraw
+        } else if state.action_palette.global
+            && daedalus_ui::layout::overlays::command_palette_query_rect(modal, scale)
+                .contains(x, y)
+        {
+            OverlayClick::Action(UiAction::CommandPaletteFocusQuery)
         } else if let Some(index) = clicked_item(modal, visible) {
             state.action_palette.selected_index = index;
             OverlayClick::ConfirmAction
@@ -128,6 +133,16 @@ fn handle_overlay_click(
     } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
         let modal = close_workspace_modal_rect(width, height, scale);
         OverlayClick::Action(close_modal_click(modal, &state.close_modal, scale, x, y))
+    } else if overlay == Some(ActiveOverlay::CloseTerminal) {
+        let (_, [cancel, confirm]) =
+            daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
+        if cancel.contains(x, y) {
+            OverlayClick::Action(UiAction::TerminalClose(TerminalCloseAction::Cancel))
+        } else if confirm.contains(x, y) {
+            OverlayClick::Action(UiAction::TerminalClose(TerminalCloseAction::Confirm))
+        } else {
+            OverlayClick::Consumed
+        }
     } else {
         return None;
     };
@@ -319,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_close_modal_targets_match_their_keyboard_actions() {
+    fn compact_close_modal_targets_fit_and_keep_direct_mouse_actions() {
         use winit::keyboard::{Key, NamedKey};
         let mut app_state = AppState::new();
         app_state.close_modal.open = true;
@@ -347,7 +362,6 @@ mod tests {
                 (worktree, Key::Character("w".into())),
                 (force, Key::Character("f".into())),
                 (cancel, Key::Named(NamedKey::Escape)),
-                (confirm, Key::Named(NamedKey::Enter)),
             ] {
                 assert!(
                     target.width > 0.0 && target.height > 0.0 && target.bottom() <= modal.bottom()
@@ -374,6 +388,19 @@ mod tests {
                     keyboard
                 );
             }
+            assert!(
+                confirm.width > 0.0 && confirm.height > 0.0 && confirm.bottom() <= modal.bottom()
+            );
+            assert_eq!(
+                close_modal_click(
+                    modal,
+                    &state,
+                    scale,
+                    confirm.x + confirm.width / 2.0,
+                    confirm.y + confirm.height / 2.0
+                ),
+                UiAction::CloseModalConfirm
+            );
             state.toggle_worktree();
             assert_eq!(
                 close_modal_click(modal, &state, scale, force.x + 1.0, force.y + 1.0),

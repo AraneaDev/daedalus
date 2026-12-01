@@ -1,4 +1,4 @@
-use super::{UiAction, is_primary_shift_char};
+use super::{TerminalCloseAction, UiAction, is_primary_shift_char};
 use crate::state::ActiveOverlay;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -27,9 +27,35 @@ pub(super) fn translate(
             Key::Named(NamedKey::Enter) if mods.control_key() && !mods.alt_key() => {
                 UiAction::DecideLocalAction(true)
             }
+            _ if mods.control_key() || mods.alt_key() || mods.super_key() => UiAction::Ignore,
+            Key::Named(NamedKey::Tab) => UiAction::FocusLocalAction(None),
+            Key::Named(NamedKey::ArrowLeft) => UiAction::FocusLocalAction(Some(false)),
+            Key::Named(NamedKey::ArrowRight) => UiAction::FocusLocalAction(Some(true)),
+            Key::Named(NamedKey::ArrowUp) => UiAction::ScrollLocalAction(-1),
+            Key::Named(NamedKey::ArrowDown) => UiAction::ScrollLocalAction(1),
+            Key::Named(NamedKey::PageUp) => UiAction::ScrollLocalAction(-6),
+            Key::Named(NamedKey::PageDown) => UiAction::ScrollLocalAction(6),
+            Key::Named(NamedKey::Home) => UiAction::ScrollLocalAction(isize::MIN),
+            Key::Named(NamedKey::End) => UiAction::ScrollLocalAction(isize::MAX),
+            Key::Named(NamedKey::Enter | NamedKey::Space) => UiAction::ActivateLocalAction,
             _ => UiAction::Ignore,
         },
         ActiveOverlay::CloseWorkspace => translate_close_modal_key(key, mods),
+        ActiveOverlay::CloseTerminal => {
+            let action = match key {
+                Key::Named(NamedKey::Escape) => TerminalCloseAction::Cancel,
+                Key::Named(NamedKey::Tab) => TerminalCloseAction::CycleFocus,
+                Key::Named(NamedKey::ArrowLeft) => TerminalCloseAction::Focus(false),
+                Key::Named(NamedKey::ArrowRight) => TerminalCloseAction::Focus(true),
+                Key::Named(NamedKey::Enter | NamedKey::Space) => TerminalCloseAction::Activate,
+                _ => return UiAction::Ignore,
+            };
+            if mods.control_key() || mods.alt_key() || mods.super_key() {
+                UiAction::Ignore
+            } else {
+                UiAction::TerminalClose(action)
+            }
+        }
         ActiveOverlay::Search => translate_search_key(key, text, mods, is_macos),
         ActiveOverlay::ActionPalette => {
             let command = translate_palette_key(key, mods, is_macos);
@@ -41,6 +67,7 @@ pub(super) fn translate(
                 return command;
             }
             match key {
+                Key::Named(NamedKey::Tab) => UiAction::CommandPaletteCycleFocus,
                 Key::Named(NamedKey::Backspace) => UiAction::CommandPaletteBackspace,
                 Key::Named(NamedKey::Space) => UiAction::CommandPaletteText(" ".into()),
                 Key::Named(_) => UiAction::Ignore,
@@ -149,7 +176,9 @@ fn translate_close_modal_key(key: &Key, mods: ModifiersState) -> UiAction {
         return UiAction::Ignore;
     }
     match key {
-        Key::Named(NamedKey::Enter) => UiAction::CloseModalConfirm,
+        Key::Named(NamedKey::Tab) => UiAction::CloseModalCycleFocus(mods.shift_key()),
+        Key::Named(NamedKey::Enter | NamedKey::Space) => UiAction::CloseModalActivate,
+        Key::Character(ch) if ch == " " => UiAction::CloseModalActivate,
         Key::Named(NamedKey::Escape) => UiAction::CloseModalCancel,
         Key::Character(ch) => {
             if ch.eq_ignore_ascii_case("c") {

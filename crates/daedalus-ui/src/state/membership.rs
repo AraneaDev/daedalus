@@ -21,6 +21,13 @@ impl AppState {
             .flat_map(|ws| ws.panes.iter().copied())
             .collect();
         self.panes.retain(|id, _| live_panes.contains(id));
+        if self
+            .terminal_close_modal
+            .target
+            .is_some_and(|id| !live_panes.contains(&id))
+        {
+            self.terminal_close_modal.close();
+        }
         self.session_names.retain(|id, _| live_panes.contains(id));
         if self
             .search
@@ -70,6 +77,13 @@ impl AppState {
         let ws = self.cache_workspace(ws);
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
+        if self
+            .terminal_close_modal
+            .target
+            .is_some_and(|id| !self.panes.contains_key(&id))
+        {
+            self.terminal_close_modal.close();
+        }
         self.session_names
             .retain(|id, _| self.panes.contains_key(id));
         let ws_id = ws.id;

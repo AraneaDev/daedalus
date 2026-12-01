@@ -486,6 +486,7 @@ impl SettingsDialog {
             }
             CustomTemplate
             | CustomAdvanced
+            | CustomDiscardDefinition
             | CustomApplyDefinition
             | CustomOutput
             | CustomPrimaryAction
@@ -494,8 +495,6 @@ impl SettingsDialog {
             | DensityChoice(_)
             | SurfaceChoice(_)
             | StatusChoice(_)
-            | CustomAppearance
-            | CustomAppearanceBack
             | CustomDensity
             | CustomSurface
             | CustomStatusPresentation

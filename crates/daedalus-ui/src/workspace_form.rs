@@ -353,7 +353,7 @@ impl WorkspaceForm {
             Control::Folder => ("Folder", &self.folder),
             Control::Cancel if self.submitting => return "Dismiss".into(),
             Control::Cancel => return "Cancel".into(),
-            Control::Save => return "Review environment".into(),
+            Control::Save => return "Review setup".into(),
             Control::CreateOnly => return "Create only".into(),
             Control::Recent(i) => return self.recent_label(i, columns, unix_now()),
         };

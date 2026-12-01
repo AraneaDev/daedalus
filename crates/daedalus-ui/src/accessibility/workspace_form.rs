@@ -96,7 +96,7 @@ pub(super) fn workspace_fields(
             Control::Folder => "Folder",
             Control::Cancel if form.submitting() => "Dismiss",
             Control::Cancel => "Cancel",
-            Control::Save => "Review environment",
+            Control::Save => "Review setup",
             Control::CreateOnly => "Create workspace only",
             Control::Recent(_) => "",
         };

@@ -1,4 +1,5 @@
 use super::{Control, SettingsDialog};
+use crate::settings::OutputRow;
 use Control::*;
 use daedalus_proto::workbench::{WidgetDefinition, WidgetElement, WidgetResult};
 use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
@@ -38,6 +39,8 @@ impl SettingsDialog {
     pub(super) fn detail_label(&self, control: Control) -> Option<String> {
         Some(match control {
             CustomRefresh => "Refresh widget".into(),
+            CustomDetailPrev if self.is_standalone_output() => "Previous".into(),
+            CustomDetailNext if self.is_standalone_output() => "Next".into(),
             CustomDetailPrev => "‹ Previous lines".into(),
             CustomDetailNext => "Next lines ›".into(),
             CustomActionPrev => "‹ Previous actions".into(),
@@ -149,7 +152,44 @@ impl SettingsDialog {
         self.composed_details().nth(index).is_some()
     }
 
+    fn output_rows(&self) -> impl Iterator<Item = OutputRow<'_>> {
+        self.custom
+            .preview
+            .iter()
+            .flat_map(|result| &result.details)
+            .flat_map(|(label, value)| {
+                let code = value.contains('\n')
+                    || (self.output_runner.is_some()
+                        && matches!(label.as_str(), "Output" | "Git diff"));
+                let header = if code {
+                    (!value.is_empty()).then_some(OutputRow::Heading(label))
+                } else {
+                    Some(OutputRow::Metadata(label, value))
+                };
+                header
+                    .into_iter()
+                    .chain(value.lines().filter(move |_| code).map(OutputRow::Code))
+            })
+    }
+
+    pub(crate) fn output_row(&self, index: usize) -> Option<OutputRow<'_>> {
+        if !self.is_standalone_output() {
+            return None;
+        }
+        self.output_rows().nth(index)
+    }
+
+    pub fn is_output_heading(&self, control: Control) -> bool {
+        matches!(control, CustomDetail(index) if matches!(self.output_row(index), Some(OutputRow::Heading(_))))
+    }
+
     fn detail_line(&self, index: usize) -> Option<String> {
+        if self.is_standalone_output() {
+            return self.output_row(index).map(|row| match row {
+                OutputRow::Metadata(label, value) => format!("{label} · {value}"),
+                OutputRow::Heading(text) | OutputRow::Code(text) => text.to_owned(),
+            });
+        }
         let mut composed = self.composed_details();
         let count = self.composed_details().count();
         let result = self.custom.preview.as_ref();
@@ -182,6 +222,9 @@ impl SettingsDialog {
     }
 
     pub(in crate::settings) fn detail_line_count(&self) -> usize {
+        if self.is_standalone_output() {
+            return self.output_rows().count();
+        }
         if self.custom.sharing {
             return self.custom.import_lines().len();
         }
@@ -196,7 +239,13 @@ impl SettingsDialog {
     }
 
     pub(in crate::settings) fn detail_page_size(&self) -> usize {
-        if self.custom.sharing { 6 } else { 8 }
+        if self.is_standalone_output() {
+            20
+        } else if self.custom.sharing {
+            6
+        } else {
+            8
+        }
     }
 
     pub(in crate::settings) fn append_detail_rows(&self, rows: &mut Vec<Vec<Control>>) {

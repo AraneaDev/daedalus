@@ -283,7 +283,7 @@
       </section>
     </main>
   </div>
-  <section id="pinned-widgets" aria-label="Pinned widgets" hidden></section>
+  <section id="pinned-widgets" aria-label="Pinned widgets" tabindex="-1" hidden></section>
   <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
 
   <dialog id="commands" aria-labelledby="commands-heading" data-testid="command-palette">
@@ -324,13 +324,13 @@
         <summary>Advanced workspace options</summary>
         <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
         <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
-        <button id="create-pending" type="submit" data-agent-action="workspace.create">Open and set up later</button>
+        <button id="create-pending" type="button" data-agent-action="workspace.create">Open and set up later</button>
       </details>
       <p id="create-status" role="status"></p>
       <div class="dialog-actions">
         <button id="cancel-create" type="button" data-close>Cancel</button>
-        <button id="create-defaults" type="submit" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
-        <button id="create-empty" type="submit" data-agent-action="workspace.create_manual">Create only</button>
+        <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
+        <button id="create-empty" type="button" data-agent-action="workspace.create_manual">Create only</button>
         <button id="submit-create" class="primary" type="submit" data-agent-action="setup.inspect">Review setup</button>
       </div>
     </form>
@@ -381,9 +381,9 @@
   </dialog>
 
   <dialog id="worktrees" aria-labelledby="worktrees-heading">
-    <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">Worktrees</h2>
+    <h2 id="worktrees-heading" class="dialog-icon" data-icon="branch">New Git Worktree</h2>
     <form id="worktree-form" class="workspace-composer" data-agent-action="worktree.create">
-      <div class="workspace-composer-field">
+      <div class="worktree-branch-field">
         <label for="branch">Branch</label>
         <input id="branch" type="text" required autofocus>
       </div>
@@ -405,11 +405,13 @@
     </form>
   </dialog>
 
-  <dialog id="workspace-close-dialog" aria-labelledby="workspace-close-heading">
+  <dialog id="workspace-close-dialog" aria-labelledby="workspace-close-heading" aria-describedby="close-workspace-target">
     <h2 id="workspace-close-heading" class="dialog-icon" data-icon="close">Close workspace?</h2>
-    <p id="close-workspace-name"></p>
+    <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
+    <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
     <form id="workspace-close-form" data-agent-action="workspace.close">
       <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down"> Stop Compose services</label>
+      <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
       <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree"> Remove Git worktree</label>
       <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree"> Confirm removal of a worktree with local changes</label>
       <p id="workspace-close-status" role="status"></p>
@@ -475,24 +477,27 @@
   </dialog>
 
   <dialog id="failure-dialog" class="tool-output-dialog" aria-labelledby="failure-heading">
-    <h2 id="failure-heading">Runner failure</h2>
-    <p id="failure-status" role="status"></p>
-    <dl id="failure-metadata" class="output-metadata" hidden></dl>
-    <section id="failure-output-section" aria-labelledby="failure-output-heading" hidden>
-      <h3 id="failure-output-heading">Output</h3>
-      <pre id="failure-output" aria-labelledby="failure-output-heading" tabindex="0"></pre>
-    </section>
-    <section id="failure-diff-section" aria-labelledby="failure-diff-heading" hidden>
-      <h3 id="failure-diff-heading">Git diff</h3>
-      <pre id="failure-diff" aria-labelledby="failure-diff-heading" tabindex="0"></pre>
-    </section>
+    <header>
+      <h2 id="failure-heading">Runner failure</h2>
+      <button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close" autofocus></button>
+    </header>
+    <div class="tool-output-content">
+      <p id="failure-status" role="status"></p>
+      <dl id="failure-metadata" class="output-metadata" hidden></dl>
+      <section id="failure-output-section" aria-labelledby="failure-output-heading" hidden>
+        <h3 id="failure-output-heading">Output</h3>
+        <pre id="failure-output" aria-labelledby="failure-output-heading" tabindex="0"></pre>
+      </section>
+      <section id="failure-diff-section" aria-labelledby="failure-diff-heading" hidden>
+        <h3 id="failure-diff-heading">Git diff</h3>
+        <pre id="failure-diff" aria-labelledby="failure-diff-heading" tabindex="0"></pre>
+      </section>
+    </div>
     <form id="failure-form" data-agent-action="terminal.forward_failure">
-      <label for="failure-agent">Send to agent</label>
-      <select id="failure-agent" required></select>
-      <div class="dialog-actions">
-        <button type="button" data-close>Close</button>
-        <button type="submit" id="forward-failure" class="primary">Forward failure</button>
+      <div class="workspace-composer-field">
+        <label for="failure-agent">Send to agent</label><select id="failure-agent" required></select>
       </div>
+      <button type="submit" id="forward-failure" class="primary">Forward failure</button>
     </form>
   </dialog>
 
@@ -579,6 +584,7 @@
           <button id="load-widget-results" type="button" data-agent-action="widget.results">Refresh widget list</button>
           <button id="open-settings-sharing" type="button" aria-controls="settings-sharing" data-agent-action="sharing.repo_status">Import / export</button>
         </div>
+        <div id="widget-settings-picker" role="group" aria-label="Choose widget" hidden></div>
         <div id="widget-settings-list" class="product-list"></div>
       </section>
       <section id="settings-sharing" aria-labelledby="sharing-heading" hidden>
@@ -639,6 +645,38 @@
         <p id="diagnostics-status" role="status"></p>
         <div id="diagnostic-results" data-agent-action="session.inspect"></div>
       </section>
+      <section id="settings-status-editor" aria-labelledby="status-editor-heading" hidden>
+        <h3 id="status-editor-heading">Publish workspace status</h3>
+        <p class="diagnostics-description">Workspace status appears in navigation.</p>
+        <form id="publish-status-form" class="workspace-status-form" data-agent-action="status.publish">
+          <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" required></div>
+          <div class="workspace-composer-field"><label for="external-status-label">Label</label><input id="external-status-label" type="text" required></div>
+          <div class="workspace-composer-field"><label for="external-status-detail">Detail</label><input id="external-status-detail" type="text"></div>
+          <div class="workspace-status-actions">
+            <div class="workspace-composer-field">
+              <label for="external-status-level">Level</label>
+              <select id="external-status-level"><option value="info">Info</option><option value="ok">OK</option><option value="warn">Warning</option><option value="error">Error</option></select>
+            </div>
+            <button id="submit-external-status" type="submit">Publish status</button>
+            <button id="clear-external-status-source" type="button" data-agent-action="status.clear">Clear source</button>
+          </div>
+        </form>
+        <form id="agent-state-form" class="workspace-status-form" data-agent-action="status.set_agent">
+          <div class="workspace-status-actions">
+            <div class="workspace-composer-field"><label for="status-agent-pane">Agent terminal</label><select id="status-agent-pane" required></select></div>
+            <div class="workspace-composer-field">
+              <label for="status-agent-state">Agent state</label>
+              <select id="status-agent-state"><option value="idle">Idle</option><option value="thinking">Thinking</option><option value="waiting_for_approval">Waiting for approval</option><option value="error">Error</option></select>
+            </div>
+            <button id="submit-agent-state" type="submit">Set agent state</button>
+          </div>
+        </form>
+        <p id="status-editor-feedback" role="status"></p>
+        <section class="workspace-status-sources" aria-labelledby="workspace-status-sources-heading">
+          <h4 id="workspace-status-sources-heading">External statuses</h4>
+          <div id="clear-status-controls" class="button-list" data-agent-action="status.clear"></div>
+        </section>
+      </section>
       <section id="settings-templates" aria-label="Widget template library" hidden>
         <h3>Widget templates</h3>
         <div class="controls">
@@ -658,6 +696,7 @@
       <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" hidden>Save &amp; launch</button>
     </footer>
     <footer id="diagnostics-footer" class="dialog-actions" hidden>
+      <button id="status-editor-back" type="button" hidden>Back</button>
       <button type="button" data-close>Cancel</button>
     </footer>
     <footer id="sharing-footer" class="dialog-actions" hidden>
@@ -678,23 +717,55 @@
       <div id="widget-editor-content">
         <section id="widget-editor-definition" data-widget-page="definition">
           <h3>Definition</h3>
-          <label for="widget-name">Widget name</label><input id="widget-name" type="text" required autofocus>
+          <label class="workspace-composer-field"><span>Widget name</span><input id="widget-name" type="text" required autofocus></label>
           <label class="checkbox" id="widget-pinned-label"><input id="widget-pinned" type="checkbox"> Pin to workspace</label>
+          <p id="widget-quick-source-note" hidden>Edit this widget's sources in Advanced.</p>
+          <fieldset id="widget-quick-source" class="widget-definition-grid">
+            <legend class="sr-only">Source</legend>
+            <label class="workspace-composer-field"><span>Executable</span><input id="widget-executable" type="text"></label>
+            <label class="workspace-composer-field"><span>Published status key</span><input id="widget-published-key" type="text"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span>Arguments (JSON)</span><input id="widget-arguments" type="text" spellcheck="false"></label>
+            <label class="workspace-composer-field"><span>Refresh seconds</span><input id="widget-refresh-seconds" type="number" min="1" max="4294967295"></label>
+            <label class="workspace-composer-field"><span id="widget-command-output-label">Output</span>
+              <select id="widget-command-output" aria-labelledby="widget-command-output-label"><option value="exit_status">Exit status</option><option value="text">Text</option><option value="json">JSON</option><option value="widget_result">Widget result</option></select>
+            </label>
+          </fieldset>
+          <div class="widget-definition-grid">
+            <label class="workspace-composer-field widget-definition-wide"><span>Bar fields</span><input id="widget-bar-fields" type="text" placeholder="source:field"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span>Detail fields</span><input id="widget-detail-fields" type="text" placeholder="source:field"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span>Open URL</span><input id="widget-open-url" type="url"></label>
+            <label class="workspace-composer-field widget-definition-wide"><span id="widget-on-click-label">On click</span><select id="widget-on-click" aria-labelledby="widget-on-click-label"></select></label>
+          </div>
         </section>
         <section id="widget-editor-appearance" data-widget-page="appearance" hidden>
           <h3>Appearance</h3>
-          <div class="form-grid">
-            <label for="widget-style">Style</label>
-            <select id="widget-style"><option value="badge">Badge</option><option value="button">Button</option><option value="led">LED</option></select>
-            <label for="widget-icon">Icon</label><input id="widget-icon" type="text">
-            <label for="widget-accent">Accent (#RRGGBB)</label><input id="widget-accent" type="text" pattern="#[0-9a-fA-F]{6}">
-            <label for="widget-width">Preferred width</label><input id="widget-width" type="number" min="110" max="1024">
-            <label for="widget-density">Density</label>
-            <select id="widget-density"><option value="compact">Compact</option><option value="standard">Standard</option><option value="spacious">Spacious</option></select>
-            <label for="widget-surface">Surface</label>
-            <select id="widget-surface"><option value="automatic">Automatic</option><option value="flat">Flat</option><option value="outline">Outline</option></select>
-            <label for="widget-status-option">Status display</label>
-            <select id="widget-status-option"><option value="light_and_text">Light and text</option><option value="light">Light</option><option value="text">Text</option></select>
+          <section aria-label="Appearance preview"><div id="widget-appearance-preview"></div></section>
+          <div class="widget-appearance-options">
+            <fieldset><legend>Style</legend>
+              <label><input type="radio" name="widget-style" value="badge" checked><span>Badge</span></label>
+              <label><input type="radio" name="widget-style" value="button"><span>Button</span></label>
+              <label><input type="radio" name="widget-style" value="led"><span>LED</span></label>
+            </fieldset>
+            <fieldset><legend>Density</legend>
+              <label><input type="radio" name="widget-density" value="compact"><span>Compact</span></label>
+              <label><input type="radio" name="widget-density" value="standard" checked><span>Standard</span></label>
+              <label><input type="radio" name="widget-density" value="spacious"><span>Spacious</span></label>
+            </fieldset>
+            <fieldset><legend>Surface</legend>
+              <label><input type="radio" name="widget-surface" value="automatic" checked><span>Automatic surface</span></label>
+              <label><input type="radio" name="widget-surface" value="flat"><span>Flat surface</span></label>
+              <label><input type="radio" name="widget-surface" value="outline"><span>Outline surface</span></label>
+            </fieldset>
+            <fieldset><legend>Status display</legend>
+              <label><input type="radio" name="widget-status-option" value="light_and_text" checked><span>Light + text</span></label>
+              <label><input type="radio" name="widget-status-option" value="light"><span>Light only</span></label>
+              <label><input type="radio" name="widget-status-option" value="text"><span>Text only</span></label>
+            </fieldset>
+          </div>
+          <div class="widget-definition-grid">
+            <label class="workspace-composer-field widget-definition-wide"><span>Accent (#RRGGBB)</span><input id="widget-accent" type="text" pattern="#[0-9a-fA-F]{6}"></label>
+            <label class="workspace-composer-field"><span>Icon</span><input id="widget-icon" type="text"></label>
+            <label class="workspace-composer-field"><span>Preferred width</span><input id="widget-width" type="number" min="110" max="1024"></label>
           </div>
         </section>
         <section id="widget-editor-elements" data-widget-page="elements" hidden>
@@ -728,27 +799,7 @@
 
   <dialog id="widget-result-dialog" class="tool-output-dialog" aria-labelledby="widget-result-heading">
     <header><h2 id="widget-result-heading">Widget output</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
-    <div id="widget-action-result"></div>
-  </dialog>
-
-  <dialog id="status-editor" aria-labelledby="status-editor-heading">
-    <header><h2 id="status-editor-heading">Manage status</h2><button type="button" data-close>Close</button></header>
-    <p id="status-editor-feedback" role="status"></p>
-    <form id="publish-status-form" data-agent-action="status.publish">
-      <label for="external-status-source">Source</label><input id="external-status-source" type="text" required>
-      <label for="external-status-level">Level</label>
-      <select id="external-status-level"><option value="info">Info</option><option value="ok">OK</option><option value="warn">Warning</option><option value="error">Error</option></select>
-      <label for="external-status-label">Label</label><input id="external-status-label" type="text" required>
-      <label for="external-status-detail">Detail</label><input id="external-status-detail" type="text">
-      <button type="submit">Publish status</button>
-    </form>
-    <div id="clear-status-controls" class="button-list" data-agent-action="status.clear"></div>
-    <form id="agent-state-form" data-agent-action="status.set_agent">
-      <label for="status-agent-pane">Agent terminal</label><select id="status-agent-pane" required></select>
-      <label for="status-agent-state">Agent state</label>
-      <select id="status-agent-state"><option value="idle">Idle</option><option value="thinking">Thinking</option><option value="waiting_for_approval">Waiting for approval</option><option value="error">Error</option></select>
-      <button id="submit-agent-state" type="submit">Set agent state</button>
-    </form>
+    <div id="widget-action-result" class="tool-output-content"></div>
   </dialog>
 
   <dialog id="workspace-journal" aria-labelledby="journal-heading">

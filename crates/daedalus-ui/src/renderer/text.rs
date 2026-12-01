@@ -35,8 +35,9 @@ const CHROME_SUB_FONT_SIZE_LOGICAL: f32 = 12.0;
 const CHROME_SUB_LINE_HEIGHT_LOGICAL: f32 = 16.0;
 const CHROME_BADGE_FONT_SIZE_LOGICAL: f32 = CHROME_SUB_FONT_SIZE_LOGICAL;
 const CHROME_BADGE_LINE_HEIGHT_LOGICAL: f32 = CHROME_SUB_LINE_HEIGHT_LOGICAL;
-const MODAL_TITLE_FONT_SIZE_LOGICAL: f32 = 18.0;
-const MODAL_TITLE_LINE_HEIGHT_LOGICAL: f32 = 24.0;
+const MODAL_TITLE_FONT_SIZE_LOGICAL: f32 = 14.0;
+const MODAL_TITLE_LINE_HEIGHT_LOGICAL: f32 = 19.0;
+const MODAL_BUTTON_FONT_SIZE_LOGICAL: f32 = 13.0;
 
 const PREFERRED_MONO_FAMILIES: [&str; 3] = ["JetBrains Mono", "Cascadia Mono", "DejaVu Sans Mono"];
 
@@ -266,6 +267,7 @@ pub struct TextRenderer {
     modal_items: Vec<ChromeTextItem>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
+    pub(super) local_prompt_scroll_limit: usize,
     pub(super) recap_drawn: bool,
     pub(super) recap_targets: Vec<(Rect, crate::recap::RecapEntry)>,
 }
@@ -333,6 +335,7 @@ impl TextRenderer {
             modal_items: Vec::new(),
             modal_glyphs: Vec::new(),
             has_modal_text: false,
+            local_prompt_scroll_limit: 0,
             recap_drawn: false,
             recap_targets: Vec::new(),
         }
@@ -634,6 +637,7 @@ impl TextRenderer {
         let (screen_w, screen_h) = screen_size;
         self.modal_items.clear();
         self.modal_glyphs.clear();
+        self.local_prompt_scroll_limit = 0;
         let preview = layout
             .preview_panel(state, self.scale_factor)
             .map(|rect| (rect, "×  Image preview"))
@@ -666,9 +670,17 @@ impl TextRenderer {
             } else if overlay == Some(ActiveOverlay::Worktree) {
                 self.build_worktree_modal_items(state, theme, screen_w, screen_h);
             } else if let Some(prompt) = &state.local_prompt {
-                self.build_local_action_items(prompt, theme, screen_w, screen_h);
+                self.build_local_action_items(
+                    prompt,
+                    state.local_prompt_scroll,
+                    theme,
+                    screen_w,
+                    screen_h,
+                );
             } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
                 self.build_close_modal_items(state, theme, screen_w, screen_h);
+            } else if overlay == Some(ActiveOverlay::CloseTerminal) {
+                self.build_close_terminal_items(state, theme, screen_w, screen_h);
             } else if let Some(ref search) = state.search {
                 self.build_search_bar_items(search, state, layout, theme);
             } else if let Some((panel, label)) = preview {

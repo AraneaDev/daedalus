@@ -183,6 +183,19 @@ impl DaedalusApp {
                 self.copy_diagnostics();
                 return;
             }
+            SettingsAction::ForwardRunnerFailure(workspace, runner) => {
+                match self.state.failure_recipient_choices_for(workspace, runner) {
+                    Ok(choices) => {
+                        self.state.settings.open = false;
+                        self.offer_failure_recipients(choices);
+                    }
+                    Err(message) => {
+                        self.state.settings.error = Some(message.into());
+                        self.request_redraw();
+                    }
+                }
+                return;
+            }
             SettingsAction::NextTheme => {
                 self.next_theme();
                 return;

@@ -72,6 +72,13 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
             picker_item_rect(modal, index, metrics.scale_factor),
         );
         if zoomed {
+            assert!(w.idle());
+            let (_, [_, confirm]) = daedalus_ui::layout::overlays::confirmation_rects(
+                metrics.size.width as f32,
+                metrics.size.height as f32,
+                metrics.scale_factor,
+            );
+            click(&mut w.app, metrics, confirm);
             assert!(matches!(w.command(), UiCommand::ClosePane(pane) if pane == agent));
         } else {
             assert!(matches!(
@@ -399,6 +406,60 @@ fn saved_manifest_shell_round_trips_through_launch() {
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(
         matches!(w.command(), UiCommand::LaunchAssignment { assignment, .. } if assignment == shell && assignment.uses_default_shell())
+    );
+}
+
+#[test]
+fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
+    let mut w = Workbench::new();
+    let mut project = workspace("Failed runners");
+    let workspace_id = project.id;
+    project.panes[2].has_failure_trace = true;
+    let other_runner = project.panes[2].id;
+    let mut reviewed = project.panes[2].clone();
+    reviewed.id = PaneId::new();
+    let runner = reviewed.id;
+    let mut recipient = project.panes[0].clone();
+    recipient.id = PaneId::new();
+    let agent = recipient.id;
+    project.panes.extend([reviewed, recipient]);
+    w.app.state.set_workspaces(vec![project]);
+    w.app
+        .state
+        .select_session(workspace_id, PaneRole::Runner, other_runner);
+    assert_eq!(
+        w.app.state.pane_id_for_role(PaneRole::Runner),
+        Some(other_runner)
+    );
+
+    w.app.state.settings.open_runner_failure(
+        workspace_id,
+        daedalus_proto::FailureTrace {
+            pane_id: runner,
+            exit_code: 9,
+            command: None,
+            cwd: None,
+            output: "Failed checks".into(),
+            captured_at_ms: 7,
+            git_branch: None,
+            git_diff_stat: None,
+        },
+    );
+    let action = w
+        .app
+        .state
+        .settings
+        .activate(daedalus_ui::settings::Control::ForwardOutput);
+    w.app.handle_settings_action(action);
+    assert!(!w.app.state.settings.open);
+    let choices = w.app.state.failure_recipients.as_mut().unwrap();
+    assert_eq!(choices.runner, runner);
+    choices.selected = choices.agents.iter().position(|&id| id == agent).unwrap();
+    w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::ForwardRunnerFailureToAgent {
+        runner_pane_id, agent_pane_id,
+    } if runner_pane_id == runner && agent_pane_id == agent)
     );
 }
 

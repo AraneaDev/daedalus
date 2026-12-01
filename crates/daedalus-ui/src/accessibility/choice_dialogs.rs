@@ -1,9 +1,11 @@
 use super::{PICKER, bounds, named, terminals::next_control_group, text_run};
-use accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
+use accesskit::{
+    Action, ActionData, ActionRequest, Node, NodeId, Role, TextPosition, TextSelection, TreeId,
+};
 use daedalus_proto::{CustomAction, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
-    action_palette_layout, picker_item_rect, preset_picker_layout,
+    action_palette_layout, command_palette_query_rect, picker_item_rect, preset_picker_layout,
 };
 use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, GlobalCommand, SessionAction};
 
@@ -127,13 +129,27 @@ impl ChoiceControls {
         };
         dialog.set_bounds(bounds(modal));
         if global && let Some((query_id, text_id)) = self.query {
-            let mut input = named(Role::TextInput, "Search commands");
-            input.set_value(state.action_palette.query.as_str());
+            let query = state.action_palette.query.as_str();
+            let rect = bounds(command_palette_query_rect(modal, scale));
+            let mut run = text_run(query);
+            run.set_bounds(rect);
+            let position = TextPosition {
+                node: text_id,
+                character_index: run.character_lengths().len(),
+            };
+            let mut input = named(Role::SearchInput, "Search commands");
+            input.set_bounds(rect);
+            input.set_value(query);
+            input.set_text_selection(TextSelection {
+                anchor: position,
+                focus: position,
+            });
             input.add_action(Action::SetValue);
+            input.add_action(Action::Focus);
             input.push_child(text_id);
             dialog.push_child(query_id);
             nodes.push((query_id, input));
-            nodes.push((text_id, text_run(&state.action_palette.query)));
+            nodes.push((text_id, run));
         }
         if self.rows.is_empty() {
             return self.query.map_or(id, |(query, _)| query);
@@ -183,6 +199,9 @@ impl ChoiceControls {
         }
         dialog.push_child(list_id);
         nodes.push((list_id, list));
+        if global && state.action_palette.query_focused {
+            return self.query.map_or(id, |(query, _)| query);
+        }
         self.rows.get(selected).map_or(id, |(node, _)| *node)
     }
 
@@ -194,14 +213,19 @@ impl ChoiceControls {
             && self
                 .query
                 .is_some_and(|(query, _)| query == request.target_node)
-            && request.action == Action::SetValue
         {
-            let Some(ActionData::Value(value)) = &request.data else {
-                return None;
+            return match request.action {
+                Action::Focus => Some(UiAction::CommandPaletteFocusQuery),
+                Action::SetValue => {
+                    let Some(ActionData::Value(value)) = &request.data else {
+                        return None;
+                    };
+                    Some(UiAction::CommandPaletteSetQuery(
+                        filter_modal_text(value, true).unwrap_or_default(),
+                    ))
+                }
+                _ => None,
             };
-            return Some(UiAction::CommandPaletteSetQuery(
-                filter_modal_text(value, true).unwrap_or_default(),
-            ));
         }
         if !matches!(request.action, Action::Focus | Action::Click) {
             return None;
@@ -233,6 +257,7 @@ impl ChoiceControls {
                     .iter()
                     .position(|action| action == cached)?;
                 state.action_palette.selected_index = index;
+                state.action_palette.query_focused = false;
                 UiAction::ActionPaletteConfirm
             }
             Choice::Action(cached)
@@ -254,6 +279,32 @@ impl ChoiceControls {
         } else {
             UiAction::Ignore
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_palette_query_is_focused_and_has_bounds_inside_its_header() {
+        let mut state = AppState::new();
+        state.action_palette.open();
+        state.action_palette.global = true;
+        state.action_palette.commands = state.global_palette_commands();
+        let tree = crate::accessibility::tree(&state, 320., 460., 1.);
+        let (id, query) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Search commands"))
+            .unwrap();
+        assert_eq!(tree.focus, *id);
+        let rect = query.bounds().expect("query has physical bounds");
+        let (modal, _) = action_palette_layout(320., 460., 1., state.palette_len(), 0);
+        let first = picker_item_rect(modal, 0, 1.);
+        assert!(rect.width() > 0. && rect.height() > 0.);
+        assert!(rect.y0 > f64::from(modal.y) && rect.y1 < f64::from(first.y));
+        assert!(query.supports_action(Action::Focus));
     }
 }
 
