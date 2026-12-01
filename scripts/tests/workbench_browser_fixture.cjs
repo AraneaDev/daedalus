@@ -7829,7 +7829,8 @@ test("Add agent follows the Agent header and launches only an Agent", async (t) 
 });
 
 test("terminal controls spawn and replace panes, load a snapshot and render workspace PNG pixels", async (t) => {
-  const { page, calls, state } = await start(t, userWorkspace, async (page) => {
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    state.snapshotFallback = true;
     await page.route("**/api/v2/actions/terminal.updates", async (route) => {
       const response = await route.fetch();
       if (route.request().postDataJSON().request.pane_id !== replacementPane) return route.fulfill({ response });
@@ -7839,7 +7840,6 @@ test("terminal controls spawn and replace panes, load a snapshot and render work
       await route.fulfill({ response, json: body });
     });
   });
-  state.snapshotFallback = true;
   const output = page.getByTestId("terminal-output");
   await output.getByText("Fallback snapshot", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Add terminal", exact: true }).click();
