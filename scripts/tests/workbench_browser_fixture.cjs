@@ -611,10 +611,22 @@ async function start(t, workspace = userWorkspace, configurePage) {
     send({ result, cursor: state.daemonCursor ?? fixture.cursor });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
-  const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  let browser;
+  let page;
+  t.after(async () => {
+    try {
+      // Polling routes can still hold requests when the test ends.
+      await page?.unrouteAll({ behavior: "ignoreErrors" });
+    } finally {
+      try {
+        await browser?.close();
+      } finally {
+        server.close();
+      }
+    }
+  });
+  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true });
+  page = await browser.newPage({ viewport: { width: 320, height: 720 } });
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
