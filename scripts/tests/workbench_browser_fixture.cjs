@@ -6004,6 +6004,50 @@ for (const mode of ["open preset", "marked presets", "save only"]) {
   });
 }
 
+test("Launch presets create editable Agent and command drafts with the same phone shortcuts", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const shortcuts = settings.getByRole("group", { name: "Add launch preset" });
+  assert.equal(await shortcuts.count(), 1);
+  const name = settings.getByRole("textbox", { name: "Assignment name", exact: true });
+  const role = settings.getByRole("combobox", { name: "Role", exact: true });
+  const executable = settings.getByRole("textbox", { name: "Executable", exact: true });
+  const executablePreset = settings.getByRole("combobox", { name: "Executable preset", exact: true });
+  for (const [label, command] of [["Add command", ""], ["Add Agy", "agy"], ["Add Claude", "claude"], ["Add Codex", "codex"]]) {
+    const shortcut = shortcuts.getByRole("button", { name: label, exact: true });
+    assert((await shortcut.boundingBox()).height >= 44);
+    assert(await shortcut.evaluate((node) =>
+      getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/add.svg")));
+    await shortcut.press("Enter");
+    assert.equal(await name.inputValue(), command);
+    assert.equal(await role.inputValue(), command ? "agent" : "runner");
+    assert.equal(await executable.inputValue(), command);
+    assert.equal(await executablePreset.inputValue(), command);
+    assert(await name.evaluate((input) =>
+      document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length));
+    assert(!await settings.getByRole("checkbox", { name: "Launch after saving" }).isChecked());
+    if (!command) {
+      await name.fill("Run checks");
+      await executable.fill("cargo");
+    }
+  }
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  await settings.getByRole("button", { name: "Save shared settings", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  const { request } = calls.find(({ request }) => request.action === "setup.save_and_launch");
+  assert.deepEqual(request.launch, []);
+  assert.equal(new Set(request.assignments.map(({ id }) => id)).size, 4);
+  assert.deepEqual(request.assignments.map(({ name, role, argv }) => [name, role, argv]), [
+    ["Run checks", "runner", ["cargo"]],
+    ["agy", "agent", ["agy"]],
+    ["claude", "agent", ["claude"]],
+    ["codex", "agent", ["codex"]],
+  ]);
+});
+
 test("Launch presets keep Save available when there is no preset to launch", async (t) => {
   const { page } = await start(t);
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
@@ -6012,7 +6056,7 @@ test("Launch presets keep Save available when there is no preset to launch", asy
   const launch = settings.getByRole("button", { name: "Save and launch selected", exact: true });
   assert(await launch.isDisabled());
   assert(await settings.getByRole("button", { name: "Save shared settings", exact: true }).isEnabled());
-  await settings.getByRole("button", { name: "Add assignment", exact: true }).click();
+  await settings.getByRole("button", { name: "Add command", exact: true }).click();
   assert(await launch.isEnabled());
   await settings.getByRole("button", { name: "Remove assignment", exact: true }).click();
   assert(await launch.isDisabled());

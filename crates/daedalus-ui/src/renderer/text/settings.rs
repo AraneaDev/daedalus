@@ -526,7 +526,11 @@ impl TextRenderer {
                 continue;
             }
             let icon = match c {
-                Control::CustomNew
+                Control::Add
+                | Control::Agy
+                | Control::Claude
+                | Control::Codex
+                | Control::CustomNew
                 | Control::CustomElementAddLabel
                 | Control::CustomElementAddStatus
                 | Control::CustomElementAddCounter

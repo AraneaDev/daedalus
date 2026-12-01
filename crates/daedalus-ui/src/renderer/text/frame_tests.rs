@@ -606,6 +606,8 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
 
 #[test]
 fn settings_frame_shows_selected_command_and_validation_feedback() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
     frame.labels(1200., 800.);
@@ -613,10 +615,29 @@ fn settings_frame_shows_selected_command_and_validation_feedback() {
         .renderer
         .modal_items
         .iter()
-        .find(|item| item.buffer.lines[0].text() == "+ Command")
+        .find(|item| item.buffer.lines[0].text() == "Command")
         .unwrap();
+    let icon = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .find(|glyph| {
+            glyph.id == WorkbenchIcon::Add as u16
+                && glyph.left >= add.bounds.left as f32
+                && glyph.left + glyph.width < add.left
+        })
+        .unwrap();
+    assert_eq!(
+        frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .filter(|glyph| glyph.id == WorkbenchIcon::Add as u16)
+            .count(),
+        4
+    );
     let width = add.buffer.layout_runs().next().unwrap().line_w;
-    let left_gap = add.left - add.bounds.left as f32;
+    let left_gap = icon.left - add.bounds.left as f32;
     let right_gap = add.bounds.right as f32 - add.left - width;
     assert!(
         (left_gap - right_gap).abs() <= 2.0,

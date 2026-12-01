@@ -603,7 +603,12 @@
           <section id="saved-assignment-settings" data-settings-draft="launch" hidden>
             <h3>Launch presets</h3>
             <p id="settings-launch-hint" class="pane-widget-guidance" hidden>Save &amp; launch starts the open preset unless launch checkboxes are marked.</p>
-            <button id="new-settings-assignment" class="dialog-icon" data-icon="add" type="button">Add assignment</button>
+            <fieldset id="settings-preset-create" aria-label="Add launch preset" disabled>
+              <button id="new-settings-assignment" class="dialog-icon" data-icon="add" data-executable="" type="button" aria-label="Add command">Command</button>
+              <button class="dialog-icon" data-icon="add" data-executable="agy" type="button" aria-label="Add Agy">Agy</button>
+              <button class="dialog-icon" data-icon="add" data-executable="claude" type="button" aria-label="Add Claude">Claude</button>
+              <button class="dialog-icon" data-icon="add" data-executable="codex" type="button" aria-label="Add Codex">Codex</button>
+            </fieldset>
             <div id="settings-assignment-picker" role="group" aria-label="Saved launch presets"></div>
             <div id="assignment-settings"></div>
             <ul id="settings-launch-outcomes" hidden></ul>

@@ -192,7 +192,7 @@ async function showSettings(section, opener) {
   if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
   Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null });
   byId("settings-save").disabled = true;
-  byId("settings-save-launch").disabled = true;
+  syncSettingsLaunchControls();
   byId("new-widget").disabled = true;
   for (const section of [...settingsDraftTabs, "widgets"]) {
     byId("settings-sections").querySelector('[data-settings-section="' + section + '"]').disabled = !workspace;
@@ -268,12 +268,13 @@ function selectSettingsAssignment(selected) {
     else field.pickerButton.setAttribute("aria-current", "true");
   }
   byId("settings-launch-hint").hidden = !selected;
-  syncSettingsLaunchAction();
+  syncSettingsLaunchControls();
 }
 
-function syncSettingsLaunchAction() {
-  byId("settings-save-launch").disabled = !browserSettings.baseline ||
-    !browserSettings.assignmentId || Boolean(byId("settings").dataset.busy);
+function syncSettingsLaunchControls() {
+  const unavailable = !browserSettings.baseline || Boolean(byId("settings").dataset.busy);
+  byId("settings-preset-create").disabled = unavailable;
+  byId("settings-save-launch").disabled = unavailable || !browserSettings.assignmentId;
 }
 
 function addSettingsAssignment(assignment = {}) {
@@ -306,6 +307,12 @@ function addSettingsAssignment(assignment = {}) {
   const executableValue = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
   labeledInput(field, "Executable", identity + "-executable", executable);
   const preset = selectOptions([["", "Custom executable"], ["codex", "Codex"], ["claude", "Claude"], ["agy", "Antigravity"], ["cargo", "Cargo"]], "");
+  const reflectExecutablePreset = () => {
+    preset.value = executableValue.read();
+    if (preset.selectedIndex < 0) preset.value = "";
+  };
+  reflectExecutablePreset();
+  executable.addEventListener("input", reflectExecutablePreset);
   preset.addEventListener("change", () => {
     if (preset.value) executableValue.set(preset.value);
   });
@@ -331,11 +338,19 @@ function addSettingsAssignment(assignment = {}) {
   byId("settings-assignment-picker").append(picker);
   return field;
 }
-on("new-settings-assignment", "click", () => {
-  const field = addSettingsAssignment();
-  selectSettingsAssignment(field);
-  field.inputs.name.focus();
-});
+for (const shortcut of byId("settings-preset-create").querySelectorAll("button[data-executable]")) {
+  shortcut.addEventListener("click", () => {
+    const executable = shortcut.dataset.executable;
+    const field = addSettingsAssignment({
+      name: executable,
+      role: executable ? "agent" : "runner",
+      argv: [executable],
+    });
+    selectSettingsAssignment(field);
+    field.inputs.name.focus();
+    field.inputs.name.select();
+  });
+}
 
 const triStateOptions = [["default", "Project default"], ["true", "Show"], ["false", "Hide"]];
 function populatePaneWidgetSettings(value = {}) {
@@ -419,6 +434,7 @@ function currentSettingsWorkspace() {
 on("shared-settings-form", "submit", (event) => {
   event.preventDefault();
   void inDialog("settings", "settings-status", event.submitter, async () => {
+    syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
     const { document, launch } = buildSettingsDraft();
     const baseline = browserSettings.baseline;
@@ -454,7 +470,7 @@ on("shared-settings-form", "submit", (event) => {
       await refreshWorkspace(true);
       settingsStatus("Shared settings saved.");
     }
-  }).finally(syncSettingsLaunchAction);
+  }).finally(syncSettingsLaunchControls);
 });
 
 function clearSettingsLaunch() {
