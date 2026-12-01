@@ -673,13 +673,23 @@
         </section>
       </section>
       <section id="settings-diagnostics" aria-labelledby="diagnostics-heading" hidden>
-        <h3 id="diagnostics-heading">Diagnostics and activity</h3>
+        <h3 id="diagnostics-heading" class="dialog-icon" data-icon="activity">Diagnostics and activity</h3>
         <p class="diagnostics-description">Daemon, session and attributed activity.</p>
         <div class="diagnostics-actions">
-          <button id="diagnostics-refresh" class="dialog-icon" data-icon="refresh" type="button">Refresh diagnostics</button>
-          <button id="diagnostics-copy" class="dialog-icon" data-icon="copy" type="button" disabled>Copy diagnostics</button>
-          <button id="diagnostics-theme" type="button"></button>
-          <button id="diagnostics-workspace-status" type="button" data-agent-action="status.publish">Workspace status</button>
+          <div class="diagnostics-tools">
+            <span class="icon-control">
+              <button id="diagnostics-refresh" class="dialog-icon dialog-icon-only" data-icon="refresh" type="button" aria-labelledby="diagnostics-refresh-tooltip"></button>
+              <span id="diagnostics-refresh-tooltip" class="utility-tooltip" aria-hidden="true">Refresh diagnostics</span>
+            </span>
+            <span class="icon-control">
+              <button id="diagnostics-copy" class="dialog-icon dialog-icon-only" data-icon="copy" type="button" aria-labelledby="diagnostics-copy-tooltip" disabled></button>
+              <span id="diagnostics-copy-tooltip" class="utility-tooltip" aria-hidden="true">Copy diagnostics</span>
+            </span>
+          </div>
+          <div class="diagnostics-preferences">
+            <button id="diagnostics-theme" class="dialog-icon" data-icon="sun" type="button"></button>
+            <button id="diagnostics-workspace-status" class="dialog-icon" data-icon="activity" type="button" data-agent-action="status.publish">Workspace status</button>
+          </div>
         </div>
         <p id="diagnostics-status" role="status"></p>
         <div id="diagnostic-results" data-agent-action="session.inspect"></div>

@@ -2256,7 +2256,9 @@ function diagnosticsSections(session, state) {
 
 function clearDiagnosticsReport() {
   diagnosticsReport = null;
-  byId("diagnostics-copy").disabled = true;
+  const copy = byId("diagnostics-copy");
+  if (document.activeElement === copy) byId("diagnostics-refresh").focus({ preventScroll: true });
+  copy.disabled = true;
   byId("diagnostic-results").replaceChildren();
 }
 

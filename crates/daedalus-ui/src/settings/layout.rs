@@ -523,6 +523,12 @@ fn push_row(
     unit: f32,
 ) {
     use Control::*;
+    if let [DiagnosticRefresh, DiagnosticCopy] = row {
+        let size = 36. * unit;
+        controls.push((DiagnosticRefresh, Rect::new(x, y, size, size)));
+        controls.push((DiagnosticCopy, Rect::new(x + 43. * unit, y, size, size)));
+        return;
+    }
     let count = row.len() as f32;
     let gap = 7. * unit;
     let compact_close = row.contains(&ForwardOutput) && row.contains(&Cancel);

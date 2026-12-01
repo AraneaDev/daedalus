@@ -928,10 +928,15 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   .worktree-branch-field > input { min-height: 44px; }
 }
 #settings:has(:is(#settings-diagnostics, #settings-status-editor):not([hidden])) > #settings-notice { display: none; }
-#settings-content > :is(#settings-diagnostics, #settings-status-editor) > h3 { margin-block-end: 2px; }
+#settings-content > :is(#settings-diagnostics, #settings-status-editor) > h3 { display: flex; margin-block-end: 2px; }
 .diagnostics-description { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
-.diagnostics-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: var(--space-1); }
-.diagnostics-actions button { min-height: 34px; font-size: 13px; font-weight: 400; }
+.diagnostics-actions { display: grid; gap: var(--space-1); }
+.diagnostics-actions button { min-height: 36px; font-size: 13px; font-weight: 400; }
+.diagnostics-tools, .diagnostics-preferences { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.diagnostics-tools .utility-tooltip { inset-inline-start: 0; transform: none; }
+@media (max-width: 780px), (pointer: coarse) {
+  .diagnostics-actions button { min-height: 44px; }
+}
 #diagnostics-status { margin-block: var(--space-2) 0; color: var(--muted); }
 #diagnostics-status:empty { margin: 0; }
 #diagnostic-results { overflow-wrap: anywhere; }
@@ -959,7 +964,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #agent-state-form .workspace-status-actions > * { grid-column: 1 / -1; }
 }
 @media (min-width: 744px) {
-  .diagnostics-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #diagnostics-footer { grid-area: 4 / 2; padding-top: var(--space-2); border-top: 1px solid var(--line); }
   #diagnostics-footer button { min-height: 34px; padding-block: 3px; }
 }

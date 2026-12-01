@@ -349,6 +349,38 @@ impl DaedalusApp {
         self.update_workspace_control_hover(None);
         self.update_sidebar_sharing_hover(false);
         self.update_terminal_tool_hover(None);
+        self.update_diagnostic_action_hover(None);
+    }
+
+    fn update_diagnostic_action_hover(&mut self, metrics: Option<ViewportMetrics>) {
+        use daedalus_ui::settings::Control;
+        let action = metrics.and_then(|metrics| {
+            let dialog = &self.state.settings;
+            if self.state.active_overlay() != Some(ActiveOverlay::Settings)
+                || !dialog.is_diagnostics_page()
+            {
+                return None;
+            }
+            let scale = metrics.scale_factor;
+            let modal =
+                dialog.modal_rect(metrics.size.width as f32, metrics.size.height as f32, scale);
+            let (x, y) = self.pointer.position;
+            dialog
+                .layout(modal, scale)
+                .controls
+                .into_iter()
+                .find_map(|(control, rect)| {
+                    (matches!(
+                        control,
+                        Control::DiagnosticRefresh | Control::DiagnosticCopy
+                    ) && rect.contains(x, y))
+                    .then_some(control)
+                })
+        });
+        if self.state.hovered_diagnostic_action != action {
+            self.state.hovered_diagnostic_action = action;
+            self.request_redraw();
+        }
     }
 
     fn update_terminal_tool_hover(&mut self, tool: Option<daedalus_ui::layout::TerminalTool>) {
@@ -497,6 +529,7 @@ impl DaedalusApp {
     pub(super) fn move_pointer(&mut self, x: f32, y: f32, metrics: Option<ViewportMetrics>) {
         self.pointer.position = (x, y);
         self.pointer.inside_window = true;
+        self.update_diagnostic_action_hover(metrics);
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
             return;

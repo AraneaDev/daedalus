@@ -1297,6 +1297,20 @@ test("Diagnostics refreshes in place and copies only the current structured repo
   const refresh = dialog.getByRole("button", { name: "Refresh diagnostics" });
   const copy = dialog.getByRole("button", { name: "Copy diagnostics" });
   assert(await copy.isEnabled());
+  for (const [control, icon] of [[refresh, "refresh"], [copy, "copy"]]) {
+    assert.equal(await control.innerText(), "");
+    assert(await control.evaluate((node, icon) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${icon}.svg`), icon));
+  }
+  await refresh.press("Tab");
+  await dialog.locator("#diagnostics-copy-tooltip").waitFor();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.setViewportSize({ width: 320, height: 720 });
+  for (const control of [refresh, copy]) {
+    const target = await control.boundingBox();
+    assert(target.width >= 44 && target.width < 58 && target.height >= 44);
+  }
 
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -1331,6 +1345,7 @@ test("Diagnostics refreshes in place and copies only the current structured repo
   await page.evaluate(() => refreshAll());
   await dialog.getByText("The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.").waitFor();
   assert(await copy.isDisabled());
+  assert(await refresh.evaluate((node) => node === document.activeElement));
   assert.equal(await workspace.getByText("Workbench revision · 42", { exact: true }).count(), 0);
   await refresh.press("Enter");
   await workspace.getByText("Workbench revision · 43", { exact: true }).waitFor();

@@ -549,7 +549,7 @@ impl SettingsDialog {
             && !draft.elements.is_empty()
         {
             format!("{} of {}", index + 1, draft.elements.len())
-        } else if self.is_pane_widgets_page() || self.is_custom_page() {
+        } else if self.page != Page::Assignments {
             String::new()
         } else if self.assignments.is_empty() {
             "No assignments".into()

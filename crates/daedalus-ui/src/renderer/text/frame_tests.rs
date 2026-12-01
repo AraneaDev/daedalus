@@ -54,6 +54,48 @@ impl Frame {
 }
 
 #[test]
+fn diagnostics_render_compact_actions_and_name_the_focused_action() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.activate(Control::DiagnosticsPage);
+    let initial = frame.labels(1000., 620.);
+    assert!(
+        !initial
+            .iter()
+            .any(|label| label == "Refresh diagnostics" || label == "Copy diagnostics")
+    );
+    let dialog = &frame.state.settings;
+    let layout = dialog.layout(dialog.modal_rect(1000., 620., 1.), 1.);
+    for (control, icon) in [
+        (Control::DiagnosticRefresh, WorkbenchIcon::Refresh),
+        (Control::DiagnosticCopy, WorkbenchIcon::Copy),
+    ] {
+        let rect = layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1;
+        assert_eq!(rect.width, rect.height);
+        assert!(
+            frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .any(|glyph| { glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top) })
+        );
+    }
+    frame.state.settings.set_focus(Control::DiagnosticRefresh);
+    assert!(
+        frame
+            .labels(1000., 620.)
+            .iter()
+            .any(|label| label == "Refresh diagnostics")
+    );
+}
+
+#[test]
 fn dialog_titles_and_actions_share_their_type_scale() {
     let mut frame = Frame::new();
     let sizes = |frame: &mut Frame, title: &str, action: &str| {

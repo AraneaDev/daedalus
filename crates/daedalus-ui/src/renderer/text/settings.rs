@@ -152,9 +152,28 @@ impl TextRenderer {
             );
         }
         let line_height = layout.guidance.height * 0.5;
+        let diagnostic_hint = dialog
+            .is_diagnostics_page()
+            .then(|| {
+                state
+                    .hovered_diagnostic_action
+                    .or(Some(dialog.focus))
+                    .filter(|control| {
+                        matches!(
+                            control,
+                            Control::DiagnosticRefresh | Control::DiagnosticCopy
+                        )
+                    })
+                    .map(|control| dialog.label(control))
+            })
+            .flatten();
         for (index, message) in dialog.guidance().into_iter().enumerate() {
             line(
-                message,
+                if index == 0 {
+                    diagnostic_hint.as_deref().unwrap_or(message)
+                } else {
+                    message
+                },
                 Rect {
                     y: layout.guidance.y + index as f32 * line_height,
                     height: line_height,
@@ -421,8 +440,17 @@ impl TextRenderer {
                 Control::Launch => Some(WorkbenchIcon::Launch),
                 Control::CustomBack => Some(WorkbenchIcon::ChevronLeft),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
-                Control::DiagnosticRefresh => Some(WorkbenchIcon::Refresh),
-                Control::DiagnosticCopy => Some(WorkbenchIcon::Copy),
+                Control::DiagnosticRefresh | Control::DiagnosticCopy => {
+                    let icon = if c == Control::DiagnosticRefresh {
+                        WorkbenchIcon::Refresh
+                    } else {
+                        WorkbenchIcon::Copy
+                    };
+                    navigation_icons.push((icon, r, color));
+                    continue;
+                }
+                Control::DiagnosticTheme => Some(WorkbenchIcon::Sun),
+                Control::StatusPage => Some(WorkbenchIcon::Activity),
                 Control::CustomApplyDefinition | Control::CustomApplyImport => {
                     Some(WorkbenchIcon::Check)
                 }
