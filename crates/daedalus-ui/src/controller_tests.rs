@@ -3443,6 +3443,10 @@ fn linked_png_preview_preserves_terminal_focus_selection_and_scroll() {
         scale_factor: 1.,
         cell: (8., 16.),
     };
+    w.app.pointer.hovered_url = Some("previous.png".into());
+    w.app.open_clicked_link(PaneRole::Agent, 1, 0);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some("image.png"));
+    assert!(w.idle());
     w.app.open_clicked_link(PaneRole::Agent, 1, 0);
     let UiCommand::PreviewImage {
         workspace_id: ws,
@@ -3522,9 +3526,20 @@ fn linked_png_preview_preserves_terminal_focus_selection_and_scroll() {
     w.app.pointer.position = (tab.rect.x + 1., tab.rect.y + 1.);
     w.app.click_at(metrics);
     assert!(w.app.state.image_preview_selected());
-    let close = w.app.layout_for(metrics).preview_tab.unwrap().close;
-    w.app.pointer.position = (close.x + 1., close.y + 1.);
-    w.app.click_at(metrics);
+    for action in [
+        UiAction::CopySelection,
+        UiAction::PasteClipboard,
+        UiAction::SendBytes(b"hidden terminal".to_vec()),
+        UiAction::ScrollPageUp,
+        UiAction::ScrollPageDown,
+        UiAction::ScrollToBottom,
+    ] {
+        w.app.handle_ui_action(action);
+    }
+    assert!(w.app.state.toast.is_none());
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::CloseTerminal);
+    assert!(w.app.state.terminal_close_modal.target.is_none());
     assert!(w.app.state.image_preview.is_none());
     assert_eq!(w.app.state.focused_pane_id(), Some(pane));
     let view = &w.app.state.panes[&pane];
