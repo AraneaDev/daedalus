@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.30](https://github.com/AraneaDev/daedalus/compare/v0.0.29...v0.0.30) (2026-12-01)
+
+
+### Features
+
+* align desktop and browser widgets and dialogs ([#87](https://github.com/AraneaDev/daedalus/issues/87)) ([b9bddfb](https://github.com/AraneaDev/daedalus/commit/b9bddfbc194fbc380be31b3dd2a3d1023b7e1e2d))
+
 ## [0.0.29](https://github.com/AraneaDev/daedalus/compare/v0.0.28...v0.0.29) (2026-12-01)
 
 
