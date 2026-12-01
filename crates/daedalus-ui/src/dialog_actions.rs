@@ -324,7 +324,6 @@ impl DaedalusApp {
                     let diagnostics = settings.activate(Control::DiagnosticsPage);
                     if action == WorkspaceLaunchAction::Status {
                         settings.activate(Control::StatusPage);
-                        settings.set_focus(Control::StatusSource);
                     }
                     self.handle_settings_action(diagnostics);
                     self.request_redraw();

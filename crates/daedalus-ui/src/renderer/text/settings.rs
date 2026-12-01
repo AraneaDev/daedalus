@@ -315,13 +315,26 @@ impl TextRenderer {
                 }
                 continue;
             }
-            if let Some(section) = dialog.diagnostic_section(c) {
-                use crate::settings::DiagnosticSection::*;
-                let icon = match section {
-                    Workspace => WorkbenchIcon::Folder,
-                    DaemonSession => WorkbenchIcon::Activity,
-                    RecentActivity | CachedActivity => WorkbenchIcon::History,
-                };
+            let heading = dialog
+                .diagnostic_section(c)
+                .map(|section| {
+                    use crate::settings::DiagnosticSection::*;
+                    let icon = match section {
+                        Workspace => WorkbenchIcon::Folder,
+                        DaemonSession => WorkbenchIcon::Activity,
+                        RecentActivity | CachedActivity => WorkbenchIcon::History,
+                    };
+                    (section.title(), icon)
+                })
+                .or_else(|| {
+                    let icon = match c {
+                        Control::StatusExternalHeading => WorkbenchIcon::Activity,
+                        Control::StatusAgentHeading => WorkbenchIcon::TerminalActions,
+                        _ => return None,
+                    };
+                    Some((c.status_heading()?, icon))
+                });
+            if let Some((title, icon)) = heading {
                 let indent = 21. * scale;
                 navigation_icons.push((
                     icon,
@@ -329,7 +342,7 @@ impl TextRenderer {
                     theme.text_muted,
                 ));
                 line(
-                    section.title(),
+                    title,
                     Rect::new(r.x + indent, r.y, r.width - indent, r.height),
                     CHROME_FONT_SIZE_LOGICAL,
                     theme.text_primary,
@@ -461,7 +474,9 @@ impl TextRenderer {
                     Some(WorkbenchIcon::Save)
                 }
                 Control::Launch => Some(WorkbenchIcon::Launch),
-                Control::CustomBack => Some(WorkbenchIcon::ChevronLeft),
+                Control::CustomBack | Control::StatusBack => Some(WorkbenchIcon::ChevronLeft),
+                Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
+                Control::ClearStatus => Some(WorkbenchIcon::Close),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
                 Control::DiagnosticRefresh | Control::DiagnosticCopy => {
                     let icon = if c == Control::DiagnosticRefresh {

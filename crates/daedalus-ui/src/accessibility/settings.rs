@@ -82,7 +82,8 @@ pub(super) fn fields(
         let read_only = settings.is_read_only_text(control);
         let mut node = match settings.cargo_shortcut_checked(control) {
             _ if settings.is_output_heading(control)
-                || matches!(control, Control::DiagnosticHeading(_)) =>
+                || matches!(control, Control::DiagnosticHeading(_))
+                || control.status_heading().is_some() =>
             {
                 named(Role::Heading, settings.label(control))
             }

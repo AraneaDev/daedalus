@@ -1261,6 +1261,24 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   await status.waitFor();
   assert.equal(await page.locator("dialog[open]").count(), 1);
   assert.equal(await tab.getAttribute("aria-current"), "true");
+  const publish = status.getByRole("form", { name: "External status" });
+  const agentState = status.getByRole("form", { name: "Agent state" });
+  for (const [control, icon] of [
+    [publish.getByRole("button", { name: "Publish status" }), "check"],
+    [publish.getByRole("button", { name: "Clear source" }), "close"],
+    [agentState.getByRole("button", { name: "Set agent state" }), "check"],
+  ]) {
+    assert(await control.evaluate((node, icon) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${icon}.svg`), icon));
+  }
+  const publishButton = publish.getByRole("button", { name: "Publish status" });
+  const clearButton = publish.getByRole("button", { name: "Clear source" });
+  const assertAligned = async () => {
+    const [publishBounds, clearBounds] = await Promise.all([publishButton.boundingBox(), clearButton.boundingBox()]);
+    assert.equal(publishBounds.y, clearBounds.y);
+    assert.equal(publishBounds.height, clearBounds.height);
+  };
+  await assertAligned();
   const source = status.getByLabel("Source", { exact: true });
   assert(await source.evaluate((control) => control === document.activeElement));
   assert(await status.getByRole("button", { name: "Clear source", exact: true }).isDisabled());
@@ -1269,6 +1287,7 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await settings.evaluate((control) => control.scrollWidth <= control.clientWidth));
   assert((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height >= 44);
+  await assertAligned();
   await settings.getByRole("button", { name: "Back", exact: true }).press("Enter");
   assert(await settings.isVisible());
   await page.waitForFunction(() => document.activeElement?.id === "diagnostics-workspace-status");
@@ -5543,11 +5562,13 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByLabel("Agent terminal").selectOption(fixture.pane);
   await status.getByRole("button", { name: "Publish status" }).click();
   await status.getByText("Status published.").waitFor();
-  await status.getByLabel("Agent state").selectOption("thinking");
+  await status.getByRole("combobox", { name: "Agent state", exact: true }).selectOption("thinking");
   await status.getByRole("button", { name: "Set agent state" }).click();
   await status.getByText("Agent state updated.").waitFor();
-  await status.getByRole("button", { name: "Clear Verified · ci" }).click();
+  await status.getByRole("button", { name: "Clear Verified · ci" }).press("Enter");
   await status.getByText("Status cleared.").waitFor();
+  assert(await status.getByLabel("Source", { exact: true })
+    .evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const activity = page.getByRole("dialog", { name: "Workspace activity" });
@@ -5598,6 +5619,8 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
   });
   await submit.click();
   await poll(() => delayed);
+  await status.getByText("Updating workspace status…", { exact: true }).waitFor();
+  assert(await picker.evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Back", exact: true }).click();
   await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
   await picker.selectOption(fixture.pane);
@@ -5624,7 +5647,7 @@ for (const refreshBeforeSubmit of [false, true]) {
     const picker = status.getByLabel("Agent terminal");
     const submit = status.getByRole("button", { name: "Set agent state" });
     await picker.selectOption(secondPane);
-    await status.getByLabel("Agent state").selectOption("thinking");
+    await status.getByRole("combobox", { name: "Agent state", exact: true }).selectOption("thinking");
     state.workspace = { ...workspace, panes: workspace.panes.map((pane) =>
       pane.id === secondPane ? { ...pane, status: { Exited: { exit_code: 0 } } } : pane) };
     if (refreshBeforeSubmit) await page.evaluate(() => refreshWorkspace(true));

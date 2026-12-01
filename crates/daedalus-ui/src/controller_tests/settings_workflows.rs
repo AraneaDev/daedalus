@@ -2635,6 +2635,7 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         matches!(w.command(), UiCommand::InspectDiagnostics { workspace_id, .. } if workspace_id == id)
     );
     apply_control(&mut w, Control::StatusPage);
+    assert_eq!(w.app.state.settings.focus, Control::StatusSource);
 
     w.app.state.settings.set_value(Control::StatusSource, " ");
     apply_control(&mut w, Control::ClearStatus);
@@ -2706,6 +2707,17 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
             if matches!(*request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
                 state: AgentState::Idle, .. } if target == id && pane == agent)
     ));
+    apply_control(&mut w, Control::StatusBack);
+    assert!(
+        matches!(w.command(), UiCommand::InspectDiagnostics { workspace_id, .. } if workspace_id == id)
+    );
+    assert_eq!(w.app.state.settings.focus, Control::StatusPage);
+    apply_control(&mut w, Control::StatusPage);
+    assert_eq!(w.app.state.settings.focus, Control::StatusSource);
+    assert_eq!(
+        w.app.state.settings.value(Control::StatusLabel),
+        Some("  Verification  ")
+    );
 }
 
 #[test]

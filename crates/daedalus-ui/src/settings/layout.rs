@@ -228,6 +228,8 @@ impl SettingsDialog {
         }
         let actions_width = if widget_editor {
             width.min(424. * unit)
+        } else if actions.contains(&Control::StatusBack) {
+            width.min(256. * unit)
         } else if has_navigation {
             width
         } else {

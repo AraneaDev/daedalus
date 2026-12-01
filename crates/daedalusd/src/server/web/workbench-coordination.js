@@ -396,11 +396,15 @@ function renderStatusEditor() {
   const statuses = activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
-    const clear = (source, label) => button(label, () => clearWorkspaceStatus(source), "status.clear");
+    const clear = (source, label) => {
+      const control = button(label, () => clearWorkspaceStatus(source), "status.clear", "close");
+      control.dataset.focusKey = source ?? "";
+      return control;
+    };
     return statuses.length
       ? [...statuses.map(({ source, label }) => clear(source, "Clear " + label + " · " + source)), clear(null, "Clear all external statuses")]
       : [element("p", "No external status has been published.")];
-  });
+  }, "button", byId("external-status-source"));
   updateStatusControls();
 }
 
@@ -410,18 +414,23 @@ function updateStatusControls() {
   byId("clear-external-status-source").disabled = blocked || !valueOf("external-status-source").trim();
   byId("submit-agent-state").disabled = blocked || !valueOf("status-agent-pane");
   for (const control of byId("clear-status-controls").querySelectorAll("button")) control.disabled = blocked;
-  const panel = byId("settings-status-editor");
-  if (statusActionPending) panel.setAttribute("aria-busy", "true");
-  else panel.removeAttribute("aria-busy");
+  for (const id of ["publish-status-form", "agent-state-form", "clear-status-controls"]) {
+    if (statusActionPending) byId(id).setAttribute("aria-busy", "true");
+    else byId(id).removeAttribute("aria-busy");
+  }
 }
 
-async function runStatusAction(run) {
+async function runStatusAction(run, focusField = "external-status-source") {
   const view = statusTarget;
   const isCurrent = () => isStatusEditorVisible() && ownsStatusTarget(view);
   if (!isCurrent() || statusActionPending) return;
   const feedback = byId("status-editor-feedback");
+  const active = document.activeElement;
+  if (active instanceof HTMLButtonElement && byId("settings-status-editor").contains(active)) {
+    byId(focusField).focus({ preventScroll: true });
+  }
   statusActionPending = true;
-  feedback.textContent = "";
+  feedback.textContent = "Updating workspace status…";
   updateStatusControls();
   try {
     const message = await run(view, isCurrent);
@@ -473,7 +482,7 @@ on("agent-state-form", "submit", (event) => {
     await execute("status.set_agent", { pane_id: pane, state });
     await refreshWorkspace(true);
     return "Agent state updated.";
-  });
+  }, "status-agent-pane");
 });
 document.addEventListener("workbench:workspace", () => {
   if (isStatusEditorVisible()) {

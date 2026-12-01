@@ -55,6 +55,10 @@ pub enum Control {
     DiagnosticPrev,
     DiagnosticNext,
     StatusPage,
+    StatusBack,
+    StatusExternalHeading,
+    StatusAgentHeading,
+    StatusNoAgents,
     StatusSource,
     StatusLabel,
     StatusDetail,
@@ -198,6 +202,14 @@ impl Control {
             Save | CustomSave | CustomApplyImport | CustomApplyDefinition | ForwardOutput
         )
     }
+    pub fn status_heading(self) -> Option<&'static str> {
+        match self {
+            Self::StatusExternalHeading => Some("External status"),
+            Self::StatusAgentHeading => Some("Agent state"),
+            _ => None,
+        }
+    }
+
     pub fn field_label(self) -> Option<String> {
         Some(match self {
             Name => "Name".into(),
@@ -224,9 +236,9 @@ impl Control {
             CustomPath => "TOML file path".into(),
             CustomRoot => "New workspace folder (optional, on daemon host)".into(),
             CustomDefinition => "Widget definition (JSON)".into(),
-            StatusSource => "Status source".into(),
-            StatusLabel => "Status label".into(),
-            StatusDetail => "Detail (optional)".into(),
+            StatusSource => "Source".into(),
+            StatusLabel => "Label".into(),
+            StatusDetail => "Detail".into(),
             _ => return None,
         })
     }
@@ -413,7 +425,10 @@ impl SettingsDialog {
     }
 
     pub fn is_read_only_text(&self, control: Control) -> bool {
-        matches!(control, DiagnosticHeading(_) | DiagnosticLine(_))
+        matches!(
+            control,
+            DiagnosticHeading(_) | DiagnosticLine(_) | StatusNoAgents
+        ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
             || (self.is_custom_page()
                 && self.custom.showing_details
@@ -984,7 +999,15 @@ impl SettingsDialog {
                 self.page = Page::Diagnostics;
                 return SettingsAction::RefreshDiagnostics;
             }
-            StatusPage => self.page = Page::Status,
+            StatusPage => {
+                self.page = Page::Status;
+                self.focus = StatusSource;
+            }
+            StatusBack => {
+                self.page = Page::Diagnostics;
+                self.focus = StatusPage;
+                return SettingsAction::RefreshDiagnostics;
+            }
             CloseSettings | Cancel => return SettingsAction::Cancel,
             ForwardOutput => {
                 return match (self.widget_workspace, self.output_runner) {

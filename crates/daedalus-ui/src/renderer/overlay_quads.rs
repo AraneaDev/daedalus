@@ -415,7 +415,9 @@ impl OverlayQuads<'_> {
                 }
                 continue;
             }
-            if matches!(control, Control::DiagnosticHeading(_)) {
+            if matches!(control, Control::DiagnosticHeading(_))
+                || control.status_heading().is_some()
+            {
                 continue;
             }
             if state.settings.is_read_only_text(control) {

@@ -147,15 +147,20 @@ impl SettingsDialog {
         use Control::*;
         let mut rows = vec![
             pages,
+            vec![StatusExternalHeading],
             vec![StatusSource],
             vec![StatusLabel],
             vec![StatusDetail],
-            vec![StatusLevelChoice, PublishStatus, ClearStatus],
+            vec![StatusLevelChoice],
+            vec![PublishStatus, ClearStatus],
+            vec![StatusAgentHeading],
         ];
         if self.diagnostics.agent.is_some() {
             rows.push(vec![AgentStateChoice, SetAgentStatus]);
+        } else {
+            rows.push(vec![StatusNoAgents]);
         }
-        rows.push(vec![Cancel]);
+        rows.push(vec![StatusBack, Cancel]);
         rows
     }
 
@@ -176,6 +181,9 @@ impl SettingsDialog {
             DiagnosticPrev => "Previous page".into(),
             DiagnosticNext => "Next page".into(),
             StatusPage => "Workspace status".into(),
+            StatusBack => "Back".into(),
+            StatusExternalHeading | StatusAgentHeading => control.status_heading()?.into(),
+            StatusNoAgents => "No agent terminal available.".into(),
             StatusLevelChoice => format!("Level · {:?}", self.diagnostics.level),
             PublishStatus => "Publish status".into(),
             ClearStatus => "Clear source".into(),
@@ -183,7 +191,7 @@ impl SettingsDialog {
                 || "Agent status".into(),
                 |(_, value)| format!("Agent · {value}"),
             ),
-            SetAgentStatus => "Set agent status".into(),
+            SetAgentStatus => "Set agent state".into(),
             _ => return None,
         })
     }
@@ -214,7 +222,11 @@ impl SettingsDialog {
         use Control::*;
         let panel = &self.diagnostics;
         match control {
-            DiagnosticHeading(_) | DiagnosticLine(_) => false,
+            DiagnosticHeading(_)
+            | DiagnosticLine(_)
+            | StatusExternalHeading
+            | StatusAgentHeading
+            | StatusNoAgents => false,
             DiagnosticPrev => panel.page > 0,
             DiagnosticNext => (panel.page + 1) * LINES_PER_PAGE < panel.lines.len(),
             DiagnosticCopy => !panel.lines.is_empty(),

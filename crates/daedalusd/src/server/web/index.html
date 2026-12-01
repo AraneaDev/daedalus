@@ -697,7 +697,8 @@
       <section id="settings-status-editor" aria-labelledby="status-editor-heading" hidden>
         <h3 id="status-editor-heading" class="dialog-icon" data-icon="activity">Publish workspace status</h3>
         <p class="diagnostics-description">Workspace status appears in navigation.</p>
-        <form id="publish-status-form" class="workspace-status-form" data-agent-action="status.publish">
+        <form id="publish-status-form" class="workspace-status-form" aria-labelledby="external-status-heading" data-agent-action="status.publish">
+          <h4 id="external-status-heading" class="dialog-icon" data-icon="activity">External status</h4>
           <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" required></div>
           <div class="workspace-composer-field"><label for="external-status-label">Label</label><input id="external-status-label" type="text" required></div>
           <div class="workspace-composer-field"><label for="external-status-detail">Detail</label><input id="external-status-detail" type="text"></div>
@@ -706,23 +707,24 @@
               <label for="external-status-level">Level</label>
               <select id="external-status-level"><option value="info">Info</option><option value="ok">OK</option><option value="warn">Warning</option><option value="error">Error</option></select>
             </div>
-            <button id="submit-external-status" type="submit">Publish status</button>
-            <button id="clear-external-status-source" type="button" data-agent-action="status.clear">Clear source</button>
+            <button id="submit-external-status" class="dialog-icon" data-icon="check" type="submit">Publish status</button>
+            <button id="clear-external-status-source" class="dialog-icon" data-icon="close" type="button" data-agent-action="status.clear">Clear source</button>
           </div>
         </form>
-        <form id="agent-state-form" class="workspace-status-form" data-agent-action="status.set_agent">
+        <form id="agent-state-form" class="workspace-status-form" aria-labelledby="agent-state-heading" data-agent-action="status.set_agent">
+          <h4 id="agent-state-heading" class="dialog-icon" data-icon="terminal-actions">Agent state</h4>
           <div class="workspace-status-actions">
             <div class="workspace-composer-field"><label for="status-agent-pane">Agent terminal</label><select id="status-agent-pane" required></select></div>
             <div class="workspace-composer-field">
               <label for="status-agent-state">Agent state</label>
               <select id="status-agent-state"><option value="idle">Idle</option><option value="thinking">Thinking</option><option value="waiting_for_approval">Waiting for approval</option><option value="error">Error</option></select>
             </div>
-            <button id="submit-agent-state" type="submit">Set agent state</button>
+            <button id="submit-agent-state" class="dialog-icon" data-icon="check" type="submit">Set agent state</button>
           </div>
         </form>
         <p id="status-editor-feedback" role="status"></p>
         <section class="workspace-status-sources" aria-labelledby="workspace-status-sources-heading">
-          <h4 id="workspace-status-sources-heading">External statuses</h4>
+          <h4 id="workspace-status-sources-heading" class="dialog-icon" data-icon="history">External statuses</h4>
           <div id="clear-status-controls" class="button-list" data-agent-action="status.clear"></div>
         </section>
       </section>
