@@ -360,6 +360,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 }
                 if presented {
                     self.record_painted_widget_footer(&layout);
+                    self.record_painted_status_controls(metrics);
                     self.pointer.painted_agent_board = self
                         .state
                         .active_workspace_id

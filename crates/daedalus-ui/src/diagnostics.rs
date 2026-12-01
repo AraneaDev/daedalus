@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use daedalus_proto::{AgentState, PaneId, PaneRole, WorkspaceId};
+use daedalus_proto::{AgentState, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::action_feed::origin_label;
 use daedalus_ui::bridge::{DiagnosticReport, UiCommand};
 use daedalus_ui::{settings::DiagnosticSection, state::ConnectionState};
@@ -48,21 +48,33 @@ impl DaedalusApp {
         self.update_diagnostics_rows();
     }
 
-    pub(super) fn current_diagnostic_agent(&self) -> Option<(PaneId, AgentState)> {
-        let workspace = self.state.settings.widget_workspace?;
-        if self.state.active_workspace_id != Some(workspace) {
-            return None;
-        }
-        let pane = self.state.pane_for_role(PaneRole::Agent)?;
-        Some((
-            pane.summary.id,
-            pane.summary.agent_state.unwrap_or(AgentState::Idle),
-        ))
-    }
-
-    pub(super) fn sync_diagnostic_agent(&mut self) {
-        let target = self.current_diagnostic_agent();
-        self.state.settings.sync_diagnostic_agent(target);
+    pub(super) fn sync_status_targets(&mut self) {
+        let target = self.state.settings.widget_workspace;
+        let workspace = self.state.workspaces.iter().find(|workspace| {
+            Some(workspace.id) == target && Some(workspace.id) == self.state.active_workspace_id
+        });
+        let agents = workspace.map_or_else(Vec::new, |workspace| {
+            self.state
+                .workspace_panes(workspace)
+                .filter(|pane| {
+                    pane.role == PaneRole::Agent
+                        && !matches!(pane.status, PaneStatus::Exited { .. })
+                })
+                .map(|pane| {
+                    (
+                        pane.id,
+                        self.state.failure_recipient_label(pane.id),
+                        pane.agent_state.unwrap_or(AgentState::Idle),
+                    )
+                })
+                .collect()
+        });
+        let focused = self.state.pane_id_for_role(PaneRole::Agent);
+        let statuses =
+            workspace.map_or(&[][..], |workspace| workspace.external_statuses.as_slice());
+        self.state
+            .settings
+            .sync_status_targets(agents, focused, statuses);
     }
 
     pub(super) fn update_diagnostics_rows(&mut self) {
@@ -120,7 +132,7 @@ impl DaedalusApp {
         } else if self.state.connection == ConnectionState::Connected {
             session_lines.push("Waiting for daemon diagnostics…".into());
         }
-        self.sync_diagnostic_agent();
+        self.sync_status_targets();
         let activity_section = if self.action_feed.supported() {
             DiagnosticSection::RecentActivity
         } else {

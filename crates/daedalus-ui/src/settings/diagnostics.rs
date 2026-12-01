@@ -1,7 +1,7 @@
 use super::{Control, SettingsAction, SettingsDialog};
 use crate::bridge::WorkbenchOperation;
 use crate::theme::ThemeName;
-use daedalus_proto::{AgentState, ClientMessage, PaneId, StatusLevel};
+use daedalus_proto::{AgentState, ClientMessage, ExternalStatus, PaneId, StatusLevel};
 
 const LINES_PER_PAGE: usize = 6;
 
@@ -35,6 +35,9 @@ pub struct Diagnostics {
     detail: String,
     level: StatusLevel,
     pub agent: Option<(PaneId, AgentState)>,
+    agents: Vec<(PaneId, String, AgentState)>,
+    statuses: Vec<ExternalStatus>,
+    agent_picker_open: bool,
     needs_agent_choice: bool,
 }
 
@@ -50,19 +53,104 @@ impl Default for Diagnostics {
             detail: String::new(),
             level: StatusLevel::Info,
             agent: None,
+            agents: Vec::new(),
+            statuses: Vec::new(),
+            agent_picker_open: false,
             needs_agent_choice: false,
         }
     }
 }
 
 impl SettingsDialog {
-    pub fn sync_diagnostic_agent(&mut self, current: Option<(PaneId, AgentState)>) {
+    pub fn sync_status_targets(
+        &mut self,
+        agents: Vec<(PaneId, String, AgentState)>,
+        selected: Option<PaneId>,
+        statuses: &[ExternalStatus],
+    ) {
         let panel = &mut self.diagnostics;
-        if panel.agent.map(|(id, _)| id) != current.map(|(id, _)| id) {
-            panel.needs_agent_choice |= panel.agent.is_some();
-            panel.agent = current;
+        let old_agent = panel.agent.map(|(id, _)| id);
+        if !agents.iter().any(|(id, _, _)| Some(*id) == old_agent) {
+            panel.needs_agent_choice |= old_agent.is_some();
+            panel.agent = agents
+                .iter()
+                .find(|(id, _, _)| Some(*id) == selected)
+                .or_else(|| agents.first())
+                .map(|(id, _, state)| (*id, *state));
+        }
+        let roster_changed = !panel
+            .agents
+            .iter()
+            .map(|(id, label, _)| (id, label))
+            .eq(agents.iter().map(|(id, label, _)| (id, label)));
+        panel.agents = agents;
+        if panel.agents.is_empty() {
+            panel.agent_picker_open = false;
+        }
+        let statuses_changed = panel.statuses != statuses;
+        if statuses_changed {
+            panel.statuses = statuses.to_vec();
+            if matches!(
+                self.focus,
+                Control::ClearListedStatus(_) | Control::ClearAllStatusSources
+            ) {
+                self.set_focus(Control::StatusSource);
+            }
+        }
+        if roster_changed || statuses_changed {
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    pub(super) fn close_status_agent_picker(&mut self) {
+        self.diagnostics.agent_picker_open = false;
+    }
+
+    pub(super) fn focus_status_agent_option(&mut self, down: bool) {
+        let agents = &self.diagnostics.agents;
+        if agents.is_empty() {
+            return;
+        }
+        let index = match self.focus {
+            Control::ChooseStatusAgent(index) => {
+                if down {
+                    (index + 1).min(agents.len() - 1)
+                } else {
+                    index.saturating_sub(1)
+                }
+            }
+            _ => agents
+                .iter()
+                .position(|(id, _, _)| self.status_agent_option_is_current(*id))
+                .unwrap_or(0),
+        };
+        self.set_focus(Control::ChooseStatusAgent(index));
+    }
+
+    fn status_agent_option_is_current(&self, id: PaneId) -> bool {
+        self.diagnostics
+            .agent
+            .is_some_and(|(selected, _)| selected == id)
+    }
+
+    pub fn status_agent_picker_open(&self) -> bool {
+        self.diagnostics.agent_picker_open
+    }
+
+    pub fn status_agent_option_selected(&self, index: usize) -> bool {
+        self.diagnostics
+            .agents
+            .get(index)
+            .is_some_and(|(id, _, _)| {
+                self.diagnostics
+                    .agent
+                    .is_some_and(|(selected, _)| selected == *id)
+            })
+    }
+
+    pub fn status_agent_selected(&self, pane: PaneId) -> bool {
+        self.diagnostics.agent.is_some_and(|(id, _)| id == pane)
+            && !self.diagnostics.needs_agent_choice
     }
 
     pub fn set_diagnostics(
@@ -156,9 +244,24 @@ impl SettingsDialog {
             vec![StatusAgentHeading],
         ];
         if self.diagnostics.agent.is_some() {
+            rows.push(vec![StatusAgentPane]);
+            if self.diagnostics.agent_picker_open {
+                rows.extend(
+                    (0..self.diagnostics.agents.len()).map(|index| vec![ChooseStatusAgent(index)]),
+                );
+            }
             rows.push(vec![AgentStateChoice, SetAgentStatus]);
         } else {
             rows.push(vec![StatusNoAgents]);
+        }
+        rows.push(vec![StatusSourcesHeading]);
+        if self.diagnostics.statuses.is_empty() {
+            rows.push(vec![StatusSourcesEmpty]);
+        } else {
+            rows.extend(
+                (0..self.diagnostics.statuses.len()).map(|index| vec![ClearListedStatus(index)]),
+            );
+            rows.push(vec![ClearAllStatusSources]);
         }
         rows.push(vec![StatusBack, Cancel]);
         rows
@@ -182,7 +285,26 @@ impl SettingsDialog {
             DiagnosticNext => "Next page".into(),
             StatusPage => "Workspace status".into(),
             StatusBack => "Back".into(),
-            StatusExternalHeading | StatusAgentHeading => control.status_heading()?.into(),
+            StatusExternalHeading | StatusAgentHeading | StatusSourcesHeading => {
+                control.status_heading()?.into()
+            }
+            StatusSourcesEmpty => "No external status has been published.".into(),
+            ClearListedStatus(index) => {
+                let status = self.diagnostics.statuses.get(index)?;
+                format!("Clear {} · {}", status.label, status.source)
+            }
+            ClearAllStatusSources => "Clear all external statuses".into(),
+            ChooseStatusAgent(index) => self.diagnostics.agents.get(index)?.1.clone(),
+            StatusAgentPane => {
+                let pane = self.diagnostics.agent?.0;
+                let label = self
+                    .diagnostics
+                    .agents
+                    .iter()
+                    .find(|(id, _, _)| *id == pane)
+                    .map_or("Agent", |(_, label, _)| label.as_str());
+                format!("Agent terminal · {label}")
+            }
             StatusNoAgents => "No agent terminal available.".into(),
             StatusLevelChoice => format!("Level · {:?}", self.diagnostics.level),
             PublishStatus => "Publish status".into(),
@@ -226,7 +348,17 @@ impl SettingsDialog {
             | DiagnosticLine(_)
             | StatusExternalHeading
             | StatusAgentHeading
-            | StatusNoAgents => false,
+            | StatusNoAgents
+            | StatusSourcesHeading
+            | StatusSourcesEmpty => false,
+            StatusAgentPane => {
+                self.diagnostics.agents.len() > 1
+                    || panel.needs_agent_choice
+                    || panel.agent_picker_open
+            }
+            ChooseStatusAgent(index) => panel.agent_picker_open && index < panel.agents.len(),
+            ClearListedStatus(index) => index < panel.statuses.len(),
+            ClearAllStatusSources => !panel.statuses.is_empty(),
             DiagnosticPrev => panel.page > 0,
             DiagnosticNext => (panel.page + 1) * LINES_PER_PAGE < panel.lines.len(),
             DiagnosticCopy => !panel.lines.is_empty(),
@@ -259,6 +391,39 @@ impl SettingsDialog {
                     StatusLevel::Error => StatusLevel::Info,
                 };
                 return SettingsAction::None;
+            }
+            StatusAgentPane => {
+                panel.agent_picker_open = !panel.agent_picker_open;
+                self.revision = self.revision.wrapping_add(1);
+                return SettingsAction::None;
+            }
+            ChooseStatusAgent(index) => {
+                if let Some((id, _, state)) = panel.agents.get(index)
+                    && (panel.needs_agent_choice
+                        || panel.agent.is_none_or(|(selected, _)| selected != *id))
+                {
+                    panel.agent = Some((*id, *state));
+                    panel.needs_agent_choice = false;
+                }
+                panel.agent_picker_open = false;
+                self.focus = StatusAgentPane;
+                self.revision = self.revision.wrapping_add(1);
+                return SettingsAction::None;
+            }
+            ClearListedStatus(index) => {
+                return match (self.widget_workspace, panel.statuses.get(index)) {
+                    (Some(workspace), Some(status)) => {
+                        SettingsAction::ClearPublishedStatus(workspace, Some(status.source.clone()))
+                    }
+                    _ => SettingsAction::None,
+                };
+            }
+            ClearAllStatusSources => {
+                return self
+                    .widget_workspace
+                    .map_or(SettingsAction::None, |workspace| {
+                        SettingsAction::ClearPublishedStatus(workspace, None)
+                    });
             }
             AgentStateChoice => {
                 if let Some((_, state)) = &mut panel.agent {

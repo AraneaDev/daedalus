@@ -37,6 +37,7 @@ pub(super) struct PointerState {
     terminal_press: Option<TerminalPress>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
+    painted_status_controls: Option<PaintedStatusControls>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
 
@@ -51,6 +52,12 @@ struct PaintedWidgetFooter {
     workspace: WorkspaceId,
     revision: u64,
     buttons: Vec<(HitTarget, Rect)>,
+}
+
+struct PaintedStatusControls {
+    workspace: WorkspaceId,
+    revision: u64,
+    buttons: Vec<(daedalus_ui::settings::Control, Rect)>,
 }
 
 struct PointerHit {
@@ -81,6 +88,59 @@ impl PointerState {
 }
 
 impl DaedalusApp {
+    pub(super) fn record_painted_status_controls(&mut self, metrics: ViewportMetrics) {
+        self.pointer.painted_status_controls = self.status_controls(metrics);
+    }
+
+    fn status_controls(&self, metrics: ViewportMetrics) -> Option<PaintedStatusControls> {
+        use daedalus_ui::settings::Control;
+        let settings = &self.state.settings;
+        if self.state.active_overlay() != Some(ActiveOverlay::Settings)
+            || !settings.is_status_page()
+        {
+            return None;
+        }
+        let unit = metrics.scale_factor;
+        let modal =
+            settings.modal_rect(metrics.size.width as f32, metrics.size.height as f32, unit);
+        let buttons = settings
+            .layout(modal, unit)
+            .controls
+            .into_iter()
+            .filter(|(control, _)| {
+                matches!(
+                    control,
+                    Control::StatusAgentPane
+                        | Control::ChooseStatusAgent(_)
+                        | Control::SetAgentStatus
+                        | Control::ClearListedStatus(_)
+                        | Control::ClearAllStatusSources
+                )
+            })
+            .collect();
+        Some(PaintedStatusControls {
+            workspace: settings.widget_workspace?,
+            revision: settings.revision(),
+            buttons,
+        })
+    }
+
+    fn confirm_painted_status_control(&self, metrics: ViewportMetrics) -> bool {
+        let (x, y) = self.pointer.position;
+        let hit = |frame: &PaintedStatusControls| {
+            frame
+                .buttons
+                .iter()
+                .find(|(_, bounds)| bounds.contains(x, y))
+                .map(|(control, _)| (frame.workspace, frame.revision, *control))
+        };
+        let painted = self.pointer.painted_status_controls.as_ref().and_then(hit);
+        let current = self.status_controls(metrics).as_ref().and_then(hit);
+        // Test rigs without a window compute a fresh layout for their synthetic clicks.
+        self.window.is_none() && self.pointer.painted_status_controls.is_none()
+            || painted == current
+    }
+
     pub(super) fn record_painted_widget_footer(&mut self, layout: &WorkspaceLayout) {
         self.pointer.painted_widget_footer =
             self.state

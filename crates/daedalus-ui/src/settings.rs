@@ -28,6 +28,7 @@ pub enum SettingsAction {
     CopyDiagnostics,
     ForwardRunnerFailure(WorkspaceId, PaneId),
     NextTheme,
+    ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
@@ -58,7 +59,13 @@ pub enum Control {
     StatusBack,
     StatusExternalHeading,
     StatusAgentHeading,
+    StatusSourcesHeading,
     StatusNoAgents,
+    StatusSourcesEmpty,
+    StatusAgentPane,
+    ChooseStatusAgent(usize),
+    ClearListedStatus(usize),
+    ClearAllStatusSources,
     StatusSource,
     StatusLabel,
     StatusDetail,
@@ -206,6 +213,7 @@ impl Control {
         match self {
             Self::StatusExternalHeading => Some("External status"),
             Self::StatusAgentHeading => Some("Agent state"),
+            Self::StatusSourcesHeading => Some("External statuses"),
             _ => None,
         }
     }
@@ -412,6 +420,10 @@ impl SettingsDialog {
         self.page == Page::PaneWidgets
     }
 
+    pub fn is_status_page(&self) -> bool {
+        self.page == Page::Status
+    }
+
     pub fn is_diagnostics_page(&self) -> bool {
         self.page == Page::Diagnostics
     }
@@ -427,7 +439,7 @@ impl SettingsDialog {
     pub fn is_read_only_text(&self, control: Control) -> bool {
         matches!(
             control,
-            DiagnosticHeading(_) | DiagnosticLine(_) | StatusNoAgents
+            DiagnosticHeading(_) | DiagnosticLine(_) | StatusNoAgents | StatusSourcesEmpty
         ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
             || (self.is_custom_page()
@@ -785,7 +797,7 @@ impl SettingsDialog {
             ],
             Page::Status => [
                 "Workspace status appears in navigation.",
-                "Agent status targets the current Agent pane.",
+                "Agent status updates the selected Agent terminal.",
             ],
             Page::CustomWidgets if self.custom.sharing => [
                 "Import or export this workspace.",
@@ -1000,6 +1012,7 @@ impl SettingsDialog {
                 return SettingsAction::RefreshDiagnostics;
             }
             StatusPage => {
+                self.close_status_agent_picker();
                 self.page = Page::Status;
                 self.focus = StatusSource;
             }
@@ -1063,8 +1076,20 @@ impl SettingsDialog {
             return SettingsAction::None;
         }
         match key {
+            Key::Named(NamedKey::Escape)
+                if self.is_status_page() && self.status_agent_picker_open() =>
+            {
+                return self.activate(StatusAgentPane);
+            }
             Key::Named(NamedKey::Escape) => return SettingsAction::Cancel,
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
+            Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
+                if self.is_status_page()
+                    && self.status_agent_picker_open()
+                    && matches!(self.focus, StatusAgentPane | ChooseStatusAgent(_)) =>
+            {
+                self.focus_status_agent_option(*direction == NamedKey::ArrowDown);
+            }
             Key::Named(NamedKey::Tab) => {
                 let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
                 let i = enabled.iter().position(|&c| c == self.focus).unwrap_or(0);

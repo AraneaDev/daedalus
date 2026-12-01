@@ -2760,6 +2760,109 @@ fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
 }
 
 #[test]
+fn status_editor_selects_a_live_agent_without_switching_terminals() {
+    let mut listing = workspace("Status agents");
+    let focused = listing.panes[0].id;
+    let mut other = listing.panes[0].clone();
+    other.id = PaneId::new();
+    other.session_name = Some("Review agent".into());
+    other.agent_state = Some(daedalus_proto::AgentState::Thinking);
+    let agent = other.id;
+    listing.panes.insert(0, other);
+    let mut w = modern_client(listing);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+
+    let old = w.app.state.settings.activate(Control::SetAgentStatus);
+    apply_control(&mut w, Control::StatusAgentPane);
+    let picker = &w.app.state.settings;
+    let choose = picker
+        .control_order()
+        .find(|control| {
+            matches!(control, Control::ChooseStatusAgent(_))
+                && picker.label(*control).contains("Review agent")
+        })
+        .unwrap();
+    apply_control(&mut w, choose);
+    assert!(!w.app.state.settings.status_agent_picker_open());
+    assert!(
+        w.app
+            .state
+            .settings
+            .label(Control::StatusAgentPane)
+            .contains("Review agent")
+    );
+    assert_eq!(
+        w.app.state.settings.diagnostics.agent,
+        Some((agent, daedalus_proto::AgentState::Thinking))
+    );
+    w.app.handle_settings_action(old);
+    assert!(w.idle());
+    apply_control(&mut w, Control::SetAgentStatus);
+    assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+        if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == agent)));
+    assert_eq!(w.app.state.pane_id_for_role(PaneRole::Agent), Some(focused));
+}
+
+#[test]
+fn stale_painted_status_list_does_not_clear_a_replacement_row() {
+    use daedalus_proto::{ExternalStatus, ServerEvent, StatusLevel};
+    let listing = workspace("Published status sources");
+    let workspace_id = listing.id;
+    let mut w = modern_client(listing);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    let update = |source: &str, label: &str| {
+        UiEvent::ServerEvent(ServerEvent::ExternalStatusUpdated {
+            workspace_id,
+            status: ExternalStatus {
+                source: source.into(),
+                label: label.into(),
+                level: StatusLevel::Ok,
+                detail: None,
+                updated_at_ms: 0,
+            },
+        })
+    };
+    w.app.handle_daemon_event(update("first", "First check"));
+    w.app.handle_daemon_event(update("second", "Second check"));
+    let metrics = ViewportMetrics {
+        size: (1200, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let settings = &w.app.state.settings;
+    let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
+    let rect = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::ClearListedStatus(0))
+        .unwrap()
+        .1;
+    w.app.pointer.position = (rect.x + 5., rect.y + 5.);
+    w.app.record_painted_status_controls(metrics);
+    let old = w.app.state.settings.activate(Control::ClearListedStatus(0));
+    w.app.handle_daemon_event(update("first", ""));
+    w.app.handle_settings_action(old);
+    w.app.click_at(metrics);
+    assert!(w.idle());
+    w.app.record_painted_status_controls(metrics);
+    w.app.click_at(metrics);
+    assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+        if matches!(request.as_ref(), ClientMessage::ClearExternalStatus { workspace_id: Some(id), source, .. }
+            if *id == workspace_id && source == "second")));
+
+    apply_control(&mut w, Control::ClearAllStatusSources);
+    assert!(
+        matches!(w.command(), UiCommand::ClearAllPublishedStatuses { workspace_id: id } if id == workspace_id)
+    );
+}
+
+#[test]
 fn visible_diagnostics_discards_the_retired_report_and_refreshes_on_reconnect() {
     use daedalus_proto::{actions::ActionOrigin, actions_v2::SessionInspection};
     use daedalus_ui::bridge::DiagnosticReport;

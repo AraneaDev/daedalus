@@ -666,15 +666,45 @@ def exercise_workspace_status(ui, cli):
     ui.click_control("Level · Info")
     ui.click_control("Publish status")
 
-    def has_status():
+    def has_status(marker="desktop.manual:release ready"):
         result = cli("workspace", "list")
         assert result.returncode == 0, result.stderr
-        return "desktop.manual:release ready" in result.stdout
+        return marker in result.stdout
+
+    def click_status_action(label):
+        # The source list and Agent choices can extend below the Settings viewport.
+        for _ in range(32):
+            if ui.control_center(label):
+                break
+            ui.key("Tab")
+            time.sleep(0.05)
+        ui.click_control(label)
 
     until("published source on the workspace", has_status)
-    ui.click_control("Clear source")
-    until("cleared source on the workspace", lambda: not has_status())
-    ui.click_control("Agent · idle")
+    click_status_action("Clear release ready · desktop.manual")
+    until("cleared listed source on the workspace", lambda: not has_status())
+    click_status_action("Publish status")
+    until("published source before bulk clear", has_status)
+    workspace = json.loads(cli("workspace", "list", "--json").stdout)[0]["id"]
+    published = cli(
+        "status",
+        "publish",
+        "--workspace",
+        workspace,
+        "--source",
+        "secondary",
+        "--label",
+        "checks passed",
+    )
+    assert published.returncode == 0, published.stderr
+    secondary = "secondary:checks passed"
+    until("published a second source", lambda: has_status(secondary))
+    click_status_action("Clear all external statuses")
+    until(
+        "cleared all sources on the workspace",
+        lambda: not has_status() and not has_status(secondary),
+    )
+    click_status_action("Agent · idle")
     ui.wait_control("Agent · thinking")
     ui.click_control("Set agent state")
     ui.key("Escape")

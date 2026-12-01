@@ -236,12 +236,67 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::ClearPublishedStatus(workspace, source) => {
+                let current = self.state.settings.open
+                    && self.state.settings.is_status_page()
+                    && self.state.settings.widget_workspace == Some(workspace)
+                    && self.state.active_workspace().is_some_and(|view| {
+                        view.id == workspace
+                            && source.as_ref().map_or_else(
+                                || !view.external_statuses.is_empty(),
+                                |source| {
+                                    view.external_statuses
+                                        .iter()
+                                        .any(|status| &status.source == source)
+                                },
+                            )
+                    });
+                if !current {
+                    self.sync_status_targets();
+                    self.state.settings.error =
+                        Some("The published sources changed. Review the current list.".into());
+                } else if let Some(source) = source {
+                    self.request_workbench_as(
+                        workspace,
+                        WorkbenchOperation::StatusEdit,
+                        ClientMessage::ClearExternalStatus {
+                            workspace_id: Some(workspace),
+                            root_dir: None,
+                            source,
+                        },
+                    );
+                } else if !self.send_command(UiCommand::ClearAllPublishedStatuses {
+                    workspace_id: workspace,
+                }) {
+                    self.state.settings.error =
+                        Some("Reconnect before clearing workspace statuses.".into());
+                }
+                self.request_redraw();
+                return;
+            }
             SettingsAction::Workbench { operation, request } => {
-                if let ClientMessage::SetAgentState { pane_id, .. } = request.as_ref()
-                    && (pane_id.is_none()
-                        || *pane_id != self.current_diagnostic_agent().map(|(id, _)| id))
+                if let ClientMessage::SetAgentState {
+                    pane_id,
+                    workspace_id,
+                    ..
+                } = request.as_ref()
+                    && !pane_id.is_some_and(|id| {
+                        self.state.settings.open
+                            && self.state.settings.is_status_page()
+                            && self.state.settings.widget_workspace == *workspace_id
+                            && self.state.active_workspace_id == *workspace_id
+                            && self.state.settings.status_agent_selected(id)
+                            && self.state.panes.get(&id).is_some_and(|pane| {
+                                Some(pane.summary.workspace_id) == *workspace_id
+                                    && pane.summary.role == daedalus_proto::PaneRole::Agent
+                                    && !matches!(
+                                        pane.summary.status,
+                                        daedalus_proto::PaneStatus::Exited { .. }
+                                    )
+                            })
+                    })
                 {
-                    self.sync_diagnostic_agent();
+                    self.sync_status_targets();
                     self.state.settings.error =
                         Some("The selected Agent changed. Choose its status again.".into());
                     self.request_redraw();

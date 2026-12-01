@@ -140,6 +140,16 @@ pub(super) fn fields(
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
+                if control == Control::StatusAgentPane {
+                    button.set_expanded(settings.status_agent_picker_open());
+                }
+                if let Control::ChooseStatusAgent(index) = control {
+                    button.set_toggled(if settings.status_agent_option_selected(index) {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    });
+                }
                 if control.is_widget_editor_navigation()
                     || matches!(
                         control,

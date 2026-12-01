@@ -330,6 +330,7 @@ impl TextRenderer {
                     let icon = match c {
                         Control::StatusExternalHeading => WorkbenchIcon::Activity,
                         Control::StatusAgentHeading => WorkbenchIcon::TerminalActions,
+                        Control::StatusSourcesHeading => WorkbenchIcon::History,
                         _ => return None,
                     };
                     Some((c.status_heading()?, icon))
@@ -454,6 +455,26 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
+            if matches!(
+                c,
+                Control::ClearListedStatus(_) | Control::ClearAllStatusSources
+            ) {
+                let inset = 21. * scale;
+                navigation_icons.push((
+                    WorkbenchIcon::Close,
+                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                    color,
+                ));
+                line(
+                    &label,
+                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
             let icon = match c {
                 Control::CustomNew
                 | Control::CustomElementAddLabel
@@ -477,6 +498,13 @@ impl TextRenderer {
                 Control::CustomBack | Control::StatusBack => Some(WorkbenchIcon::ChevronLeft),
                 Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
+                Control::StatusAgentPane if dialog.status_agent_picker_open() => {
+                    Some(WorkbenchIcon::ChevronUp)
+                }
+                Control::StatusAgentPane => Some(WorkbenchIcon::ChevronDown),
+                Control::ChooseStatusAgent(index) if dialog.status_agent_option_selected(index) => {
+                    Some(WorkbenchIcon::Check)
+                }
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
                 Control::DiagnosticRefresh | Control::DiagnosticCopy => {
                     let icon = if c == Control::DiagnosticRefresh {

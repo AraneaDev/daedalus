@@ -178,6 +178,9 @@ pub enum UiCommand {
         operation: WorkbenchOperation,
         request: Box<ClientMessage>,
     },
+    ClearAllPublishedStatuses {
+        workspace_id: WorkspaceId,
+    },
     ReconcileWorkspaceMembership,
     PreviewImage {
         workspace_id: WorkspaceId,
@@ -1153,6 +1156,29 @@ async fn handle_command(
                     response: Box::new(response),
                 });
             }
+        }
+        UiCommand::ClearAllPublishedStatuses { workspace_id } => {
+            let response = if conn.supports("status.clear") {
+                match conn
+                    .action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
+                        workspace_id,
+                        source: None,
+                    })
+                    .await
+                    .and_then(typed_actions::rpc_value)
+                {
+                    Ok(response) => Ok(response),
+                    Err(RpcError::Proto(error)) => Err(error.to_string()),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                Err("Upgrade the daemon to clear all external statuses at once.".into())
+            };
+            sink.emit(UiEvent::Workbench {
+                workspace_id,
+                operation: WorkbenchOperation::StatusEdit,
+                response: Box::new(response),
+            });
         }
         UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,

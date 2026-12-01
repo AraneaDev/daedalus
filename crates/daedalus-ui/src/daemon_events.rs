@@ -115,6 +115,8 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_daemon_event(&mut self, event: UiEvent) {
+        let refresh_status_targets =
+            !matches!(&event, UiEvent::ServerEvent(ServerEvent::GridDelta(_)));
         let previous_workspace = self.state.active_workspace_id;
         let search_generation = self.state.search.as_ref().map(|search| search.generation);
         self.state
@@ -555,8 +557,8 @@ impl DaedalusApp {
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
-        if self.state.settings.open {
-            self.sync_diagnostic_agent();
+        if self.state.settings.open && refresh_status_targets {
+            self.sync_status_targets();
         }
         self.pointer.retire_selection_gestures(&self.state);
         self.flush_due_resizes(false);
