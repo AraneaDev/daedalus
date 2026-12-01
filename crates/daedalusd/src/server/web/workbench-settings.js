@@ -233,7 +233,6 @@ function replaceSettingsDraft(state) {
   browserSettings.conflict = null;
   byId("load-settings-current").hidden = true;
   byId("settings-save").disabled = false;
-  byId("settings-save-launch").disabled = false;
   showSettingsDraft(browserSettings.section);
   byId("new-widget").disabled = false;
   const doc = state.document;
@@ -268,6 +267,13 @@ function selectSettingsAssignment(selected) {
     if (field.hidden) field.pickerButton.removeAttribute("aria-current");
     else field.pickerButton.setAttribute("aria-current", "true");
   }
+  byId("settings-launch-hint").hidden = !selected;
+  syncSettingsLaunchAction();
+}
+
+function syncSettingsLaunchAction() {
+  byId("settings-save-launch").disabled = !browserSettings.baseline ||
+    !browserSettings.assignmentId || Boolean(byId("settings").dataset.busy);
 }
 
 function addSettingsAssignment(assignment = {}) {
@@ -417,7 +423,10 @@ on("shared-settings-form", "submit", (event) => {
     const { document, launch } = buildSettingsDraft();
     const baseline = browserSettings.baseline;
     const assignments = document.assignments;
-    const starting = event.submitter === byId("settings-save-launch") ? launch : [];
+    let starting = [];
+    if (event.submitter === byId("settings-save-launch")) {
+      starting = launch.length ? launch : [browserSettings.assignmentId].filter(Boolean);
+    }
     let expected = { assignments: browserSettings.reviewedSetup };
     document.assignments = baseline.document.assignments;
     const setupChanged = JSON.stringify(assignments) !== JSON.stringify(document.assignments);
@@ -445,7 +454,7 @@ on("shared-settings-form", "submit", (event) => {
       await refreshWorkspace(true);
       settingsStatus("Shared settings saved.");
     }
-  });
+  }).finally(syncSettingsLaunchAction);
 });
 
 function clearSettingsLaunch() {

@@ -602,6 +602,7 @@
           </section>
           <section id="saved-assignment-settings" data-settings-draft="launch" hidden>
             <h3>Launch presets</h3>
+            <p id="settings-launch-hint" class="pane-widget-guidance" hidden>Save &amp; launch starts the open preset unless launch checkboxes are marked.</p>
             <button id="new-settings-assignment" class="dialog-icon" data-icon="add" type="button">Add assignment</button>
             <div id="settings-assignment-picker" role="group" aria-label="Saved launch presets"></div>
             <div id="assignment-settings"></div>
@@ -748,7 +749,7 @@
     <footer id="settings-actions" class="dialog-actions" hidden>
       <button type="button" data-close>Cancel</button>
       <button type="submit" form="shared-settings-form" class="dialog-icon primary" id="settings-save" aria-label="Save shared settings" data-icon="save">Save</button>
-      <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" hidden class="dialog-icon" data-icon="launch">Save &amp; launch</button>
+      <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" aria-describedby="settings-launch-hint" hidden class="dialog-icon" data-icon="launch">Save &amp; launch</button>
     </footer>
     <footer id="diagnostics-footer" class="dialog-actions" hidden>
       <p id="status-editor-feedback" role="status" hidden></p>

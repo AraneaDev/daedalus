@@ -5971,6 +5971,79 @@ test("saved terminal argument vectors survive browser settings and setup review"
     ["node", "new\nvalue", "raw\r\nline", ""]);
 });
 
+for (const mode of ["open preset", "marked presets", "save only"]) {
+  test(`Launch presets respect the ${mode} choice`, async (t) => {
+    const assignments = [
+      { id: "agent", name: "Review Agent", role: "agent", argv: ["cat"] },
+      { id: "runner", name: "Checks", role: "runner", argv: ["cargo", "test"] },
+    ];
+    const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+    state.settings.document.assignments = assignments;
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+    const agent = settings.getByRole("button", { name: "Review Agent · Agent", exact: true });
+    const runner = settings.getByRole("button", { name: "Checks · Runner", exact: true });
+    if (mode !== "open preset") {
+      await agent.click();
+      await settings.getByRole("checkbox", { name: "Launch after saving" }).check();
+    }
+    await runner.click();
+    if (mode === "marked presets") {
+      await settings.getByRole("checkbox", { name: "Launch after saving" }).check();
+    } else if (mode === "save only") {
+      await settings.getByRole("textbox", { name: "Assignment name" }).fill("Updated checks");
+    }
+    await settings.getByRole("button", {
+      name: mode === "save only" ? "Save shared settings" : "Save and launch selected", exact: true,
+    }).click();
+    await poll(() => calls.some(({ request }) => request.action === "setup.save_and_launch"));
+    const writes = calls.filter(({ request }) => request.action === "setup.save_and_launch");
+    assert.deepEqual(writes.map(({ request }) => request.launch),
+      [mode === "open preset" ? ["runner"] : mode === "marked presets" ? ["agent", "runner"] : []]);
+  });
+}
+
+test("Launch presets keep Save available when there is no preset to launch", async (t) => {
+  const { page } = await start(t);
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const launch = settings.getByRole("button", { name: "Save and launch selected", exact: true });
+  assert(await launch.isDisabled());
+  assert(await settings.getByRole("button", { name: "Save shared settings", exact: true }).isEnabled());
+  await settings.getByRole("button", { name: "Add assignment", exact: true }).click();
+  assert(await launch.isEnabled());
+  await settings.getByRole("button", { name: "Remove assignment", exact: true }).click();
+  assert(await launch.isDisabled());
+});
+
+test("Launch presets keep Save and launch visible with the editor scrolled on a phone", async (t) => {
+  const { page, state } = await start(t);
+  state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
+    id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
+  }));
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const footer = settings.locator("#settings-actions");
+  await footer.getByRole("button", { name: "Save and launch selected", exact: true }).waitFor();
+  await settings.evaluate((dialog) => { dialog.scrollTop = 0; });
+  assert(await footer.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= innerHeight;
+  }));
+  assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>
+    new Set(buttons.map((button) => button.getBoundingClientRect().top)).size), 1);
+  const argument = settings.getByRole("textbox", { name: "Argument 1", exact: true });
+  await argument.scrollIntoViewIfNeeded();
+  await argument.focus();
+  assert(await settings.evaluate((dialog) =>
+    document.activeElement.getBoundingClientRect().bottom <=
+      dialog.querySelector("#settings-actions").getBoundingClientRect().top));
+});
+
 test("launch presets keep one visible editor and reveal an invalid preset before saving", async (t) => {
   const assignments = [
     { id: "agent", name: "Saved agent", role: "agent", argv: ["co\ndex", "--check"] },
