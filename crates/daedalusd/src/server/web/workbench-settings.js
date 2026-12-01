@@ -113,6 +113,9 @@ function showSettingsDraft(section) {
   byId("settings-shared").hidden = !visible;
   byId("settings-actions").hidden = !visible;
   byId("settings-save-launch").hidden = section !== "launch";
+  const notice = byId("settings-status");
+  const noticeHome = byId(visible && section === "launch" ? "settings-actions" : "settings-notice");
+  if (notice.parentElement !== noticeHome) noticeHome.prepend(notice);
   for (const panel of byId("shared-settings-form").querySelectorAll("[data-settings-draft]")) {
     panel.hidden = panel.dataset.settingsDraft !== section;
   }
@@ -433,6 +436,7 @@ function currentSettingsWorkspace() {
 }
 on("shared-settings-form", "submit", (event) => {
   event.preventDefault();
+  const inSection = captureSettingsSection();
   void inDialog("settings", "settings-status", event.submitter, async () => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
@@ -454,18 +458,21 @@ on("shared-settings-form", "submit", (event) => {
     }
     clearSettingsLaunch();
     if (setupChanged || starting.length) {
+      let focusSelection = false;
       const result = await execute("setup.save_and_launch", {
         workspace_id: target, expected, assignments, launch: starting, ...terminalSize(),
       });
       await refreshWorkspace(true);
       if (result.committed) {
-        replaceSettingsDraft(await loadSettingsState(target));
+        const saved = await loadSettingsState(target);
+        focusSelection = canFocusPreset(inSection, event.submitter);
+        replaceSettingsDraft(saved);
         if (!starting.length) {
           settingsStatus("Shared settings saved.");
           return;
         }
       }
-      await showSettingsLaunchResult(target, result);
+      await showSettingsLaunchResult(target, result, focusSelection);
     } else {
       await refreshWorkspace(true);
       settingsStatus("Shared settings saved.");
@@ -479,13 +486,11 @@ function clearSettingsLaunch() {
   byId("settings-launch-outcomes").hidden = true;
   byId("settings-retry-launch").hidden = true;
 }
-async function runSettingsLaunch(target, expected, launch) {
-  const result = await execute("setup.launch_reviewed", { workspace_id: target, expected, launch, ...terminalSize() });
-  await refreshWorkspace(true);
-  await showSettingsLaunchResult(target, result);
+function canFocusPreset(inSection, trigger) {
+  return inSection() && (document.activeElement === document.body || document.activeElement === trigger);
 }
 
-async function showSettingsLaunchResult(target, result) {
+async function showSettingsLaunchResult(target, result, focusSelection) {
   if (!result.committed) {
     clearSettingsLaunch();
     browserSettings.conflict = await loadSettingsState(target);
@@ -497,6 +502,10 @@ async function showSettingsLaunchResult(target, result) {
   if (!failed.length) {
     clearSettingsLaunch();
     settingsStatus("Shared settings saved and selected terminals started.");
+    if (focusSelection) {
+      const current = byId("settings-assignment-picker").querySelector('[aria-current="true"]');
+      (current ?? byId("settings-actions").querySelector("[data-close]")).focus();
+    }
     return;
   }
   browserSettings.launch = { expected: result.baseline, pending: failed.map(({ assignment_id: id }) => id) };
@@ -509,10 +518,17 @@ async function showSettingsLaunchResult(target, result) {
   settingsStatus("Shared settings saved. Some terminals failed to start.");
 }
 on("settings-retry-launch", "click", (event) => {
-  void inDialog("settings", "settings-status", event.currentTarget, async () => {
+  const inSection = captureSettingsSection();
+  const trigger = event.currentTarget;
+  void inDialog("settings", "settings-status", trigger, async () => {
     const target = currentSettingsWorkspace();
-    const launch = browserSettings.launch;
-    if (launch) await runSettingsLaunch(target, launch.expected, launch.pending);
+    const pending = browserSettings.launch;
+    if (!pending) return;
+    const result = await execute("setup.launch_reviewed", {
+      workspace_id: target, expected: pending.expected, launch: pending.pending, ...terminalSize(),
+    });
+    await refreshWorkspace(true);
+    await showSettingsLaunchResult(target, result, canFocusPreset(inSection, trigger));
   });
 });
 

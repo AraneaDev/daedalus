@@ -3054,6 +3054,9 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
         request_id: retry.request_id,
         result: Ok(Vec::new()),
     });
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.focus, Control::SelectAssignment(1));
+    w.app.settings_key(&Key::Named(NamedKey::Escape));
     assert!(!w.app.state.settings.open);
     assert!(w.idle());
 }

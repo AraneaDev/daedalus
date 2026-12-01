@@ -540,14 +540,14 @@ impl SettingsDialog {
         if self.select_all && self.focus.field_label().is_some() {
             description.push_str(" All text selected.");
         }
-        if let Some((message, _)) = self.preset_launch_feedback() {
+        let feedback = if self.is_saving() || self.error.is_some() {
+            Some(self.hint())
+        } else {
+            self.preset_launch_feedback().map(|(message, _)| message)
+        };
+        if let Some(message) = feedback {
             description.push(' ');
             description.push_str(message);
-        } else if self.is_saving() {
-            description.push_str(" Saving workspace settings.");
-        } else if let Some(error) = &self.error {
-            description.push(' ');
-            description.push_str(error);
         }
         description
     }
@@ -573,10 +573,10 @@ impl SettingsDialog {
             "Saving workspace settings…"
         } else if let Some(error) = &self.error {
             error
-        } else if let Some((message, _)) = self
-            .status_feedback()
-            .or_else(|| self.preset_launch_feedback())
-        {
+        } else if let Some((message, _)) = self.status_feedback().or_else(|| {
+            self.preset_launch_feedback()
+                .filter(|(_, failed)| *failed || !self.select_all || !self.field_has_text())
+        }) {
             message
         } else if self.is_custom_page() && self.custom.is_reviewing_import() {
             "Reviewing workspace configuration…"
@@ -925,6 +925,9 @@ impl SettingsDialog {
             self.from_end = field.len() - caret - text.len();
             self.select_all = false;
             self.error = None;
+            if self.is_assignments_page() {
+                self.clear_preset_launch_success();
+            }
         }
     }
 
@@ -1188,6 +1191,11 @@ impl SettingsDialog {
                         }
                     };
                     self.from_end = field.len() - new_caret;
+                    if matches!(key, NamedKey::Delete | NamedKey::Backspace)
+                        && self.is_assignments_page()
+                    {
+                        self.clear_preset_launch_success();
+                    }
                 }
                 self.select_all = false;
             }
@@ -1598,6 +1606,39 @@ mod tests {
         assert!(!dialog.enabled(RetryPresetLaunch));
         assert!(!dialog.finish_preset_launch(workspace, request, Ok(Vec::new())));
         assert!(dialog.hint().contains("Check which terminals started"));
+    }
+
+    #[test]
+    fn successful_preset_launch_keeps_the_editor_open_with_safe_focus() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(Claude);
+        dialog.activate(Codex);
+        dialog.activate(SelectAssignment(0));
+        dialog.activate(Launch);
+        let workspace = WorkspaceId::new();
+        let launch = dialog.start_preset_launch(workspace);
+        assert!(dialog.finish_preset_launch(workspace, launch, Ok(Vec::new())));
+        assert!(dialog.open);
+        assert_eq!(dialog.value(Name), Some("claude"));
+        assert_eq!(dialog.focus, SelectAssignment(0));
+        assert!(!dialog.enabled(RetryPresetLaunch));
+        assert_eq!(
+            dialog.preset_launch_feedback(),
+            Some((
+                "Shared settings saved and selected terminals started.",
+                false
+            ))
+        );
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        assert!(dialog.open);
+        dialog.activate(Name);
+        assert!(dialog.hint().contains("All text selected"));
+        dialog.insert_text("Post-launch edit");
+        assert_eq!(dialog.preset_launch_feedback(), None);
     }
 
     #[test]

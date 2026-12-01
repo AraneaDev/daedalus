@@ -1030,6 +1030,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings-status:empty, #settings-notice:not(:has(#settings-status:not(:empty), button:not([hidden]))) { display: none; }
 #settings-notice { padding-block-end: var(--space-2); }
 #settings-actions { margin-top: var(--space-2); }
+#settings-actions > #settings-status {
+  flex: 1 0 100%; margin: 0 0 var(--space-1); color: var(--muted); font-size: 13px; overflow-wrap: anywhere;
+}
 #settings-actions button { flex: 0 1 auto; }
 #settings-assignment-picker:not(:empty) {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));

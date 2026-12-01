@@ -228,6 +228,20 @@ impl SettingsDialog {
     }
 
     pub(super) fn apply_assignment_control(&mut self, c: Control) -> SettingsAction {
+        if matches!(
+            c,
+            Add | Agy
+                | Claude
+                | Codex
+                | Remove
+                | ChooseRole(_)
+                | AddArgument
+                | DropArgument(_)
+                | Save
+                | Launch
+        ) {
+            self.clear_preset_launch_success();
+        }
         match c {
             SelectAssignment(index) => self.assignments.selected = index,
             Prev => {

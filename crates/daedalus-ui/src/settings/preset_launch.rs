@@ -11,7 +11,7 @@ pub(super) struct PresetLaunch {
     pub(super) pending: Option<(WorkspaceId, u64)>,
     failures: Vec<(Assignment, String)>,
     failure_page: usize,
-    message: Option<String>,
+    result: Option<Result<&'static str, String>>,
 }
 
 impl SettingsDialog {
@@ -41,19 +41,33 @@ impl SettingsDialog {
         }
         self.revision = self.revision.wrapping_add(1);
         match result {
-            Ok(failures) if failures.is_empty() => self.open = false,
+            Ok(failures) if failures.is_empty() => {
+                self.preset_launch.result =
+                    Some(Ok("Shared settings saved and selected terminals started."));
+                self.focus = if self.assignments.is_empty() {
+                    Control::Cancel
+                } else {
+                    Control::SelectAssignment(self.assignments.selected)
+                };
+            }
             Ok(failures) => {
-                self.preset_launch.message =
-                    Some("Settings saved. Some terminals failed to start.".into());
+                self.preset_launch.result =
+                    Some(Err("Settings saved. Some terminals failed to start.".into()));
                 self.preset_launch.failures = failures;
                 self.focus = Control::RetryPresetLaunch;
             }
             Err(message) => {
-                self.preset_launch.message = Some(message);
+                self.preset_launch.result = Some(Err(message));
                 self.focus = Control::Cancel;
             }
         }
         true
+    }
+
+    pub(super) fn clear_preset_launch_success(&mut self) {
+        if matches!(self.preset_launch.result, Some(Ok(_))) {
+            self.preset_launch.result = None;
+        }
     }
 
     pub fn fail_uncertain_preset_launch(&mut self) {
@@ -64,7 +78,7 @@ impl SettingsDialog {
 
     pub fn clear_preset_retry(&mut self, message: String) {
         self.preset_launch = PresetLaunch {
-            message: Some(message),
+            result: Some(Err(message)),
             ..PresetLaunch::default()
         };
         self.focus = Control::Cancel;
@@ -85,10 +99,10 @@ impl SettingsDialog {
         } else if self.preset_launch.pending.is_some() {
             Some(("Starting terminals…", false))
         } else {
-            self.preset_launch
-                .message
-                .as_deref()
-                .map(|message| (message, true))
+            match self.preset_launch.result.as_ref()? {
+                Ok(message) => Some((message, false)),
+                Err(message) => Some((message, true)),
+            }
         }
     }
 

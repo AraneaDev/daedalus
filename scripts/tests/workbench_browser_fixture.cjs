@@ -6029,7 +6029,19 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   assert(await retry.evaluate((node) =>
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
   await retry.click();
-  await settings.getByText("Shared settings saved and selected terminals started.").waitFor();
+  const feedback = settings.locator("#settings-actions").getByRole("status")
+    .filter({ hasText: "Shared settings saved and selected terminals started." });
+  await feedback.waitFor({ timeout: 3500 });
+  const selected = settings.getByRole("button", { name: "Checks · Runner", exact: true });
+  assert(await selected.evaluate((button) => button === document.activeElement));
+  await selected.press("Enter");
+  await feedback.waitFor();
+  assert(await feedback.evaluate((node) => {
+    const { top, bottom } = node.getBoundingClientRect();
+    const dialog = node.closest("dialog").getBoundingClientRect();
+    return top >= dialog.top && bottom <= Math.min(dialog.bottom, innerHeight);
+  }));
+  assert.equal(await settings.getByRole("textbox", { name: "Assignment name" }).inputValue(), "Checks");
   const writes = calls.filter(({ request }) =>
     ["setup.save_and_launch", "setup.launch_reviewed"].includes(request.action)).map(({ request }) => request);
   assert.deepEqual(writes.map(({ action, launch }) => [action, launch]), [

@@ -281,6 +281,30 @@ mod tests {
     }
 
     #[test]
+    fn successful_preset_launch_announces_confirmation_and_focuses_the_preset() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::Claude);
+        let workspace = daedalus_proto::WorkspaceId::new();
+        let launch = state.settings.start_preset_launch(workspace);
+        assert!(
+            state
+                .settings
+                .finish_preset_launch(workspace, launch, Ok(Vec::new()))
+        );
+        let tree = crate::accessibility::tree(&state, 1024., 760., 1.);
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Status
+                && node.label() == Some("Shared settings saved and selected terminals started.")
+                && node.live() == Some(Live::Polite)
+        }));
+        assert_eq!(
+            tree.focus,
+            control_id(&state.settings, Control::SelectAssignment(0))
+        );
+    }
+
+    #[test]
     fn pane_widget_settings_expose_close_and_stable_cargo_checkboxes() {
         let mut state = AppState::new();
         state.settings.begin(vec![]);

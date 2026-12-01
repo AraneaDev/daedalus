@@ -1279,6 +1279,8 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
     });
     w.app
         .workspace_presets_launched(id, launch.request_id, Ok(Vec::new()));
+    assert!(w.app.state.settings.open);
+    w.app.settings_key(&Key::Named(NamedKey::Escape));
     assert!(!w.app.state.settings.open);
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     assert_eq!(assignments::load_bindings(id).unwrap()[&runner], entry.id);
@@ -2650,7 +2652,7 @@ fn pane_setup_conflict_keeps_the_open_settings_draft_and_original_baseline() {
 
 #[test]
 fn save_and_launch_waits_for_confirmation_and_preserves_failed_drafts() {
-    use daedalus_ui::settings::Control;
+    use daedalus_ui::settings::{Control, SettingsAction};
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
     let ws = workspace("Retry");
@@ -2718,8 +2720,19 @@ fn save_and_launch_waits_for_confirmation_and_preserves_failed_drafts() {
     assert!(w.app.state.settings.is_saving());
     w.app
         .workspace_presets_launched(id, launch.request_id, Ok(Vec::new()));
-    assert!(!w.app.state.settings.open);
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.focus, Control::SelectAssignment(0));
+    w.app.settings_key(&Key::Named(NamedKey::Enter));
     assert!(w.idle());
+    assert!(w.app.state.settings.open);
+    let mut renamed = launch.assignments[0].clone();
+    renamed.name = "Next edit".into();
+    w.app
+        .handle_settings_action(SettingsAction::Save(vec![renamed.clone()]));
+    assert!(
+        matches!(w.command(), UiCommand::SaveWorkspaceSettings { assignments, expected, .. }
+        if assignments == [renamed] && expected.assignments == Some(launch.assignments))
+    );
 }
 
 fn recent_project(name: &str, root: &str, has_setup: bool) -> daedalus_proto::RecentProject {
