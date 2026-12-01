@@ -1334,7 +1334,17 @@ test("Diagnostics refreshes in place and copies only the current structured repo
   assert.equal(await workspace.getByText("Workbench revision · 12", { exact: true }).count(), 0);
   await copy.press("Enter");
   await dialog.getByText("Copied diagnostics to clipboard.", { exact: true }).waitFor();
+  const statusControl = dialog.getByRole("button", { name: "Workspace status", exact: true });
+  const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
+  await statusControl.press("Tab");
+  await report.waitFor();
+  assert(await report.evaluate((node) => node === document.activeElement));
+  assert.deepEqual(await report.getByRole("heading").allTextContents(),
+    ["Workspace", "Daemon session", "Recent workspace activity"]);
   const clipboard = await page.evaluate(() => window.fixtureDiagnosticsCopy);
+  assert.match(clipboard, /^Workspace\n/);
+  assert.match(clipboard, /\n\nDaemon session\n/);
+  assert.match(clipboard, /\n\nRecent workspace activity\n/);
   assert.match(clipboard, /Fixture project · \/fixture\/project/);
   assert.match(clipboard, /Workbench revision · 42/);
   assert.match(clipboard, /Session origin · Human \(authenticated\)/);

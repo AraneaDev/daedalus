@@ -529,6 +529,11 @@ fn push_row(
         controls.push((DiagnosticCopy, Rect::new(x + 43. * unit, y, size, size)));
         return;
     }
+    let width = if matches!(row, [DiagnosticTheme, StatusPage]) {
+        width.min(400. * unit)
+    } else {
+        width
+    };
     let count = row.len() as f32;
     let gap = 7. * unit;
     let compact_close = row.contains(&ForwardOutput) && row.contains(&Cancel);

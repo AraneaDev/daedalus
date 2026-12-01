@@ -5,9 +5,29 @@ use daedalus_proto::{AgentState, ClientMessage, PaneId, StatusLevel};
 
 const LINES_PER_PAGE: usize = 6;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticSection {
+    Workspace,
+    DaemonSession,
+    RecentActivity,
+    CachedActivity,
+}
+
+impl DiagnosticSection {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::DaemonSession => "Daemon session",
+            Self::RecentActivity => "Recent workspace activity",
+            Self::CachedActivity => "Cached workspace activity",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Diagnostics {
     pub lines: Vec<String>,
+    sections: Vec<(usize, DiagnosticSection)>,
     pub theme: ThemeName,
     page: usize,
     source: String,
@@ -22,6 +42,7 @@ impl Default for Diagnostics {
     fn default() -> Self {
         Self {
             lines: Vec::new(),
+            sections: Vec::new(),
             theme: ThemeName::default(),
             page: 0,
             source: "desktop.manual".into(),
@@ -44,12 +65,53 @@ impl SettingsDialog {
         }
     }
 
-    pub fn set_diagnostics(&mut self, lines: Vec<String>) {
-        self.diagnostics.lines = lines;
-        self.diagnostics.page = self
-            .diagnostics
+    pub fn set_diagnostics(
+        &mut self,
+        sections: impl IntoIterator<Item = (DiagnosticSection, Vec<String>)>,
+    ) {
+        let panel = &mut self.diagnostics;
+        panel.lines.clear();
+        panel.sections.clear();
+        for (section, lines) in sections {
+            if !lines.is_empty() {
+                panel.sections.push((panel.lines.len(), section));
+                panel.lines.extend(lines);
+            }
+        }
+        panel.page = panel
             .page
-            .min(self.diagnostics.lines.len().saturating_sub(1) / LINES_PER_PAGE);
+            .min(panel.lines.len().saturating_sub(1) / LINES_PER_PAGE);
+    }
+
+    pub fn diagnostic_report_text(&self) -> String {
+        let panel = &self.diagnostics;
+        panel
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(index, &(start, section))| {
+                let end = panel
+                    .sections
+                    .get(index + 1)
+                    .map_or(panel.lines.len(), |&(next, _)| next);
+                format!(
+                    "{}\n{}",
+                    section.title(),
+                    panel.lines[start..end].join("\n")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    pub(crate) fn diagnostic_section(&self, control: Control) -> Option<DiagnosticSection> {
+        let Control::DiagnosticHeading(index) = control else {
+            return None;
+        };
+        self.diagnostics
+            .sections
+            .get(index)
+            .map(|&(_, section)| section)
     }
 
     pub(super) fn diagnostic_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
@@ -62,7 +124,16 @@ impl SettingsDialog {
             vec![DiagnosticRefresh, DiagnosticCopy],
             vec![DiagnosticTheme, StatusPage],
         ];
+        let mut last_section = None;
         for index in start..start + count {
+            let section = panel
+                .sections
+                .partition_point(|(offset, _)| *offset <= index)
+                - 1;
+            if last_section != Some(section) {
+                rows.push(vec![DiagnosticHeading(section)]);
+                last_section = Some(section);
+            }
             rows.push(vec![DiagnosticLine(index)]);
         }
         if panel.lines.len() > LINES_PER_PAGE {
@@ -92,6 +163,7 @@ impl SettingsDialog {
         use Control::*;
         Some(match control {
             DiagnosticsPage => "Diagnostics".into(),
+            DiagnosticHeading(_) => self.diagnostic_section(control)?.title().into(),
             DiagnosticLine(index) => self
                 .diagnostics
                 .lines
@@ -101,8 +173,8 @@ impl SettingsDialog {
             DiagnosticRefresh => "Refresh diagnostics".into(),
             DiagnosticCopy => "Copy diagnostics".into(),
             DiagnosticTheme => format!("Theme · {}", self.diagnostics.theme),
-            DiagnosticPrev => "Previous activity".into(),
-            DiagnosticNext => "Next activity".into(),
+            DiagnosticPrev => "Previous page".into(),
+            DiagnosticNext => "Next page".into(),
             StatusPage => "Workspace status".into(),
             StatusLevelChoice => format!("Level · {:?}", self.diagnostics.level),
             PublishStatus => "Publish status".into(),
@@ -142,7 +214,7 @@ impl SettingsDialog {
         use Control::*;
         let panel = &self.diagnostics;
         match control {
-            DiagnosticLine(_) => false,
+            DiagnosticHeading(_) | DiagnosticLine(_) => false,
             DiagnosticPrev => panel.page > 0,
             DiagnosticNext => (panel.page + 1) * LINES_PER_PAGE < panel.lines.len(),
             DiagnosticCopy => !panel.lines.is_empty(),

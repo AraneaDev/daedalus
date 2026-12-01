@@ -940,8 +940,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #diagnostics-status { margin-block: var(--space-2) 0; color: var(--muted); }
 #diagnostics-status:empty { margin: 0; }
 #diagnostic-results { overflow-wrap: anywhere; }
+#diagnostic-results:focus-visible { outline-offset: -1px; }
 #diagnostic-results section { padding-block-start: 10px; }
-#diagnostic-results h3 { margin: 0 0 var(--space-1); font-size: 13px; font-weight: 600; }
+#diagnostic-results h3 { margin: 0 0 var(--space-1); font-size: 13px; font-weight: 400; }
 #diagnostic-results ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
 #diagnostic-results li { padding: 5px 7px; border-bottom: 1px solid var(--line); }
 #diagnostics-footer button { flex: 1 1 0; }

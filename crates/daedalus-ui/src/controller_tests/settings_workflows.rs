@@ -2532,7 +2532,7 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             .diagnostics
             .lines
             .iter()
-            .any(|line| line == "Settings revision · 12")
+            .any(|line| line == "Workbench revision · 12")
     );
     assert!(
         settings
@@ -2550,6 +2550,18 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
     );
     assert!(!settings.enabled(Control::DiagnosticPrev));
     assert!(settings.enabled(Control::DiagnosticNext));
+    let headings = |settings: &daedalus_ui::settings::SettingsDialog| {
+        settings
+            .control_order()
+            .filter(|control| matches!(control, Control::DiagnosticHeading(_)))
+            .map(|control| settings.label(control))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(headings(settings), ["Workspace", "Daemon session"]);
+    let copied = settings.diagnostic_report_text();
+    assert!(copied.starts_with("Workspace\n"));
+    assert!(copied.contains("\n\nDaemon session\n"));
+    assert!(copied.contains("\n\nRecent workspace activity\n"));
 
     let UiCommand::ReadActionEvents { token, after: None } =
         w.app.action_feed.request(Instant::now()).unwrap()
@@ -2579,6 +2591,10 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
         if settings.label(Control::DiagnosticLine(index)) == "status.publish · Authenticated automation")));
     assert!(settings.enabled(Control::DiagnosticPrev));
     assert!(!settings.enabled(Control::DiagnosticNext));
+    assert_eq!(
+        headings(settings),
+        ["Daemon session", "Recent workspace activity"]
+    );
     apply_control(&mut w, Control::DiagnosticPrev);
     assert!(!w.app.state.settings.enabled(Control::DiagnosticPrev));
 

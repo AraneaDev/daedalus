@@ -2235,7 +2235,7 @@ function diagnosticsSections(session, state) {
       "Workbench revision · " + state.workbench_revision,
       "Open terminals · " + workspace.panes.length,
       "Agent board · " + board.participants + " participants, " + board.proposals + " proposals, " + board.tasks + " tasks",
-    ]]);
+    ], "folder"]);
   }
   const sessionLines = [
     "Connection · Connected",
@@ -2245,11 +2245,11 @@ function diagnosticsSections(session, state) {
   if (Object.hasOwn(persistenceDescriptions, session.persistence_health)) {
     sessionLines.push(persistenceDescriptions[session.persistence_health]);
   }
-  sections.push(["Daemon session", sessionLines]);
+  sections.push(["Daemon session", sessionLines, "activity"]);
   if (state) {
     const activityLines = actionEvents.filter((event) => event.workspace_id === state.workspace.id)
       .slice(-10).reverse().map(({ action, origin }) => (actionLabels[action] ?? action) + " · " + (originLabels[origin] ?? "Unknown"));
-    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."]]);
+    sections.push(["Recent workspace activity", activityLines.length ? activityLines : ["No workbench activity has been recorded."], "history"]);
   }
   return sections;
 }
@@ -2257,9 +2257,13 @@ function diagnosticsSections(session, state) {
 function clearDiagnosticsReport() {
   diagnosticsReport = null;
   const copy = byId("diagnostics-copy");
-  if (document.activeElement === copy) byId("diagnostics-refresh").focus({ preventScroll: true });
+  const results = byId("diagnostic-results");
+  if (document.activeElement === copy || results.contains(document.activeElement)) {
+    byId("diagnostics-refresh").focus({ preventScroll: true });
+  }
   copy.disabled = true;
-  byId("diagnostic-results").replaceChildren();
+  results.removeAttribute("tabindex");
+  results.replaceChildren();
 }
 
 async function refreshDiagnostics() {
@@ -2294,9 +2298,11 @@ async function refreshDiagnostics() {
     }
     observePersistence(inspection);
     const sections = diagnosticsSections(inspection.session, workspace?.value);
-    results.replaceChildren(...sections.map(([title, lines], index) => {
+    results.replaceChildren(...sections.map(([title, lines, icon], index) => {
       const section = element("section");
       const heading = element("h3", title);
+      heading.className = "dialog-icon";
+      heading.dataset.icon = icon;
       heading.id = "diagnostics-section-" + index;
       section.setAttribute("aria-labelledby", heading.id);
       const list = element("ul");
@@ -2309,6 +2315,7 @@ async function refreshDiagnostics() {
       isCurrent: () => isCurrent() && coherent(),
       isCurrentWorkspace,
     };
+    results.tabIndex = 0;
     byId("diagnostics-copy").disabled = false;
     status.textContent = "";
   } catch (error) {

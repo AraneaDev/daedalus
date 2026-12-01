@@ -10,6 +10,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
 mod custom;
 mod diagnostics;
+pub use diagnostics::DiagnosticSection;
 mod layout;
 pub use layout::SettingsLayout;
 mod pane_widgets;
@@ -49,6 +50,7 @@ pub enum Control {
     DiagnosticRefresh,
     DiagnosticCopy,
     DiagnosticTheme,
+    DiagnosticHeading(usize),
     DiagnosticLine(usize),
     DiagnosticPrev,
     DiagnosticNext,
@@ -411,7 +413,7 @@ impl SettingsDialog {
     }
 
     pub fn is_read_only_text(&self, control: Control) -> bool {
-        matches!(control, DiagnosticLine(_))
+        matches!(control, DiagnosticHeading(_) | DiagnosticLine(_))
             || self.is_import_review_text(control)
             || (self.is_custom_page()
                 && self.custom.showing_details

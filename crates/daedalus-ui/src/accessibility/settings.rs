@@ -81,7 +81,9 @@ pub(super) fn fields(
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
         let mut node = match settings.cargo_shortcut_checked(control) {
-            _ if settings.is_output_heading(control) => {
+            _ if settings.is_output_heading(control)
+                || matches!(control, Control::DiagnosticHeading(_)) =>
+            {
                 named(Role::Heading, settings.label(control))
             }
             _ if settings.is_import_review_text(control) => {

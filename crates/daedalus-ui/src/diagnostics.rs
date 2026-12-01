@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::{AgentState, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::action_feed::origin_label;
 use daedalus_ui::bridge::{DiagnosticReport, UiCommand};
-use daedalus_ui::state::ConnectionState;
+use daedalus_ui::{settings::DiagnosticSection, state::ConnectionState};
 use uuid::Uuid;
 
 impl DaedalusApp {
@@ -69,73 +69,76 @@ impl DaedalusApp {
         let Some(id) = self.state.settings.widget_workspace else {
             return;
         };
-        let mut lines = Vec::new();
-        if let Some(workspace) = self
+        let workspace = self
             .state
             .workspaces
             .iter()
-            .find(|workspace| workspace.id == id)
-        {
-            lines.push(format!(
+            .find(|workspace| workspace.id == id);
+        let report = self
+            .diagnostic_report
+            .as_ref()
+            .filter(|(target, _)| *target == id)
+            .map(|(_, report)| report);
+        let inspection = report.and_then(|report| report.workspace.as_ref());
+        let mut workspace_lines = Vec::new();
+        if let Some(workspace) = workspace {
+            workspace_lines.push(format!(
                 "{} · {}",
                 workspace.name,
                 workspace.root_dir.display()
             ));
-            lines.push(format!("Workspace ID · {id}"));
-            lines.push(format!("Open terminals · {}", workspace.panes.len()));
+            workspace_lines.push(format!("Workspace ID · {id}"));
         }
-        lines.push(format!("Connection · {:?}", self.state.connection));
+        if let Some(inspection) = inspection {
+            workspace_lines.push(format!(
+                "Workbench revision · {}",
+                inspection.workbench_revision
+            ));
+        }
+        if let Some(workspace) = workspace {
+            workspace_lines.push(format!("Open terminals · {}", workspace.panes.len()));
+        }
+        if let Some(inspection) = inspection {
+            workspace_lines.push(format!(
+                "Agent board · {} participants, {} proposals, {} tasks",
+                inspection.board.participants, inspection.board.proposals, inspection.board.tasks
+            ));
+        }
+        let mut session_lines = vec![format!("Connection · {:?}", self.state.connection)];
         if let Some(warning) = self.state.persistence_warning() {
-            lines.push(warning.into());
+            session_lines.push(warning.into());
         }
-        if let Some((_, report)) = self
-            .diagnostic_report
-            .as_ref()
-            .filter(|(target, _)| *target == id)
-        {
-            lines.push(format!(
+        if let Some(report) = report {
+            if let Some(session) = &report.session {
+                session_lines.push(format!("Session origin · {}", origin_label(session.origin)));
+                session_lines.push(format!("Session ID · {}", session.session_id));
+            }
+            session_lines.push(format!(
                 "Daemon {} · {} terminal · {} isolation",
                 report.daemon, report.terminal, report.isolation
             ));
-            if let Some(inspection) = &report.workspace {
-                lines.push(format!(
-                    "Settings revision · {}",
-                    inspection.workbench_revision
-                ));
-                lines.push(format!(
-                    "Agents · {} participants, {} proposals, {} tasks",
-                    inspection.board.participants,
-                    inspection.board.proposals,
-                    inspection.board.tasks
-                ));
-            }
-            if let Some(session) = &report.session {
-                lines.push(format!(
-                    "Session {} · {}",
-                    session.session_id,
-                    origin_label(session.origin)
-                ));
-            }
         } else if self.state.connection == ConnectionState::Connected {
-            lines.push("Waiting for daemon diagnostics…".into());
+            session_lines.push("Waiting for daemon diagnostics…".into());
         }
         self.sync_diagnostic_agent();
-        let mut events = self.action_feed.rows(id).peekable();
-        if events.peek().is_some() {
-            lines.push(if self.action_feed.supported() {
-                "Recent workspace activity".into()
-            } else {
-                "Cached workspace activity".into()
-            });
-            lines.extend(events);
-        } else if self.action_feed.supported() {
-            lines.push("No workbench activity has been recorded.".into());
+        let activity_section = if self.action_feed.supported() {
+            DiagnosticSection::RecentActivity
+        } else {
+            DiagnosticSection::CachedActivity
+        };
+        let mut activity_lines: Vec<_> = self.action_feed.rows(id).collect();
+        if activity_lines.is_empty() && self.action_feed.supported() {
+            activity_lines.push("No workbench activity has been recorded.".into());
         }
-        self.state.settings.set_diagnostics(lines);
+        self.state.settings.set_diagnostics([
+            (DiagnosticSection::Workspace, workspace_lines),
+            (DiagnosticSection::DaemonSession, session_lines),
+            (activity_section, activity_lines),
+        ]);
     }
 
     pub(super) fn copy_diagnostics(&mut self) {
-        let report = self.state.settings.diagnostics.lines.join("\n");
+        let report = self.state.settings.diagnostic_report_text();
         match self.ensure_clipboard().and_then(|clipboard| {
             clipboard
                 .set_text(report)

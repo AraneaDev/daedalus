@@ -315,6 +315,29 @@ impl TextRenderer {
                 }
                 continue;
             }
+            if let Some(section) = dialog.diagnostic_section(c) {
+                use crate::settings::DiagnosticSection::*;
+                let icon = match section {
+                    Workspace => WorkbenchIcon::Folder,
+                    DaemonSession => WorkbenchIcon::Activity,
+                    RecentActivity | CachedActivity => WorkbenchIcon::History,
+                };
+                let indent = 21. * scale;
+                navigation_icons.push((
+                    icon,
+                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                    theme.text_muted,
+                ));
+                line(
+                    section.title(),
+                    Rect::new(r.x + indent, r.y, r.width - indent, r.height),
+                    CHROME_FONT_SIZE_LOGICAL,
+                    theme.text_primary,
+                    false,
+                    false,
+                );
+                continue;
+            }
             let selected = dialog.page_selected(c);
             if let Some(icon) = navigation_icon(c) {
                 let indent = 21. * scale;
@@ -449,6 +472,8 @@ impl TextRenderer {
                     navigation_icons.push((icon, r, color));
                     continue;
                 }
+                Control::DiagnosticPrev => Some(WorkbenchIcon::ChevronLeft),
+                Control::DiagnosticNext => Some(WorkbenchIcon::ChevronRight),
                 Control::DiagnosticTheme => Some(WorkbenchIcon::Sun),
                 Control::StatusPage => Some(WorkbenchIcon::Activity),
                 Control::CustomApplyDefinition | Control::CustomApplyImport => {
