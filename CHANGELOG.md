@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.31](https://github.com/AraneaDev/daedalus/compare/v0.0.30...v0.0.31) (2026-12-01)
+
+
+### Bug Fixes
+
+* soften keyboard focus styling across the workbench ([#89](https://github.com/AraneaDev/daedalus/issues/89)) ([bd3e751](https://github.com/AraneaDev/daedalus/commit/bd3e7513cc7a3a124003a35b333d0e2519711e55))
+
 ## [0.0.30](https://github.com/AraneaDev/daedalus/compare/v0.0.29...v0.0.30) (2026-12-01)
 
 
