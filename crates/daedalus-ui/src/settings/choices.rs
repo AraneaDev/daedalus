@@ -1,0 +1,123 @@
+use super::{Control, Page, SettingsDialog};
+use daedalus_proto::{AgentState, PaneRole, StatusLevel};
+
+const STATUS_LEVELS: [StatusLevel; 4] = [
+    StatusLevel::Info,
+    StatusLevel::Ok,
+    StatusLevel::Warn,
+    StatusLevel::Error,
+];
+const AGENT_STATES: [AgentState; 4] = [
+    AgentState::Idle,
+    AgentState::Thinking,
+    AgentState::WaitingForApproval,
+    AgentState::Error,
+];
+
+impl Control {
+    pub fn picker(self) -> Option<Self> {
+        Some(match self {
+            Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
+            Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
+            Self::AgentStateChoice | Self::ChooseAgentState(_) => Self::AgentStateChoice,
+            _ => return None,
+        })
+    }
+}
+
+impl SettingsDialog {
+    pub(super) fn picker_trigger(&self) -> Option<Control> {
+        self.open_picker.filter(|control| match control {
+            Control::Role => self.page == Page::Assignments,
+            _ => self.is_status_page(),
+        })
+    }
+
+    pub(super) fn dismiss_picker_outside(&mut self, control: Control) {
+        if self.open_picker.is_some() && self.open_picker != control.picker() {
+            self.open_picker = None;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn append_picker_options(&self, rows: &mut Vec<Vec<Control>>, trigger: Control) {
+        if self.picker_trigger() == Some(trigger) {
+            rows.extend(
+                self.picker_options(trigger)
+                    .into_iter()
+                    .map(|option| vec![option]),
+            );
+        }
+    }
+
+    pub(super) fn toggle_picker(&mut self, control: Control) {
+        self.open_picker = (self.open_picker != Some(control)).then_some(control);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn picker_options(&self, trigger: Control) -> Vec<Control> {
+        match trigger {
+            Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
+                .into_iter()
+                .map(Control::ChooseRole)
+                .collect(),
+            Control::StatusAgentPane => (0..self.diagnostics.agents.len())
+                .map(Control::ChooseStatusAgent)
+                .collect(),
+            Control::StatusLevelChoice => STATUS_LEVELS
+                .into_iter()
+                .map(Control::ChooseStatusLevel)
+                .collect(),
+            Control::AgentStateChoice => AGENT_STATES
+                .into_iter()
+                .map(Control::ChooseAgentState)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn focus_picker_option(&mut self, down: bool) {
+        let Some(trigger) = self.picker_trigger() else {
+            return;
+        };
+        let choices = self.picker_options(trigger);
+        let index = match choices.iter().position(|&choice| choice == self.focus) {
+            Some(index) if down => (index + 1).min(choices.len() - 1),
+            Some(index) => index.saturating_sub(1),
+            None => choices
+                .iter()
+                .position(|&choice| self.picker_option_selected(choice) == Some(true))
+                .unwrap_or(0),
+        };
+        if let Some(&choice) = choices.get(index) {
+            self.set_focus(choice);
+        }
+    }
+
+    pub fn picker_expanded(&self, control: Control) -> Option<bool> {
+        (control.picker() == Some(control)).then(|| self.picker_trigger() == Some(control))
+    }
+
+    pub fn picker_option_selected(&self, control: Control) -> Option<bool> {
+        let panel = &self.diagnostics;
+        Some(match control {
+            Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseStatusAgent(index) => panel
+                .agents
+                .get(index)
+                .is_some_and(|(id, _, _)| panel.agent.is_some_and(|(selected, _)| selected == *id)),
+            Control::ChooseStatusLevel(level) => panel.level == level,
+            Control::ChooseAgentState(state) => {
+                panel.agent.is_some_and(|(_, selected)| selected == state)
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn finish_picker_choice(&mut self, trigger: Control) {
+        self.open_picker = None;
+        self.focus = trigger;
+        self.revision = self.revision.wrapping_add(1);
+    }
+}

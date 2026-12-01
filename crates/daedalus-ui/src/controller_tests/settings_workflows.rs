@@ -2937,7 +2937,7 @@ fn status_editor_selects_a_live_agent_without_switching_terminals() {
         w.app
             .state
             .settings
-            .status_picker_expanded(Control::StatusAgentPane),
+            .picker_expanded(Control::StatusAgentPane),
         Some(false)
     );
     assert!(
@@ -2957,6 +2957,35 @@ fn status_editor_selects_a_live_agent_without_switching_terminals() {
     assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
         if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == agent)));
     assert_eq!(w.app.state.pane_id_for_role(PaneRole::Agent), Some(focused));
+}
+
+#[test]
+fn stale_painted_role_option_does_not_activate_the_field_beneath_it() {
+    let mut w = modern_client(workspace("Launch roles"));
+    apply_control(&mut w, Control::Claude);
+    apply_control(&mut w, Control::Role);
+    let metrics = ViewportMetrics {
+        size: (1200, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let settings = &w.app.state.settings;
+    let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
+    let rect = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::ChooseRole(daedalus_proto::PaneRole::Agent))
+        .unwrap()
+        .1;
+    w.app.pointer.position = (rect.x + 5., rect.y + 5.);
+    w.app.record_painted_settings_controls(metrics);
+    apply_control(&mut w, Control::Role);
+
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.settings.focus, Control::Role);
+    w.app.record_painted_settings_controls(metrics);
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.settings.focus, Control::Executable);
 }
 
 #[test]
@@ -2997,13 +3026,13 @@ fn stale_painted_status_list_does_not_clear_a_replacement_row() {
         .unwrap()
         .1;
     w.app.pointer.position = (rect.x + 5., rect.y + 5.);
-    w.app.record_painted_status_controls(metrics);
+    w.app.record_painted_settings_controls(metrics);
     let old = w.app.state.settings.activate(Control::ClearListedStatus(0));
     w.app.handle_daemon_event(update("first", ""));
     w.app.handle_settings_action(old);
     w.app.click_at(metrics);
     assert!(w.idle());
-    w.app.record_painted_status_controls(metrics);
+    w.app.record_painted_settings_controls(metrics);
     w.app.click_at(metrics);
     let (operation, request) = status_request(&mut w);
     assert!(

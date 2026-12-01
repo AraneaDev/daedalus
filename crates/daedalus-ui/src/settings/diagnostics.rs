@@ -7,19 +7,6 @@ use daedalus_proto::{
 use uuid::Uuid;
 
 const LINES_PER_PAGE: usize = 6;
-const STATUS_LEVELS: [StatusLevel; 4] = [
-    StatusLevel::Info,
-    StatusLevel::Ok,
-    StatusLevel::Warn,
-    StatusLevel::Error,
-];
-const AGENT_STATES: [AgentState; 4] = [
-    AgentState::Idle,
-    AgentState::Thinking,
-    AgentState::WaitingForApproval,
-    AgentState::Error,
-];
-
 fn status_level_label(level: StatusLevel) -> &'static str {
     match level {
         StatusLevel::Info => "Info",
@@ -35,17 +22,6 @@ fn agent_state_label(state: AgentState) -> &'static str {
         AgentState::Thinking => "Thinking",
         AgentState::WaitingForApproval => "Waiting for approval",
         AgentState::Error => "Error",
-    }
-}
-
-impl Control {
-    pub fn status_picker(self) -> Option<Self> {
-        Some(match self {
-            Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
-            Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
-            Self::AgentStateChoice | Self::ChooseAgentState(_) => Self::AgentStateChoice,
-            _ => return None,
-        })
     }
 }
 
@@ -84,11 +60,10 @@ pub struct Diagnostics {
     source: String,
     label: String,
     detail: String,
-    level: StatusLevel,
+    pub(super) level: StatusLevel,
     pub agent: Option<(PaneId, AgentState)>,
-    agents: Vec<(PaneId, String, AgentState)>,
+    pub(super) agents: Vec<(PaneId, String, AgentState)>,
     statuses: Vec<ExternalStatus>,
-    open_picker: Option<Control>,
     needs_agent_choice: bool,
     status_result: Option<Result<&'static str, String>>,
 }
@@ -107,7 +82,6 @@ impl Default for Diagnostics {
             agent: None,
             agents: Vec::new(),
             statuses: Vec::new(),
-            open_picker: None,
             needs_agent_choice: false,
             status_result: None,
         }
@@ -140,7 +114,7 @@ impl SettingsDialog {
         });
         self.diagnostics.status_result = None;
         self.error = None;
-        self.dismiss_status_picker_outside(focus);
+        self.dismiss_picker_outside(focus);
         self.set_focus(focus);
         self.select_all = false;
         self.revision = self.revision.wrapping_add(1);
@@ -238,13 +212,13 @@ impl SettingsDialog {
         panel.agents = agents;
         if panel.agents.is_empty() {
             if matches!(
-                panel.open_picker,
+                self.open_picker,
                 Some(Control::StatusAgentPane | Control::AgentStateChoice)
             ) {
-                panel.open_picker = None;
+                self.open_picker = None;
             }
             if matches!(
-                self.focus.status_picker(),
+                self.focus.picker(),
                 Some(Control::StatusAgentPane | Control::AgentStateChoice)
             ) || self.focus == Control::SetAgentStatus
             {
@@ -252,8 +226,8 @@ impl SettingsDialog {
                 self.from_end = 0;
                 self.select_all = false;
             }
-        } else if target_changed && panel.open_picker == Some(Control::AgentStateChoice) {
-            panel.open_picker = None;
+        } else if target_changed && self.open_picker == Some(Control::AgentStateChoice) {
+            self.open_picker = None;
             self.focus = Control::AgentStateChoice;
         } else if roster_changed && matches!(self.focus, Control::ChooseStatusAgent(_)) {
             self.focus = Control::StatusAgentPane;
@@ -271,76 +245,6 @@ impl SettingsDialog {
         if roster_changed || statuses_changed {
             self.revision = self.revision.wrapping_add(1);
         }
-    }
-
-    pub(super) fn status_picker_trigger(&self) -> Option<Control> {
-        self.diagnostics
-            .open_picker
-            .filter(|_| self.is_status_page())
-    }
-
-    pub(super) fn dismiss_status_picker_outside(&mut self, control: Control) {
-        if self.diagnostics.open_picker.is_some()
-            && self.diagnostics.open_picker != control.status_picker()
-        {
-            self.diagnostics.open_picker = None;
-            self.revision = self.revision.wrapping_add(1);
-        }
-    }
-
-    fn status_picker_options(&self, trigger: Control) -> Vec<Control> {
-        match trigger {
-            Control::StatusAgentPane => (0..self.diagnostics.agents.len())
-                .map(Control::ChooseStatusAgent)
-                .collect(),
-            Control::StatusLevelChoice => STATUS_LEVELS
-                .into_iter()
-                .map(Control::ChooseStatusLevel)
-                .collect(),
-            Control::AgentStateChoice => AGENT_STATES
-                .into_iter()
-                .map(Control::ChooseAgentState)
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    pub(super) fn focus_status_picker_option(&mut self, down: bool) {
-        let Some(trigger) = self.status_picker_trigger() else {
-            return;
-        };
-        let choices = self.status_picker_options(trigger);
-        let index = match choices.iter().position(|&choice| choice == self.focus) {
-            Some(index) if down => (index + 1).min(choices.len() - 1),
-            Some(index) => index.saturating_sub(1),
-            None => choices
-                .iter()
-                .position(|&choice| self.status_picker_option_selected(choice) == Some(true))
-                .unwrap_or(0),
-        };
-        if let Some(&choice) = choices.get(index) {
-            self.set_focus(choice);
-        }
-    }
-
-    pub fn status_picker_expanded(&self, control: Control) -> Option<bool> {
-        (control.status_picker() == Some(control))
-            .then(|| self.status_picker_trigger() == Some(control))
-    }
-
-    pub fn status_picker_option_selected(&self, control: Control) -> Option<bool> {
-        let panel = &self.diagnostics;
-        Some(match control {
-            Control::ChooseStatusAgent(index) => panel
-                .agents
-                .get(index)
-                .is_some_and(|(id, _, _)| panel.agent.is_some_and(|(selected, _)| selected == *id)),
-            Control::ChooseStatusLevel(level) => panel.level == level,
-            Control::ChooseAgentState(state) => {
-                panel.agent.is_some_and(|(_, selected)| selected == state)
-            }
-            _ => return None,
-        })
     }
 
     pub fn status_agent_selected(&self, pane: PaneId) -> bool {
@@ -436,24 +340,15 @@ impl SettingsDialog {
             vec![StatusDetail],
             vec![StatusLevelChoice],
         ];
-        let append_options = |rows: &mut Vec<Vec<Control>>, trigger| {
-            if self.diagnostics.open_picker == Some(trigger) {
-                rows.extend(
-                    self.status_picker_options(trigger)
-                        .into_iter()
-                        .map(|option| vec![option]),
-                );
-            }
-        };
-        append_options(&mut rows, StatusLevelChoice);
+        self.append_picker_options(&mut rows, StatusLevelChoice);
         rows.push(vec![PublishStatus, ClearStatus]);
         rows.push(vec![StatusAgentHeading]);
         if self.diagnostics.agent.is_some() {
             rows.push(vec![StatusAgentPane]);
-            append_options(&mut rows, StatusAgentPane);
-            if self.diagnostics.open_picker == Some(AgentStateChoice) {
+            self.append_picker_options(&mut rows, StatusAgentPane);
+            if self.open_picker == Some(AgentStateChoice) {
                 rows.push(vec![AgentStateChoice]);
-                append_options(&mut rows, AgentStateChoice);
+                self.append_picker_options(&mut rows, AgentStateChoice);
                 rows.push(vec![SetAgentStatus]);
             } else {
                 rows.push(vec![AgentStateChoice, SetAgentStatus]);
@@ -576,14 +471,14 @@ impl SettingsDialog {
             StatusAgentPane => {
                 panel.agents.len() > 1
                     || panel.needs_agent_choice
-                    || panel.open_picker == Some(StatusAgentPane)
+                    || self.open_picker == Some(StatusAgentPane)
             }
             ChooseStatusAgent(index) => {
-                panel.open_picker == Some(StatusAgentPane) && index < panel.agents.len()
+                self.open_picker == Some(StatusAgentPane) && index < panel.agents.len()
             }
-            ChooseStatusLevel(_) => panel.open_picker == Some(StatusLevelChoice),
+            ChooseStatusLevel(_) => self.open_picker == Some(StatusLevelChoice),
             ChooseAgentState(_) => {
-                panel.open_picker == Some(AgentStateChoice) && panel.agent.is_some()
+                self.open_picker == Some(AgentStateChoice) && panel.agent.is_some()
             }
             ClearListedStatus(index) => index < panel.statuses.len(),
             ClearAllStatusSources => !panel.statuses.is_empty(),
@@ -612,13 +507,12 @@ impl SettingsDialog {
                 return SettingsAction::None;
             }
             StatusLevelChoice | StatusAgentPane | AgentStateChoice => {
-                panel.open_picker = (panel.open_picker != Some(control)).then_some(control);
-                self.revision = self.revision.wrapping_add(1);
+                self.toggle_picker(control);
                 return SettingsAction::None;
             }
             ChooseStatusLevel(level) => {
                 panel.level = level;
-                self.finish_status_choice(StatusLevelChoice);
+                self.finish_picker_choice(StatusLevelChoice);
                 return SettingsAction::None;
             }
             ChooseStatusAgent(index) => {
@@ -629,7 +523,7 @@ impl SettingsDialog {
                     panel.agent = Some((*id, *state));
                     panel.needs_agent_choice = false;
                 }
-                self.finish_status_choice(StatusAgentPane);
+                self.finish_picker_choice(StatusAgentPane);
                 return SettingsAction::None;
             }
             ClearListedStatus(index) => {
@@ -652,7 +546,7 @@ impl SettingsDialog {
                     panel.needs_agent_choice = false;
                     *state = choice;
                 }
-                self.finish_status_choice(AgentStateChoice);
+                self.finish_picker_choice(AgentStateChoice);
                 return SettingsAction::None;
             }
             SetAgentStatus => {
@@ -702,12 +596,6 @@ impl SettingsDialog {
             operation: WorkbenchOperation::StatusEdit(Uuid::new_v4()),
             request: Box::new(request),
         }
-    }
-
-    fn finish_status_choice(&mut self, trigger: Control) {
-        self.diagnostics.open_picker = None;
-        self.focus = trigger;
-        self.revision = self.revision.wrapping_add(1);
     }
 }
 

@@ -155,10 +155,10 @@ pub(super) fn fields(
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
-                if let Some(expanded) = settings.status_picker_expanded(control) {
+                if let Some(expanded) = settings.picker_expanded(control) {
                     button.set_expanded(expanded);
                 }
-                if let Some(selected) = settings.status_picker_option_selected(control) {
+                if let Some(selected) = settings.picker_option_selected(control) {
                     button.set_toggled(if selected {
                         Toggled::True
                     } else {

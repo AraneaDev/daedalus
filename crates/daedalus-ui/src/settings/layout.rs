@@ -460,6 +460,7 @@ impl SettingsDialog {
         {
             self.focus = previous_focus;
         } else {
+            self.dismiss_picker_outside(self.focus);
             // Keep keyboard activation on a visible, non-destructive control
             // after the user scrolls the previously focused field off screen.
             self.from_end = 0;

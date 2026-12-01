@@ -37,7 +37,7 @@ pub(super) struct PointerState {
     terminal_press: Option<TerminalPress>,
     terminal_hover: Option<(PaneId, u16, u16)>,
     painted_widget_footer: Option<PaintedWidgetFooter>,
-    painted_status_controls: Option<PaintedStatusControls>,
+    painted_settings_controls: Option<PaintedSettingsControls>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
 
@@ -54,8 +54,8 @@ struct PaintedWidgetFooter {
     buttons: Vec<(HitTarget, Rect)>,
 }
 
-struct PaintedStatusControls {
-    workspace: WorkspaceId,
+struct PaintedSettingsControls {
+    workspace: Option<WorkspaceId>,
     revision: u64,
     buttons: Vec<(daedalus_ui::settings::Control, Rect)>,
 }
@@ -88,15 +88,19 @@ impl PointerState {
 }
 
 impl DaedalusApp {
-    pub(super) fn record_painted_status_controls(&mut self, metrics: ViewportMetrics) {
-        self.pointer.painted_status_controls = self.status_controls(metrics);
+    pub(super) fn record_painted_settings_controls(&mut self, metrics: ViewportMetrics) {
+        self.pointer.painted_settings_controls = self.guarded_settings_controls(metrics);
     }
 
-    fn status_controls(&self, metrics: ViewportMetrics) -> Option<PaintedStatusControls> {
+    fn guarded_settings_controls(
+        &self,
+        metrics: ViewportMetrics,
+    ) -> Option<PaintedSettingsControls> {
         use daedalus_ui::settings::Control;
         let settings = &self.state.settings;
+        let role_open = settings.picker_expanded(Control::Role) == Some(true);
         if self.state.active_overlay() != Some(ActiveOverlay::Settings)
-            || !settings.is_status_page()
+            || !(role_open || settings.is_status_page())
         {
             return None;
         }
@@ -108,7 +112,9 @@ impl DaedalusApp {
             .controls
             .into_iter()
             .filter(|(control, _)| {
-                control.status_picker().is_some()
+                // Opening the role picker shifts the controls beneath it.
+                role_open
+                    || control.picker().is_some()
                     || matches!(
                         control,
                         Control::SetAgentStatus
@@ -117,26 +123,33 @@ impl DaedalusApp {
                     )
             })
             .collect();
-        Some(PaintedStatusControls {
-            workspace: settings.widget_workspace?,
+        Some(PaintedSettingsControls {
+            workspace: settings.widget_workspace,
             revision: settings.revision(),
             buttons,
         })
     }
 
-    fn confirm_painted_status_control(&self, metrics: ViewportMetrics) -> bool {
+    fn confirm_painted_settings_control(&self, metrics: ViewportMetrics) -> bool {
         let (x, y) = self.pointer.position;
-        let hit = |frame: &PaintedStatusControls| {
+        let hit = |frame: &PaintedSettingsControls| {
             frame
                 .buttons
                 .iter()
                 .find(|(_, bounds)| bounds.contains(x, y))
                 .map(|(control, _)| (frame.workspace, frame.revision, *control))
         };
-        let painted = self.pointer.painted_status_controls.as_ref().and_then(hit);
-        let current = self.status_controls(metrics).as_ref().and_then(hit);
+        let painted = self
+            .pointer
+            .painted_settings_controls
+            .as_ref()
+            .and_then(hit);
+        let current = self
+            .guarded_settings_controls(metrics)
+            .as_ref()
+            .and_then(hit);
         // Test rigs without a window compute a fresh layout for their synthetic clicks.
-        self.window.is_none() && self.pointer.painted_status_controls.is_none()
+        self.window.is_none() && self.pointer.painted_settings_controls.is_none()
             || painted == current
     }
 

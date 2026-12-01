@@ -378,10 +378,7 @@ impl TextRenderer {
                 continue;
             }
 
-            if let Some(caption) = c
-                .field_label()
-                .or_else(|| (c == crate::settings::Control::Role).then(|| "Pane".to_owned()))
-            {
+            if let Some(caption) = c.field_label() {
                 let caption_width = if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
                     // The standalone import path and JSON field carry longer descriptions.
@@ -462,7 +459,7 @@ impl TextRenderer {
                 let columns = ((r.width - 44. * scale) / glyph_width).floor().max(1.) as usize;
                 label = super::label_with_trailing_detail(name, suffix, columns);
             }
-            if let Some(expanded) = dialog.status_picker_expanded(c) {
+            if let Some(expanded) = dialog.picker_expanded(c) {
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp
                 } else {
@@ -486,7 +483,7 @@ impl TextRenderer {
                 );
                 continue;
             }
-            if let Some(selected) = dialog.status_picker_option_selected(c) {
+            if let Some(selected) = dialog.picker_option_selected(c) {
                 if selected {
                     navigation_icons.push((
                         WorkbenchIcon::Check,

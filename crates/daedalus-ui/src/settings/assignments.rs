@@ -25,6 +25,18 @@ impl AssignmentPage {
     pub(super) fn is_empty(&self) -> bool {
         self.drafts.is_empty()
     }
+
+    pub(super) fn selected_role(&self) -> Option<PaneRole> {
+        self.drafts.get(self.selected).map(|draft| draft.role)
+    }
+}
+
+fn role_label(role: PaneRole) -> &'static str {
+    match role {
+        PaneRole::Agent => "Agent",
+        PaneRole::Service => "Service",
+        PaneRole::Runner => "Runner",
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +100,9 @@ impl SettingsDialog {
         } else if !self.assignments.is_empty() {
             rows.push(vec![Remove]);
         }
-        rows.extend([vec![Name], vec![Role], vec![Executable]]);
+        rows.extend([vec![Name], vec![Role]]);
+        self.append_picker_options(&mut rows, Role);
+        rows.push(vec![Executable]);
         let count = self
             .assignments
             .drafts
@@ -117,13 +131,14 @@ impl SettingsDialog {
                 } else {
                     &entry.name
                 };
-                format!("{name} · {}", entry.role)
+                format!("{name} · {}", role_label(entry.role))
             }
             Name => format!("Name   {}", draft.map_or("", |d| &d.name)),
             Role => format!(
-                "Pane   {}   ↻",
-                draft.map_or("—".into(), |d| d.role.to_string())
+                "Role · {}",
+                self.assignments.selected_role().map_or("—", role_label)
             ),
+            ChooseRole(role) => role_label(role).into(),
             Executable | Argument(_) => format!(
                 "{}   {}",
                 c.field_label().unwrap(),
@@ -149,6 +164,7 @@ impl SettingsDialog {
         match c {
             Prev | Next => self.assignments.drafts.len() > 1,
             SelectAssignment(index) => index < self.assignments.len(),
+            ChooseRole(_) => self.picker_trigger() == Some(Role) && !self.assignments.is_empty(),
             PreviousArguments => self.assignments.argument_page > 0,
             NextArguments => self
                 .assignments
@@ -225,13 +241,10 @@ impl SettingsDialog {
                     .min(self.assignments.drafts.len().saturating_sub(1));
                 self.focus = Add;
             }
-            Role => {
-                let role = &mut self.assignments.drafts[self.assignments.selected].role;
-                *role = match role {
-                    PaneRole::Agent => PaneRole::Service,
-                    PaneRole::Service => PaneRole::Runner,
-                    PaneRole::Runner => PaneRole::Agent,
-                };
+            Role => self.toggle_picker(Role),
+            ChooseRole(role) => {
+                self.assignments.drafts[self.assignments.selected].role = role;
+                self.finish_picker_choice(Role);
             }
             Name | Executable | Argument(_) => self.select_all = true,
             AddArgument => {

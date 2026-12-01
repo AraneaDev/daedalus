@@ -4,10 +4,13 @@ use crate::{
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
-use daedalus_proto::{AgentState, PaneId, ProjectSetupBaseline, StatusLevel, WorkspaceId};
+use daedalus_proto::{
+    AgentState, PaneId, PaneRole, ProjectSetupBaseline, StatusLevel, WorkspaceId,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
+mod choices;
 mod custom;
 mod diagnostics;
 pub use diagnostics::DiagnosticSection;
@@ -175,6 +178,7 @@ pub enum Control {
     #[default]
     Name,
     Role,
+    ChooseRole(PaneRole),
     Executable,
     Argument(usize),
     DropArgument(usize),
@@ -285,6 +289,7 @@ pub struct SettingsDialog {
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
     pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
+    open_picker: Option<Control>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
     pub diagnostics: diagnostics::Diagnostics,
@@ -945,6 +950,7 @@ impl SettingsDialog {
 
     pub fn set_focus(&mut self, control: Control) {
         if self.enabled(control) && self.focus != control {
+            self.dismiss_picker_outside(control);
             self.focus = control;
             self.from_end = 0;
             self.select_all = control.field_label().is_some();
@@ -1004,7 +1010,7 @@ impl SettingsDialog {
     }
 
     fn apply_control(&mut self, c: Control) -> SettingsAction {
-        self.dismiss_status_picker_outside(c);
+        self.dismiss_picker_outside(c);
         self.focus = c;
         self.from_end = 0;
         self.select_all = false;
@@ -1079,7 +1085,9 @@ impl SettingsDialog {
             .controls
             .into_iter()
             .find(|(_, r)| r.contains(x, y))
-            .map_or(SettingsAction::None, |(c, _)| self.activate(c))
+            .map(|(control, _)| control)
+            .or_else(|| self.picker_trigger())
+            .map_or(SettingsAction::None, |control| self.activate(control))
     }
 
     pub fn key(&mut self, key: &Key, mods: ModifiersState) -> SettingsAction {
@@ -1088,16 +1096,16 @@ impl SettingsDialog {
         }
         match key {
             Key::Named(NamedKey::Escape) => {
-                if let Some(trigger) = self.status_picker_trigger() {
+                if let Some(trigger) = self.picker_trigger() {
                     return self.activate(trigger);
                 }
                 return SettingsAction::Cancel;
             }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
-                if self.status_picker_trigger().is_some() =>
+                if self.picker_trigger().is_some() =>
             {
-                self.focus_status_picker_option(*direction == NamedKey::ArrowDown);
+                self.focus_picker_option(*direction == NamedKey::ArrowDown);
             }
             Key::Named(NamedKey::Tab) => {
                 let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
@@ -1107,7 +1115,7 @@ impl SettingsDialog {
                 } else {
                     1
                 }) % enabled.len()];
-                self.dismiss_status_picker_outside(self.focus);
+                self.dismiss_picker_outside(self.focus);
                 self.select_all = self.focus.field_label().is_some();
                 self.from_end = 0;
             }
@@ -1649,6 +1657,34 @@ mod tests {
     }
 
     #[test]
+    fn assignment_role_opens_choices_and_escape_leaves_the_draft_unchanged() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(vec![]);
+        dialog.activate(Claude);
+        dialog.activate(Role);
+        assert!(
+            dialog
+                .control_order()
+                .any(|control| dialog.label(control) == "Runner")
+        );
+        assert_eq!(dialog.label(Role), "Role · Agent");
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Escape), ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        assert_eq!(dialog.focus, Role);
+        assert!(
+            !dialog
+                .control_order()
+                .any(|control| dialog.label(control) == "Runner")
+        );
+        let SettingsAction::Save(entries) = dialog.activate(Save) else {
+            panic!("expected the draft to be saved");
+        };
+        assert_eq!(entries[0].role, PaneRole::Agent);
+    }
+
+    #[test]
     fn keyboard_navigation_replaces_selection_and_saves_a_changed_assignment_role() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(vec![]);
@@ -1667,10 +1703,15 @@ mod tests {
         dialog.key(&Key::Character("build".into()), ModifiersState::empty());
         named(&mut dialog, NamedKey::Tab);
         assert_eq!(dialog.focus, Role);
-        for role in [PaneRole::Service, PaneRole::Runner, PaneRole::Agent] {
-            named(&mut dialog, NamedKey::Enter);
-            assert!(dialog.label(Role).contains(&role.to_string()));
-        }
+        named(&mut dialog, NamedKey::Enter);
+        named(&mut dialog, NamedKey::Tab);
+        assert_eq!(dialog.focus, ChooseRole(PaneRole::Agent));
+        named(&mut dialog, NamedKey::ArrowDown);
+        named(&mut dialog, NamedKey::ArrowDown);
+        assert_eq!(dialog.focus, ChooseRole(PaneRole::Runner));
+        named(&mut dialog, NamedKey::Enter);
+        assert_eq!(dialog.focus, Role);
+        assert_eq!(dialog.label(Role), "Role · Runner");
         dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::SHIFT);
         assert_eq!(dialog.focus, Name);
         let SettingsAction::Save(entries) =
@@ -1679,6 +1720,7 @@ mod tests {
             panic!("save shortcut was ignored");
         };
         assert_eq!(entries[0].name, "build");
+        assert_eq!(entries[0].role, PaneRole::Runner);
         assert_eq!(entries[0].argv, ["claude"]);
         assert!(matches!(
             named(&mut dialog, NamedKey::Escape),
