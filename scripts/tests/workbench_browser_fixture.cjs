@@ -5568,12 +5568,12 @@ test("repository creation uses its reviewed payload and status actions keep jour
   await status.getByLabel("Detail").fill("Checks passed");
   await status.getByLabel("Agent terminal").selectOption(fixture.pane);
   await status.getByRole("button", { name: "Publish status" }).click();
-  await status.getByText("Status published.").waitFor();
+  await settings.getByText("Status published.", { exact: true }).waitFor();
   await status.getByRole("combobox", { name: "Agent state", exact: true }).selectOption("thinking");
   await status.getByRole("button", { name: "Set agent state" }).click();
-  await status.getByText("Agent state updated.").waitFor();
+  await settings.getByText("Agent state updated.", { exact: true }).waitFor();
   await status.getByRole("button", { name: "Clear Verified · ci" }).press("Enter");
-  await status.getByText("Status cleared.").waitFor();
+  await settings.getByText("Status cleared.", { exact: true }).waitFor();
   assert(await status.getByLabel("Source", { exact: true })
     .evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Close", exact: true }).click();
@@ -5606,6 +5606,9 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
   };
   await open();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const feedback = settings.locator("#diagnostics-footer").getByRole("status");
+  assert.equal(await feedback.count(), 1);
+  await page.setViewportSize({ width: 320, height: 360 });
   const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
   const picker = status.getByLabel("Agent terminal");
   const submit = status.getByRole("button", { name: "Set agent state" });
@@ -5626,23 +5629,81 @@ test("a delayed Agent preflight cannot publish into a reopened status form", asy
   });
   await submit.click();
   await poll(() => delayed);
-  await status.getByText("Updating workspace status…", { exact: true }).waitFor();
+  await settings.getByText("Updating workspace status…", { exact: true }).waitFor();
+  await settings.evaluate((dialog) => {
+    dialog.scrollTop = 0;
+    dialog.querySelector("#settings-content").scrollTop = 0;
+  });
+  assert(await feedback.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= innerHeight;
+  }));
+  assert(await settings.evaluate((dialog) =>
+    dialog.getBoundingClientRect().bottom -
+    dialog.querySelector("#diagnostics-footer").getBoundingClientRect().bottom <= 2));
   assert(await picker.evaluate((node) => node === document.activeElement));
   await settings.getByRole("button", { name: "Back", exact: true }).click();
   await settings.getByRole("button", { name: "Workspace status", exact: true }).click();
   await picker.selectOption(fixture.pane);
   assert(await submit.isDisabled());
+  assert.equal(await feedback.textContent(), "Waiting for the previous status update…");
   const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
   release();
   await afterBrowserReply(page, await late);
   await page.waitForFunction(() => !document.querySelector("#submit-agent-state").disabled);
+  assert.equal(await feedback.textContent(), "");
   assert.equal(await picker.inputValue(), fixture.pane);
   assert(!calls.some(({ request }) => request.action === "status.set_agent"));
   await submit.click();
-  await status.getByText("Agent state updated.").waitFor();
+  await settings.getByText("Agent state updated.", { exact: true }).waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.action === "status.set_agent")
     .map(({ request }) => request.pane_id), [fixture.pane]);
 });
+
+for (const heldAction of ["workspace.state", "status.publish"]) {
+  test(`status feedback rejects a delayed ${heldAction} from the previous daemon`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    const { page, state, calls } = await start(t);
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Manage status" }).click();
+    const settings = page.getByRole("dialog", { name: "Workspace settings" });
+    const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
+    await status.getByLabel("Agent terminal").selectOption(fixture.pane);
+    await status.getByLabel("Source", { exact: true }).fill("ci");
+    await status.getByLabel("Label", { exact: true }).fill("Verified");
+    await page.evaluate(() => {
+      const refresh = refreshWorkspace;
+      window.refreshWorkspace = (force) => force ? refresh(force) : Promise.resolve();
+    });
+    await page.waitForFunction(() => !stateFlight);
+    let awaiting = false;
+    await page.route(`**/api/v2/actions/${heldAction}`, async (route) => {
+      const response = await route.fetch();
+      awaiting = true;
+      await held;
+      await route.fulfill({ response, headers: { ...response.headers(), "x-fixture-held": "true" } });
+    }, { times: 1 });
+    await settings.getByRole("button", {
+      name: heldAction === "workspace.state" ? "Set agent state" : "Publish status",
+    }).click();
+    await poll(() => awaiting);
+    const nextEpoch = "77777777-7777-4777-8777-777777777777";
+    state.daemonCursor = { ...fixture.cursor, epoch: nextEpoch };
+    await page.evaluate(() => Promise.all([refreshWorkspace(true), refreshEvents()]));
+    await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, nextEpoch);
+    const late = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+    release();
+    await afterBrowserReply(page, await late);
+    const feedback = settings.locator("#status-editor-feedback");
+    await page.waitForFunction(() => !document.querySelector("#submit-external-status").disabled);
+    assert.match(await feedback.textContent(), /Check the current status before retrying/);
+    assert.equal(await feedback.getAttribute("data-error"), "true");
+    assert(!calls.some(({ request }) => request.action === "status.set_agent"));
+    assert(await page.evaluate((epoch) => daemonEpoch === epoch, nextEpoch));
+  });
+}
 
 for (const refreshBeforeSubmit of [false, true]) {
   test(`Manage status requires a new Agent choice after the selected terminal exits (${refreshBeforeSubmit ? "refresh" : "submit"})`, async (t) => {
@@ -5660,7 +5721,8 @@ for (const refreshBeforeSubmit of [false, true]) {
     if (refreshBeforeSubmit) await page.evaluate(() => refreshWorkspace(true));
     else {
       await submit.click();
-      await status.getByText("Select an available agent terminal.", { exact: true }).waitFor();
+      await page.getByText("Select an available agent terminal.", { exact: true }).waitFor();
+      assert.equal(await page.locator("#status-editor-feedback").getAttribute("data-error"), "true");
     }
     assert(await submit.isDisabled());
     assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
@@ -5671,7 +5733,7 @@ for (const refreshBeforeSubmit of [false, true]) {
     assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
     await picker.selectOption(fixture.pane);
     await submit.click();
-    await status.getByText("Agent state updated.").waitFor();
+    await page.getByText("Agent state updated.", { exact: true }).waitFor();
     assert.deepEqual(calls.filter(({ request }) => request.action === "status.set_agent")
       .map(({ request }) => request.pane_id), [fixture.pane]);
   });

@@ -1,7 +1,10 @@
 use super::{Control, SettingsAction, SettingsDialog};
 use crate::bridge::WorkbenchOperation;
 use crate::theme::ThemeName;
-use daedalus_proto::{AgentState, ClientMessage, ExternalStatus, PaneId, StatusLevel};
+use daedalus_proto::{
+    AgentState, ClientMessage, ExternalStatus, PaneId, ResponsePayload, StatusLevel, WorkspaceId,
+};
+use uuid::Uuid;
 
 const LINES_PER_PAGE: usize = 6;
 const STATUS_LEVELS: [StatusLevel; 4] = [
@@ -66,6 +69,13 @@ impl DiagnosticSection {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct PendingStatusUpdate {
+    workspace: WorkspaceId,
+    token: Uuid,
+    success_message: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Diagnostics {
     pub lines: Vec<String>,
     sections: Vec<(usize, DiagnosticSection)>,
@@ -80,6 +90,7 @@ pub struct Diagnostics {
     statuses: Vec<ExternalStatus>,
     open_picker: Option<Control>,
     needs_agent_choice: bool,
+    status_result: Option<Result<&'static str, String>>,
 }
 
 impl Default for Diagnostics {
@@ -98,11 +109,110 @@ impl Default for Diagnostics {
             statuses: Vec::new(),
             open_picker: None,
             needs_agent_choice: false,
+            status_result: None,
         }
     }
 }
 
 impl SettingsDialog {
+    pub fn status_update_pending(&self) -> bool {
+        self.pending_status.is_some()
+    }
+
+    pub(super) fn detach_status_feedback(&mut self) {
+        if let Some(pending) = &mut self.pending_status {
+            pending.success_message = None;
+        }
+        self.diagnostics.status_result = None;
+    }
+
+    pub fn start_status_update(
+        &mut self,
+        workspace: WorkspaceId,
+        token: Uuid,
+        success_message: &'static str,
+        focus: Control,
+    ) {
+        self.pending_status = Some(PendingStatusUpdate {
+            workspace,
+            token,
+            success_message: Some(success_message),
+        });
+        self.diagnostics.status_result = None;
+        self.error = None;
+        self.dismiss_status_picker_outside(focus);
+        self.set_focus(focus);
+        self.select_all = false;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn finish_status_update(
+        &mut self,
+        workspace: WorkspaceId,
+        token: Uuid,
+        current_workspace: Option<WorkspaceId>,
+        response: Result<ResponsePayload, String>,
+    ) {
+        if let Some(pending) = &self.pending_status
+            && (pending.workspace, pending.token) == (workspace, token)
+        {
+            self.complete_status_update(current_workspace, response);
+        }
+    }
+
+    pub fn interrupt_status_update(&mut self, current_workspace: Option<WorkspaceId>) {
+        if self.status_update_pending() {
+            self.complete_status_update(
+                current_workspace,
+                Err("Connection lost before the daemon confirmed the status update. Check the current status before retrying.".into()),
+            );
+        }
+    }
+
+    fn complete_status_update(
+        &mut self,
+        current_workspace: Option<WorkspaceId>,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let Some(pending) = self.pending_status.take() else {
+            return;
+        };
+        self.revision = self.revision.wrapping_add(1);
+        if self.open
+            && self.is_status_page()
+            && self.widget_workspace == Some(pending.workspace)
+            && current_workspace == Some(pending.workspace)
+            && let Some(message) = pending.success_message
+        {
+            self.diagnostics.status_result = Some(match response {
+                Ok(ResponsePayload::Ok) => Ok(message),
+                Ok(_) => Err("Unexpected reply while updating workspace status.".into()),
+                Err(error) => Err(error),
+            });
+        }
+    }
+
+    pub fn status_feedback(&self) -> Option<(&str, bool)> {
+        if !self.is_status_page() {
+            return None;
+        }
+        if let Some(pending) = &self.pending_status {
+            let message = if pending.success_message.is_some() {
+                "Updating workspace status…"
+            } else {
+                "Waiting for the previous status update…"
+            };
+            return Some((message, false));
+        }
+        self.diagnostics
+            .status_result
+            .as_ref()
+            .map(|result| match result {
+                Ok(message) => (*message, false),
+                Err(message) => (message.as_str(), true),
+            })
+    }
+
     pub fn sync_status_targets(
         &mut self,
         agents: Vec<(PaneId, String, AgentState)>,
@@ -395,6 +505,7 @@ impl SettingsDialog {
                 format!("Agent terminal · {label}")
             }
             StatusNoAgents => "No agent terminal available.".into(),
+            StatusSource | StatusLabel | StatusDetail => self.diagnostic_value(control)?.into(),
             StatusLevelChoice => format!("Level · {}", status_level_label(self.diagnostics.level)),
             ChooseStatusLevel(level) => status_level_label(level).into(),
             PublishStatus => "Publish status".into(),
@@ -434,6 +545,18 @@ impl SettingsDialog {
     pub(super) fn diagnostic_enabled(&self, control: Control) -> bool {
         use Control::*;
         let panel = &self.diagnostics;
+        if self.status_update_pending()
+            && matches!(
+                control,
+                PublishStatus
+                    | ClearStatus
+                    | SetAgentStatus
+                    | ClearListedStatus(_)
+                    | ClearAllStatusSources
+            )
+        {
+            return false;
+        }
         match control {
             DiagnosticHeading(_)
             | DiagnosticLine(_)
@@ -568,7 +691,7 @@ impl SettingsDialog {
             _ => return SettingsAction::None,
         };
         SettingsAction::Workbench {
-            operation: WorkbenchOperation::StatusEdit,
+            operation: WorkbenchOperation::StatusEdit(Uuid::new_v4()),
             request: Box::new(request),
         }
     }
@@ -634,13 +757,18 @@ mod tests {
         dialog.activate(Control::StatusPage);
         dialog.set_value(Control::StatusSource, "manual");
         dialog.set_value(Control::StatusLabel, "Build is ready");
+        assert_eq!(dialog.visible_label(Control::StatusSource, 80), "manual");
         let SettingsAction::Workbench {
-            operation: WorkbenchOperation::StatusEdit,
+            operation: WorkbenchOperation::StatusEdit(_),
             request,
         } = dialog.activate(Control::PublishStatus)
         else {
             panic!("expected publish request");
         };
+        assert_eq!(
+            dialog.visible_label(Control::StatusLabel, 80),
+            "Build is ready"
+        );
         assert!(
             matches!(*request, ClientMessage::PublishExternalStatus { workspace_id: Some(id), source, label, .. } if id == workspace && source == "manual" && label == "Build is ready")
         );

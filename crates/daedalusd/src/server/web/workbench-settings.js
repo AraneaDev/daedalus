@@ -129,6 +129,7 @@ function showSettingsSection(section) {
   showSettingsDraft(section);
   byId("diagnostics-footer").hidden = section !== "diagnostics" && section !== "status-editor";
   byId("status-editor-back").hidden = section !== "status-editor";
+  byId("status-editor-feedback").hidden = section !== "status-editor";
   byId("sharing-footer").hidden = section !== "sharing";
   const railSection = section === "sharing" ? "widgets" : section === "status-editor" ? "diagnostics" : section;
   for (const control of byId("settings-sections").querySelectorAll("button")) {

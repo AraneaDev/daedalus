@@ -380,7 +380,9 @@ function resetStatusEditor() {
   byId("publish-status-form").reset();
   byId("agent-state-form").reset();
   resetAgentPicker("status-agent-pane");
-  byId("status-editor-feedback").textContent = "";
+  const feedback = byId("status-editor-feedback");
+  feedback.textContent = statusActionPending ? "Waiting for the previous status update…" : "";
+  delete feedback.dataset.error;
   renderStatusEditor();
 }
 on("open-status-editor", "click", showWorkspaceStatus);
@@ -424,6 +426,18 @@ async function runStatusAction(run, focusField = "external-status-source") {
   const view = statusTarget;
   const isCurrent = () => isStatusEditorVisible() && ownsStatusTarget(view);
   if (!isCurrent() || statusActionPending) return;
+  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  const checkConnection = (replyEpoch) => {
+    if (epoch && [eventCursor?.epoch, daemonEpoch, replyEpoch].some((observed) => observed && observed !== epoch)) {
+      throw new Error("Connection changed before the status update was confirmed. Check the current status before retrying.");
+    }
+  };
+  const statusRequest = async (action, fields) => {
+    checkConnection();
+    const reply = await execute(action, fields, { includeEpoch: true });
+    checkConnection(reply.epoch);
+    return reply.value;
+  };
   const feedback = byId("status-editor-feedback");
   const active = document.activeElement;
   if (active instanceof HTMLButtonElement && byId("settings-status-editor").contains(active)) {
@@ -431,21 +445,29 @@ async function runStatusAction(run, focusField = "external-status-source") {
   }
   statusActionPending = true;
   feedback.textContent = "Updating workspace status…";
+  delete feedback.dataset.error;
   updateStatusControls();
   try {
-    const message = await run(view, isCurrent);
-    if (isCurrent()) feedback.textContent = message ?? "";
+    const message = await run(view, isCurrent, statusRequest);
+    if (isCurrent()) {
+      checkConnection();
+      feedback.textContent = message ?? "";
+    }
   } catch (error) {
-    if (isCurrent()) feedback.textContent = error.message;
+    if (isCurrent()) {
+      feedback.textContent = error.message;
+      feedback.dataset.error = "true";
+    }
   } finally {
     statusActionPending = false;
+    if (statusTarget !== view) feedback.textContent = "";
     updateStatusControls();
   }
 }
 
 function clearWorkspaceStatus(source) {
-  void runStatusAction(async ({ workspace }) => {
-    await execute("status.clear", { workspace_id: workspace, source });
+  void runStatusAction(async ({ workspace }, _isCurrent, statusRequest) => {
+    await statusRequest("status.clear", { workspace_id: workspace, source });
     await refreshWorkspace(true);
     return "Status cleared.";
   });
@@ -458,8 +480,8 @@ on("clear-external-status-source", "click", () => {
 on("status-agent-pane", "change", updateStatusControls);
 on("publish-status-form", "submit", (event) => {
   event.preventDefault();
-  void runStatusAction(async ({ workspace }) => {
-    await execute("status.publish", {
+  void runStatusAction(async ({ workspace }, _isCurrent, statusRequest) => {
+    await statusRequest("status.publish", {
       workspace_id: workspace, source: valueOf("external-status-source").trim(), level: valueOf("external-status-level"),
       label: valueOf("external-status-label").trim(), detail: valueOf("external-status-detail").trim() || null,
     });
@@ -471,15 +493,15 @@ on("agent-state-form", "submit", (event) => {
   event.preventDefault();
   const pane = valueOf("status-agent-pane");
   const state = valueOf("status-agent-state");
-  void runStatusAction(async (view, isCurrent) => {
+  void runStatusAction(async (view, isCurrent, statusRequest) => {
     if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
-    const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
+    const workspace = rpc(await statusRequest("workspace.state", { workspace_id: view.workspace }), "WorkspaceResolved");
     if (!isCurrent() || workspace.id !== view.workspace) return;
     updateAgentPicker("status-agent-pane", eligibleAgentPanes(workspace));
     if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
       throw new Error("Select an available agent terminal.");
     }
-    await execute("status.set_agent", { pane_id: pane, state });
+    await statusRequest("status.set_agent", { pane_id: pane, state });
     await refreshWorkspace(true);
     return "Agent state updated.";
   }, "status-agent-pane");

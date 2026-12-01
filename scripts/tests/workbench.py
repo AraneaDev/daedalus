@@ -667,6 +667,8 @@ def exercise_workspace_status(ui, cli):
     ui.click_control("Warning")
     ui.wait_focus("Level · Warning")
     ui.click_control("Publish status")
+    ui.wait_control("Status published.")
+    ui.wait_focus("Source")
 
     def has_status(marker="desktop.manual:release ready"):
         result = cli("workspace", "list")
@@ -684,8 +686,10 @@ def exercise_workspace_status(ui, cli):
 
     until("published source on the workspace", has_status)
     click_status_action("Clear release ready · desktop.manual")
+    ui.wait_control("Status cleared.")
     until("cleared listed source on the workspace", lambda: not has_status())
     click_status_action("Publish status")
+    ui.wait_control("Status published.")
     until("published source before bulk clear", has_status)
     workspace = json.loads(cli("workspace", "list", "--json").stdout)[0]["id"]
     published = cli(
@@ -702,6 +706,7 @@ def exercise_workspace_status(ui, cli):
     secondary = "secondary:checks passed"
     until("published a second source", lambda: has_status(secondary))
     click_status_action("Clear all external statuses")
+    ui.wait_control("Status cleared.")
     until(
         "cleared all sources on the workspace",
         lambda: not has_status() and not has_status(secondary),
@@ -714,6 +719,7 @@ def exercise_workspace_status(ui, cli):
     ui.key("Return")
     ui.wait_focus("Agent state · Thinking")
     ui.click_control("Set agent state")
+    ui.wait_control("Agent state updated.")
     ui.key("Escape")
 
     def agent_thinking():

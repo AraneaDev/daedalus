@@ -64,6 +64,16 @@ pub(super) fn fields(
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
+    } else if let Some((message, failed)) = settings.status_feedback() {
+        let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
+        status.set_live(if failed {
+            Live::Assertive
+        } else {
+            Live::Polite
+        });
+        status.set_bounds(bounds(layout.hint));
+        dialog.push_child(error_id);
+        nodes.push((error_id, status));
     } else if let Some(message) = state.runner_forwarding_hint() {
         let mut status = named(Role::Status, message);
         status.set_live(Live::Polite);

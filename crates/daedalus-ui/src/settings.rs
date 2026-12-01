@@ -283,6 +283,7 @@ pub struct SettingsDialog {
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
+    pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
@@ -465,10 +466,12 @@ impl SettingsDialog {
     }
 
     pub fn begin(&mut self, entries: Vec<Assignment>) {
+        self.detach_status_feedback();
         *self = Self {
             open: true,
             revision: self.revision.wrapping_add(1),
             assignments: assignments::AssignmentPage::new(entries),
+            pending_status: self.pending_status.take(),
             ..Default::default()
         };
         if self.assignments.is_empty() {
@@ -542,6 +545,8 @@ impl SettingsDialog {
             "Saving workspace settings…"
         } else if let Some(error) = &self.error {
             error
+        } else if let Some((message, _)) = self.status_feedback() {
+            message
         } else if self.is_custom_page() && self.custom.is_reviewing_import() {
             "Reviewing workspace configuration…"
         } else if self.is_custom_page()
@@ -967,6 +972,9 @@ impl SettingsDialog {
         let previous_dialog_page = self.page;
         let previous_editor_page = self.widget_editor_page();
         let action = self.apply_control(control);
+        if previous_dialog_page == Page::Status && self.page != Page::Status {
+            self.detach_status_feedback();
+        }
         if previous_dialog_page != self.page
             || previous_editor_page != self.widget_editor_page()
             || (self.is_standalone_output()
@@ -1015,6 +1023,7 @@ impl SettingsDialog {
                 return SettingsAction::RefreshDiagnostics;
             }
             StatusPage => {
+                self.detach_status_feedback();
                 self.page = Page::Status;
                 self.focus = StatusSource;
             }

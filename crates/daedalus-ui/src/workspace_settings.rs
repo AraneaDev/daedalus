@@ -9,6 +9,7 @@ use daedalus_ui::{
     settings::{Control, SettingsAction},
     state::{AgentPreset, ConnectionState, WorkspaceView},
 };
+use uuid::Uuid;
 use winit::keyboard::Key;
 
 pub(super) fn initial_assignments(
@@ -255,21 +256,16 @@ impl DaedalusApp {
                     self.sync_status_targets();
                     self.state.settings.error =
                         Some("The published sources changed. Review the current list.".into());
-                } else if let Some(source) = source {
-                    self.request_workbench_as(
+                } else {
+                    self.request_status_update(
                         workspace,
-                        WorkbenchOperation::StatusEdit,
-                        ClientMessage::ClearExternalStatus {
+                        Uuid::new_v4(),
+                        source.map(|source| ClientMessage::ClearExternalStatus {
                             workspace_id: Some(workspace),
                             root_dir: None,
                             source,
-                        },
+                        }),
                     );
-                } else if !self.send_command(UiCommand::ClearAllPublishedStatuses {
-                    workspace_id: workspace,
-                }) {
-                    self.state.settings.error =
-                        Some("Reconnect before clearing workspace statuses.".into());
                 }
                 self.request_redraw();
                 return;
@@ -302,7 +298,23 @@ impl DaedalusApp {
                     self.request_redraw();
                     return;
                 }
-                if let Some(id) = self.state.settings.widget_workspace {
+                if let WorkbenchOperation::StatusEdit(token) = operation {
+                    if let ClientMessage::PublishExternalStatus {
+                        workspace_id: Some(id),
+                        ..
+                    }
+                    | ClientMessage::ClearExternalStatus {
+                        workspace_id: Some(id),
+                        ..
+                    }
+                    | ClientMessage::SetAgentState {
+                        workspace_id: Some(id),
+                        ..
+                    } = request.as_ref()
+                    {
+                        self.request_status_update(*id, token, Some(*request));
+                    }
+                } else if let Some(id) = self.state.settings.widget_workspace {
                     self.request_workbench_as(id, operation, *request);
                 }
                 self.request_redraw();
@@ -451,6 +463,56 @@ impl DaedalusApp {
         self.state.settings.fail_pending_save(
             "Connection lost before the daemon confirmed the save. Reconnect and check the saved settings before retrying.".into(),
         );
+    }
+
+    fn request_status_update(
+        &mut self,
+        workspace: WorkspaceId,
+        token: Uuid,
+        request: Option<ClientMessage>,
+    ) {
+        let settings = &self.state.settings;
+        if !settings.open
+            || !settings.is_status_page()
+            || settings.widget_workspace != Some(workspace)
+            || self.state.active_workspace_id != Some(workspace)
+            || settings.status_update_pending()
+        {
+            return;
+        }
+
+        let (success, focus) = match &request {
+            Some(ClientMessage::PublishExternalStatus { .. }) => {
+                ("Status published.", Control::StatusSource)
+            }
+            Some(ClientMessage::SetAgentState { .. }) => {
+                let focus = if settings.enabled(Control::StatusAgentPane) {
+                    Control::StatusAgentPane
+                } else {
+                    Control::AgentStateChoice
+                };
+                ("Agent state updated.", focus)
+            }
+            _ => ("Status cleared.", Control::StatusSource),
+        };
+        let command = match request {
+            Some(request) => UiCommand::Workbench {
+                workspace_id: workspace,
+                operation: WorkbenchOperation::StatusEdit(token),
+                request: Box::new(request),
+            },
+            None => UiCommand::ClearAllPublishedStatuses {
+                workspace_id: workspace,
+                token,
+            },
+        };
+        if self.state.connection == ConnectionState::Connected && self.send_command(command) {
+            self.state
+                .settings
+                .start_status_update(workspace, token, success, focus);
+        } else {
+            self.state.settings.error = Some("Reconnect before updating workspace status.".into());
+        }
     }
 
     fn complete_workspace_settings_save(

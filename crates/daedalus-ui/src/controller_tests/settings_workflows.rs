@@ -2621,6 +2621,103 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
     );
 }
 
+fn status_client(workspace: WorkspaceInfo) -> Workbench {
+    let mut w = modern_client(workspace);
+    w.app.state.connection = ConnectionState::Connected;
+    w
+}
+
+fn status_request(w: &mut Workbench) -> (WorkbenchOperation, ClientMessage) {
+    let UiCommand::Workbench {
+        operation: operation @ WorkbenchOperation::StatusEdit(_),
+        request,
+        ..
+    } = w.command()
+    else {
+        panic!("expected a workspace status update");
+    };
+    (operation, *request)
+}
+
+#[test]
+fn workspace_status_blocks_duplicate_writes_without_locking_navigation() {
+    let workspace = workspace("Status feedback");
+    let id = workspace.id;
+    let mut w = status_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusLabel, "Ready");
+    apply_control(&mut w, Control::PublishStatus);
+    let (publish, _) = status_request(&mut w);
+
+    assert_eq!(w.app.state.settings.focus, Control::StatusSource);
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Updating workspace status…", false))
+    );
+    assert!(w.app.state.settings.enabled(Control::StatusLabel));
+    assert!(!w.app.state.settings.enabled(Control::ClearStatus));
+    apply_control(&mut w, Control::PublishStatus);
+    assert!(w.idle());
+    apply_control(&mut w, Control::StatusBack);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Waiting for the previous status update…", false))
+    );
+    assert!(!w.app.state.settings.enabled(Control::PublishStatus));
+    daemon_workbench_reply(&mut w, id, publish.clone(), Err("Old reply".into()));
+    assert_eq!(w.app.state.settings.status_feedback(), None);
+    assert!(w.app.state.settings.enabled(Control::PublishStatus));
+
+    apply_control(&mut w, Control::ClearStatus);
+    let (clear, _) = status_request(&mut w);
+    daemon_workbench_reply(&mut w, id, publish, Ok(ResponsePayload::Ok));
+    assert!(w.app.state.settings.status_update_pending());
+    daemon_workbench_reply(&mut w, id, clear, Err("Daemon rejected the source".into()));
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Daemon rejected the source", true))
+    );
+    assert!(w.app.state.toast.is_none());
+}
+
+#[test]
+fn workspace_status_disconnect_releases_pending_write_with_an_inline_result() {
+    let workspace = workspace("Status disconnect");
+    let id = workspace.id;
+    let mut w = status_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    apply_control(&mut w, Control::ClearStatus);
+    let (operation, _) = status_request(&mut w);
+    apply_control(&mut w, Control::Cancel);
+    w.app.open_workspace_settings();
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    assert!(!w.app.state.settings.enabled(Control::ClearStatus));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert_eq!(w.app.state.settings.status_feedback(), None);
+    apply_control(&mut w, Control::ClearStatus);
+    let (operation, _) = status_request(&mut w);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(!w.app.state.settings.status_update_pending());
+    let (message, failed) = w.app.state.settings.status_feedback().unwrap();
+    assert!(failed && message.contains("before retrying"));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert!(w.app.state.settings.status_feedback().unwrap().1);
+}
+
 #[test]
 fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
     use daedalus_proto::{AgentState, StatusLevel};
@@ -2628,7 +2725,7 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
     let workspace = workspace("Status fixture");
     let id = workspace.id;
     let agent = workspace.panes[0].id;
-    let mut w = modern_client(workspace);
+    let mut w = status_client(workspace);
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     assert!(
@@ -2679,20 +2776,24 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         assert!(w.idle());
     }
     apply_control(&mut w, Control::PublishStatus);
+    let (operation, request) = status_request(&mut w);
     assert!(matches!(
-        w.command(),
-        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
-            if matches!(request.as_ref(), ClientMessage::PublishExternalStatus {
+        request, ClientMessage::PublishExternalStatus {
                 workspace_id: Some(target), source, label, detail: Some(detail), level: StatusLevel::Warn, ..
-            } if *target == id && source == "release.fixture" && label == "Verification" && detail == "Platform checks")
+            } if target == id && source == "release.fixture" && label == "Verification" && detail == "Platform checks"
     ));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Status published.", false))
+    );
     apply_control(&mut w, Control::ClearStatus);
+    let (operation, request) = status_request(&mut w);
     assert!(matches!(
-        w.command(),
-        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
-            if matches!(request.as_ref(), ClientMessage::ClearExternalStatus { workspace_id: Some(target), source, .. }
-                if *target == id && source == "release.fixture")
+        request, ClientMessage::ClearExternalStatus { workspace_id: Some(target), source, .. }
+                if target == id && source == "release.fixture"
     ));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
     for state in [
         AgentState::Thinking,
         AgentState::WaitingForApproval,
@@ -2705,12 +2806,16 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         assert!(w.idle());
     }
     apply_control(&mut w, Control::SetAgentStatus);
+    let (operation, request) = status_request(&mut w);
     assert!(matches!(
-        w.command(),
-        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
-            if matches!(*request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
-                state: AgentState::Idle, .. } if target == id && pane == agent)
+        request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
+                state: AgentState::Idle, .. } if target == id && pane == agent
     ));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Agent state updated.", false))
+    );
     apply_control(&mut w, Control::StatusBack);
     assert!(
         matches!(w.command(), UiCommand::InspectDiagnostics { workspace_id, .. } if workspace_id == id)
@@ -2734,7 +2839,7 @@ fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
     new_agent.id = PaneId::new();
     let replacement = new_agent.id;
     workspace.panes.insert(0, new_agent);
-    let mut w = modern_client(workspace);
+    let mut w = status_client(workspace);
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
@@ -2784,7 +2889,7 @@ fn status_editor_selects_a_live_agent_without_switching_terminals() {
     other.agent_state = Some(daedalus_proto::AgentState::Thinking);
     let agent = other.id;
     listing.panes.insert(0, other);
-    let mut w = modern_client(listing);
+    let mut w = status_client(listing);
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
@@ -2832,7 +2937,7 @@ fn stale_painted_status_list_does_not_clear_a_replacement_row() {
     use daedalus_proto::{ExternalStatus, ServerEvent, StatusLevel};
     let listing = workspace("Published status sources");
     let workspace_id = listing.id;
-    let mut w = modern_client(listing);
+    let mut w = status_client(listing);
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
@@ -2873,13 +2978,31 @@ fn stale_painted_status_list_does_not_clear_a_replacement_row() {
     assert!(w.idle());
     w.app.record_painted_status_controls(metrics);
     w.app.click_at(metrics);
-    assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
-        if matches!(request.as_ref(), ClientMessage::ClearExternalStatus { workspace_id: Some(id), source, .. }
-            if *id == workspace_id && source == "second")));
+    let (operation, request) = status_request(&mut w);
+    assert!(
+        matches!(request, ClientMessage::ClearExternalStatus { workspace_id: Some(id), source, .. }
+            if id == workspace_id && source == "second")
+    );
+    daemon_workbench_reply(&mut w, workspace_id, operation, Ok(ResponsePayload::Ok));
 
     apply_control(&mut w, Control::ClearAllStatusSources);
-    assert!(
-        matches!(w.command(), UiCommand::ClearAllPublishedStatuses { workspace_id: id } if id == workspace_id)
+    let UiCommand::ClearAllPublishedStatuses {
+        workspace_id: id,
+        token,
+    } = w.command()
+    else {
+        panic!("expected the bulk status clear");
+    };
+    assert_eq!(id, workspace_id);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::StatusEdit(token),
+        Ok(ResponsePayload::Ok),
+    );
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Status cleared.", false))
     );
 }
 

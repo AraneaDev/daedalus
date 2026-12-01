@@ -722,7 +722,6 @@
             <button id="submit-agent-state" class="dialog-icon" data-icon="check" type="submit">Set agent state</button>
           </div>
         </form>
-        <p id="status-editor-feedback" role="status"></p>
         <section class="workspace-status-sources" aria-labelledby="workspace-status-sources-heading">
           <h4 id="workspace-status-sources-heading" class="dialog-icon" data-icon="history">External statuses</h4>
           <div id="clear-status-controls" class="button-list" data-agent-action="status.clear"></div>
@@ -747,6 +746,7 @@
       <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" hidden class="dialog-icon" data-icon="launch">Save &amp; launch</button>
     </footer>
     <footer id="diagnostics-footer" class="dialog-actions" hidden>
+      <p id="status-editor-feedback" role="status" hidden></p>
       <button id="status-editor-back" type="button" hidden class="dialog-icon" data-icon="chevron-left">Back</button>
       <button type="button" data-close>Cancel</button>
     </footer>

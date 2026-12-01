@@ -141,12 +141,14 @@ impl DaedalusApp {
             self.state.pending_widget_action = None;
             self.request_redraw();
         }
-        if operation == WorkbenchOperation::StatusEdit {
-            match response {
-                Ok(ResponsePayload::Ok) => self.show_toast("Workspace status updated.", false),
-                Ok(_) => self.show_toast("Unexpected reply while updating workspace status.", true),
-                Err(message) => self.show_toast(message, true),
-            }
+        if let WorkbenchOperation::StatusEdit(token) = operation {
+            self.state.settings.finish_status_update(
+                id,
+                token,
+                self.state.active_workspace_id,
+                response,
+            );
+            self.request_redraw();
             return;
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);

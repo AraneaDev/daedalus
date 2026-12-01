@@ -101,7 +101,7 @@ pub enum WorkbenchOperation {
     Read,
     Layout(uuid::Uuid),
     Migration,
-    StatusEdit,
+    StatusEdit(uuid::Uuid),
     PaneWidgets(u64),
     WidgetEdit,
     WidgetMutation {
@@ -180,6 +180,7 @@ pub enum UiCommand {
     },
     ClearAllPublishedStatuses {
         workspace_id: WorkspaceId,
+        token: uuid::Uuid,
     },
     ReconcileWorkspaceMembership,
     PreviewImage {
@@ -1117,7 +1118,7 @@ async fn handle_command(
         } => {
             if conn.capabilities.workbench_supported
                 || conn.supports("settings.get")
-                || operation == WorkbenchOperation::StatusEdit
+                || matches!(operation, WorkbenchOperation::StatusEdit(_))
             {
                 let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
                     && !conn.capabilities.resolved_import_preview_supported
@@ -1157,7 +1158,10 @@ async fn handle_command(
                 });
             }
         }
-        UiCommand::ClearAllPublishedStatuses { workspace_id } => {
+        UiCommand::ClearAllPublishedStatuses {
+            workspace_id,
+            token,
+        } => {
             let response = if conn.supports("status.clear") {
                 match conn
                     .action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
@@ -1176,7 +1180,7 @@ async fn handle_command(
             };
             sink.emit(UiEvent::Workbench {
                 workspace_id,
-                operation: WorkbenchOperation::StatusEdit,
+                operation: WorkbenchOperation::StatusEdit(token),
                 response: Box::new(response),
             });
         }
