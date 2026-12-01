@@ -180,11 +180,11 @@ pub(super) fn collect_prepared_quads(
             if focused {
                 quads.push(QuadInstance::new(
                     handle.bounds,
-                    theme.border_focused.with_alpha(0.35),
+                    theme.text_muted.with_alpha(0.16),
                 ));
             }
             let color = if focused {
-                theme.border_focused
+                theme.text_primary
             } else {
                 theme.text_muted
             };
@@ -211,13 +211,13 @@ pub(super) fn collect_prepared_quads(
         if let Some(style) = approval_style(item, state, s) {
             if style.focused {
                 let inset = (8. * s).min(style.rect.width * 0.25);
-                let thickness = (2. * s).max(1.).min(style.rect.height);
+                let thickness = s.max(1.).min(style.rect.height);
                 quads.push(QuadInstance::from_xywh(
                     style.rect.x + inset,
                     style.rect.bottom() - thickness,
                     style.rect.width - 2. * inset,
                     thickness,
-                    theme.border_focused,
+                    theme.text_muted,
                 ));
             }
             return;
@@ -233,20 +233,20 @@ pub(super) fn collect_prepared_quads(
                 } else {
                     theme.text_primary.with_alpha(0.035)
                 },
-                theme
-                    .border_focused
-                    .with_alpha(if focused { 1.0 } else { 0.0 }),
+                theme.text_muted.with_alpha(if focused { 1.0 } else { 0.0 }),
             ),
             Appearance::Primary | Appearance::Selected => (
                 theme.border_focused.with_alpha(0.10),
-                theme
-                    .border_focused
-                    .with_alpha(if focused { 1.0 } else { 0.45 }),
+                if focused {
+                    theme.text_muted
+                } else {
+                    theme.border_focused.with_alpha(0.45)
+                },
             ),
             Appearance::Button | Appearance::Input => (
                 theme.bg_header,
                 if focused {
-                    theme.border_focused
+                    theme.text_muted
                 } else {
                     theme.border_unfocused
                 },

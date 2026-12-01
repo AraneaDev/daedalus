@@ -117,7 +117,7 @@ impl TextRenderer {
             };
             let color = if !review.enabled(control) {
                 theme.text_muted
-            } else if active || control == Control::Open {
+            } else if control == Control::Open {
                 theme.border_focused
             } else {
                 theme.text_primary

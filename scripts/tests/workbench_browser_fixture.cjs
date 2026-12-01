@@ -1191,6 +1191,37 @@ test("Enter in workspace composer reviews setup and explicit create-only still v
     [["workspace.create_manual", "/fixture/keyboard-create"]]);
 });
 
+for (const [colorScheme, focusInk] of [
+  ["dark", "rgb(165, 179, 188)"], ["light", "rgb(73, 89, 93)"],
+]) {
+  test(`focused form controls use a quiet border in the ${colorScheme} theme`, async (t) => {
+    const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme }));
+    const create = page.getByRole("dialog", { name: "New workspace" });
+    await page.getByRole("button", { name: "New workspace" }).press("Enter");
+    const folder = create.getByLabel("Directory on daemon host");
+    await folder.focus();
+    const fieldStyle = (node) => {
+      const field = node.closest(".workspace-composer-field") ?? node;
+      return [document.activeElement === node, getComputedStyle(field).borderColor,
+        getComputedStyle(field).outlineStyle, getComputedStyle(node).outlineStyle];
+    };
+    assert.deepEqual(await folder.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    const preset = create.getByLabel("Default agent");
+    await preset.focus();
+    assert.deepEqual(await preset.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    const cancel = create.getByRole("button", { name: "Cancel", exact: true });
+    await cancel.focus();
+    assert.deepEqual(await cancel.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return [node.matches(":focus-visible"), style.outlineColor, style.outlineWidth];
+    }), [true, focusInk, "1px"]);
+    await cancel.press("Enter");
+    await page.getByRole("button", { name: "New Git worktree" }).press("Enter");
+    const branch = page.getByRole("dialog", { name: "New Git Worktree" }).getByLabel("Branch", { exact: true });
+    assert.deepEqual(await branch.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+  });
+}
+
 test("workspace composer uses compact folder-first fields and omits the empty recent list", async (t) => {
   const { page, calls } = await start(t, userWorkspace, async (page) => {
     await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
