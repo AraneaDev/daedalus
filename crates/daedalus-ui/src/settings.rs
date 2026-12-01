@@ -166,6 +166,7 @@ pub enum Control {
     AddArgument,
     PreviousArguments,
     NextArguments,
+    CloseSettings,
     Cancel,
     Save,
     Launch,
@@ -254,6 +255,7 @@ pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
     output_runner: Option<PaneId>,
+    pub output_opener: Option<crate::state::OutputOpener>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
@@ -413,7 +415,7 @@ impl SettingsDialog {
             || self.is_import_review_text(control)
             || (self.is_custom_page()
                 && self.custom.showing_details
-                && matches!(control, CustomDetail(index) if self.is_standalone_output() || self.is_composed_detail(index)))
+                && matches!(control, CustomDetail(index) if self.output_row(index).is_some() || self.is_composed_detail(index)))
     }
 
     pub fn open_custom_page(&mut self) {
@@ -421,7 +423,14 @@ impl SettingsDialog {
     }
 
     pub fn control_order(&self) -> impl Iterator<Item = Control> + use<> {
-        self.rows().into_iter().flatten()
+        self.has_header_close()
+            .then_some(CloseSettings)
+            .into_iter()
+            .chain(self.rows().into_iter().flatten())
+    }
+
+    pub(crate) fn has_header_close(&self) -> bool {
+        !self.is_standalone_output() && self.widget_editor_page().is_none()
     }
 
     pub fn begin(&mut self, entries: Vec<Assignment>) {
@@ -462,6 +471,7 @@ impl SettingsDialog {
             AssignmentsPage => "Launch presets".into(),
             WidgetsPage => "Pane widgets".into(),
             AgentDispatch => "Agent dispatch".into(),
+            CloseSettings => "Close".into(),
             Cancel => "Cancel".into(),
             Save => "Save".into(),
             _ => String::new(),
@@ -660,6 +670,34 @@ impl SettingsDialog {
         self.focus = Cancel;
     }
 
+    pub(crate) fn is_runner_output(&self) -> bool {
+        self.output_runner.is_some()
+    }
+
+    pub(crate) fn runner_output_source(&self) -> Option<(WorkspaceId, PaneId)> {
+        Some((self.widget_workspace?, self.output_runner?))
+    }
+
+    pub(crate) fn widget_output_level(&self) -> Option<daedalus_proto::StatusLevel> {
+        if self.is_standalone_output() && !self.is_runner_output() {
+            self.custom.preview.as_ref().map(|result| result.level)
+        } else {
+            None
+        }
+    }
+
+    pub fn inline_widget_output(&self) -> Option<&daedalus_proto::workbench::WidgetResult> {
+        if self.is_custom_page()
+            && self.custom.showing_details
+            && self.custom.action_output
+            && !self.is_standalone_output()
+        {
+            self.custom.preview.as_ref()
+        } else {
+            None
+        }
+    }
+
     pub fn open_runner_failure(
         &mut self,
         workspace: WorkspaceId,
@@ -703,7 +741,7 @@ impl SettingsDialog {
     pub fn guidance(&self) -> [&'static str; 2] {
         if self.is_standalone_output() {
             return if self.custom.action_output {
-                ["", ""]
+                ["Scroll with arrow or page keys.", ""]
             } else {
                 [
                     "The widget changed. Run the action again for current output.",
@@ -715,6 +753,10 @@ impl SettingsDialog {
             Page::Assignments => [
                 "Save commands for this workspace.",
                 "Save & launch starts this preset.",
+            ],
+            Page::PaneWidgets if self.cargo_shortcuts_available => [
+                "Shortcuts appear in Cargo workspaces.",
+                "Save to apply. Defaults inherit.",
             ],
             Page::PaneWidgets => [
                 "Set Service and Runner pane badges.",
@@ -764,6 +806,9 @@ impl SettingsDialog {
     pub fn enabled(&self, c: Control) -> bool {
         if self.is_saving() {
             return false;
+        }
+        if c == CloseSettings {
+            return self.has_header_close();
         }
         if self.is_standalone_output() {
             if c == ForwardOutput {
@@ -938,7 +983,7 @@ impl SettingsDialog {
                 return SettingsAction::RefreshDiagnostics;
             }
             StatusPage => self.page = Page::Status,
-            Cancel => return SettingsAction::Cancel,
+            CloseSettings | Cancel => return SettingsAction::Cancel,
             ForwardOutput => {
                 return match (self.widget_workspace, self.output_runner) {
                     (Some(workspace), Some(runner)) => {
@@ -959,7 +1004,7 @@ impl SettingsDialog {
         SettingsAction::None
     }
 
-    fn page_control(&self) -> Control {
+    pub(crate) fn page_control(&self) -> Control {
         if let Some(page) = self.widget_editor_page() {
             return page;
         }
@@ -1170,6 +1215,12 @@ mod tests {
         for (w, h, dpi) in [(1050., 780., 1.), (470., 600., 1.)] {
             dialog.activate(AssignmentsPage);
             let original = dialog.layout(dialog.modal_rect(w, h, dpi), dpi);
+            let (_, close) = original
+                .controls
+                .iter()
+                .find(|(control, _)| *control == CloseSettings)
+                .copied()
+                .unwrap();
             for tab in [WidgetsPage, CustomWidgetsPage] {
                 let (_, bounds) = nav(&original)
                     .into_iter()
@@ -1189,13 +1240,28 @@ mod tests {
                 assert_eq!(layout.section, original.section);
                 assert_eq!(nav(&layout), nav(&original));
                 assert!(layout.controls.iter().all(|(control, rect)| {
-                    if control.is_settings_navigation() {
+                    if *control == CloseSettings {
+                        *rect == close
+                            && rect.y >= layout.title.y
+                            && rect.bottom() <= layout.title.bottom()
+                            && rect.right() == layout.title.right()
+                    } else if control.is_settings_navigation() {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
                     } else {
                         rect.y >= layout.guidance.bottom()
                     }
                 }));
             }
+            assert!(matches!(
+                dialog.click(
+                    close.x + close.width / 2.,
+                    close.y + close.height / 2.,
+                    w,
+                    h,
+                    dpi
+                ),
+                SettingsAction::Cancel
+            ));
         }
     }
 
@@ -1211,6 +1277,77 @@ mod tests {
             assert!(dialog.label(control).starts_with("Remove "));
             assert!(bounds.width >= 170. * layout.unit);
         }
+    }
+
+    #[test]
+    fn short_standalone_output_has_a_keyboard_scroll_route() {
+        let (width, height, dpi) = (375., 320., 1.);
+        let mut dialog = SettingsDialog::default();
+        dialog.open_runner_failure(
+            WorkspaceId::new(),
+            daedalus_proto::FailureTrace {
+                pane_id: PaneId::new(),
+                command: None,
+                exit_code: 9,
+                cwd: None,
+                output: (1..=15)
+                    .map(|row| format!("Output line {row}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                captured_at_ms: 0,
+                git_branch: None,
+                git_diff_stat: None,
+            },
+        );
+        let modal = dialog.modal_rect(width, height, dpi);
+        let start = dialog.layout(modal, dpi);
+        assert!(start.scrollbar.is_some());
+        assert!(start.guidance.height > 0.);
+        assert!(
+            !dialog
+                .control_order()
+                .any(|control| control == CustomDetailNext)
+        );
+        let last_line = CustomDetail(16);
+        let last_line_visible = |layout: &SettingsLayout| {
+            layout
+                .controls
+                .iter()
+                .any(|(control, _)| *control == last_line)
+        };
+        assert!(!last_line_visible(&start));
+        let footer = |layout: &SettingsLayout| {
+            layout
+                .controls
+                .iter()
+                .find(|(control, _)| *control == ForwardOutput)
+                .unwrap()
+                .1
+        };
+        dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        assert_eq!(dialog.focus, ForwardOutput);
+        let press = |dialog: &mut SettingsDialog, key| {
+            assert!(dialog.scroll_output_key(&Key::Named(key), width, height, dpi));
+        };
+        press(&mut dialog, NamedKey::PageDown);
+        assert!(dialog.first_row > 1);
+        press(&mut dialog, NamedKey::End);
+        let end = dialog.layout(modal, dpi);
+        assert!(last_line_visible(&end));
+        assert_eq!(footer(&start), footer(&end));
+        assert_eq!(dialog.focus, ForwardOutput);
+        press(&mut dialog, NamedKey::PageUp);
+        assert!(!last_line_visible(&dialog.layout(modal, dpi)));
+        press(&mut dialog, NamedKey::Home);
+        press(&mut dialog, NamedKey::ArrowDown);
+        assert_eq!(dialog.first_row, 1);
+        dialog.scroll_at(1, width, height, dpi);
+        assert_eq!(dialog.first_row, 0);
+        let forward = footer(&start);
+        assert!(matches!(
+            dialog.click(forward.x + 1., forward.y + 1., width, height, dpi),
+            SettingsAction::ForwardRunnerFailure(_, _)
+        ));
     }
 
     #[test]

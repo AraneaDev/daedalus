@@ -2,6 +2,7 @@ use super::*;
 use crate::renderer::tests::make_state_with_agent_row;
 use crate::settings::Control;
 use crate::state::{AgentPreset, ConnectionState, SearchState};
+use daedalus_proto::PaneRole;
 
 struct Frame {
     device: wgpu::Device,
@@ -79,6 +80,165 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 }
 
 #[test]
+fn settings_navigation_draws_shared_icons_before_its_labels() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.custom_supported = true;
+    frame.state.settings.widget_workspace = frame.state.active_workspace_id;
+    frame.state.settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Orbit".into()),
+        repo_baseline: None,
+    });
+    let check = |frame: &mut Frame, controls: &[(Control, WorkbenchIcon)]| {
+        for (width, height) in [(1200., 800.), (320., 460.)] {
+            frame.labels(width, height);
+            let settings = &frame.state.settings;
+            let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
+            for &(control, icon) in controls {
+                let rect = layout
+                    .controls
+                    .iter()
+                    .find(|(c, _)| *c == control)
+                    .unwrap()
+                    .1;
+                let glyph = frame
+                    .renderer
+                    .modal_glyphs
+                    .iter()
+                    .find(|glyph| glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top))
+                    .unwrap_or_else(|| panic!("missing {icon:?} for {control:?} at width {width}"));
+                assert!(frame.renderer.modal_items.iter().any(|item| {
+                    item.buffer.lines[0].text() == settings.label(control)
+                        && rect.contains(item.left, item.top)
+                        && item.left > glyph.left + glyph.width
+                }));
+            }
+        }
+    };
+    check(
+        &mut frame,
+        &[
+            (Control::AssignmentsPage, WorkbenchIcon::Launch),
+            (Control::WidgetsPage, WorkbenchIcon::Split),
+            (Control::CustomWidgetsPage, WorkbenchIcon::Board),
+            (Control::DiagnosticsPage, WorkbenchIcon::Activity),
+            (Control::AgentDispatch, WorkbenchIcon::Forward),
+        ],
+    );
+    frame.state.settings.open_custom_page();
+    frame.state.settings.activate(Control::CustomNew);
+    check(
+        &mut frame,
+        &[
+            (Control::CustomEditorDefinition, WorkbenchIcon::Output),
+            (Control::CustomAppearance, WorkbenchIcon::Sun),
+            (Control::CustomElements, WorkbenchIcon::Board),
+            (Control::CustomAdvanced, WorkbenchIcon::Settings),
+        ],
+    );
+    frame.labels(1200., 800.);
+    let settings = &frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(1200., 800., 1.), 1.);
+    for (control, icon) in [
+        (Control::CustomBack, WorkbenchIcon::ChevronLeft),
+        (Control::CustomPreview, WorkbenchIcon::Search),
+        (Control::CustomSave, WorkbenchIcon::Save),
+    ] {
+        let rect = layout
+            .controls
+            .iter()
+            .find(|(c, _)| *c == control)
+            .unwrap()
+            .1;
+        assert!(
+            frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .any(|glyph| { glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top) }),
+            "missing {icon:?} for {control:?}"
+        );
+    }
+}
+
+#[test]
+fn terminal_footer_shows_the_daemons_grid_dimensions() {
+    let mut frame = Frame::new();
+    let pane = frame
+        .layout
+        .panes
+        .iter_mut()
+        .find(|pane| pane.role == PaneRole::Agent)
+        .unwrap();
+    let cell = (8., 19.);
+    let before = pane.rows;
+    pane.reserve_terminal_footer(1., cell);
+    assert!(pane.rows < before);
+    let footer = pane.terminal_footer.unwrap();
+    assert!(pane.viewport.bottom() <= footer.y);
+    frame.labels(1200., 800.);
+    assert!(frame.renderer.chrome_items.iter().any(|item| {
+        item.buffer.lines[0].text() == "20 × 5"
+            && item.buffer.lines[0].attrs_list().defaults().weight == glyphon::Weight::NORMAL
+    }));
+    let pane_id = frame.state.pane_id_for_role(PaneRole::Agent).unwrap();
+    frame
+        .state
+        .panes
+        .get_mut(&pane_id)
+        .unwrap()
+        .apply_delta(daedalus_proto::GridDelta {
+            terminal_modes: Default::default(),
+            pane_id,
+            seq: 2,
+            cols: 76,
+            rows: 14,
+            cursor: Default::default(),
+            dirty_rows: Vec::new(),
+            history_generation: 0,
+            scrollback_len: None,
+            insight: None,
+            activity: None,
+        });
+    frame.labels(1200., 800.);
+    assert!(
+        frame
+            .renderer
+            .chrome_items
+            .iter()
+            .any(|item| item.buffer.lines[0].text() == "76 × 14")
+    );
+    assert!(
+        !frame
+            .renderer
+            .chrome_items
+            .iter()
+            .any(|item| item.buffer.lines[0].text() == "20 × 5")
+    );
+}
+
+#[test]
+fn add_agent_header_button_uses_the_workbench_control_weight() {
+    let mut frame = Frame::new();
+    frame.labels(1200., 800.);
+    let label = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Add agent")
+        .expect("visible agent header action");
+    assert_eq!(
+        label.buffer.lines[0].attrs_list().defaults().weight,
+        glyphon::Weight::NORMAL
+    );
+    assert_eq!(label.buffer.metrics().font_size, 12.);
+}
+
+#[test]
 fn preset_and_action_pickers_replace_the_previous_selection_and_empty_hint() {
     let mut frame = Frame::new();
     frame.state.picker.open = true;
@@ -98,7 +258,7 @@ fn preset_and_action_pickers_replace_the_previous_selection_and_empty_hint() {
     frame.state.picker.open = false;
     frame.state.action_palette.open = true;
     let labels = frame.labels(1200., 800.);
-    assert_eq!(labels[0], "Workspace actions");
+    assert_eq!(labels[0], "Project actions");
     assert_eq!(labels.last().unwrap(), "Add actions in .daedalus.toml");
     frame.state.workspaces[0].manifest = Some(daedalus_proto::WorkspaceManifest {
         actions: vec![daedalus_proto::CustomAction {
@@ -110,6 +270,7 @@ fn preset_and_action_pickers_replace_the_previous_selection_and_empty_hint() {
         }],
         ..Default::default()
     });
+    frame.state.open_action_palette();
     let labels = frame.labels(1200., 800.);
     assert_eq!(labels.last().unwrap(), "Run tests · Runner F6");
 }
@@ -164,19 +325,35 @@ fn close_dialog_exposes_dirty_worktree_options_and_acknowledges_submission() {
     cm.compose_down = true;
     let labels = frame.labels(1200., 800.);
     for value in [
-        "daedalus  (feature)",
-        "[x] Stop Docker Compose (c)",
-        "[x] Remove git worktree (w)",
-        "[ ] Force remove dirty worktree (f)",
+        "daedalus",
+        "feature",
+        "Stop Compose services (c)",
+        "Remove Git worktree (w)",
+        "Force remove dirty worktree (f)",
     ] {
         assert!(labels.contains(&value.to_owned()), "{labels:?}");
     }
+    assert_eq!(labels.iter().filter(|label| *label == "✓").count(), 2);
     frame.state.close_modal.force_remove_worktree = true;
     frame.state.close_modal.submitting = true;
     let labels = frame.labels(300., 175.);
     assert!(labels.contains(&"Closing…".into()));
-    assert!(labels.iter().any(|s| s.starts_with("[x] Force")));
+    assert!(labels.iter().any(|s| s.starts_with("Force removal")));
+    assert_eq!(labels.iter().filter(|label| *label == "✓").count(), 3);
     assert!(!labels.iter().any(|s| s.starts_with("Enter: Confirm")));
+}
+
+#[test]
+fn closing_an_exited_terminal_names_the_target_and_shows_its_state() {
+    let mut frame = Frame::new();
+    let id = frame.state.focused_pane_id().unwrap();
+    let pane = &mut frame.state.panes.get_mut(&id).unwrap().summary;
+    pane.session_name = Some("Unit tests".into());
+    pane.status = daedalus_proto::PaneStatus::Exited { code: Some(9) };
+    frame.state.terminal_close_modal.open(id);
+    let labels = frame.labels(320., 310.);
+    assert!(labels.contains(&"This terminal has already exited.".to_owned()));
+    assert!(labels.contains(&"Exited 9 · Unit tests".to_owned()));
 }
 
 #[test]
@@ -224,11 +401,40 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     );
     let labels = frame.labels(1200., 800.);
     assert!(labels.windows(2).any(|pair| pair == ["Exit status", "9"]));
+    assert!(!labels.iter().any(|label| label == "Close"));
     let index = |name| labels.iter().position(|label| label == name).unwrap();
     assert!(index("Branch") < index("Output"));
     assert!(index("Output") < index("Expected marker"));
     assert!(index("Actual marker") < index("Git diff"));
     assert!(index("Git diff") < index("src/lib.rs | 2 +"));
+    let icons: Vec<_> = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .map(|glyph| glyph.id)
+        .collect();
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    assert_eq!(
+        icons,
+        [
+            WorkbenchIcon::Warning as u16,
+            WorkbenchIcon::Close as u16,
+            WorkbenchIcon::Forward as u16
+        ]
+    );
+    let items = &frame.renderer.modal_items;
+    for (heading, code) in [
+        ("Output", "Expected marker"),
+        ("Git diff", "src/lib.rs | 2 +"),
+    ] {
+        let heading = &items[index(heading)];
+        let code = &items[index(code)];
+        assert_eq!(code.left, heading.left);
+        assert_eq!(
+            code.buffer.lines[0].attrs_list().defaults().family,
+            glyphon::Family::Monospace
+        );
+    }
     let settings = &frame.state.settings;
     let layout = settings.layout(settings.modal_rect(1200., 800., 1.), 1.);
     let body = layout
@@ -237,7 +443,14 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         .find(|(control, _)| *control == Control::CustomDetail(5))
         .unwrap()
         .1;
-    assert!(body.height <= 26.);
+    assert_eq!(body.height, 22.);
+    let diff = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomDetail(8))
+        .unwrap()
+        .1;
+    assert!((8. ..=14.).contains(&(layout.hint.y - diff.bottom())));
     let (quads, base) = crate::renderer::collect_quads(
         &frame.state,
         &frame.layout,
@@ -247,14 +460,103 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         1.,
         frame.renderer.cell_size(),
     );
+    let close = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::Cancel)
+        .unwrap()
+        .1;
+    assert!(close.width <= 44.);
+    assert_eq!(settings.label(Control::Cancel), "Close");
+    let close_paint: Vec<_> = quads[base as usize..]
+        .iter()
+        .filter(|quad| quad.rect == [close.x, close.y, close.width, close.height])
+        .collect();
+    assert_eq!(close_paint.len(), 1);
+    assert_eq!(close_paint[0].style, [4., 1., 0.]);
+    for (control, rect) in &layout.controls {
+        if matches!(control, Control::CustomDetail(0..=3)) {
+            assert!(!quads[base as usize..].iter().any(|quad| {
+                quad.rect[0] == rect.x + 11.
+                    && quad.rect[1] + quad.rect[3] == rect.bottom()
+                    && quad.color == Theme::dark().border_unfocused.to_array()
+            }));
+        }
+    }
     assert!(quads[base as usize..].iter().any(|quad| {
         quad.rect[0] == body.x
             && quad.rect[0] + quad.rect[2] == body.right()
-            && quad.rect[1] == body.y
+            && quad.rect[1] == body.y - 2.
             && quad.rect[1] + quad.rect[3] >= body.bottom()
             && quad.color == Theme::dark().bg_pane.to_array()
     }));
-    assert!(labels.iter().any(|text| text == "Close"));
+}
+
+#[test]
+fn widget_output_uses_a_header_close_and_monospace_wells() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use daedalus_proto::workbench::{WidgetResult, WorkbenchState, WorkspaceDocument};
+    let mut frame = Frame::new();
+    frame.state.settings.open_widget_output(
+        frame.state.active_workspace_id.unwrap(),
+        WorkbenchState {
+            revision: 0,
+            document: WorkspaceDocument::new("Orbit".into()),
+            repo_baseline: None,
+        },
+        0,
+        WidgetResult {
+            element_values: Default::default(),
+            label: "Applied".into(),
+            level: daedalus_proto::StatusLevel::Ok,
+            details: vec![("Output".into(), "First line\nSecond line".into())],
+        },
+    );
+    let labels = frame.labels(1000., 700.);
+    assert!(!labels.iter().any(|label| label == "Close"));
+    let icons: Vec<_> = frame
+        .renderer
+        .modal_glyphs
+        .iter()
+        .map(|glyph| glyph.id)
+        .collect();
+    assert_eq!(
+        icons,
+        [WorkbenchIcon::Output as u16, WorkbenchIcon::Close as u16]
+    );
+    let code = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "First line")
+        .unwrap();
+    assert_eq!(
+        code.buffer.lines[0].attrs_list().defaults().family,
+        glyphon::Family::Monospace
+    );
+    let settings = &frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(1000., 700., 1.), 1.);
+    let close = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::Cancel)
+        .unwrap()
+        .1;
+    assert!(close.y >= layout.title.y && close.bottom() <= layout.title.bottom());
+    assert_eq!(settings.label(Control::Cancel), "Close");
+    assert_eq!(settings.focus, Control::Cancel);
+    assert_eq!(layout.hint.height, 0.);
+    let status = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "OK · Applied")
+        .unwrap();
+    assert_eq!(status.left, layout.section.x + 24.);
+    assert_eq!(
+        status.default_color,
+        Theme::dark().text_muted.to_glyphon_color()
+    );
 }
 
 #[test]
@@ -502,18 +804,243 @@ fn zoomed_headers_switch_from_default_role_tabs_to_named_sessions_with_a_close_t
     }
     let close = frame
         .renderer
-        .chrome_items
+        .toolbar_glyphs
         .iter()
-        .find(|i| i.buffer.lines[0].text() == "×")
+        .find(|glyph| glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Close as u16)
         .unwrap();
     let (pane, button) = frame.layout.close_tab.unwrap();
     assert_eq!(pane, active);
-    assert_eq!(close.bounds.left, button.x.floor() as i32);
-    assert_eq!(close.bounds.right, button.right().ceil() as i32);
+    assert_eq!(
+        close.left + close.width * 0.5,
+        button.x + button.width * 0.5
+    );
+    assert_eq!(
+        close.top + close.height * 0.5,
+        button.y + button.height * 0.5
+    );
 }
 
 #[test]
-fn start_screen_lists_recent_projects_above_the_new_project_form() {
+fn split_headers_show_the_same_preset_names_as_tabs() {
+    let mut frame = Frame::new();
+    let id = frame.state.focused_pane_id().unwrap();
+    frame.state.panes.get_mut(&id).unwrap().agent_preset = Some(AgentPreset::Codex);
+    frame.labels(1200., 800.);
+    assert!(
+        frame
+            .renderer
+            .chrome_items
+            .iter()
+            .any(|item| { item.buffer.lines[0].text() == "Codex  repo" })
+    );
+}
+
+#[test]
+fn process_tab_status_uses_the_same_ink_in_focus_and_split() {
+    use crate::layout::{NamedTab, TabKind};
+    use daedalus_proto::PaneStatus;
+
+    let mut frame = Frame::new();
+    let mut runner = frame
+        .state
+        .pane_for_role(PaneRole::Agent)
+        .unwrap()
+        .summary
+        .clone();
+    runner.id = PaneId::new();
+    runner.role = PaneRole::Runner;
+    let id = runner.id;
+    frame.state.register_pane(runner, false);
+    frame.layout.panes[0].has_split_tabs = true;
+    frame.layout.named_tabs = vec![NamedTab {
+        kind: TabKind::Session(id),
+        label: "Runner".into(),
+        rect: Rect::new(280., 40., 125., 26.),
+    }];
+    let theme = Theme::dark();
+    for zoomed in [true, false] {
+        frame.state.zoomed = zoomed;
+        for status in [
+            PaneStatus::Starting,
+            PaneStatus::Idle,
+            PaneStatus::Busy,
+            PaneStatus::Exited { code: Some(4) },
+        ] {
+            frame.state.panes.get_mut(&id).unwrap().summary.status = status;
+            frame.labels(1200., 800.);
+            let item = |text| {
+                frame
+                    .renderer
+                    .chrome_items
+                    .iter()
+                    .find(|item| item.buffer.lines[0].text() == text && item.bounds.left == 280)
+                    .expect("Runner tab text")
+            };
+            let marker = item("●");
+            assert_eq!(
+                marker.default_color,
+                crate::renderer::status_dot_color(status, &theme).to_glyphon_color()
+            );
+            assert_eq!(item("Runner").left - marker.left, 16.);
+        }
+    }
+}
+
+#[test]
+fn narrow_focus_keeps_the_runner_label_beside_close() {
+    use crate::layout::{LayoutInput, TabKind, TerminalTool, compute_layout};
+
+    let mut frame = Frame::new();
+    let agent = frame.state.focused_pane_id().unwrap();
+    let mut runner = frame.state.panes[&agent].summary.clone();
+    runner.id = PaneId::new();
+    runner.role = PaneRole::Runner;
+    let runner_id = runner.id;
+    let mut service = runner.clone();
+    service.id = PaneId::new();
+    service.role = PaneRole::Service;
+    let service_id = service.id;
+    frame.state.register_pane(runner, false);
+    frame.state.register_pane(service, false);
+    frame.state.focus_clicked_pane(PaneRole::Runner);
+    frame.state.zoomed = true;
+    frame.layout = compute_layout(&LayoutInput {
+        window_w: 320.,
+        window_h: 580.,
+        scale_factor: 1.,
+        cell_w: 8.,
+        cell_h: 19.,
+        sidebar_override: Some(false),
+        has_top_banner: false,
+        zoomed: true,
+        focused_role: PaneRole::Runner,
+        runner_has_failure: false,
+    });
+    frame.layout.set_terminal_tools(
+        PaneRole::Runner,
+        &[
+            TerminalTool::Find,
+            TerminalTool::Older,
+            TerminalTool::Actions,
+            TerminalTool::TakeSize,
+        ],
+        0.,
+        1.,
+    );
+    frame.layout.set_named_tabs(
+        &[
+            (agent, "Agent".into()),
+            (runner_id, "Runner".into()),
+            (service_id, "Service".into()),
+        ],
+        Some(runner_id),
+        1.,
+    );
+    let (closing, close) = frame
+        .layout
+        .close_tab
+        .expect("selected Runner close target");
+    assert_eq!(closing, runner_id);
+    let rect = frame
+        .layout
+        .named_tabs
+        .iter()
+        .find(|tab| tab.kind == TabKind::Session(runner_id))
+        .unwrap()
+        .rect;
+    assert!(rect.width >= 53.);
+    let label_room = rect.width - close.width - 2. * crate::layout::tab_label_padding(rect, 1.);
+    assert!(label_room < 56.);
+    frame.labels(320., 580.);
+    assert!(frame.renderer.chrome_items.iter().any(|item| {
+        item.buffer.lines[0].text() == "Runner" && item.bounds.left == rect.x.floor() as i32
+    }));
+    assert!(!frame.renderer.chrome_items.iter().any(|item| {
+        item.buffer.lines[0].text() == "●" && item.bounds.left == rect.x.floor() as i32
+    }));
+}
+
+#[test]
+fn named_agent_tab_uses_a_leading_state_mark_without_preset_artwork() {
+    use crate::layout::{NamedTab, TabKind};
+
+    let mut frame = Frame::new();
+    frame.state.zoomed = true;
+    frame
+        .layout
+        .panes
+        .retain(|pane| pane.role == PaneRole::Agent);
+    let id = frame.state.focused_pane_id().unwrap();
+    let pane = frame.state.panes.get_mut(&id).unwrap();
+    pane.agent_preset = Some(AgentPreset::Claude);
+    pane.unread_attention = true;
+    let rect = Rect::new(280., 40., 132., 26.);
+    frame.layout.named_tabs = vec![NamedTab {
+        kind: TabKind::Session(id),
+        label: "Claude".into(),
+        rect,
+    }];
+    frame.labels(1200., 800.);
+    let item = |text| {
+        frame
+            .renderer
+            .chrome_items
+            .iter()
+            .find(|item| item.bounds.left == 280 && item.buffer.lines[0].text() == text)
+            .expect("tab text")
+    };
+    assert!(item("●").left < item("Claude").left);
+    assert_eq!(
+        item("Claude").left,
+        rect.x + crate::layout::tab_label_padding(rect, 1.) + 18.
+    );
+    assert!(frame.renderer.toolbar_glyphs.iter().all(|glyph| {
+        !(glyph.left >= rect.x
+            && glyph.left < rect.right()
+            && glyph.top >= rect.y
+            && glyph.top < rect.bottom())
+    }));
+}
+
+#[test]
+fn terminal_action_picker_draws_shared_row_icons_and_quiet_labels() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use crate::state::{SessionAction, TerminalMenuAction};
+
+    let mut frame = Frame::new();
+    let pane = frame.state.focused_pane_id().unwrap();
+    let actions = [
+        (TerminalMenuAction::Copy, WorkbenchIcon::Copy),
+        (TerminalMenuAction::Paste, WorkbenchIcon::Clipboard),
+        (TerminalMenuAction::Close, WorkbenchIcon::Close),
+    ];
+    frame.state.action_palette.open = true;
+    frame.state.action_palette.session_actions = Some(
+        actions
+            .into_iter()
+            .map(|(action, _)| SessionAction::Terminal {
+                pane,
+                navigation: 0,
+                action,
+            })
+            .collect(),
+    );
+    let labels = frame.labels(1200., 800.);
+    for (_, icon) in actions {
+        assert!(
+            frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .any(|glyph| glyph.id == icon as u16)
+        );
+    }
+    assert!(labels.iter().any(|label| label == "Terminal actions"));
+    assert!(labels.iter().any(|label| label == "Close terminal"));
+}
+
+#[test]
+fn new_workspace_heading_and_folder_stay_above_the_recent_projects() {
     let mut frame = Frame::new();
     let form = &mut frame.state.workspace_form;
     form.begin(std::path::Path::new("/home/dev"));
@@ -537,17 +1064,42 @@ fn start_screen_lists_recent_projects_above_the_new_project_form() {
             .position(|line| line.starts_with(prefix))
             .unwrap_or_else(|| panic!("{prefix} missing from {labels:?}"))
     };
+    let title = at("New workspace");
+    let folder = at("Folder");
+    let name = at("Name (optional)");
     let heading = at("Recent projects");
     let first = at("daedalus   /home/tim/daedalus   just now");
     let second = at("tim-vitepress   /home/tim/tim-vitepress   just now");
-    at("Set up a new project");
-    assert!(heading < first && first < second);
-    assert!(labels.iter().any(|line| line.starts_with("Folder")));
+    let create = at("Create only");
+    assert!(title < folder && folder < name && name < heading);
+    assert!(heading < first && first < second && second < create);
 
     frame.state.workspace_form.set_recent(Vec::new());
     let labels = frame.labels(1200., 800.);
-    assert_eq!(labels[0], "Set up workspace · Choose project");
+    assert_eq!(labels[0], "New workspace");
     assert!(!labels.iter().any(|line| line == "Recent projects"));
+    let form = &frame.state.workspace_form;
+    let modal = form.modal_rect(1200., 800., 1.);
+    use crate::{renderer::workbench_icons::WorkbenchIcon, workspace_form::Control};
+    for (control, icon) in [
+        (Control::CreateOnly, WorkbenchIcon::Folder),
+        (Control::Save, WorkbenchIcon::Clipboard),
+    ] {
+        let rect = form
+            .controls(modal)
+            .into_iter()
+            .find(|(c, _)| *c == control)
+            .unwrap()
+            .1;
+        assert!(
+            frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .any(|glyph| { glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top) }),
+            "missing {icon:?} for {control:?}"
+        );
+    }
 }
 
 #[test]
@@ -667,17 +1219,28 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
     let modal = frame.labels(1200., 800.);
     for expected in [
         "Check 4",
-        "Failure · compile error",
+        "Failure",
+        "compile error",
         "check the log",
         "Open logs",
         "Refresh widget",
-        "Runner diagnostics",
+        "Error · Runner diagnostics",
     ] {
         assert!(
             modal.iter().any(|label| label == expected),
             "missing {expected}"
         );
     }
+    let item = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "compile error")
+        .unwrap();
+    assert_eq!(
+        item.buffer.lines[0].attrs_list().defaults().family,
+        glyphon::Family::Monospace
+    );
     let footer_items: Vec<_> = frame
         .renderer
         .chrome_items

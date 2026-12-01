@@ -129,11 +129,50 @@ pub struct PaneSummary {
     pub has_failure_trace: bool,
     #[serde(default)]
     pub agent_state: Option<AgentState>,
+    /// Compact activity for Agent tabs, without sending grid contents or terminal titles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_activity: Option<PaneTabActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_preset: Option<String>,
+    /// Name of the saved assignment used to launch this terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
     /// The failed command's error, returned only when default provisioning started a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell_fallback: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneTabActivity {
+    pub attention_seq: u64,
+    pub working_frame: Option<char>,
+}
+
+impl PaneTabActivity {
+    pub fn from_terminal(
+        status: PaneStatus,
+        agent_state: Option<AgentState>,
+        activity: Option<&TerminalActivity>,
+    ) -> Self {
+        let title = activity.map_or("", |activity| activity.title.as_str());
+        // Both CLIs replace the spinner title when they return to the prompt.
+        let working_frame = if matches!(status, PaneStatus::Exited { .. })
+            || title == "codex"
+            || title.starts_with("✳ ")
+        {
+            None
+        } else {
+            title
+                .chars()
+                .next()
+                .filter(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◑".contains(*c))
+                .or_else(|| (agent_state == Some(AgentState::Thinking)).then_some('•'))
+        };
+        Self {
+            attention_seq: activity.map_or(0, |activity| activity.attention_seq),
+            working_frame,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,28 +19,10 @@ use dividers::{DividerDrag, divider_at};
 use overlays::search_click;
 use terminal_mouse::TerminalPress;
 
-#[derive(Clone, Copy)]
-pub(super) enum PreviewTarget {
-    Button,
-    Panel,
-}
-
-pub(super) fn preview_at(
-    layout: &WorkspaceLayout,
-    state: &AppState,
-    scale: f32,
-    (x, y): (f32, f32),
-) -> Option<PreviewTarget> {
-    if layout
-        .preview_panel(state, scale)
-        .is_some_and(|rect| rect.contains(x, y))
-    {
-        return Some(PreviewTarget::Panel);
-    }
+pub(super) fn preview_at(layout: &WorkspaceLayout, state: &AppState, (x, y): (f32, f32)) -> bool {
     layout
-        .preview_button(state, scale)
-        .filter(|rect| rect.contains(x, y))
-        .map(|_| PreviewTarget::Button)
+        .preview_panel(state)
+        .is_some_and(|rect| rect.contains(x, y))
 }
 
 #[derive(Default)]
@@ -148,6 +130,9 @@ impl DaedalusApp {
         if self.dispatch_overlay_click(metrics) {
             return;
         }
+        if self.state.focused_output_opener.take().is_some() {
+            self.request_redraw();
+        }
         if let Some(action) = self.agent_board_action_at(metrics) {
             if !matches!(action, daedalus_ui::agent_board::Action::Field(..)) {
                 self.focus_agent_board(action.clone());
@@ -218,15 +203,7 @@ impl DaedalusApp {
 
     fn handle_viewport_controls(&mut self, layout: &WorkspaceLayout, scale: f32) -> bool {
         let (x, y) = self.pointer.position;
-        if let Some(target) = preview_at(layout, &self.state, scale, (x, y)) {
-            match target {
-                PreviewTarget::Panel => {
-                    self.state.image_preview = None;
-                    self.state.pending_image_preview = None;
-                    self.request_redraw();
-                }
-                PreviewTarget::Button => self.handle_ui_action(UiAction::PreviewImage),
-            }
+        if preview_at(layout, &self.state, (x, y)) {
             return true;
         }
         if let Some(bar) = layout.terminal_search_bar(&self.state, scale)
@@ -236,12 +213,13 @@ impl DaedalusApp {
             return true;
         }
         if self.state.active_overlay().is_none()
-            && self.state.active_workspace_id.is_some()
-            && let Some(drag) = divider_at(layout, x, y, scale)
+            && let Some(workspace) = self.state.active_workspace_id
+            && let Some(handle) = divider_at(layout, x, y, scale)
         {
-            self.focus_divider(Some(drag.divider));
+            self.focus_divider(Some(handle.divider));
             self.claim_visible_terminal_sizes();
-            self.pointer.divider_drag = Some(drag);
+            let initial = self.pointer.splits.fraction(handle.divider);
+            self.pointer.divider_drag = Some(DividerDrag::new(handle, workspace, x, y, initial));
             return true;
         }
         self.focus_recap(None);
@@ -288,13 +266,17 @@ impl DaedalusApp {
                     self.handle_ui_action(UiAction::CloseWorkspaceFromSidebar(ws_id));
                 }
             }
-            HitTarget::Widget(_) | HitTarget::CloseSession(_) | HitTarget::SelectSession(_) => {
-                self.activate_session(target)
-            }
+            HitTarget::Widget(_)
+            | HitTarget::CloseSession(_)
+            | HitTarget::SelectSession(_)
+            | HitTarget::SelectImageTab
+            | HitTarget::CloseImageTab => self.activate_session(target),
             HitTarget::SessionTab(role) => self.handle_ui_action(UiAction::FocusRole(role)),
             HitTarget::RunCargo(preset) => self.handle_ui_action(UiAction::RunCargo(preset)),
             HitTarget::RunTests => self.handle_ui_action(UiAction::RunTests),
-            HitTarget::OpenSessions => self.handle_ui_action(UiAction::OpenSessions),
+            HitTarget::OpenWorkspaceActions => {
+                self.handle_ui_action(UiAction::OpenWorkspaceActions)
+            }
             HitTarget::OpenCommands => self.handle_ui_action(UiAction::ToggleCommandPalette),
             HitTarget::OpenAgentBoard => self.activate_agent_board(Action::Toggle),
             HitTarget::ToggleTheme => self.handle_ui_action(UiAction::ToggleStandardTheme),
@@ -305,10 +287,9 @@ impl DaedalusApp {
             HitTarget::WorkspaceSettings => self.open_workspace_settings(),
             HitTarget::SidebarNewWorkspace => self.create_new_workspace(),
             HitTarget::SidebarNewWorktree => self.open_worktree_modal(),
-            HitTarget::PaneHeaderAction(PaneRole::Agent) => {
-                self.state.focus_clicked_pane(PaneRole::Agent);
-                self.open_agent_picker();
-            }
+            HitTarget::SidebarSharing(workspace) => self.open_workspace_sharing(workspace),
+            HitTarget::PaneHeaderAction(PaneRole::Agent) => self.activate_session(target),
+            HitTarget::TerminalTool(_) => self.activate_session(target),
             HitTarget::PaneHeaderAction(PaneRole::Runner) => {
                 self.forward_runner_failure_to_agent();
             }
@@ -327,7 +308,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_left_mouse_up(&mut self) {
-        let resized = self.pointer.divider_drag.is_some();
+        let resized = self
+            .pointer
+            .divider_drag
+            .is_some_and(|drag| self.state.active_workspace_id == Some(drag.workspace));
+        if !resized {
+            self.cancel_divider_drag();
+        }
         let selected = self.pointer.drag_anchor.is_some();
         self.pointer.end_drag();
         if resized {
@@ -360,11 +347,27 @@ impl DaedalusApp {
         self.update_link_hover(None);
         self.update_approval_hover(None);
         self.update_workspace_control_hover(None);
+        self.update_sidebar_sharing_hover(false);
+        self.update_terminal_tool_hover(None);
+    }
+
+    fn update_terminal_tool_hover(&mut self, tool: Option<daedalus_ui::layout::TerminalTool>) {
+        if self.state.hovered_terminal_tool != tool {
+            self.state.hovered_terminal_tool = tool;
+            self.request_redraw();
+        }
     }
 
     fn update_workspace_control_hover(&mut self, control: Option<WorkspaceControl>) {
         if self.state.hovered_workspace_control != control {
             self.state.hovered_workspace_control = control;
+            self.request_redraw();
+        }
+    }
+
+    fn update_sidebar_sharing_hover(&mut self, hovered: bool) {
+        if self.state.hovered_sidebar_sharing != hovered {
+            self.state.hovered_sidebar_sharing = hovered;
             self.request_redraw();
         }
     }
@@ -392,9 +395,8 @@ impl DaedalusApp {
             x,
             y,
         );
-        let viewport_available = divider.is_none()
-            && !overlay
-            && preview_at(layout, &self.state, metrics.scale_factor, (x, y)).is_none();
+        let viewport_available =
+            divider.is_none() && !overlay && !preview_at(layout, &self.state, (x, y));
         let board_action = layout
             .agent_board
             .as_ref()
@@ -432,16 +434,26 @@ impl DaedalusApp {
         let url = if hit.viewport_available
             && let HitTarget::PaneViewport { role, col, row } = hit.target
             && let Some(pane) = self.state.pane_for_role(role)
-            && let Some(daedalus_ui::links::DetectedLink::Url(url)) =
-                daedalus_ui::links::browser_link_at(pane.visible_rows(), row as usize, col as usize)
         {
-            Some(url)
+            let rows = pane.visible_rows();
+            match daedalus_ui::links::browser_link_at(rows, row as usize, col as usize) {
+                Some(daedalus_ui::links::DetectedLink::Url(url)) => Some(url),
+                _ => daedalus_ui::links::workspace_png_at(rows, row as usize, col as usize),
+            }
         } else {
             None
         };
         self.update_link_hover(url);
         self.update_approval_hover(hit.approval);
         self.update_workspace_control_hover(hit.workspace_control);
+        self.update_sidebar_sharing_hover(
+            hit.viewport_available && matches!(hit.target, HitTarget::SidebarSharing(_)),
+        );
+        let terminal_tool = match hit.target {
+            HitTarget::TerminalTool(tool) if hit.viewport_available => Some(tool),
+            _ => None,
+        };
+        self.update_terminal_tool_hover(terminal_tool);
         if let Some(window) = &self.window {
             use winit::window::CursorIcon;
             window.set_cursor(match hit.divider {
@@ -449,14 +461,17 @@ impl DaedalusApp {
                 Some(_) => CursorIcon::RowResize,
                 None if self.pointer.hovered_url.is_some()
                     || hit.over_board_action
-                    || hit.workspace_control.is_some() =>
+                    || hit.workspace_control.is_some()
+                    || terminal_tool.is_some_and(|tool| self.state.terminal_tool_enabled(tool)) =>
                 {
                     CursorIcon::Pointer
                 }
                 None if hit.viewport_available
                     && matches!(
                         hit.target,
-                        HitTarget::CustomWidget(_) | HitTarget::WidgetElementAction { .. }
+                        HitTarget::CustomWidget(_)
+                            | HitTarget::WidgetElementAction { .. }
+                            | HitTarget::SidebarFailedRun(_)
                     ) =>
                 {
                     CursorIcon::Pointer

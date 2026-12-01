@@ -190,6 +190,21 @@ async fn execute_domain(
                 true,
             ))
         }
+        ActionRequest::LaunchAssignment {
+            workspace_id,
+            expected,
+            cols,
+            rows,
+        } => {
+            let pane = registry
+                .launch_saved_assignment(workspace_id, expected, cols, rows)
+                .await?;
+            Ok((
+                ResponsePayload::PaneSpawned(pane).into(),
+                Some(workspace_id),
+                true,
+            ))
+        }
         ActionRequest::LaunchRunner {
             workspace_id,
             expected,

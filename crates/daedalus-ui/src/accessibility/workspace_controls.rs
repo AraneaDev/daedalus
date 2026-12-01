@@ -1,19 +1,24 @@
 use super::{bounds, named, terminals::next_control_group};
 use accesskit::{Action, Node, NodeId, Role};
-use daedalus_proto::WorkspaceId;
+use daedalus_proto::{StatusLevel, WorkspaceId};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::{Rect, WorkspaceLayout, sidebar_workspace_close_rect};
-use daedalus_ui::sidebar_content::SidebarRow;
-use daedalus_ui::state::{AppState, WorkspaceView};
+use daedalus_ui::sidebar_content::{
+    SidebarRow, docker_health_counts, workspace_branch_label, workspace_display_label,
+    workspace_publisher_detail, workspace_publisher_statuses, workspace_rail_status,
+};
+use daedalus_ui::state::AppState;
 use std::collections::HashMap;
 
 pub(super) const OPEN_NEW_WORKSPACE: NodeId = NodeId(4);
 const OPEN_NEW_WORKTREE: NodeId = NodeId(24);
 const WORKSPACE_LIST: NodeId = NodeId(23);
+const TOGGLE_WORKSPACES: NodeId = NodeId(31);
 
 #[derive(Default)]
 pub(super) struct WorkspaceControls {
     rows: HashMap<WorkspaceId, NodeId>,
+    sharing_workspace: Option<WorkspaceId>,
 }
 
 impl WorkspaceControls {
@@ -29,6 +34,20 @@ impl WorkspaceControls {
             .retain(|id, _| state.workspaces.iter().any(|workspace| workspace.id == *id));
         let sidebar = geometry
             .and_then(|(layout, scale)| layout.sidebar_content.as_ref().map(|list| (list, scale)));
+        if let Some((layout, scale)) = geometry
+            && let Some(rect) =
+                layout.workspace_disclosure(scale, state.active_workspace_id.is_some())
+        {
+            let mut toggle = named(Role::Button, "Workspaces");
+            toggle.set_bounds(bounds(rect));
+            toggle.set_expanded(layout.sidebar.is_some());
+            if !state.workspaces.is_empty() {
+                toggle.push_controlled(WORKSPACE_LIST);
+            }
+            toggle.add_action(Action::Click);
+            root.push_child(TOGGLE_WORKSPACES);
+            nodes.push((TOGGLE_WORKSPACES, toggle));
+        }
         if !state.workspaces.is_empty() {
             let mut list = named(Role::ListBox, "Workspaces");
             if let Some(rect) = geometry.and_then(|(layout, _)| layout.sidebar) {
@@ -40,9 +59,34 @@ impl WorkspaceControls {
                     .rows
                     .entry(workspace.id)
                     .or_insert_with(|| next_control_group(serial));
-                let label = workspace_label(state, workspace);
+                let label = workspace_display_label(workspace, &state.workspaces);
                 let mut option = named(Role::ListBoxOption, &label);
                 option.set_selected(state.active_workspace_id == Some(workspace.id));
+                let mut description = workspace_branch_label(workspace)
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                description.push(workspace_rail_status(state, workspace).label);
+                if let Some((up, total)) = docker_health_counts(&workspace.containers) {
+                    description.push(format!("Docker: {up} of {total} containers up"));
+                }
+                if state.sidebar_runner_passed(workspace) {
+                    description.push("Passed".into());
+                }
+                for status in workspace_publisher_statuses(workspace) {
+                    let level = match status.level {
+                        StatusLevel::Info => "Info",
+                        StatusLevel::Ok => "OK",
+                        StatusLevel::Warn => "Warning",
+                        StatusLevel::Error => "Error",
+                    };
+                    description.push(format!("{} · {level} · {}", status.source, status.label));
+                }
+                if state.active_workspace_id == Some(workspace.id)
+                    && let Some((source, detail)) = workspace_publisher_detail(workspace)
+                {
+                    description.push(format!("{source} · {detail}"));
+                }
+                option.set_description(description.join(" · "));
                 option.add_action(Action::Click);
                 let close_bounds = sidebar.and_then(|(list, scale)| {
                     let rect = list
@@ -87,10 +131,18 @@ impl WorkspaceControls {
             "New Git worktree",
             sidebar.map(|(list, _)| list.new_worktree),
         );
+        self.sharing_workspace = geometry
+            .and_then(|(layout, _)| layout.sidebar_sharing)
+            .and_then(|(workspace, rect)| {
+                let base = *self.rows.get(&workspace)?;
+                append_button(root, nodes, sharing_node(base), "Sharing", Some(rect));
+                Some(workspace)
+            });
     }
 
     pub(super) fn action(&self, state: &AppState, target: NodeId) -> Option<UiAction> {
         match target {
+            TOGGLE_WORKSPACES => Some(UiAction::ToggleSidebar),
             OPEN_NEW_WORKSPACE => Some(UiAction::NewWorkspace),
             OPEN_NEW_WORKTREE => Some(UiAction::ToggleWorktreeModal),
             _ => state.workspaces.iter().find_map(|workspace| {
@@ -99,6 +151,9 @@ impl WorkspaceControls {
                     Some(UiAction::SelectWorkspace(workspace.id))
                 } else if target == close_node(id) {
                     Some(UiAction::CloseWorkspaceFromSidebar(workspace.id))
+                } else if self.sharing_workspace == Some(workspace.id) && target == sharing_node(id)
+                {
+                    Some(UiAction::OpenWorkspaceSharing(workspace.id))
                 } else {
                     None
                 }
@@ -109,6 +164,9 @@ impl WorkspaceControls {
 
 fn close_node(base: NodeId) -> NodeId {
     NodeId(base.0 + 1)
+}
+fn sharing_node(base: NodeId) -> NodeId {
+    NodeId(base.0 + 2)
 }
 
 fn append_button(
@@ -125,20 +183,4 @@ fn append_button(
     }
     root.push_child(id);
     nodes.push((id, button));
-}
-
-fn workspace_label(state: &AppState, workspace: &WorkspaceView) -> String {
-    let mut duplicates = state
-        .workspaces
-        .iter()
-        .filter(|other| other.id != workspace.id && other.name == workspace.name)
-        .peekable();
-    if duplicates.peek().is_none() {
-        return workspace.name.clone();
-    }
-    let mut label = format!("{} · {}", workspace.name, workspace.root_dir.display());
-    if duplicates.any(|other| other.root_dir == workspace.root_dir) {
-        label.push_str(&format!(" · {}", workspace.id.0.simple()));
-    }
-    label
 }

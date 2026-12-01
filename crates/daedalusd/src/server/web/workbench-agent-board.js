@@ -47,8 +47,11 @@ function showAgentBoard(focus = true) {
     timeline: emptyEventPage(), timelineResults: new Map(), filter: "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planSelection: planSelection(workspaceId),
   };
+  if (stopSplitDrag()) drawSplitValues(currentSplitValues());
   byId("terminals-view").hidden = true;
   byId("agent-board").hidden = false;
+  terminal.navigation++;
+  widgetSurfaces.syncWidgetActionProgress();
   byId("board-workspace").textContent = activeWorkspace.name;
   renderBoardWorkspace();
   byId("board-lead").textContent = "";

@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod daemon_updates;
 mod dialogs;
+mod line_cursor;
 mod membership;
 mod pane;
 mod search;
@@ -17,13 +18,26 @@ mod widgets;
 
 pub use dialogs::{
     ActionPaletteState, CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState,
-    GlobalCommand, PickerState, SessionAction, WorktreeModalState,
+    GlobalCommand, PickerState, SessionAction, TerminalMenuAction, WorkspaceLaunchAction,
+    WorktreeModalState,
 };
 pub use pane::PaneViewState;
 pub use search::SearchState;
+pub use widgets::WidgetActionOrigin;
+
+#[derive(Clone, Debug)]
+pub enum OutputOpener {
+    Widget(WidgetActionOrigin),
+    FailedRun {
+        workspace: WorkspaceId,
+        pane: PaneId,
+        navigation: u64,
+    },
+}
 
 /// Ordered workspace membership. Pane metadata lives in AppState::panes.
 pub type WorkspaceView = daedalus_proto::types::Workspace<PaneId>;
+pub const WIDGET_ACTION_PROGRESS: &str = "Running widget action…";
 
 /// Put the exit status first so it stays visible when a terminal title is clipped.
 pub fn terminal_title(label: String, status: PaneStatus) -> String {
@@ -143,6 +157,21 @@ pub enum ActiveOverlay {
     Search,
 }
 
+#[derive(Debug)]
+pub struct WorkspaceImageTab {
+    pub id: uuid::Uuid,
+    pub workspace: WorkspaceId,
+    pub path: String,
+    pub image: daedalus_proto::rpc::ImagePreview,
+    pub selected: bool,
+}
+
+impl WorkspaceImageTab {
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
@@ -157,11 +186,14 @@ pub struct AppState {
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
     terminal_navigation: u64,
     pub hovered_workspace_control: Option<crate::layout::WorkspaceControl>,
-    pub image_preview: Option<(PaneId, daedalus_proto::rpc::ImagePreview)>,
-    pub pending_image_preview: Option<(PaneId, uuid::Uuid)>,
+    pub hovered_sidebar_sharing: bool,
+    pub hovered_terminal_tool: Option<crate::layout::TerminalTool>,
+    pub image_preview: Option<WorkspaceImageTab>,
+    pub pending_image_preview: Option<(PaneId, uuid::Uuid, String)>,
     pub terminal_resize_ownership: bool,
     pub worktree_discovery_supported: bool,
     pub focused_divider: Option<crate::layout::Divider>,
+    pub focused_output_opener: Option<OutputOpener>,
     pub sidebar_override: Option<bool>,
     pub sidebar_first: usize,
     pub zoomed: bool,
@@ -192,6 +224,8 @@ pub struct AppState {
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
+    pub toast_widget_level: Option<daedalus_proto::StatusLevel>,
+    pub pending_widget_action: Option<(WorkspaceId, crate::bridge::WorkbenchOperation)>,
 }
 
 impl Default for AppState {
@@ -204,29 +238,6 @@ impl AppState {
     pub fn persistence_warning(&self) -> Option<&'static str> {
         self.persistence_health
             .and_then(daedalus_proto::PersistenceHealth::warning)
-    }
-
-    pub fn selected_png_path(&self) -> Option<String> {
-        let pane = self.panes.get(&self.focused_pane_id()?)?;
-        let selection = pane.selection?;
-        let rows = pane.displayed_rows();
-        let (start, end) = selection.normalized();
-        if !rows.iter().any(|row| row.abs_row == start.abs_row)
-            || !rows.iter().any(|row| row.abs_row == end.abs_row)
-        {
-            return None;
-        }
-        let text = crate::selection::extract_selected_text(rows, &selection);
-        if text.contains('\n') {
-            return None;
-        }
-        let path = text.trim();
-        (path.len() <= 4096
-            && !path.chars().any(char::is_control)
-            && std::path::Path::new(path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("png")))
-        .then(|| path.to_owned())
     }
 
     /// Frontmost input surface in the same order as visual overlays.
@@ -273,11 +284,14 @@ impl AppState {
             panes: HashMap::new(),
             focused_role: PaneRole::Agent,
             hovered_workspace_control: None,
+            hovered_sidebar_sharing: false,
+            hovered_terminal_tool: None,
             image_preview: None,
             pending_image_preview: None,
             terminal_resize_ownership: false,
             worktree_discovery_supported: false,
             focused_divider: None,
+            focused_output_opener: None,
             sidebar_override: None,
             sidebar_first: 0,
             workspace_focus: HashMap::new(),
@@ -311,6 +325,8 @@ impl AppState {
             search: None,
             spawning_workspaces: HashSet::new(),
             toast: None,
+            toast_widget_level: None,
+            pending_widget_action: None,
         }
     }
 
@@ -440,6 +456,7 @@ impl AppState {
     }
 
     fn retire_workspace_navigation(&mut self) {
+        self.image_preview = None;
         self.picker.close();
         self.worktree_modal.close();
         self.terminal_close_modal.close();
@@ -470,6 +487,8 @@ impl AppState {
         self.worktree_modal.close();
         self.close_search();
         self.close_modal.open_for_workspace(&ws);
+        self.close_modal.workspace_name =
+            crate::sidebar_content::workspace_display_label(&ws, &self.workspaces);
         true
     }
 
@@ -620,6 +639,9 @@ impl AppState {
             ws.git_status = git_status;
             ws.git_branch = git_branch;
         }
+        if self.close_modal.workspace_id == Some(workspace_id) {
+            self.refresh_close_workspace();
+        }
     }
 
     pub fn active_test_workspace(&self) -> Option<WorkspaceId> {
@@ -651,6 +673,7 @@ impl AppState {
             (NewWorkspace, true),
             (NewWorktree, connected && workspace),
             (WorkspaceSettings, workspace),
+            (WorkspaceActions, connected && workspace),
             (WorkspaceSessions, connected && workspace),
             (NextWorkspace, self.workspaces.len() > 1),
             (PreviousWorkspace, self.workspaces.len() > 1),
@@ -663,6 +686,7 @@ impl AppState {
                 connected && terminal && self.terminal_resize_ownership,
             ),
             (SearchTerminal, connected && terminal),
+            (ShowImagePreview, self.image_preview_tab().is_some()),
             (CloseTerminal, connected && terminal),
             (RunTests, self.active_test_workspace().is_some()),
             (ForwardControlK, connected && terminal),
@@ -674,6 +698,25 @@ impl AppState {
         .collect()
     }
 
+    pub fn terminal_tool_enabled(&self, tool: crate::layout::TerminalTool) -> bool {
+        use crate::layout::TerminalTool;
+        let Some(pane) = self.pane_for_role(self.focused_role) else {
+            return false;
+        };
+        let connected = self.connection == ConnectionState::Connected;
+        match tool {
+            TerminalTool::Find => connected,
+            TerminalTool::Older => {
+                connected
+                    && (pane.scrollback_len > 0
+                        || pane.viewport_rows.len() > pane.history_page_rows())
+            }
+            TerminalTool::Live => !pane.follows_live() || pane.requested_scroll_offset != 0,
+            TerminalTool::Actions => true,
+            TerminalTool::TakeSize => connected && self.terminal_resize_ownership,
+        }
+    }
+
     pub fn palette_len(&self) -> usize {
         if self.action_palette.global {
             return self.action_palette.commands.len();
@@ -681,7 +724,7 @@ impl AppState {
         self.action_palette
             .session_actions
             .as_ref()
-            .map_or_else(|| self.active_actions().len(), Vec::len)
+            .map_or(self.action_palette.manifest_actions.len(), Vec::len)
     }
 
     pub fn open_action_palette(&mut self) {
@@ -690,6 +733,8 @@ impl AppState {
         self.close_modal.close();
         self.close_search();
         self.action_palette.open();
+        self.action_palette.context.0 = self.active_workspace_id;
+        self.action_palette.manifest_actions = self.active_actions().to_vec();
     }
 
     pub fn active_workspace_mut(&mut self) -> Option<&mut WorkspaceView> {
@@ -763,8 +808,8 @@ impl AppState {
         true
     }
 
-    /// Keep role ordinals in workspace order, including panes with a custom name.
-    pub fn terminal_tabs(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
+    /// Count all panes with the same default name, including panes with a saved name.
+    pub(crate) fn terminal_names(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
         let base_name = |pane: &PaneSummary| match pane.role {
             PaneRole::Agent => match self.panes.get(&pane.id).and_then(|p| p.agent_preset) {
                 Some(AgentPreset::Claude) => "Claude",
@@ -790,9 +835,8 @@ impl AppState {
                 let ordinal = ordinals.entry(base).or_insert(0usize);
                 *ordinal += 1;
                 let name = self
-                    .session_names
-                    .get(&pane.id)
-                    .cloned()
+                    .session_name(pane.id)
+                    .map(str::to_owned)
                     .unwrap_or_else(|| {
                         if totals[base] > 1 {
                             format!("{base} {ordinal}")
@@ -800,8 +844,15 @@ impl AppState {
                             base.to_owned()
                         }
                     });
-                (pane.id, terminal_title(name, pane.status))
+                (pane.id, name)
             })
+            .collect()
+    }
+
+    pub fn terminal_tabs(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
+        self.terminal_names(ws)
+            .into_iter()
+            .map(|(id, name)| (id, terminal_title(name, self.panes[&id].summary.status)))
             .collect()
     }
 
@@ -811,6 +862,19 @@ impl AppState {
             && self
                 .active_workspace()
                 .is_some_and(|workspace| workspace.panes.contains(&id))
+    }
+
+    pub fn closing_terminal_notice(&self) -> &'static str {
+        let exited = self
+            .terminal_close_modal
+            .target
+            .and_then(|id| self.panes.get(&id))
+            .is_some_and(|pane| matches!(pane.summary.status, PaneStatus::Exited { .. }));
+        if exited {
+            "This terminal has already exited."
+        } else {
+            "The daemon will stop this terminal’s process."
+        }
     }
 
     pub fn closing_terminal_label(&self) -> Option<String> {
@@ -877,7 +941,22 @@ impl AppState {
         self.select_session_automatically(workspace, role, pane);
     }
 
+    pub fn image_preview_tab(&self) -> Option<&WorkspaceImageTab> {
+        self.image_preview.as_ref().filter(|tab| {
+            self.active_workspace_id == Some(tab.workspace) && self.focused_pane_id().is_some()
+        })
+    }
+
+    pub fn image_preview_selected(&self) -> bool {
+        self.image_preview_tab().is_some_and(|tab| tab.selected)
+    }
+
     pub fn advance_terminal_navigation(&mut self) -> u64 {
+        if let Some(tab) = &mut self.image_preview {
+            tab.selected = false;
+        }
+        self.focused_output_opener = None;
+        self.pending_image_preview = None;
         self.terminal_navigation = self.terminal_navigation.wrapping_add(1);
         self.terminal_navigation
     }
@@ -933,13 +1012,7 @@ impl AppState {
         }) {
             return Err("No failure trace captured in Runner pane yet");
         }
-        let agents: Vec<_> = self
-            .workspace_panes(ws)
-            .filter(|pane| {
-                pane.role == PaneRole::Agent && !matches!(pane.status, PaneStatus::Exited { .. })
-            })
-            .map(|pane| pane.id)
-            .collect();
+        let agents: Vec<_> = self.failure_agents(ws).map(|pane| pane.id).collect();
         if agents.is_empty() {
             return Err("No live agent is available");
         }
@@ -954,6 +1027,37 @@ impl AppState {
             runner,
             agents,
             selected,
+        })
+    }
+
+    fn failure_agents<'a>(
+        &'a self,
+        workspace: &'a WorkspaceView,
+    ) -> impl Iterator<Item = &'a PaneSummary> {
+        self.workspace_panes(workspace).filter(|pane| {
+            pane.role == PaneRole::Agent && !matches!(pane.status, PaneStatus::Exited { .. })
+        })
+    }
+
+    pub fn runner_forwarding_hint(&self) -> Option<String> {
+        let (workspace, runner) = self.settings.runner_output_source()?;
+        let current = self
+            .active_workspace()
+            .filter(|workspace_view| workspace_view.id == workspace)?;
+        if !self
+            .workspace_panes(current)
+            .any(|pane| pane.id == runner && pane.has_failure_trace)
+        {
+            return Some("This Runner failure is no longer available.".into());
+        }
+        let mut agents = self.failure_agents(current);
+        Some(match (agents.next(), agents.next()) {
+            (None, _) => "Start an Agent to forward this failure.".into(),
+            (Some(agent), None) => format!(
+                "Forward to {}.",
+                self.session_name(agent.id).unwrap_or("Agent")
+            ),
+            _ => "Choose an Agent to forward this failure.".into(),
         })
     }
 
@@ -984,10 +1088,16 @@ impl AppState {
             .ok_or("The selected agent is no longer available")
     }
 
+    pub fn session_name(&self, pane: PaneId) -> Option<&str> {
+        self.panes
+            .get(&pane)
+            .and_then(|view| view.summary.session_name.as_deref())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.session_names.get(&pane).map(String::as_str))
+    }
+
     pub(crate) fn recipient_name(&self, agent: PaneId) -> &str {
-        self.session_names
-            .get(&agent)
-            .map_or("Agent", String::as_str)
+        self.session_name(agent).unwrap_or("Agent")
     }
 
     pub fn failure_recipient_label(&self, agent: PaneId) -> String {
@@ -1003,6 +1113,46 @@ impl AppState {
                 PaneStatus::Exited { code: Some(code) } => code == 0,
                 _ => pane.last_exit_code == Some(0),
             })
+    }
+
+    pub fn sidebar_failed_runner(&self, ws: &WorkspaceView) -> Option<PaneId> {
+        if self.sidebar_runner_passed(ws) {
+            return None;
+        }
+        self.failed_runner(ws)
+    }
+
+    pub fn output_focus_target(
+        &self,
+        layout: &crate::layout::WorkspaceLayout,
+    ) -> Option<(crate::layout::HitTarget, crate::layout::Rect)> {
+        use crate::layout::HitTarget;
+        match self.focused_output_opener.as_ref()? {
+            OutputOpener::Widget(_) => self.widget_focus_target(layout),
+            OutputOpener::FailedRun {
+                workspace,
+                pane,
+                navigation,
+            } => {
+                if self.has_input_overlay()
+                    || crate::agent_board::is_visible(self)
+                    || self.connection != ConnectionState::Connected
+                    || !self.launch_selection_is_current(*workspace, *navigation)
+                    || self
+                        .active_workspace()
+                        .and_then(|ws| self.sidebar_failed_runner(ws))
+                        != Some(*pane)
+                    || !self.panes.get(pane)?.summary.has_failure_trace
+                {
+                    return None;
+                }
+                layout
+                    .failed_run_buttons
+                    .iter()
+                    .find(|(id, _)| id == workspace)
+                    .map(|(_, rect)| (HitTarget::SidebarFailedRun(*workspace), *rect))
+            }
+        }
     }
 
     /// The last-listed runner whose latest known result failed, across all panes in the workspace.
@@ -1028,6 +1178,42 @@ impl AppState {
 
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
         self.toast = Some((message.into(), is_error, Instant::now()));
+        self.toast_widget_level = None;
+    }
+
+    pub fn show_widget_outcome(&mut self, result: &daedalus_proto::workbench::WidgetResult) {
+        self.show_toast(
+            result.status_text(),
+            result.level == daedalus_proto::StatusLevel::Error,
+        );
+        self.toast_widget_level = Some(result.level);
+    }
+
+    pub fn widget_action_in_view(&self) -> bool {
+        use crate::bridge::WorkbenchOperation::{WidgetAction, WidgetButton};
+        let Some((workspace, operation)) = &self.pending_widget_action else {
+            return false;
+        };
+        match operation {
+            WidgetButton { navigation, .. } => {
+                !self.has_input_overlay()
+                    && self.launch_selection_is_current(*workspace, *navigation)
+            }
+            WidgetAction {
+                widget,
+                detail_session,
+                navigation,
+                ..
+            } => {
+                self.active_overlay() == Some(ActiveOverlay::Settings)
+                    && self
+                        .settings
+                        .custom
+                        .matches_detail_session(widget, *detail_session)
+                    && self.launch_selection_is_current(*workspace, *navigation)
+            }
+            _ => false,
+        }
     }
 
     /// Moves focus directionally across the fixed 3-pane semantic layout:

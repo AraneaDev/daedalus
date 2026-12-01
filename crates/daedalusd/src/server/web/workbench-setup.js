@@ -17,6 +17,35 @@ function setupInspection(root, executables) {
   return execute("setup.inspect", { root_dir: root, executables }).then((result) => rpc(result, "SetupInspection"));
 }
 
+function matchesSavedAssignment(current, reviewed) {
+  return Boolean(current && reviewed && current.id === reviewed.id && current.name === reviewed.name &&
+    current.role === reviewed.role && current.argv.length === reviewed.argv.length &&
+    current.argv.every((arg, index) => arg === reviewed.argv[index]));
+}
+
+async function launchSavedRunner(target, generation, assignment) {
+  if (activeWorkspace?.id !== target || workspaceId !== target || workspaceGeneration !== generation) {
+    announce("The workspace changed. Open Launch again.", true);
+    return;
+  }
+  const current = activeWorkspace.setup?.find(({ id }) => id === assignment.id);
+  if (current?.role !== "runner" || !matchesSavedAssignment(current, assignment)) {
+    announce("This saved runner changed. Open Launch again.", true);
+    return;
+  }
+  const canSelect = captureTerminalNavigation(target);
+  try {
+    const pane = await actionRpc("setup.launch_runner", {
+      workspace_id: target, expected: assignment, ...terminalSize(),
+    }, "PaneSpawned");
+    await refreshWorkspace(true);
+    if (canSelect() && paneSummary(pane.id)) setPane(pane.id);
+    announce("Saved tests started.");
+  } catch (error) {
+    announce(error.message, true);
+  }
+}
+
 let recentProjectsOpening = 0;
 async function askWorkspace() {
   const dialog = byId("create-workspace");
@@ -46,7 +75,7 @@ async function listRecentProjects() {
             const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
             await chooseWorkspace(workspace.id);
             startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
-          });
+          }, "Checking project on the daemon host…");
           return;
         }
         byId("new-name").value = name;
@@ -329,10 +358,11 @@ async function ensureReviewWorkspace(target) {
 function submitWorkspace(trigger) {
   if (!trigger.form.reportValidity()) return;
   void inDialog("create-workspace", "create-status", trigger, async () => {
-    const name = byId("new-name").value.trim();
     const root = byId("new-directory").value.trim();
+    const folderName = root.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1);
+    const name = byId("new-name").value.trim() || (folderName && folderName !== "." ? folderName : "Workspace");
     const preset = byId("new-agent").value;
-    if (!name || !root) throw new Error("Enter a workspace name and directory.");
+    if (!root) throw new Error("Enter the workspace folder.");
     if (trigger.id === "create-empty") {
       const workspace = await createManual(name, root);
       byId("create-workspace").close();
@@ -354,7 +384,7 @@ function submitWorkspace(trigger) {
       const inspection = await setupInspection(root, setupTools);
       startReview({ name, root, preset, inspection, from: "create-workspace" });
     }
-  });
+  }, trigger.id === "submit-create" ? "Checking project on the daemon host…" : "Creating workspace…");
 }
 on("new-workspace", "click", () => void askWorkspace());
 on("workspace-form", "submit", (event) => {

@@ -221,6 +221,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     {
                         renderer.resize(size.width, size.height, window.scale_factor() as f32);
                     }
+                    self.sync_divider_layout();
                     self.reveal_active_workspace();
                     self.schedule_resize_flush();
                     self.request_redraw();
@@ -238,6 +239,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     }
                 }
                 if resized {
+                    self.sync_divider_layout();
                     self.reveal_active_workspace();
                     self.schedule_resize_flush();
                     self.request_redraw();

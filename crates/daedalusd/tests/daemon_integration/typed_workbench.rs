@@ -1108,6 +1108,135 @@ impl TypedFixture {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn typed_setup_launches_named_saved_assignments_on_each_request() {
+    use daedalus_proto::{Assignment, ProjectSetupBaseline};
+
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario =
+        Some("typed_workbench::typed_setup_launches_named_saved_assignments_on_each_request");
+    let Reply::Pong(capabilities) = daemon.wire(ClientMessage::Ping).await.unwrap() else {
+        panic!("expected daemon capabilities");
+    };
+    assert!(
+        capabilities
+            .action_v2_ids
+            .iter()
+            .any(|id| id == "setup.launch_assignment")
+    );
+    std::fs::write(
+        daemon.project.join(".daedalus.toml"),
+        "[agent]\npreset = \"shell\"\n",
+    )
+    .unwrap();
+    let workspace_id = daemon.workspace().await;
+    let launch = |expected: &Assignment| Action::LaunchAssignment {
+        workspace_id,
+        expected: expected.clone(),
+        cols: 80,
+        rows: 24,
+    };
+    let unreviewed = workbench(daemon.rpc(Action::GetSettings { workspace_id }).await);
+    assert_eq!(unreviewed.revision, 0);
+    assert!(matches!(
+        daemon.action(launch(&unreviewed.document.assignments[0])).await,
+        Err(ProtoError::InvalidRequest(message)) if message.contains("saved assignment changed")
+    ));
+    let assignments: Vec<_> = [
+        ("assistant", "Coding Agent", PaneRole::Agent),
+        ("preview", "Preview service", PaneRole::Service),
+        ("checks", "Project checks", PaneRole::Runner),
+    ]
+    .into_iter()
+    .map(|(id, name, role)| Assignment {
+        id: id.into(),
+        name: name.into(),
+        role,
+        argv: shell("printf 'Named session started\\n'; read -r line"),
+    })
+    .collect();
+    let ActionValue::Setup(saved) = daemon
+        .action(Action::SaveAndLaunch {
+            workspace_id,
+            expected: ProjectSetupBaseline::default(),
+            assignments: assignments.clone(),
+            launch: Vec::new(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected saved setup");
+    };
+    assert!(saved.committed);
+    let mut launched = Vec::new();
+    for assignment in &assignments {
+        let pane = spawned(daemon.rpc(launch(assignment)).await);
+        assert_eq!(
+            (pane.workspace_id, pane.role),
+            (workspace_id, assignment.role)
+        );
+        assert_eq!(
+            serde_json::to_value(&pane).unwrap()["session_name"],
+            assignment.name
+        );
+        daemon.wait_for_text(pane.id, "Named session started").await;
+        launched.push((pane.id, assignment.name.clone()));
+    }
+
+    let repeated = spawned(daemon.rpc(launch(&assignments[1])).await);
+    assert_ne!(repeated.id, launched[1].0);
+    launched.push((repeated.id, assignments[1].name.clone()));
+    let ad_hoc = daemon.spawn(workspace_id, PaneRole::Service).await;
+    assert!(
+        serde_json::to_value(&ad_hoc)
+            .unwrap()
+            .get("session_name")
+            .is_none()
+    );
+
+    let mut edited = assignments.clone();
+    edited[1].name = "Updated preview service".into();
+    let ActionValue::Setup(updated) = daemon
+        .action(Action::SaveAndLaunch {
+            workspace_id,
+            expected: saved.baseline,
+            assignments: edited.clone(),
+            launch: Vec::new(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected updated setup");
+    };
+    assert!(updated.committed);
+    assert!(matches!(
+        daemon.action(launch(&assignments[1])).await,
+        Err(ProtoError::InvalidRequest(message)) if message.contains("saved assignment changed")
+    ));
+    assert_eq!(
+        daemon.state(workspace_id).await.panes.len(),
+        launched.len() + 1
+    );
+    let renamed = spawned(daemon.rpc(launch(&edited[1])).await);
+    launched.push((renamed.id, edited[1].name.clone()));
+
+    daemon.client = IpcStream::connect(&daemon.directory.path().join("control.sock"))
+        .await
+        .unwrap();
+    daemon.session = Uuid::new_v4();
+    let refreshed = daemon.state(workspace_id).await;
+    for (id, name) in launched {
+        let pane = refreshed.panes.iter().find(|pane| pane.id == id).unwrap();
+        assert_eq!(serde_json::to_value(pane).unwrap()["session_name"], name);
+    }
+    daemon.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
     use daedalus_proto::{Assignment, ProjectSetupBaseline};
 
@@ -1173,6 +1302,7 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
     assert_eq!(first.assignment_id, reviewed.id);
     assert_eq!(first.error_code, None);
     let first = first.pane.as_ref().expect("saved runner should launch");
+    assert_eq!(first.session_name.as_deref(), Some(reviewed.name.as_str()));
     assert_eq!(
         (first.workspace_id, first.role, first.cols, first.rows),
         (workspace_id, PaneRole::Runner, 80, 24)
@@ -1225,6 +1355,7 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
         .pane
         .as_ref()
         .expect("deferred runner should launch");
+    assert_eq!(late.session_name.as_deref(), Some(deferred.name.as_str()));
     assert_eq!(
         (late.workspace_id, late.role, late.cols, late.rows),
         (workspace_id, PaneRole::Runner, 86, 28)
@@ -1250,7 +1381,21 @@ async fn typed_setup_runs_the_installer_and_launches_the_reviewed_runner() {
         daemon.rpc(Action::ClosePane { pane_id: first.id }).await,
         Reply::Ok
     );
+    let legacy = spawned(
+        daemon
+            .wire(ClientMessage::LaunchRunnerAssignment {
+                workspace_id,
+                assignment_id: reviewed.id.clone(),
+                expected: None,
+                cols: 81,
+                rows: 24,
+            })
+            .await
+            .unwrap(),
+    );
+    assert_eq!(legacy.session_name.as_deref(), Some(reviewed.name.as_str()));
     let runner = spawned(daemon.rpc(launch(reviewed)).await);
+    assert_eq!(runner.session_name.as_deref(), Some("Run report"));
     assert_eq!(
         (runner.workspace_id, runner.role, runner.cols, runner.rows),
         (workspace_id, PaneRole::Runner, 83, 25)

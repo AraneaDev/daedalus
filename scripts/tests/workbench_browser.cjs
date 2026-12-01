@@ -78,7 +78,8 @@ async function main() {
     assert.equal(vectorResponse.status(), 200);
     assert.equal(vectorResponse.headers()["content-type"], "image/svg+xml; charset=utf-8");
     assert.deepEqual(await vectorResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.svg")));
-    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings"]) {
+    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings", "check", "save", "refresh",
+      "agent-claude", "agent-codex", "agent-agy", "agent-shell"]) {
       const path = `/workbench-icons/${icon}.svg`;
       const response = await page.request.get(new URL(path, launchUrl).href);
       assert.equal(response.status(), 200);
@@ -97,7 +98,7 @@ async function main() {
     const first = cli(["pane", "spawn", workspace, "--shell", shell]);
     const other = cli(["pane", "spawn", workspace, "--shell", shell]);
     await page.getByRole("heading", { name: "Browser parity" }).waitFor();
-    await page.getByRole("button", { name: "Agent 2" }).waitFor();
+    await page.getByRole("button", { name: "Agent 2", exact: true }).waitFor();
     assert(!new URL(page.url()).hash);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
@@ -140,20 +141,20 @@ async function main() {
       await page.setViewportSize({ width: 320, height: 720 });
       await page.screenshot({ path: join(capture, "daedalus-workbench-narrow.png"), fullPage: true });
     }
-    await page.getByRole("button", { name: "Agent 2" }).click();
+    await page.getByRole("button", { name: "Agent 2", exact: true }).click();
     assert.equal(await page.locator("#pane-id").textContent(), remaining);
     await page.getByRole("button", { name: "Terminal actions" }).click();
     const closed = rpc({ action: "terminal.close", pane_id: remaining });
     assert.equal(closed.pane_id, remaining);
-    await page.getByRole("button", { name: "Agent 2" }).waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Agent 2", exact: true }).waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Replace agent", exact: true }).click();
     await page.getByText("The terminal selection changed. Reopen terminal actions.").waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, [pane]);
     const recent = page.getByTestId("action-activity");
     if ((await recent.getAttribute("open")) === null) await recent.locator("summary").click();
     await page.getByText("Closed terminal · CLI (declared)").waitFor();
-    await page.getByRole("button", { name: "Terminal actions" }).click();
-    await page.getByRole("button", { name: "Close terminal" }).click();
+    await page.getByRole("navigation", { name: "Terminals" })
+      .getByRole("button", { name: "Close Agent terminal", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Close terminal?" });
     const closeReply = page.waitForResponse((response) =>
       new URL(response.url()).pathname === "/api/v2/actions/terminal.close" &&
@@ -170,8 +171,9 @@ async function main() {
 
     await page.getByRole("button", { name: "New workspace" }).click();
     const create = page.getByRole("dialog", { name: "New workspace" });
-    await create.getByLabel("Name", { exact: true }).fill("Created in browser");
+    await create.getByLabel("Name (optional)", { exact: true }).fill("Created in browser");
     await create.getByLabel("Directory on daemon host").fill(nextProject);
+    await create.getByText("Advanced workspace options", { exact: true }).click();
     await create.getByRole("button", { name: "Open with default terminals" }).click();
     await page.getByRole("heading", { name: "Created in browser" }).waitFor();
     await page.getByRole("navigation", { name: "Terminals" }).getByRole("button", { name: "Runner" }).waitFor();
@@ -191,8 +193,9 @@ async function main() {
     await page.keyboard.press("Escape");
     await exerciseWave2(page, baseUrl.origin, token, newId, shell);
     await exerciseGoalPlan(page, browser, launchUrl, newId, shell, pageErrors);
+    await exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors);
     assert.deepEqual(pageErrors, []);
-    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, standalone tasks, and Agent Board plans.");
+    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, standalone tasks, Agent Board plans, and named sessions.");
   } finally {
     try {
       await browser?.close();
@@ -206,6 +209,91 @@ async function main() {
         rmSync(directory, { recursive: true, force: true });
       }
     }
+  }
+}
+
+async function exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors) {
+  const project = join(directory, "named-sessions");
+  mkdirSync(project);
+  const workspace = cli(["workspace", "create", "Named sessions", "--dir", project]);
+  const location = new URL(launchUrl);
+  location.searchParams.set("workspace", workspace);
+  const token = location.hash.slice(1);
+  const sessionId = randomUUID();
+  const rolePreset = (id, name, role) => ({ id, name, role, argv: [shell, "-c", "exec cat"] });
+  const runner = rolePreset("unit", "Unit tests", "runner");
+  const saved = [rolePreset("review", "Review partner", "agent"), rolePreset("api", "API watcher", "service"), runner];
+
+  async function saveSetup(expected, assignments, launch) {
+    const response = await fetch(location.origin + "/api/v2/actions/setup.save_and_launch", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        request_id: randomUUID(), session_id: sessionId,
+        request: { action: "setup.save_and_launch", workspace_id: workspace, expected: { assignments: expected },
+          assignments, launch, cols: 80, rows: 24 },
+      }),
+    });
+    const result = await response.json();
+    assert(response.ok, JSON.stringify(result));
+    assert.equal(result.result.value.committed, true, JSON.stringify(result));
+    assert(result.result.value.outcomes.every(({ pane }) => pane), JSON.stringify(result));
+  }
+
+  await saveSetup(null, saved, [runner.id]);
+  const tab = (view, name) =>
+    view.getByRole("navigation", { name: "Terminals" }).getByRole("button", { name, exact: true });
+  await page.goto(location.href);
+  await tab(page, runner.name).waitFor({ timeout: 5000 });
+  const identities = new Map([[runner.name, await tab(page, runner.name).getAttribute("data-id")]]);
+  for (const assignment of saved.slice(0, 2)) {
+    await page.getByRole("button", { name: "Launch and workspace actions" }).click();
+    await page.getByRole("button", { name: "Launch or stop sessions", exact: true }).click();
+    const launch = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/v2/actions/setup.launch_assignment");
+    const picker = page.getByRole("dialog", { name: "Workspace sessions", exact: true });
+    await picker.getByRole("button", { name: `Launch ${assignment.name} · ${assignment.role}`, exact: true }).press("Enter");
+    const response = await launch;
+    const result = await response.json();
+    assert(response.ok(), JSON.stringify(result));
+    const { id, session_name: name } = result.result.value.PaneSpawned;
+    assert.equal(name, assignment.name);
+    await tab(page, name).waitFor();
+    identities.set(name, id);
+    assert.equal(await tab(page, name).getAttribute("data-id"), id);
+  }
+  await page.getByTestId("action-activity").getByText(/Started saved terminal/).first().waitFor({ state: "attached" });
+
+  const review = tab(page, saved[0].name);
+  const reviewId = identities.get(saved[0].name);
+  await tab(page, runner.name).press("Enter");
+  const bell = await fetch(location.origin + "/api/v2/actions/terminal.send_bytes", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      request_id: randomUUID(), session_id: sessionId,
+      request: { action: "terminal.send_bytes", pane_id: reviewId, data: [7, 10] },
+    }),
+  });
+  assert(bell.ok, await bell.text());
+  await page.waitForFunction((id) => {
+    return document.querySelector('[data-id="' + id + '"]')?.getAttribute("aria-description") === "Unread notification";
+  }, reviewId);
+  await review.press("Enter");
+  assert.notEqual(await review.getAttribute("aria-description"), "Unread notification");
+
+  // Renaming a preset leaves the running terminal's launch name intact.
+  await saveSetup(saved, [{ ...saved[0], name: "Review again" }, ...saved.slice(1)], []);
+  const fresh = await browser.newPage({ viewport: { width: 390, height: 780 } });
+  fresh.on("pageerror", (error) => pageErrors.push(error.message));
+  try {
+    await fresh.goto(location.href);
+    for (const [name, id] of identities) {
+      await tab(fresh, name).waitFor();
+      assert.equal(await tab(fresh, name).getAttribute("data-id"), id);
+    }
+  } finally {
+    await fresh.close();
   }
 }
 

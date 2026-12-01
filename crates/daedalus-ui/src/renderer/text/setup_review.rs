@@ -1,4 +1,5 @@
 use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme, truncate_right_with_ellipsis};
+use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::setup_review::{Control, modal_rect, region, role_label};
 use unicode_width::UnicodeWidthStr;
 
@@ -15,6 +16,14 @@ impl TextRenderer {
         let modal = modal_rect(w, h, dpi);
         let scale = dpi.min(modal.width / 400.).min(modal.height / 405.);
         let glyph = self.cell_w / (self.font_size_logical * dpi);
+        let title = region(modal, 0.035, 0.012, 0.93, 0.072);
+        let title_indent = 21. * scale;
+        self.modal_icon(
+            WorkbenchIcon::Clipboard,
+            Rect::new(title.x + 6. * scale, title.y, 14. * scale, title.height),
+            14. * scale,
+            theme.text_primary,
+        );
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
             let inset = 6. * scale;
             let max_w = (rect.width - 2. * inset).max(1.);
@@ -39,7 +48,12 @@ impl TextRenderer {
         };
         line(
             "Review setup",
-            region(modal, 0.035, 0.012, 0.93, 0.072),
+            Rect::new(
+                title.x + title_indent,
+                title.y,
+                title.width - title_indent,
+                title.height,
+            ),
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
             theme.text_primary,
             false,
@@ -83,6 +97,7 @@ impl TextRenderer {
                 false,
             );
         }
+        let mut actions = Vec::new();
         for (control, rect) in review.controls(modal) {
             let active = review.focus == control;
             if control == Control::Tool && !review.busy && !review.enabled(control) {
@@ -122,6 +137,16 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
+            let icon = match control {
+                Control::Back => Some(WorkbenchIcon::ChevronLeft),
+                Control::Check => Some(WorkbenchIcon::Search),
+                Control::Open => Some(WorkbenchIcon::Launch),
+                _ => None,
+            };
+            if let Some(icon) = icon {
+                actions.push((text, rect, icon, color));
+                continue;
+            }
             line(
                 &text,
                 rect,
@@ -147,6 +172,9 @@ impl TextRenderer {
             false,
             false,
         );
+        for (text, rect, icon, color) in actions {
+            self.modal_icon_button(&text, rect, icon, scale, color);
+        }
     }
 }
 
@@ -223,7 +251,7 @@ mod tests {
             .iter()
             .map(|item| item.buffer.lines[0].text())
             .collect();
-        assert!(labels.contains(&"Set up workspace · Choose project"));
+        assert!(labels.contains(&"New workspace"));
         assert!(labels.iter().any(|text| text.contains(r"C:\My Work")));
         assert!(!labels.contains(&"Open workspace"));
         assert!(state.workspace_form.name_is_fixed());

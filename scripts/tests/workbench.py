@@ -327,17 +327,18 @@ def exercise(binaries, scratch, screen):
     # The UI suggests the daemon host's home as the folder, not its own working dir.
     with running(binaries / "daedalusd", args, project, dict(env, HOME=str(project))):
         until("daemon", lambda: cli("ping").returncode == 0)
-        project_dialog = "Set up workspace · Choose project"
+        # The workspace rail button and this dialog share the New workspace name.
+        project_name_field = "Name (optional)"
         with running(
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.wait_control(project_dialog)
+            ui.wait_control(project_name_field)
             ui.key("Escape")
-            ui.wait_absent(project_dialog)
+            ui.wait_absent(project_name_field)
             assert "panes=" not in cli("workspace", "list").stdout
             ui.shortcut("n")
-            ui.wait_control(project_dialog)
+            ui.wait_control(project_name_field)
             ui.key("Return")
             ui.wait_control("Review setup")
             ui.click_control("Install here")
@@ -543,13 +544,21 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.wait_control(project_dialog)
+            ui.wait_control(project_name_field)
             ui.click_control("orbit, ", prefix=True)
             until("agent relaunched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
-            ui.wait_absent(project_dialog)
+            ui.wait_absent(project_name_field)
             ui.wait_control("Workspace orbit")
             assert cli("workspace", "list").stdout.count("panes=") == 1
+            ui.click_control("Launch and workspace actions")
+            ui.wait_control("Launch or stop sessions")
+            ui.key("Return")
+            ui.wait_control("Workspace sessions")
+            ui.key("Escape")
+            ui.wait_control("Launch or stop sessions")
+            ui.key("Escape")
+            ui.wait_absent("Launch or stop sessions")
             exercise_workspace_status(ui, cli)
             exercise_agent_board(ui, cli)
             exercise_runner_failure(ui, project)
@@ -563,7 +572,7 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.click_control("Create workspace only")
+            ui.click_control("Create only")
             ui.wait_control("Workspace orbit")
             listing = cli("workspace", "list", "--json")
             assert listing.returncode == 0, listing.stderr
@@ -623,7 +632,7 @@ def exercise_keyboard(ui):
 def exercise_runner_failure(ui, project):
     (project / "fail-tests").touch()
     ui.shortcut("t")
-    ui.wait_control("Open failed run in orbit")
+    ui.wait_control("Inspect runner failure in orbit")
     ui.shortcut("u")
     ui.click_control("View failure · ", prefix=True)
     ui.wait_control("Runner failure")

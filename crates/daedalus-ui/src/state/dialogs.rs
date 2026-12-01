@@ -1,6 +1,6 @@
 use super::{AgentPreset, WorkspaceView, remove_last_grapheme};
 use crate::input::UiAction;
-use daedalus_proto::{Assignment, PaneId, WorkspaceId};
+use daedalus_proto::{Assignment, CustomAction, PaneId, WorkspaceId};
 
 #[derive(Debug, Default)]
 pub struct CloseTerminalModalState {
@@ -27,19 +27,91 @@ impl CloseTerminalModalState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
-    Launch { assignment: Assignment, saved: bool },
+    Launch {
+        assignment: Assignment,
+        saved: bool,
+    },
+    RunSavedRunner {
+        workspace: WorkspaceId,
+        assignment: Assignment,
+    },
+    Workspace {
+        workspace: WorkspaceId,
+        action: WorkspaceLaunchAction,
+    },
     Stop(PaneId, String),
     ViewFailure(PaneId, String),
+    Terminal {
+        pane: PaneId,
+        navigation: u64,
+        action: TerminalMenuAction,
+    },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalMenuAction {
+    Tool(crate::layout::TerminalTool),
+    Interrupt,
+    Copy,
+    Paste,
+    AgentPresets,
+    InspectFailure,
+    Close,
+}
+
+impl TerminalMenuAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tool(tool) => tool.label(),
+            Self::Interrupt => "Interrupt process",
+            Self::Copy => "Copy selection",
+            Self::Paste => "Paste from clipboard",
+            Self::AgentPresets => "Agent presets",
+            Self::InspectFailure => "Inspect runner failure",
+            Self::Close => "Close terminal",
+        }
+    }
+}
 impl SessionAction {
     pub fn label(&self) -> String {
         match self {
             Self::Launch { assignment, .. } => {
                 format!("Launch {} · {}", assignment.name, assignment.role)
             }
+            Self::RunSavedRunner { assignment, .. } => assignment.name.clone(),
+            Self::Workspace { action, .. } => action.label().into(),
             Self::Stop(_, name) => format!("Stop {name}"),
             Self::ViewFailure(_, name) => format!("View failure · {name}"),
+            Self::Terminal { action, .. } => action.label().into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceLaunchAction {
+    Sessions,
+    RunTests,
+    ProjectActions,
+    Settings,
+    Sharing,
+    Worktrees,
+    Status,
+    Diagnostics,
+    Close,
+}
+
+impl WorkspaceLaunchAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sessions => "Launch or stop sessions",
+            Self::RunTests => "Run saved tests",
+            Self::ProjectActions => "Project actions",
+            Self::Settings => "Workspace settings",
+            Self::Sharing => "Sharing",
+            Self::Worktrees => "Worktrees",
+            Self::Status => "Manage status",
+            Self::Diagnostics => "Diagnostics",
+            Self::Close => "Close workspace",
         }
     }
 }
@@ -50,6 +122,7 @@ pub enum GlobalCommand {
     NewWorkspace,
     NewWorktree,
     WorkspaceSettings,
+    WorkspaceActions,
     WorkspaceSessions,
     NextWorkspace,
     PreviousWorkspace,
@@ -59,6 +132,7 @@ pub enum GlobalCommand {
     ResizeTerminalSplits,
     TakeTerminalResizeOwnership,
     SearchTerminal,
+    ShowImagePreview,
     CloseTerminal,
     RunTests,
     ForwardControlK,
@@ -70,6 +144,7 @@ impl GlobalCommand {
             Self::NewWorkspace => "New workspace",
             Self::NewWorktree => "New Git worktree",
             Self::WorkspaceSettings => "Workspace settings",
+            Self::WorkspaceActions => "Workspace actions",
             Self::WorkspaceSessions => "Launch or stop sessions",
             Self::NextWorkspace => "Next workspace",
             Self::PreviousWorkspace => "Previous workspace",
@@ -79,6 +154,7 @@ impl GlobalCommand {
             Self::ResizeTerminalSplits => "Resize terminal splits (F6)",
             Self::TakeTerminalResizeOwnership => "Take terminal resize ownership",
             Self::SearchTerminal => "Search terminal",
+            Self::ShowImagePreview => "Show image preview",
             Self::CloseTerminal => "Close terminal",
             Self::RunTests => "Run saved tests",
             Self::ForwardControlK => "Send Ctrl+K to terminal",
@@ -90,6 +166,7 @@ impl GlobalCommand {
             Self::NewWorkspace => UiAction::NewWorkspace,
             Self::NewWorktree => UiAction::ToggleWorktreeModal,
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
+            Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
             Self::WorkspaceSessions => UiAction::OpenSessions,
             Self::NextWorkspace => UiAction::SwitchWorkspaceNext,
             Self::PreviousWorkspace => UiAction::SwitchWorkspacePrev,
@@ -99,6 +176,7 @@ impl GlobalCommand {
             Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,
             Self::TakeTerminalResizeOwnership => UiAction::TakeResizeOwnership,
             Self::SearchTerminal => UiAction::ToggleSearch,
+            Self::ShowImagePreview => UiAction::ShowImagePreview,
             Self::CloseTerminal => UiAction::CloseTerminal,
             Self::RunTests => UiAction::RunTests,
             Self::ForwardControlK => UiAction::SendBytes(vec![0x0b]),
@@ -115,11 +193,22 @@ pub struct ActionPaletteState {
     pub query: String,
     pub query_focused: bool,
     pub commands: Vec<GlobalCommand>,
+    pub manifest_actions: Vec<CustomAction>,
     pub context: (Option<WorkspaceId>, Option<PaneId>),
+    pub workspace_launch_origin: Option<(WorkspaceId, WorkspaceLaunchAction)>,
     session: u64,
 }
 
 impl ActionPaletteState {
+    pub fn is_terminal_actions_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::Terminal { .. })
+        )
+    }
+
     pub fn open(&mut self) {
         self.session = self.session.wrapping_add(1);
         self.open = true;
@@ -129,11 +218,31 @@ impl ActionPaletteState {
         self.query.clear();
         self.query_focused = true;
         self.commands.clear();
+        self.manifest_actions.clear();
         self.context = (None, None);
+        self.workspace_launch_origin = None;
     }
 
     pub fn session(&self) -> u64 {
         self.session
+    }
+
+    pub fn is_saved_runner_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::RunSavedRunner { .. })
+        )
+    }
+
+    pub fn is_workspace_actions_picker(&self) -> bool {
+        matches!(
+            self.session_actions
+                .as_deref()
+                .and_then(|actions| actions.first()),
+            Some(SessionAction::Workspace { .. })
+        )
     }
 
     pub fn close(&mut self) {
@@ -142,7 +251,9 @@ impl ActionPaletteState {
         self.global = false;
         self.query.clear();
         self.commands.clear();
+        self.manifest_actions.clear();
         self.context = (None, None);
+        self.workspace_launch_origin = None;
     }
 
     pub fn set_query(&mut self, query: String) {
@@ -443,6 +554,22 @@ impl CloseWorkspaceModalState {
     pub(super) fn update_compose_availability(&mut self, available: bool) {
         self.compose_teardown_unavailable = !available;
         self.compose_down &= available;
+    }
+
+    pub(super) fn refresh_workspace(&mut self, workspace: &WorkspaceView) {
+        let is_worktree = workspace.git_status.is_some_and(|git| git.is_worktree);
+        let is_dirty = workspace.git_status.is_some_and(|git| git.dirty);
+        if is_worktree != self.is_worktree
+            || is_dirty != self.is_dirty
+            || workspace.git_branch != self.branch
+        {
+            self.force_remove_worktree = false;
+        }
+        self.branch.clone_from(&workspace.git_branch);
+        self.is_worktree = is_worktree;
+        self.is_dirty = is_dirty;
+        self.remove_worktree &= is_worktree;
+        self.update_compose_availability(Self::can_stop_compose(workspace));
     }
 
     /// Opens the modal populated with defaults for `ws`.

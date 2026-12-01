@@ -20,6 +20,16 @@ that lacks project setup support, Daedalus saves them in the client's local conf
 **Save & launch** also opens the selected assignment in its own terminal. Switching workspaces
 restores your selected terminal.
 
+Open **Launch** in the workspace rail to find session controls, saved runners, project actions,
+and workspace settings. Choose **Launch or stop sessions** to launch a preset, stop a live
+terminal, or inspect a Runner failure. Stopping a session asks for confirmation.
+Saved launches show their preset names on the terminal tabs in both clients. A running
+terminal keeps the name it launched with when you edit the preset or reconnect a client.
+
+Choose **Run saved tests** in Launch or in the command palette to start a saved Runner.
+If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
+to choose one and press Enter to start it.
+
 ![Launch presets in Workspace settings with the navigation sidebar visible](../screenshots/workspace-settings.png)
 
 ## Work with branches
@@ -54,8 +64,8 @@ if the daemon restarted or older events expired.
 
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
 open that terminal directly, even from another worktree. Press **Ctrl+Shift+R** to visit
-failing workspaces in sidebar order. In the **Launch** palette, select **View failure** to
-read the captured output and exit code for the Runner.
+failing workspaces in sidebar order. Open **Launch → Launch or stop sessions** and select
+**View failure** to read the captured output and exit code for the Runner.
 
 ## Terminal links and image previews
 
@@ -67,11 +77,18 @@ Agent tabs reflect activity reported by the terminal. A background notification 
 unread until you return to it. In the UI’s `config.toml`, set `notification_ping = true` for
 notification pings, or `reduced_motion = true` for a static activity indicator.
 
-To inspect a project image, select its PNG path in terminal output and click **Preview image**
-or press `Ctrl+Shift+I`.
+Open a workspace image from a printed PNG path or a labeled OSC 8 file link in terminal
+output. In the web app, click the link or press Enter when it has focus. In the desktop app,
+Ctrl-click the link, or Cmd-click on macOS. A labeled file link can use a percent-encoded
+path for filenames containing spaces.
+
+The image opens in a tab named for the file. The terminal stays open, so you can switch
+back to it and reopen the same preview from the tab. Opening another image updates the
+preview tab. Click its **Close image preview** button or press Escape while it is active.
+
 The daemon reads the file from the workspace and sends a thumbnail up to 192 pixels on its
-longest edge. Click the panel or repeat the shortcut to close it. The preview supports regular
-PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu in WSL.
+longest edge. The preview supports regular PNG files up to 12 MiB and 4096 × 4096 pixels on
+Unix daemons, including Ubuntu in WSL.
 
 ## Custom actions
 

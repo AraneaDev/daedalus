@@ -171,9 +171,7 @@ async fn failed_poll_is_silent_but_unanswered_actions_report_failure() {
             results(id, None)
         };
         assert!(lane.dispatch(&command(expected.clone(), id), |request| request));
-        if manual {
-            expect_toast(&mut events, "Running widget action…");
-        }
+        assert!(events.try_recv().is_err());
         let mut peer = bounded(listener.accept()).await.unwrap();
         assert_eq!(next_request(&mut peer).await.payload, expected);
         drop(peer);
@@ -303,7 +301,6 @@ async fn primary_disconnect_drops_the_widget_connection_without_reporting_a_resu
         )
     })
     .await;
-    expect_toast(&mut events, "Running widget action…");
     assert!(events.try_recv().is_err());
     conn.close().await;
 }

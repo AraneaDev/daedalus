@@ -44,6 +44,11 @@ pub struct PaneViewState {
 }
 
 impl PaneViewState {
+    pub fn grid_dimensions(&self) -> Option<(u16, u16)> {
+        self.grid_received
+            .then_some((self.summary.cols, self.summary.rows))
+    }
+
     pub(super) fn agent_launch_preset(summary: &PaneSummary) -> Option<AgentPreset> {
         if summary.role != daedalus_proto::PaneRole::Agent {
             return None;
@@ -95,31 +100,14 @@ impl PaneViewState {
         if self.unread_attention {
             return Some('●');
         }
-        if matches!(
+        let activity = daedalus_proto::types::PaneTabActivity::from_terminal(
             self.summary.status,
-            daedalus_proto::PaneStatus::Exited { .. }
-        ) {
-            return None;
-        }
-        let title = self
-            .activity
-            .as_ref()
-            .map_or("", |activity| activity.title.as_str());
-        // Both CLIs replace their spinner title when they return to the prompt.
-        if title == "codex" || title.starts_with("✳ ") {
-            return None;
-        }
-        let frame = title.chars().next().filter(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◑".contains(*c));
-        if frame.is_some() || self.summary.agent_state == Some(daedalus_proto::AgentState::Thinking)
-        {
-            Some(if reduced_motion {
-                '•'
-            } else {
-                frame.unwrap_or('•')
-            })
-        } else {
-            None
-        }
+            self.summary.agent_state,
+            self.activity.as_ref(),
+        );
+        activity
+            .working_frame
+            .map(|frame| if reduced_motion { '•' } else { frame })
     }
 
     pub fn history_generation(&self) -> u64 {

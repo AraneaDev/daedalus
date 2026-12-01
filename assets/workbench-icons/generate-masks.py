@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the native 48 px alpha masks from the shared toolbar SVGs.
+"""Regenerate the native 48 px alpha masks from the shared workbench SVGs.
 
 Run with Python, Pillow, and rsvg-convert installed.
 """
@@ -28,6 +28,26 @@ ICON_NAMES = (
     "chevron-down",
     "chevron-left",
     "chevron-right",
+    "warning",
+    "output",
+    "forward",
+    "sharing",
+    "activity",
+    "history",
+    "live-output",
+    "terminal-actions",
+    "take-size",
+    "agent-claude",
+    "agent-codex",
+    "agent-agy",
+    "agent-shell",
+    "interrupt",
+    "copy",
+    "clipboard",
+    "image",
+    "check",
+    "save",
+    "refresh",
 )
 MASK_SIZE = "48"
 

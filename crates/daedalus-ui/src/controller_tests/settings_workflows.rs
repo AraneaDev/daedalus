@@ -14,6 +14,78 @@ fn workbench_snapshot(revision: u64) -> daedalus_proto::workbench::WorkbenchStat
     }
 }
 
+#[test]
+fn rail_sharing_opens_the_existing_settings_for_the_visible_workspace() {
+    use accesskit::{Action, ActionRequest, Role, TreeId};
+
+    let mut w = Workbench::new();
+    let first = workspace("Frontend");
+    let second = workspace("Backend");
+    let (first_id, second_id) = (first.id, second.id);
+    w.app.state.set_workspaces(vec![first, second]);
+    w.app.state.select_workspace(first_id);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let viewport = ViewportMetrics {
+        size: (1120, 720).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let mut controls = accessibility::TerminalControls::default();
+    let sharing_request = |app: &DaedalusApp, controls: &mut accessibility::TerminalControls| {
+        let layout = app.layout_for(viewport);
+        let tree = accessibility::workbench_tree_with_layout(
+            &app.state,
+            1120.,
+            720.,
+            1.,
+            controls,
+            None,
+            Some(&layout),
+        );
+        let (target_node, sharing) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Sharing"))
+            .expect("workspace rail Sharing button");
+        let bounds = sharing.bounds().unwrap();
+        let list = layout.sidebar_content.as_ref().unwrap();
+        assert!(bounds.x0 >= f64::from(list.new_worktree.right()));
+        assert!(bounds.x1 <= f64::from(layout.sidebar.unwrap().right()));
+        let hit = daedalus_ui::layout::hit_test(
+            &layout,
+            app.state.workspaces.len(),
+            1.,
+            8.,
+            16.,
+            ((bounds.x0 + bounds.x1) / 2.) as f32,
+            ((bounds.y0 + bounds.y1) / 2.) as f32,
+        );
+        assert_eq!(
+            hit,
+            daedalus_ui::layout::HitTarget::SidebarSharing(app.state.active_workspace_id.unwrap())
+        );
+        ActionRequest {
+            action: Action::Click,
+            target_node: *target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        }
+    };
+    let first_request = sharing_request(&w.app, &mut controls);
+    let stale = accessibility::action(&w.app.state, &first_request, &controls).unwrap();
+    w.app.state.select_workspace(second_id);
+    w.app.handle_ui_action(stale);
+    assert!(!w.app.state.settings.open);
+    let second_request = sharing_request(&w.app, &mut controls);
+    assert!(accessibility::action(&w.app.state, &first_request, &controls).is_none());
+    let current = accessibility::action(&w.app.state, &second_request, &controls).unwrap();
+    w.app.handle_ui_action(current);
+    assert_eq!(w.app.state.settings.widget_workspace, Some(second_id));
+    assert_eq!(w.app.state.settings.heading(), "Workspace sharing");
+    assert_eq!(w.app.state.settings.focus, Control::CustomPath);
+}
+
 fn modern_client(ws: WorkspaceInfo) -> Workbench {
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
@@ -1089,7 +1161,10 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
         ))),
     );
     daemon_workbench_reply(&mut w, id, WorkbenchOperation::Read, Ok(results.clone()));
-    assert_eq!(w.app.state.settings.custom.preview, Some(action_output));
+    assert_eq!(
+        w.app.state.settings.inline_widget_output(),
+        Some(&action_output)
+    );
     apply_control(&mut w, Control::CustomRefresh);
     let UiCommand::Workbench {
         operation: refresh,
@@ -2133,12 +2208,13 @@ fn reconnect_reloads_a_layout_base_and_workspace_removal_discards_the_pending_sa
 }
 
 #[test]
-fn cargo_workspaces_with_workbench_support_use_custom_widgets() {
+fn cargo_workspaces_with_workbench_support_share_shortcut_preferences() {
     use daedalus_ui::assignments::CargoPreset;
 
     let mut w = Workbench::new();
     let mut project = workspace("Cargo project with widgets");
-    project.project.tools.push("Cargo".into());
+    project.project.tools.push("cargo".into());
+    let id = project.id;
     w.app.state.set_workspaces(vec![project]);
     w.app
         .handle_daemon_event(UiEvent::WorkbenchCapability(true));
@@ -2154,19 +2230,66 @@ fn cargo_workspaces_with_workbench_support_use_custom_widgets() {
     assert!(
         settings
             .control_order()
-            .all(|c| !matches!(c, Control::CargoTestShortcut | Control::CargoCheckShortcut))
+            .any(|c| c == Control::CargoTestShortcut)
     );
     assert!(
         CargoPreset::ALL
             .into_iter()
-            .all(|preset| !w.app.state.cargo_preset_visible(preset))
+            .all(|preset| w.app.state.cargo_preset_visible(preset))
     );
     let viewport = ViewportMetrics {
         size: (650, 550).into(),
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    assert!(w.app.layout_for(viewport).cargo_bar.is_none());
+    assert_eq!(w.app.layout_for(viewport).cargo_buttons(1.).count(), 2);
+
+    let mut snapshot = workbench_snapshot(4);
+    snapshot.document.pane_widgets = Some(PaneWidgets {
+        hide_cargo_test: true,
+        ..Default::default()
+    });
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(snapshot)),
+    );
+    let layout = w.app.layout_for(viewport);
+    let buttons: Vec<_> = layout.cargo_buttons(1.).collect();
+    assert!(matches!(buttons.as_slice(), [(CargoPreset::Check, _)]));
+    w.commands.try_iter().for_each(drop);
+    w.app
+        .handle_ui_action(UiAction::RunCargo(CargoPreset::Test));
+    assert!(w.idle());
+    w.app
+        .handle_ui_action(UiAction::RunCargo(CargoPreset::Check));
+    let UiCommand::LaunchAssignment {
+        workspace_id,
+        assignment,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("expected a Cargo runner launch");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(assignment.argv, ["cargo", "check"]);
+    let mut runner = workspace("Runner").panes.remove(0);
+    runner.workspace_id = id;
+    runner.role = PaneRole::Runner;
+    let pane = runner.id;
+    w.app.handle_daemon_event(UiEvent::PaneSpawned {
+        summary: runner,
+        select_tab: PaneSelection::Preserve,
+    });
+    w.app.handle_daemon_event(UiEvent::AssignmentStarted {
+        workspace_id: id,
+        pane_id: pane,
+        assignment,
+        navigation,
+    });
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
 }
 
 #[test]
@@ -2189,7 +2312,14 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
     apply_control(&mut w, Control::WidgetsPage);
     assert_eq!(
         w.app.state.settings.label(Control::CargoTestShortcut),
-        "Hide Cargo Test"
+        "Show Cargo Test"
+    );
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .cargo_shortcut_checked(Control::CargoTestShortcut),
+        Some(true)
     );
     apply_control(&mut w, Control::CargoTestShortcut);
     apply_control(&mut w, Control::Save);
@@ -2222,6 +2352,13 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
     assert_eq!(
         w.app.state.settings.label(Control::CargoTestShortcut),
         "Show Cargo Test"
+    );
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .cargo_shortcut_checked(Control::CargoTestShortcut),
+        Some(false)
     );
     apply_control(&mut w, Control::CargoTestShortcut);
     apply_control(&mut w, Control::Save);

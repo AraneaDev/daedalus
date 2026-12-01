@@ -3,11 +3,12 @@ use super::{
     CHROME_FONT_SIZE_LOGICAL, CHROME_LINE_HEIGHT_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL,
     CHROME_SUB_LINE_HEIGHT_LOGICAL, ChromeLineSpec, Rect, TextRenderer, Theme, WorkspaceLayout,
 };
-use crate::layout::{NamedTab, PaneRect, session_tabs, tab_label_padding};
-use crate::renderer::{agent_state_badge, agent_tab_mark, pane_agent_state_pill_rect};
+use crate::layout::{NamedTab, PaneRect, TerminalTool, session_tabs, tab_label_padding};
+use crate::renderer::workbench_icons::WorkbenchIcon;
+use crate::renderer::{agent_state_badge, pane_agent_status_rect};
 use crate::state::PaneViewState;
 use crate::theme::Rgba;
-use daedalus_proto::{PaneRole, PaneStatus};
+use daedalus_proto::{PaneId, PaneRole, PaneStatus};
 
 impl TextRenderer {
     pub(super) fn build_pane_header_text(
@@ -16,41 +17,75 @@ impl TextRenderer {
         state: &AppState,
         theme: &Theme,
         layout: &WorkspaceLayout,
+        split_names: &[(PaneId, String)],
     ) {
         let s = self.scale_factor;
         let header = pane_rect.header;
         let is_focused = pane_rect.role == state.focused_role;
         let pane_state = state.pane_for_role(pane_rect.role);
-        let title = pane_title(state, pane_rect.role, pane_state);
-        let agent_badge = pane_activity_badge(state, pane_rect, pane_state, theme, s);
+        let title = pane_state
+            .filter(|_| pane_rect.terminal_footer.is_none())
+            .and_then(|pane| split_pane_details(state, layout, pane_rect, pane))
+            .unwrap_or_else(|| pane_title(state, pane_rect, pane_state, split_names));
+        let preview_selected = is_focused && state.image_preview_selected();
+        let agent_status = (!preview_selected)
+            .then(|| pane_agent_status(state, pane_rect, pane_state, theme, s))
+            .flatten();
         let text_left = self.draw_session_tabs(pane_rect, state, theme, layout);
         let default_right = pane_rect
-            .action_pill
+            .terminal_tools_bounds
+            .or(pane_rect.action_pill)
             .map_or(header.right() - 8.0 * s, |pill| pill.x - 8.0 * s);
-        let text_right = agent_badge.map_or(default_right, |(rect, _, _)| rect.x - 8.0 * s);
+        let text_right = agent_status.map_or(default_right, |(rect, _, _)| rect.x - 8.0 * s);
         let text_w = (text_right - text_left).max(1.0);
         let title_bounds = Rect::new(text_left, header.y, text_w, header.height);
 
-        self.push_chrome_line(ChromeLineSpec {
-            text: &title,
-            left: text_left,
-            top: header.y + (header.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-            max_w: text_w,
-            bounds: title_bounds,
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-            color: if is_focused {
-                theme.text_primary
-            } else {
-                theme.text_muted
-            },
-            bold: false,
-        });
+        if !preview_selected && text_w >= 16. * s {
+            self.push_chrome_line(ChromeLineSpec {
+                text: &title,
+                left: text_left,
+                top: header.y + (header.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                max_w: text_w,
+                bounds: title_bounds,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                color: if is_focused {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
+                bold: false,
+            });
+        }
 
-        if let Some((pill, label, color)) = agent_badge {
-            self.draw_activity_badge(pill, label, color);
+        if let Some((rect, label, color)) = agent_status {
+            self.draw_agent_status(rect, label, color);
         }
         self.draw_header_action(pane_rect, theme);
+        if is_focused {
+            for &(tool, rect) in &layout.terminal_tools {
+                let icon = match tool {
+                    TerminalTool::Find => WorkbenchIcon::Search,
+                    TerminalTool::Older => WorkbenchIcon::History,
+                    TerminalTool::Live => WorkbenchIcon::LiveOutput,
+                    TerminalTool::Actions => WorkbenchIcon::TerminalActions,
+                    TerminalTool::TakeSize => WorkbenchIcon::TakeSize,
+                };
+                let size = 15. * s;
+                let color = if state.terminal_tool_enabled(tool) {
+                    theme.text_primary
+                } else {
+                    theme.text_muted.with_alpha(0.55)
+                };
+                self.workspace_glyph(
+                    icon,
+                    rect.x + (rect.width - size) / 2.,
+                    rect.y + (rect.height - size) / 2.,
+                    size,
+                    color,
+                );
+            }
+        }
     }
 
     fn draw_session_tabs(
@@ -61,11 +96,16 @@ impl TextRenderer {
         layout: &WorkspaceLayout,
     ) -> f32 {
         let s = self.scale_factor;
-        if let Some(last) = layout.named_tabs.last() {
+        if (state.zoomed || pane_rect.has_split_tabs)
+            && let Some(last) = layout.named_tabs.last()
+        {
             for tab in &layout.named_tabs {
                 self.draw_named_tab(tab, state, theme, layout);
             }
-            return last.rect.right() + 4. * s;
+            let end = layout
+                .preview_tab
+                .map_or(last.rect.right(), |tab| tab.rect.right());
+            return end + 4. * s;
         }
         if state.zoomed {
             let tabs = session_tabs(pane_rect, s);
@@ -94,7 +134,7 @@ impl TextRenderer {
             }
             tabs[2].1.right() + 4. * s
         } else {
-            pane_rect.header.x + 22.0 * s
+            pane_rect.header.x + 24.0 * s
         }
     }
 
@@ -108,33 +148,59 @@ impl TextRenderer {
         let s = self.scale_factor;
         let rect = tab.rect;
         let session = tab.kind.session();
-        let active = session.is_some_and(|id| Some(id) == state.focused_pane_id());
+        let active = !state.image_preview_selected()
+            && session.is_some_and(|id| Some(id) == state.focused_pane_id());
         let close = layout.close_tab.filter(|(id, _)| Some(*id) == session);
         if let Some((_, button)) = close {
-            self.push_chrome_button(ChromeLineSpec {
-                text: "×",
-                left: button.x,
-                top: button.y + (button.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: button.width,
-                bounds: button,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                color: theme.text_muted,
-                bold: false,
-            });
+            let size = 14. * s;
+            self.workspace_glyph(
+                WorkbenchIcon::Close,
+                button.x + (button.width - size) * 0.5,
+                button.y + (button.height - size) * 0.5,
+                size,
+                theme.text_muted,
+            );
         }
 
-        let has_mark = agent_tab_mark(state, tab, s).is_some();
-        let padding = tab_label_padding(rect, s);
-        let mut inset = if has_mark { 22. * s } else { 0. };
-        if let Some(pane) = session.and_then(|id| state.panes.get(&id))
-            && (has_mark || pane.unread_attention)
+        let padding = if state.zoomed {
+            tab_label_padding(rect, s)
+        } else {
+            (7. * s).min(rect.width * 0.12)
+        };
+        let label_room = rect.width - close.map_or(0., |(_, button)| button.width) - 2. * padding;
+        let dot_inset = 16. * s;
+        let has_dot_space = if state.zoomed {
+            label_room - dot_inset >= 40. * s
+        } else {
+            rect.width >= 53. * s
+        };
+        let pane = session.and_then(|id| state.panes.get(&id));
+        let top = rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5;
+        let mut inset = 0.;
+        if let Some(pane) =
+            pane.filter(|pane| has_dot_space && pane.summary.role != PaneRole::Agent)
         {
+            self.push_chrome_line(ChromeLineSpec {
+                text: "●",
+                left: rect.x + padding,
+                top,
+                max_w: 10. * s,
+                bounds: rect,
+                font_size_logical: 9.,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                color: crate::renderer::status_dot_color(pane.summary.status, theme),
+                bold: false,
+            });
+            inset += dot_inset;
+        }
+        if let Some(pane) = pane.filter(|pane| {
+            pane.unread_attention || (pane.summary.role == PaneRole::Agent && label_room >= 32. * s)
+        }) {
             if let Some(indicator) = pane.tab_indicator(state.reduced_motion) {
                 self.push_chrome_line(ChromeLineSpec {
                     text: &indicator.to_string(),
                     left: rect.x + padding + inset,
-                    top: rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                    top,
                     max_w: 14. * s,
                     bounds: rect,
                     font_size_logical: CHROME_FONT_SIZE_LOGICAL,
@@ -143,11 +209,9 @@ impl TextRenderer {
                     bold: true,
                 });
             }
-            inset += 14. * s;
+            inset += 18. * s;
         }
-        let max_w =
-            (rect.width - inset - close.map_or(0., |(_, button)| button.width) - 2. * padding)
-                .max(1.);
+        let max_w = (label_room - inset).max(1.);
         let color = if state.panes.get(&tab.kind.target()).is_some_and(|pane| {
             matches!(pane.summary.status, PaneStatus::Exited { code: Some(code) } if code != 0)
         }) {
@@ -160,7 +224,7 @@ impl TextRenderer {
         self.push_chrome_line(ChromeLineSpec {
             text: &tab.label,
             left: rect.x + inset + padding,
-            top: rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            top,
             max_w,
             bounds: rect,
             font_size_logical: CHROME_FONT_SIZE_LOGICAL,
@@ -170,18 +234,18 @@ impl TextRenderer {
         });
     }
 
-    fn draw_activity_badge(&mut self, pill: Rect, label: &str, color: Rgba) {
+    fn draw_agent_status(&mut self, rect: Rect, label: &str, color: Rgba) {
         let s = self.scale_factor;
         self.push_chrome_button(ChromeLineSpec {
             text: label,
-            left: pill.x + 6.0 * s,
-            top: pill.y + (pill.height - CHROME_BADGE_LINE_HEIGHT_LOGICAL * s) * 0.5,
-            max_w: (pill.width - 10.0 * s).max(1.0),
-            bounds: pill,
+            left: rect.x + 6.0 * s,
+            top: rect.y + (rect.height - CHROME_BADGE_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w: (rect.width - 10.0 * s).max(1.0),
+            bounds: rect,
             font_size_logical: CHROME_BADGE_FONT_SIZE_LOGICAL,
             line_height_logical: CHROME_BADGE_LINE_HEIGHT_LOGICAL,
             color,
-            bold: true,
+            bold: false,
         });
     }
 
@@ -214,17 +278,42 @@ impl TextRenderer {
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
                 color: pill_color,
-                bold: true,
+                bold: pane_rect.role != PaneRole::Agent,
             });
         }
     }
 }
 
-fn pane_title(state: &AppState, role: PaneRole, pane_state: Option<&PaneViewState>) -> String {
+pub(super) fn split_pane_details(
+    state: &AppState,
+    layout: &WorkspaceLayout,
+    pane_rect: &PaneRect,
+    pane: &PaneViewState,
+) -> Option<String> {
+    let role = pane_rect.role;
+    if !pane_rect.has_split_tabs
+        || (role == PaneRole::Runner
+            && layout.named_tabs.iter().any(|tab| {
+                tab.kind.session() == Some(pane.summary.id)
+                    && state.runner_summary_duplicates_tab(pane.summary.id, &tab.label)
+            }))
+    {
+        return None;
+    }
+    state.widget_label(role)
+}
+
+fn pane_title(
+    state: &AppState,
+    pane_rect: &PaneRect,
+    pane_state: Option<&PaneViewState>,
+    split_names: &[(PaneId, String)],
+) -> String {
+    let role = pane_rect.role;
     let role_label = match role {
-        PaneRole::Agent => "Agent".to_owned(),
-        PaneRole::Service => "Service".to_owned(),
-        PaneRole::Runner => "Runner".to_owned(),
+        PaneRole::Agent => "Agent",
+        PaneRole::Service => "Service",
+        PaneRole::Runner => "Runner",
     };
 
     let cwd_suffix = pane_state
@@ -240,25 +329,32 @@ fn pane_title(state: &AppState, role: PaneRole, pane_state: Option<&PaneViewStat
         .map(|distance| format!("  [SCROLL -{distance}]"))
         .unwrap_or_default();
 
-    let label = pane_state
-        .and_then(|pane| state.session_names.get(&pane.summary.id))
-        .unwrap_or(&role_label);
-    let title = if state.zoomed {
+    let title = if state.zoomed || (pane_rect.has_split_tabs && pane_state.is_some()) {
         format!("{cwd_suffix}{scroll_suffix}")
             .trim_start()
             .to_owned()
     } else {
-        state
-            .widget_label(role)
-            .unwrap_or_else(|| format!("{label}{cwd_suffix}{scroll_suffix}"))
+        state.widget_label(role).unwrap_or_else(|| {
+            let label = pane_state
+                .and_then(|pane| {
+                    split_names
+                        .iter()
+                        .find(|(id, _)| *id == pane.summary.id)
+                        .map(|(_, name)| name.as_str())
+                })
+                .unwrap_or(role_label);
+            format!("{label}{cwd_suffix}{scroll_suffix}")
+        })
     };
     match pane_state {
-        Some(pane) if !state.zoomed => crate::state::terminal_title(title, pane.summary.status),
+        Some(pane) if !state.zoomed && !pane_rect.has_split_tabs => {
+            crate::state::terminal_title(title, pane.summary.status)
+        }
         _ => title,
     }
 }
 
-fn pane_activity_badge(
+fn pane_agent_status(
     state: &AppState,
     pane_rect: &PaneRect,
     pane_state: Option<&PaneViewState>,
@@ -269,5 +365,5 @@ fn pane_activity_badge(
         return None;
     }
     let (label, color) = agent_state_badge(pane_state?.summary.agent_state?, theme);
-    pane_agent_state_pill_rect(pane_rect, label, scale).map(|rect| (rect, label, color))
+    pane_agent_status_rect(pane_rect, label, scale).map(|rect| (rect, label, color))
 }

@@ -2,13 +2,20 @@ use super::{DaedalusApp, FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS};
 use daedalus_proto::{Assignment, FailureTrace, PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::input::UiAction;
-use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction};
+use daedalus_ui::state::{AgentPreset, ConnectionState, SessionAction, WorkspaceLaunchAction};
 
 pub(super) struct RunnerFailureReview {
     workspace: WorkspaceId,
     pane: PaneId,
     ticket: uuid::Uuid,
     navigation: u64,
+    origin: FailureReviewOrigin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FailureReviewOrigin {
+    Sessions,
+    WorkspaceRail,
 }
 
 impl DaedalusApp {
@@ -115,6 +122,19 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         };
+        if self.state.close_modal.remove_worktree
+            && self.state.close_modal.is_dirty
+            && !self.state.close_modal.force_remove_worktree
+        {
+            self.state
+                .close_modal
+                .focus_control(daedalus_ui::state::CloseWorkspaceControl::Force, true);
+            self.show_toast(
+                "Confirm removal of the worktree with local changes before closing.",
+                true,
+            );
+            return;
+        }
         let compose_down = self.state.close_modal.compose_down
             && daedalus_ui::state::CloseWorkspaceModalState::can_stop_compose(workspace);
         let remove_worktree = self.state.close_modal.remove_worktree;
@@ -249,6 +269,82 @@ impl DaedalusApp {
                 }
             }
         }
+        self.open_session_choices(actions);
+    }
+
+    pub(super) fn open_workspace_actions(&mut self) {
+        use WorkspaceLaunchAction::*;
+
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        if self.state.connection != ConnectionState::Connected {
+            self.show_toast("Reconnect to open workspace actions.", true);
+            return;
+        }
+        let actions = [
+            (Sessions, true),
+            (RunTests, self.state.active_test_workspace().is_some()),
+            (ProjectActions, !self.state.active_actions().is_empty()),
+            (Settings, true),
+            (Worktrees, true),
+            (Status, true),
+            (Diagnostics, true),
+            (Sharing, self.state.workbench_capable),
+            (Close, true),
+        ]
+        .into_iter()
+        .filter_map(|(action, available)| {
+            available.then_some(SessionAction::Workspace { workspace, action })
+        })
+        .collect();
+        self.open_session_choices(actions);
+    }
+
+    fn activate_workspace_launch_action(
+        &mut self,
+        workspace: WorkspaceId,
+        action: WorkspaceLaunchAction,
+    ) {
+        use daedalus_ui::settings::Control;
+
+        match action {
+            WorkspaceLaunchAction::Sessions => self.open_sessions(),
+            WorkspaceLaunchAction::RunTests => self.run_saved_tests(),
+            WorkspaceLaunchAction::ProjectActions => {
+                self.handle_dialog_action(UiAction::ToggleActionPalette);
+            }
+            WorkspaceLaunchAction::Settings => self.open_workspace_settings(),
+            WorkspaceLaunchAction::Sharing => self.open_workspace_sharing(workspace),
+            WorkspaceLaunchAction::Worktrees => self.open_worktree_modal(),
+            WorkspaceLaunchAction::Status | WorkspaceLaunchAction::Diagnostics => {
+                self.open_workspace_settings();
+                let settings = &mut self.state.settings;
+                if settings.open && settings.widget_workspace == Some(workspace) {
+                    let diagnostics = settings.activate(Control::DiagnosticsPage);
+                    if action == WorkspaceLaunchAction::Status {
+                        settings.activate(Control::StatusPage);
+                        settings.set_focus(Control::StatusSource);
+                    }
+                    self.handle_settings_action(diagnostics);
+                    self.request_redraw();
+                }
+            }
+            WorkspaceLaunchAction::Close => self.open_close_modal_for_workspace(workspace),
+        }
+        if self.state.action_palette.open
+            && matches!(
+                action,
+                WorkspaceLaunchAction::Sessions
+                    | WorkspaceLaunchAction::RunTests
+                    | WorkspaceLaunchAction::ProjectActions
+            )
+        {
+            self.state.action_palette.workspace_launch_origin = Some((workspace, action));
+        }
+    }
+
+    pub(super) fn open_session_choices(&mut self, actions: Vec<SessionAction>) {
         self.pointer.end_drag();
         self.state.open_action_palette();
         self.state.action_palette.session_actions = Some(actions);
@@ -256,6 +352,15 @@ impl DaedalusApp {
     }
 
     fn confirm_session_action(&mut self, action: SessionAction) {
+        if let SessionAction::Terminal {
+            pane,
+            navigation,
+            action,
+        } = action
+        {
+            self.confirm_terminal_menu_action(pane, navigation, action);
+            return;
+        }
         if self.state.connection != ConnectionState::Connected {
             self.show_toast("Reconnect to manage sessions.", true);
             return;
@@ -264,6 +369,15 @@ impl DaedalusApp {
             return;
         };
         let sent = match action {
+            SessionAction::Workspace {
+                workspace: expected_workspace,
+                action,
+            } => {
+                if workspace == expected_workspace {
+                    self.activate_workspace_launch_action(workspace, action);
+                }
+                return;
+            }
             SessionAction::Launch { assignment, saved } => {
                 let (assignments, currently_saved) = match self.session_launches(workspace) {
                     Ok(current) => current,
@@ -276,12 +390,45 @@ impl DaedalusApp {
                     self.show_toast("Saved sessions changed. Open Launch again.", false);
                     return;
                 }
-                let launch = if saved {
+                let launch = if saved && assignment.role == PaneRole::Runner {
                     AssignmentLaunch::ReviewedRunner
+                } else if saved
+                    && self
+                        .project_setups
+                        .is_daemon_assignment(workspace, &assignment)
+                {
+                    AssignmentLaunch::ReviewedAssignment
                 } else {
                     AssignmentLaunch::Direct
                 };
                 self.launch_assignment(workspace, assignment, launch)
+            }
+            SessionAction::RunSavedRunner {
+                workspace: expected_workspace,
+                assignment,
+            } => {
+                if workspace != expected_workspace {
+                    self.show_toast(
+                        "The active workspace changed. Open Saved runners again.",
+                        true,
+                    );
+                    return;
+                }
+                match self.project_setups.load(workspace) {
+                    Ok(entries) if entries.contains(&assignment) => {}
+                    Ok(_) => {
+                        self.show_toast(
+                            "The saved runner changed. Open Saved runners again.",
+                            true,
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        self.show_toast(error, true);
+                        return;
+                    }
+                }
+                self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner)
             }
             SessionAction::Stop(id, _) => {
                 let active = self.state.active_workspace().is_some_and(|ws| {
@@ -300,31 +447,49 @@ impl DaedalusApp {
                     self.show_toast("This Runner failure is no longer available.", false);
                     return;
                 }
-                let ticket = uuid::Uuid::new_v4();
-                let sent = self.send_command(UiCommand::InspectFailureTrace { pane_id, ticket });
-                if sent {
-                    self.runner_failure_ticket = Some(RunnerFailureReview {
-                        workspace,
-                        pane: pane_id,
-                        ticket,
-                        navigation: self.state.terminal_navigation(),
-                    });
-                }
-                sent
+                self.request_runner_failure_review(
+                    workspace,
+                    pane_id,
+                    FailureReviewOrigin::Sessions,
+                )
             }
+            SessionAction::Terminal { .. } => unreachable!(),
         };
         if !sent {
             self.show_toast("Reconnect to manage sessions.", true);
         }
     }
 
-    fn has_runner_failure(&self, workspace: WorkspaceId, pane: PaneId) -> bool {
+    pub(super) fn has_runner_failure(&self, workspace: WorkspaceId, pane: PaneId) -> bool {
         self.state.panes.get(&pane).is_some_and(|pane| {
             let summary = &pane.summary;
             summary.workspace_id == workspace
                 && summary.role == PaneRole::Runner
                 && summary.has_failure_trace
         })
+    }
+
+    pub(super) fn request_runner_failure_review(
+        &mut self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        origin: FailureReviewOrigin,
+    ) -> bool {
+        let ticket = uuid::Uuid::new_v4();
+        if !self.send_command(UiCommand::InspectFailureTrace {
+            pane_id: pane,
+            ticket,
+        }) {
+            return false;
+        }
+        self.runner_failure_ticket = Some(RunnerFailureReview {
+            workspace,
+            pane,
+            ticket,
+            navigation: self.state.terminal_navigation(),
+            origin,
+        });
+        true
     }
 
     pub(super) fn receive_runner_failure(
@@ -345,6 +510,12 @@ impl DaedalusApp {
             || !self.has_runner_failure(review.workspace, pane)
             || self.state.has_input_overlay()
             || daedalus_ui::agent_board::is_visible(&self.state)
+            || (review.origin == FailureReviewOrigin::WorkspaceRail
+                && self
+                    .state
+                    .active_workspace()
+                    .and_then(|workspace| self.state.sidebar_failed_runner(workspace))
+                    != Some(pane))
         {
             return;
         }
@@ -353,6 +524,14 @@ impl DaedalusApp {
                 self.state
                     .settings
                     .open_runner_failure(review.workspace, trace);
+                if review.origin == FailureReviewOrigin::WorkspaceRail {
+                    self.state.settings.output_opener =
+                        Some(daedalus_ui::state::OutputOpener::FailedRun {
+                            workspace: review.workspace,
+                            pane,
+                            navigation: review.navigation,
+                        });
+                }
                 self.request_redraw();
             }
             Ok(_) => self.show_toast("This Runner failure is no longer available.", false),
@@ -389,14 +568,21 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         }
-        if let (Some(workspace_id), Some(action)) = (
-            self.state.active_workspace_id,
-            self.state.active_actions().get(selected),
-        ) {
-            self.send_command(UiCommand::RunWorkspaceAction {
-                workspace_id,
-                action_id: action.id.clone(),
-            });
+        if let Some(action) = self.state.action_palette.manifest_actions.get(selected) {
+            if let Some(workspace_id) = self.state.active_workspace_id
+                && self.state.action_palette.context.0 == Some(workspace_id)
+                && self.state.active_actions().contains(action)
+            {
+                self.send_command(UiCommand::RunWorkspaceAction {
+                    workspace_id,
+                    action_id: action.id.clone(),
+                });
+            } else {
+                self.show_toast(
+                    "The project action changed. Open Project actions again.",
+                    true,
+                );
+            }
         }
         self.state.action_palette.close();
         self.request_redraw();
@@ -471,7 +657,21 @@ impl DaedalusApp {
             }
             UiAction::ActionPaletteConfirm => self.confirm_workspace_action(),
             UiAction::ActionPaletteCancel => {
+                let origin = self.state.action_palette.workspace_launch_origin;
                 self.state.action_palette.close();
+                if let Some((workspace, action)) = origin
+                    && self.state.active_workspace_id == Some(workspace)
+                    && self.state.connection == ConnectionState::Connected
+                {
+                    self.open_workspace_actions();
+                    if let Some(actions) = &self.state.action_palette.session_actions
+                        && let Some(index) = actions.iter().position(|choice| {
+                            *choice == SessionAction::Workspace { workspace, action }
+                        })
+                    {
+                        self.state.action_palette.selected_index = index;
+                    }
+                }
                 self.request_redraw();
             }
             UiAction::ToggleAgentPicker => {

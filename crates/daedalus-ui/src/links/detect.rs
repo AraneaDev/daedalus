@@ -1,4 +1,5 @@
 use super::{DetectedLink, is_safe_http_url};
+use crate::selection::content_end;
 use daedalus_proto::GridRow;
 use std::path::{Path, PathBuf};
 
@@ -69,15 +70,77 @@ pub fn detect_url_in_row(row: &GridRow, col: usize) -> Option<DetectedLink> {
 pub fn browser_link_at(rows: &[GridRow], row: usize, col: usize) -> Option<DetectedLink> {
     let clicked = rows.get(row)?;
     clicked.cells.get(col)?;
-    if let Some(span) = clicked
-        .links
-        .iter()
-        .find(|span| (span.start as usize..span.end as usize).contains(&col))
-    {
-        return is_safe_http_url(&span.url).then(|| DetectedLink::Url(span.url.clone()));
+    if let Some(url) = explicit_link_at(clicked, col) {
+        return is_safe_http_url(url).then(|| DetectedLink::Url(url.to_owned()));
+    }
+    if col >= content_end(clicked) {
+        return None;
     }
     if !clicked.wraps && (row == 0 || !rows[row - 1].wraps) {
         return detect_url_in_row(clicked, col);
+    }
+    let (token, click) = terminal_token_at(rows, row, col)?;
+    extract_url_at(&token, click).map(DetectedLink::Url)
+}
+
+fn explicit_link_at(row: &GridRow, col: usize) -> Option<&str> {
+    row.links
+        .iter()
+        .find(|span| (usize::from(span.start)..usize::from(span.end)).contains(&col))
+        .map(|span| span.url.as_str())
+}
+
+/// Read a printed workspace PNG path without resolving it on the client.
+pub fn workspace_png_at(rows: &[GridRow], row: usize, col: usize) -> Option<String> {
+    if let Some(url) = explicit_link_at(rows.get(row)?, col) {
+        return file_png_link(url);
+    }
+    let (token, click) = terminal_token_at(rows, row, col)?;
+    let path = token
+        .trim_start_matches(is_leading_wrapper)
+        .trim_end_matches(|ch| ch == '.' || is_trailing_wrapper_or_punct(ch));
+    let start = token.len() - token.trim_start_matches(is_leading_wrapper).len();
+    if !(start..start + path.len()).contains(&click) || path.contains([':', '?', '#']) {
+        return None;
+    }
+    is_workspace_png_path(path).then(|| path.to_owned())
+}
+
+fn is_workspace_png_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.starts_with("//")
+        && !path.split('/').any(|part| part == "..")
+        && !path.chars().any(|ch| ch.is_control() || ch == '\\')
+        && Path::new(path)
+            .extension()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("png"))
+}
+
+fn file_png_link(url: &str) -> Option<String> {
+    let target = url.strip_prefix("file://")?;
+    let target = target.strip_prefix("localhost").unwrap_or(target);
+    if !target.starts_with('/') || target.contains(['?', '#']) {
+        return None;
+    }
+    let mut bytes = target.bytes();
+    let mut decoded = Vec::with_capacity(target.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)? as u8;
+            let low = char::from(bytes.next()?).to_digit(16)? as u8;
+            decoded.push(high << 4 | low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    is_workspace_png_path(&path).then_some(path)
+}
+
+fn terminal_token_at(rows: &[GridRow], row: usize, col: usize) -> Option<(String, usize)> {
+    let clicked = rows.get(row)?;
+    if col >= content_end(clicked) {
+        return None;
     }
     let mut x = col;
     if clicked.cells[x].width == 0 {
@@ -96,7 +159,7 @@ pub fn browser_link_at(rows: &[GridRow], row: usize, col: usize) -> Option<Detec
         let previous = if x > 0 {
             (y, x - 1)
         } else if y > 0 && rows[y - 1].wraps {
-            (y - 1, rows[y - 1].cells.len().checked_sub(1)?)
+            (y - 1, content_end(&rows[y - 1]).checked_sub(1)?)
         } else {
             break;
         };
@@ -122,7 +185,7 @@ pub fn browser_link_at(rows: &[GridRow], row: usize, col: usize) -> Option<Detec
             return None;
         }
         x += 1;
-        if x == rows[y].cells.len() {
+        if x == content_end(&rows[y]) {
             if !rows[y].wraps {
                 break;
             }
@@ -130,7 +193,7 @@ pub fn browser_link_at(rows: &[GridRow], row: usize, col: usize) -> Option<Detec
             x = 0;
         }
     }
-    extract_url_at(&token, click?).map(DetectedLink::Url)
+    Some((token, click?))
 }
 
 fn row_link(

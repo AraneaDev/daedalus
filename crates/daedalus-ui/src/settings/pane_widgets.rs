@@ -74,6 +74,9 @@ impl SettingsDialog {
 
     pub(super) fn pane_widget_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages];
+        if self.cargo_shortcuts_available {
+            rows.push(vec![CargoTestShortcut, CargoCheckShortcut]);
+        }
         if self.widget_present(PaneRole::Service) {
             rows.extend([vec![ServicePreset, ServiceWidget], vec![ServiceLabel]]);
         } else {
@@ -88,11 +91,16 @@ impl SettingsDialog {
         } else {
             rows.push(vec![RunnerWidget]);
         }
-        if self.cargo_shortcuts_available {
-            rows.push(vec![CargoTestShortcut, CargoCheckShortcut]);
-        }
         rows.push(vec![Cancel, Save]);
         rows
+    }
+
+    pub fn cargo_shortcut_checked(&self, control: Control) -> Option<bool> {
+        match control {
+            CargoTestShortcut => Some(!self.widgets.hide_cargo_test),
+            CargoCheckShortcut => Some(!self.widgets.hide_cargo_check),
+            _ => None,
+        }
     }
 
     pub(super) fn pane_widget_label(&self, c: Control) -> Option<String> {
@@ -131,8 +139,8 @@ impl SettingsDialog {
                 "Warnings · {}",
                 detail_label(self.widgets.runner.show_warnings)
             ),
-            CargoTestShortcut => shortcut_label("Cargo Test", self.widgets.hide_cargo_test),
-            CargoCheckShortcut => shortcut_label("Cargo Check", self.widgets.hide_cargo_check),
+            CargoTestShortcut => "Show Cargo Test".into(),
+            CargoCheckShortcut => "Show Cargo Check".into(),
             Cancel if self.is_pane_widgets_page() && self.widgets_saved => "Done".into(),
             Save if self.is_pane_widgets_page() => "Save widgets".into(),
             _ => return None,
@@ -234,11 +242,6 @@ fn merge_role<T: Eq>(baseline: T, draft: T, requested: T, saved: T) -> Option<T>
     } else {
         None
     }
-}
-
-fn shortcut_label(name: &str, hidden: bool) -> String {
-    let verb = if hidden { "Show" } else { "Hide" };
-    format!("{verb} {name}")
 }
 
 fn preset_label(preset: Option<&str>) -> &'static str {

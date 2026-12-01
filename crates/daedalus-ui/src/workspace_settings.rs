@@ -6,8 +6,8 @@ use daedalus_ui::{
     assignments::Assignment,
     bridge::{AssignmentLaunch, UiCommand, WorkbenchOperation},
     project_setups::SetupMigration,
-    settings::SettingsAction,
-    state::{AgentPreset, WorkspaceView},
+    settings::{Control, SettingsAction},
+    state::{AgentPreset, ConnectionState, WorkspaceView},
 };
 use winit::keyboard::Key;
 
@@ -110,7 +110,7 @@ impl DaedalusApp {
                 self.state.settings.widget_workspace = Some(id);
                 self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.state.settings.cargo_shortcuts_available =
-                    self.state.legacy_cargo_shortcuts_available();
+                    self.state.workbench_capable || self.state.cargo_shortcuts_available();
                 self.state.settings.setup_baseline = baseline;
                 self.prepare_workbench_settings(id);
                 self.state.settings.set_automatic_widgets(
@@ -140,6 +140,24 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn open_workspace_sharing(&mut self, workspace: WorkspaceId) {
+        if self.state.active_workspace_id != Some(workspace)
+            || self.state.connection != ConnectionState::Connected
+            || !self.state.workbench_capable
+            || self.state.settings.is_saving()
+        {
+            return;
+        }
+        self.open_workspace_settings();
+        let settings = &mut self.state.settings;
+        if settings.open && settings.widget_workspace == Some(workspace) {
+            settings.activate(Control::CustomWidgetsPage);
+            settings.activate(Control::CustomSharing);
+            settings.set_focus(Control::CustomPath);
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn send_setup_migration(&mut self, migration: SetupMigration) {
         let SetupMigration {
             workspace_id,
@@ -166,6 +184,12 @@ impl DaedalusApp {
                 return;
             }
             SettingsAction::Cancel => {
+                self.state.focused_output_opener = self.state.settings.output_opener.take();
+                if self.state.focused_output_opener.is_some() {
+                    self.state.focused_divider = None;
+                    self.state.recap.keyboard_row = None;
+                    self.state.agent_board.focused = None;
+                }
                 self.state.settings.open = false;
                 self.request_redraw();
                 return;

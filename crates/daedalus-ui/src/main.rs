@@ -311,6 +311,7 @@ impl DaedalusApp {
                 None | Some(ActiveOverlay::Search)
             );
         if visible
+            && !self.state.image_preview_selected()
             && let Some(id) = self.state.focused_pane_id()
             && let Some(pane) = self.state.panes.get_mut(&id)
         {
@@ -338,6 +339,7 @@ impl DaedalusApp {
             .is_some_and(|(_, _, created_at)| now.duration_since(*created_at) >= TOAST_TTL);
         if expired {
             self.state.toast = None;
+            self.state.toast_widget_level = None;
             self.request_redraw();
         }
     }
@@ -441,6 +443,7 @@ impl DaedalusApp {
         {
             return;
         }
+        self.cancel_divider_drag();
         self.state.select_workspace(id);
         self.pointer.retire_selection_gestures(&self.state);
         self.resume_setup_installer_review(id);
@@ -590,6 +593,7 @@ impl DaedalusApp {
             UiAction::ToggleZoom => {
                 self.prepare_active_workbench_layout();
                 self.state.zoomed = !self.state.zoomed;
+                self.sync_divider_layout();
                 self.save_workbench_layout();
                 self.schedule_resize_flush();
                 self.request_redraw();
@@ -598,6 +602,7 @@ impl DaedalusApp {
                 if let Some(layout) = self.compute_current_layout() {
                     let visible = layout.sidebar.is_none();
                     self.state.sidebar_override = Some(visible);
+                    self.sync_divider_layout();
                     self.save_workspace_view(|view| view.sidebar = Some(visible));
                     self.reveal_active_workspace();
                 }
@@ -605,12 +610,14 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             UiAction::RunTests => self.run_saved_tests(),
+            UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
             UiAction::OpenSessions => self.open_sessions(),
             UiAction::RunCargo(preset) => self.run_cargo_preset(preset),
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
+            UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),
-            UiAction::OpenFailedRun(workspace) => self.open_failed_run(workspace),
+            UiAction::OpenFailedRun(workspace) => self.open_sidebar_failure(workspace),
             UiAction::OpenNextFailedRun => {
                 if let Some(workspace) = self.state.next_failed_workspace() {
                     self.open_failed_run(workspace);
@@ -622,7 +629,7 @@ impl DaedalusApp {
             UiAction::SwitchWorkspacePrev => self.switch_workspace_by(-1),
             UiAction::SelectWorkspace(id) => self.activate_workspace(id),
             UiAction::CloseWorkspaceFromSidebar(id) => self.open_close_modal_for_workspace(id),
-            UiAction::PreviewImage => self.preview_image(),
+            UiAction::ShowImagePreview => self.activate_session(HitTarget::SelectImageTab),
             UiAction::CopySelection => self.copy_focused_selection(),
             UiAction::PasteClipboard => self.paste_clipboard_to_focused(),
             UiAction::ForwardFailureToAgent => self.forward_runner_failure_to_agent(),
@@ -705,8 +712,26 @@ impl DaedalusApp {
         repeat: bool,
     ) {
         let overlay = self.state.active_overlay();
+        if overlay.is_none()
+            && self.state.image_preview_selected()
+            && logical_key == &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+        {
+            self.key_repeats.suppress(physical_key);
+            self.activate_session(HitTarget::CloseImageTab);
+            return;
+        }
         if overlay.is_none() {
             self.retire_unpainted_recap_focus();
+            if self.state.focused_output_opener.is_some()
+                && self.handle_output_opener_key(
+                    self.viewport_metrics(),
+                    physical_key,
+                    logical_key,
+                    repeat,
+                )
+            {
+                return;
+            }
         }
         if overlay.is_none() && self.handle_divider_key(physical_key, logical_key, repeat) {
             return;
@@ -757,6 +782,16 @@ impl DaedalusApp {
                     self.setup_key(logical_key);
                 } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
                     self.workspace_form_key(logical_key);
+                } else if self.state.settings.is_standalone_output()
+                    && let Some(viewport) = self.viewport_metrics()
+                    && self.state.settings.scroll_output_key(
+                        logical_key,
+                        viewport.size.width as f32,
+                        viewport.size.height as f32,
+                        viewport.scale_factor,
+                    )
+                {
+                    self.request_redraw();
                 } else {
                     self.settings_key(logical_key);
                 }
@@ -797,6 +832,9 @@ impl DaedalusApp {
     fn commit_text(&mut self, text: String) {
         if self.state.active_overlay().is_none() {
             self.retire_unpainted_recap_focus();
+            if self.state.focused_output_opener.take().is_some() {
+                self.request_redraw();
+            }
         }
         if self.state.active_overlay().is_none() && self.agent_board_text(&text) {
             return;
@@ -853,6 +891,49 @@ impl DaedalusApp {
             }
             None => {}
         }
+    }
+
+    fn handle_output_opener_key(
+        &mut self,
+        metrics: Option<ViewportMetrics>,
+        physical_key: winit::keyboard::PhysicalKey,
+        key: &winit::keyboard::Key,
+        repeat: bool,
+    ) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        if self.state.focused_output_opener.is_none() {
+            return false;
+        }
+        let target = metrics.and_then(|metrics| {
+            self.state
+                .output_focus_target(&self.layout_for(metrics))
+                .map(|(target, _)| target)
+        });
+        if let Some(target) = target
+            && self.modifiers.is_empty()
+        {
+            let activate = matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+                || matches!(key, Key::Character(text) if text == " ");
+            if activate || matches!(key, Key::Named(NamedKey::Escape)) {
+                self.key_repeats.suppress(physical_key);
+                if !repeat {
+                    self.state.focused_output_opener = None;
+                    if activate {
+                        match target {
+                            HitTarget::SidebarFailedRun(workspace) => {
+                                self.open_sidebar_failure(workspace)
+                            }
+                            _ => self.activate_session(target),
+                        }
+                    }
+                    self.request_redraw();
+                }
+                return true;
+            }
+        }
+        self.state.focused_output_opener = None;
+        self.request_redraw();
+        false
     }
 
     fn focus_recap(&mut self, row: Option<RecapEntry>) {
@@ -966,6 +1047,34 @@ impl DaedalusApp {
         else {
             return;
         };
+        self.select_failed_runner(workspace, pane);
+    }
+
+    fn open_sidebar_failure(&mut self, workspace: WorkspaceId) {
+        let Some(pane) = self
+            .state
+            .workspaces
+            .iter()
+            .find(|ws| ws.id == workspace)
+            .and_then(|ws| self.state.sidebar_failed_runner(ws))
+        else {
+            return;
+        };
+        self.select_failed_runner(workspace, pane);
+        if !self.has_runner_failure(workspace, pane) {
+            self.show_toast("There is no recorded failure in this Runner.", false);
+        } else if self.state.connection != ConnectionState::Connected
+            || !self.request_runner_failure_review(
+                workspace,
+                pane,
+                dialog_actions::FailureReviewOrigin::WorkspaceRail,
+            )
+        {
+            self.show_toast("Reconnect to inspect failed runs.", true);
+        }
+    }
+
+    fn select_failed_runner(&mut self, workspace: WorkspaceId, pane: PaneId) {
         self.state.select_workspace(workspace);
         self.state.select_session(workspace, PaneRole::Runner, pane);
         self.state.recap.keyboard_row = None;
@@ -976,6 +1085,24 @@ impl DaedalusApp {
 
     fn activate_session(&mut self, target: HitTarget) {
         match target {
+            HitTarget::SelectImageTab => {
+                self.state.advance_terminal_navigation();
+                self.state.close_search();
+                if let Some(tab) = &mut self.state.image_preview {
+                    tab.selected = true;
+                }
+                self.request_redraw();
+            }
+            HitTarget::CloseImageTab => {
+                self.state.image_preview = None;
+                self.state.pending_image_preview = None;
+                self.request_redraw();
+            }
+            HitTarget::TerminalTool(tool) => self.activate_terminal_tool(tool),
+            HitTarget::PaneHeaderAction(PaneRole::Agent) => {
+                self.state.focus_clicked_pane(PaneRole::Agent);
+                self.open_agent_picker();
+            }
             HitTarget::CustomWidget(index) => self.activate_widget(index),
             HitTarget::WidgetElementAction { widget, element } => {
                 self.activate_widget_element(widget, element)
@@ -1112,9 +1239,7 @@ impl DaedalusApp {
             return;
         }
 
-        let preview =
-            pointer::preview_at(&layout, &self.state, scale_factor, self.pointer.position);
-        if matches!(preview, Some(pointer::PreviewTarget::Panel)) {
+        if pointer::preview_at(&layout, &self.state, self.pointer.position) {
             return;
         }
         if let Some(list) = layout.sidebar_content.as_ref()
@@ -1143,8 +1268,7 @@ impl DaedalusApp {
             self.pointer.position.0,
             self.pointer.position.1,
         );
-        if preview.is_none()
-            && let HitTarget::PaneViewport { role, col, row } = target
+        if let HitTarget::PaneViewport { role, col, row } = target
             && self.report_terminal_wheel(role, (col, row), delta, cell_h)
         {
             return;

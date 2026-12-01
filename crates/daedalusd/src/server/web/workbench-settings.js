@@ -61,11 +61,15 @@ function recordSettings(workspace, state) {
   }
   renderWorkspaceSurfaces();
 }
-function settingsStatus(text) { byId("settings-status").textContent = text; }
+function settingsStatus(text) {
+  const status = byId("settings-status");
+  delete status.dataset.widgetActionError;
+  status.textContent = text;
+}
 
 const widgetSurfaces = createWidgetSurfaces({
   actionRpc, currentDefinition, renderWidgetResult, stableList, refreshWorkspaceSurface, settingsStatus,
-  currentWidgetSettingsView, openWidgetSettings,
+  currentWidgetSettingsView, captureWidgetSettingsNavigation, openWidgetSettings,
 });
 
 function readBrowserPreference(key, fallback) {
@@ -134,6 +138,7 @@ function showSettingsSection(section) {
   byId("load-settings-current").hidden = !browserSettings.conflict ||
     (section !== "widgets" && !settingsDraftTabs.includes(section));
   if (section === "widgets") renderWidgetSettings();
+  widgetSurfaces.syncWidgetActionProgress();
   if (section === "diagnostics" && changed && byId("settings").open) void refreshDiagnostics();
   if (section === "status-editor" && (changed || !byId("settings").open)) resetStatusEditor();
   if (section === "templates") {
@@ -166,6 +171,13 @@ function captureSettingsSection() {
 function currentWidgetSettingsView() {
   const view = browserSettings.view;
   return view && browserSettings.section === "widgets" && isCurrentSettingsView(view) ? view : null;
+}
+
+let visibleSettingsWidget;
+function captureWidgetSettingsNavigation(widgetId) {
+  const inSection = captureSettingsSection();
+  const selection = visibleSettingsWidget;
+  return () => selection?.id === widgetId && selection === visibleSettingsWidget && inSection();
 }
 
 async function showSettings(section, opener) {
@@ -362,7 +374,7 @@ function buildSettingsDraft() {
   const document = structuredClone(browserSettings.baseline.document);
   document.name = valueOf("settings-workspace-name").trim();
   const width = Number(valueOf("settings-split-width"));
-  if (width !== currentSplitPercent(document.layout)) document.layout.splits.column = width * 10;
+  if (width !== currentSplitPercent(document.layout)) document.layout.splits.column = Math.round(width * 10);
   document.layout.split_view = byId("settings-split-view").checked;
   const paneWidgets = readPaneWidgets();
   if (document.pane_widgets || Object.values(paneWidgets).some((value) =>
@@ -551,6 +563,8 @@ function renderWidgetSettings() {
   const widgets = state?.document.widgets ?? [];
   const selected = Math.max(0, widgets.findIndex(({ id }) => id === browserSettings.widgetSelection));
   const widget = widgets[selected];
+  if (visibleSettingsWidget?.id !== widget?.id) visibleSettingsWidget = { id: widget?.id };
+  widgetSurfaces.syncWidgetActionProgress();
   picker.hidden = !widget;
   const choices = widgets.map(({ id, name }) => [id, name]);
   stableList(picker, JSON.stringify(choices), () => choices.map(([id, name]) => {
@@ -625,11 +639,13 @@ function renderWidgetSettings() {
       for (const action of definition.actions) {
         const elementAction = buttonActions.has(action.id);
         if (elementAction || action.id === primary) {
-          controls.append(button(action.label, () => void widgetSurfaces.invokeWidget(
+          controls.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
             widget.id, state.revision, elementAction ? action.id : null, browserSettings.workspace
-          ), "widget.activate"));
+          ), "widget.activate"), browserSettings.workspace));
         } else {
-          list.append(button(action.label, () => void widgetSurfaces.invokeWidget(widget.id, state.revision, action.id, browserSettings.workspace, true), "widget.invoke"));
+          list.append(widgetSurfaces.bindActionWorkspace(button(action.label, () => void widgetSurfaces.invokeWidget(
+            widget.id, state.revision, action.id, browserSettings.workspace, true
+          ), "widget.invoke"), browserSettings.workspace));
         }
       }
       if (list.children.length) {
@@ -1365,7 +1381,9 @@ document.addEventListener("workbench:grid", renderPaneWidgetSummary);
 
 function renderWorkspaceSurfaces() {
   renderSplitLayout();
-  widgetSurfaces.renderPinnedWidgets(workspaceId, cachedSettingsState(workspaceId), currentWidgetResultCache().results);
+  const state = cachedSettingsState(workspaceId);
+  widgetSurfaces.renderCargoShortcuts(activeWorkspace, state?.document.pane_widgets ?? {});
+  widgetSurfaces.renderPinnedWidgets(workspaceId, state, currentWidgetResultCache().results);
   renderPaneWidgetSummary();
 }
 

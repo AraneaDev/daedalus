@@ -20,12 +20,13 @@ fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
 }
 
 pub(super) fn fields(
-    settings: &SettingsDialog,
+    state: &AppState,
     dialog: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
     modal: Rect,
     scale: f32,
 ) -> NodeId {
+    let settings = &state.settings;
     dialog.set_bounds(bounds(modal));
     let layout = settings.layout(modal, scale);
     let nav_id = id(settings, 124);
@@ -63,6 +64,12 @@ pub(super) fn fields(
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
+    } else if let Some(message) = state.runner_forwarding_hint() {
+        let mut status = named(Role::Status, message);
+        status.set_live(Live::Polite);
+        status.set_bounds(bounds(layout.hint));
+        dialog.push_child(error_id);
+        nodes.push((error_id, status));
     }
     let controls = layout.controls;
     for &(control, rect) in &controls {
@@ -73,7 +80,7 @@ pub(super) fn fields(
 
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
-        let mut node = match control {
+        let mut node = match settings.cargo_shortcut_checked(control) {
             _ if settings.is_output_heading(control) => {
                 named(Role::Heading, settings.label(control))
             }
@@ -85,8 +92,20 @@ pub(super) fn fields(
                 text.set_value(settings.label(control));
                 text
             }
-            field if field.field_label().is_some() => {
-                let label = field.field_label().unwrap();
+            Some(checked) => {
+                let mut checkbox = named(Role::CheckBox, settings.label(control));
+                checkbox.set_toggled(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+                if enabled {
+                    checkbox.add_action(Action::Click);
+                }
+                checkbox
+            }
+            None if control.field_label().is_some() => {
+                let label = control.field_label().unwrap();
                 let mut field = if enabled {
                     editable_field(
                         &label,
@@ -224,6 +243,49 @@ mod tests {
     fn click(state: &mut AppState, control: Control) -> Option<SettingsAction> {
         let req = request(&state.settings, control, Action::Click, None);
         settings_action(state, &req)
+    }
+
+    #[test]
+    fn pane_widget_settings_expose_close_and_stable_cargo_checkboxes() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.cargo_shortcuts_available = true;
+        click(&mut state, Control::WidgetsPage);
+        for checked in [true, false] {
+            let tree = crate::accessibility::tree(&state, 1024., 760., 1.);
+            let close = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Close"))
+                .unwrap();
+            let (_, toggle) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::CheckBox && node.label() == Some("Show Cargo Test")
+                })
+                .unwrap();
+            assert!(close.1.bounds().unwrap().y0 < toggle.bounds().unwrap().y0);
+            assert_eq!(
+                toggle.toggled(),
+                Some(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            );
+            assert!(click(&mut state, Control::CargoTestShortcut).is_some());
+            let close = ActionRequest {
+                target_node: close.0,
+                target_tree: TreeId::ROOT,
+                action: Action::Click,
+                data: None,
+            };
+            assert!(matches!(
+                settings_action(&mut state, &close),
+                Some(SettingsAction::Cancel)
+            ));
+        }
     }
 
     fn set(state: &mut AppState, control: Control, value: &str) {

@@ -48,26 +48,26 @@ impl<'a> WidgetLane<'a> {
         else {
             return false;
         };
-        let status = match request.as_ref() {
-            ClientMessage::PreviewWidget { .. } => Some("Running widget preview…"),
+        let (manual, status) = match request.as_ref() {
+            ClientMessage::PreviewWidget { .. } => (true, Some("Running widget preview…")),
             ClientMessage::GetWidgetResults {
                 refresh: Some(_), ..
-            } => Some("Refreshing widget…"),
+            } => (true, Some("Refreshing widget…")),
             ClientMessage::InvokeWidgetAction { .. } | ClientMessage::ActivateWidget { .. } => {
-                Some("Running widget action…")
+                (true, None)
             }
-            ClientMessage::GetWidgetResults { refresh: None, .. } => None,
+            ClientMessage::GetWidgetResults { refresh: None, .. } => (false, None),
             _ => return false,
         };
 
         if self.has_jobs() {
-            match status {
-                None => return true,
-                Some(_) if self.polling => {
+            match manual {
+                false => return true,
+                true if self.polling => {
                     // A user-requested operation takes precedence over an observation.
                     self.jobs = JoinSet::new();
                 }
-                Some(_) => {
+                true => {
                     self.sink.emit(UiEvent::Workbench {
                         workspace_id: *workspace_id,
                         operation: operation.clone(),
@@ -83,7 +83,7 @@ impl<'a> WidgetLane<'a> {
                 is_error: false,
             });
         }
-        self.polling = status.is_none();
+        self.polling = !manual;
         let workspace_id = *workspace_id;
         let operation = operation.clone();
         let request = prepare((**request).clone());
@@ -96,7 +96,7 @@ impl<'a> WidgetLane<'a> {
             let response =
                 background_rpc::request(&endpoint, auth_token.as_deref(), "widget", request).await;
             // Polling is advisory. A failed poll will be retried by the controller.
-            if status.is_some() || response.is_ok() {
+            if manual || response.is_ok() {
                 sink.emit(UiEvent::Workbench {
                     workspace_id,
                     operation,

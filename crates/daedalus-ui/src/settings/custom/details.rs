@@ -9,7 +9,9 @@ const ACTION_PAGE_SIZE: usize = 8;
 impl SettingsDialog {
     pub(super) fn detail_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages];
-        self.append_detail_rows(&mut rows);
+        if self.inline_widget_output().is_none() {
+            self.append_detail_rows(&mut rows);
+        }
         let actions = self.detail_actions();
         let columns = if self
             .selected_widget_definition()
@@ -32,6 +34,9 @@ impl SettingsDialog {
             rows.push(vec![CustomActionPrev, CustomActionNext]);
         }
         rows.push(vec![CustomRefresh, CustomEdit]);
+        if self.inline_widget_output().is_some() {
+            self.append_detail_rows(&mut rows);
+        }
         rows.push(vec![CustomBack, Cancel]);
         rows
     }
@@ -173,7 +178,7 @@ impl SettingsDialog {
     }
 
     pub(crate) fn output_row(&self, index: usize) -> Option<OutputRow<'_>> {
-        if !self.is_standalone_output() {
+        if !self.is_standalone_output() && self.inline_widget_output().is_none() {
             return None;
         }
         self.output_rows().nth(index)
@@ -184,7 +189,7 @@ impl SettingsDialog {
     }
 
     fn detail_line(&self, index: usize) -> Option<String> {
-        if self.is_standalone_output() {
+        if self.is_standalone_output() || self.inline_widget_output().is_some() {
             return self.output_row(index).map(|row| match row {
                 OutputRow::Metadata(label, value) => format!("{label} · {value}"),
                 OutputRow::Heading(text) | OutputRow::Code(text) => text.to_owned(),
@@ -222,7 +227,7 @@ impl SettingsDialog {
     }
 
     pub(in crate::settings) fn detail_line_count(&self) -> usize {
-        if self.is_standalone_output() {
+        if self.is_standalone_output() || self.inline_widget_output().is_some() {
             return self.output_rows().count();
         }
         if self.custom.sharing {
@@ -239,7 +244,7 @@ impl SettingsDialog {
     }
 
     pub(in crate::settings) fn detail_page_size(&self) -> usize {
-        if self.is_standalone_output() {
+        if self.is_standalone_output() || self.inline_widget_output().is_some() {
             20
         } else if self.custom.sharing {
             6

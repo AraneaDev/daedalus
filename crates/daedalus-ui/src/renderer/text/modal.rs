@@ -5,16 +5,20 @@ use super::{
     MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout, label_with_trailing_detail,
     truncate_left_with_ellipsis,
 };
+use crate::layout::TerminalTool;
 use crate::layout::overlays::{
     action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
-    command_palette_query_rect, picker_content_scale, picker_item_rect, preset_picker_layout,
-    search_controls, worktree_button_rects, worktree_content_scale, worktree_input_rect,
-    worktree_modal_rect,
+    command_palette_query_rect, modal_choice_box, picker_content_scale, picker_item_rect,
+    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
+    worktree_input_rect, worktree_modal_rect,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::state::{AgentPreset, FailureRecipients, GlobalCommand, SearchState};
+use crate::state::{
+    AgentPreset, FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
+    WorkspaceLaunchAction,
+};
 use crate::theme;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -23,19 +27,84 @@ enum PickerKind {
     Action,
     Global,
     Sessions,
+    TerminalActions,
+    SavedRunners,
+    WorkspaceActions,
     Recipient,
 }
 
+fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
+    match action {
+        TerminalMenuAction::Tool(tool) => match tool {
+            TerminalTool::Find => WorkbenchIcon::Search,
+            TerminalTool::Older => WorkbenchIcon::History,
+            TerminalTool::Live => WorkbenchIcon::LiveOutput,
+            TerminalTool::TakeSize => WorkbenchIcon::TakeSize,
+            TerminalTool::Actions => WorkbenchIcon::TerminalActions,
+        },
+        TerminalMenuAction::Interrupt => WorkbenchIcon::Interrupt,
+        TerminalMenuAction::Copy => WorkbenchIcon::Copy,
+        TerminalMenuAction::Paste => WorkbenchIcon::Clipboard,
+        TerminalMenuAction::AgentPresets => WorkbenchIcon::Settings,
+        TerminalMenuAction::InspectFailure => WorkbenchIcon::Warning,
+        TerminalMenuAction::Close => WorkbenchIcon::Close,
+    }
+}
+
+fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
+    match action {
+        SessionAction::Launch { .. } | SessionAction::RunSavedRunner { .. } => {
+            WorkbenchIcon::Launch
+        }
+        SessionAction::Stop(..) => WorkbenchIcon::Close,
+        SessionAction::ViewFailure(..) => WorkbenchIcon::Warning,
+        SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
+        SessionAction::Workspace { action, .. } => match action {
+            WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
+            WorkspaceLaunchAction::RunTests | WorkspaceLaunchAction::ProjectActions => {
+                WorkbenchIcon::Launch
+            }
+            WorkspaceLaunchAction::Settings => WorkbenchIcon::Settings,
+            WorkspaceLaunchAction::Sharing => WorkbenchIcon::Sharing,
+            WorkspaceLaunchAction::Worktrees => WorkbenchIcon::Branch,
+            WorkspaceLaunchAction::Status | WorkspaceLaunchAction::Diagnostics => {
+                WorkbenchIcon::Activity
+            }
+            WorkspaceLaunchAction::Close => WorkbenchIcon::Close,
+        },
+    }
+}
+
 impl PickerKind {
-    fn header(self, modal: Rect, theme: &Theme, device_scale: f32) -> [ChromeLineSpec<'static>; 2] {
+    fn icon(&self) -> WorkbenchIcon {
+        match self {
+            Self::Preset | Self::Action | Self::SavedRunners | Self::WorkspaceActions => {
+                WorkbenchIcon::Launch
+            }
+            Self::Global => WorkbenchIcon::CommandSearch,
+            Self::Sessions => WorkbenchIcon::Split,
+            Self::TerminalActions => WorkbenchIcon::TerminalActions,
+            Self::Recipient => WorkbenchIcon::Forward,
+        }
+    }
+
+    fn header(
+        &self,
+        modal: Rect,
+        theme: &Theme,
+        device_scale: f32,
+    ) -> [ChromeLineSpec<'static>; 2] {
         let s = picker_content_scale(modal, device_scale);
         let font_scale = s / device_scale;
         let (title, hint) = match self {
             Self::Preset if s < device_scale => ("Add agent", "Enter · Shift+Enter replaces"),
             Self::Preset => ("Add agent", "Enter adds · Shift+Enter replaces"),
-            Self::Action => ("Workspace actions", "↑↓ choose · Enter runs · Esc"),
+            Self::Action => ("Project actions", "↑↓ choose · Enter runs · Esc"),
             Self::Global => ("Command palette", "Search commands"),
             Self::Sessions => ("Workspace sessions", "↑↓ choose · Enter confirms · Esc"),
+            Self::TerminalActions => ("Terminal actions", "↑↓ choose · Enter confirms · Esc"),
+            Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
+            Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
         };
         [
@@ -95,9 +164,24 @@ impl TextRenderer {
     }
 
     fn build_picker_header(&mut self, modal: Rect, theme: &Theme, kind: PickerKind) {
-        for line in kind.header(modal, theme, self.scale_factor) {
-            self.push_modal_line(line);
-        }
+        let [title, hint] = kind.header(modal, theme, self.scale_factor);
+        let scale = picker_content_scale(modal, self.scale_factor);
+        self.push_picker_title(title, kind.icon(), scale);
+        self.push_modal_line(hint);
+    }
+
+    fn push_picker_title(&mut self, title: ChromeLineSpec<'_>, icon: WorkbenchIcon, scale: f32) {
+        self.modal_icon(
+            icon,
+            Rect::new(title.left, title.top, 14. * scale, 20. * scale),
+            14. * scale,
+            title.color,
+        );
+        self.push_modal_line(ChromeLineSpec {
+            left: title.left + 21. * scale,
+            max_w: (title.max_w - 21. * scale).max(1.),
+            ..title
+        });
     }
 
     pub(super) fn build_failure_recipient_items(
@@ -159,7 +243,7 @@ impl TextRenderer {
         let s = self.scale_factor;
         let palette = state.action_palette.open;
         let sessions = state.action_palette.session_actions.as_deref();
-        let actions = state.active_actions();
+        let actions = &state.action_palette.manifest_actions;
         let global = state.action_palette.global;
         let commands = &state.action_palette.commands;
         let (modal, visible) = if palette {
@@ -176,6 +260,12 @@ impl TextRenderer {
 
         let kind = if global {
             PickerKind::Global
+        } else if state.action_palette.is_saved_runner_picker() {
+            PickerKind::SavedRunners
+        } else if state.action_palette.is_workspace_actions_picker() {
+            PickerKind::WorkspaceActions
+        } else if state.action_palette.is_terminal_actions_picker() {
+            PickerKind::TerminalActions
         } else if sessions.is_some() {
             PickerKind::Sessions
         } else if palette {
@@ -187,13 +277,17 @@ impl TextRenderer {
         let s = picker_content_scale(modal, self.scale_factor);
         let font_scale = s / self.scale_factor;
         if global {
-            self.push_modal_line(ChromeLineSpec {
-                left: modal.x + 12. * s,
-                top: modal.y + 3. * s,
-                font_size_logical: 14. * font_scale,
-                line_height_logical: 20. * font_scale,
-                ..title
-            });
+            self.push_picker_title(
+                ChromeLineSpec {
+                    left: modal.x + 12. * s,
+                    top: modal.y + 3. * s,
+                    font_size_logical: 14. * font_scale,
+                    line_height_logical: 20. * font_scale,
+                    ..title
+                },
+                kind.icon(),
+                s,
+            );
             let query_rect = command_palette_query_rect(modal, self.scale_factor);
             let text_x = query_rect.x + 24. * s;
             let max_w = (query_rect.right() - text_x - 8. * s).max(0.);
@@ -231,22 +325,7 @@ impl TextRenderer {
                 bold: false,
             });
         } else {
-            let indent = if !palette {
-                self.modal_icon(
-                    WorkbenchIcon::Launch,
-                    Rect::new(title.left, title.top, 14.0 * s, 20.0 * s),
-                    14.0 * s,
-                    theme.text_primary,
-                );
-                20.0 * s
-            } else {
-                0.0
-            };
-            self.push_modal_line(ChromeLineSpec {
-                left: title.left + indent,
-                max_w: (title.max_w - indent).max(1.0),
-                ..title
-            });
+            self.push_picker_title(title, kind.icon(), s);
             self.push_modal_line(hint);
         }
 
@@ -295,17 +374,46 @@ impl TextRenderer {
                     AgentPreset::ALL[idx].label().to_owned(),
                 )
             };
+            let session_action = sessions.and_then(|rows| rows.get(idx));
+            let terminal_action = match session_action {
+                Some(SessionAction::Terminal { action, .. }) => Some(*action),
+                _ => None,
+            };
             let icon = if global {
                 match commands[idx] {
                     GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
                     GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
+                    GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
                     GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
+                    GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
+                        Some(WorkbenchIcon::Split)
+                    }
+                    GlobalCommand::ResizeTerminalSplits
+                    | GlobalCommand::TakeTerminalResizeOwnership => Some(WorkbenchIcon::TakeSize),
+                    GlobalCommand::PreviousWorkspace => Some(WorkbenchIcon::ChevronLeft),
+                    GlobalCommand::NextWorkspace => Some(WorkbenchIcon::ChevronRight),
+                    GlobalCommand::ToggleWorkspaceSidebar => Some(WorkbenchIcon::Folder),
+                    GlobalCommand::RunTests => Some(WorkbenchIcon::Launch),
+                    GlobalCommand::ForwardControlK => Some(WorkbenchIcon::Forward),
                     GlobalCommand::SearchTerminal => Some(WorkbenchIcon::Search),
+                    GlobalCommand::ShowImagePreview => Some(WorkbenchIcon::Image),
                     GlobalCommand::CloseTerminal => Some(WorkbenchIcon::Close),
-                    _ => None,
+                    GlobalCommand::SwitchTheme(crate::theme::ThemeName::DaedalusDark) => {
+                        Some(WorkbenchIcon::Moon)
+                    }
+                    GlobalCommand::SwitchTheme(_) => Some(WorkbenchIcon::Sun),
                 }
             } else {
-                None
+                session_action
+                    .map(session_action_icon)
+                    .or_else(|| palette.then_some(WorkbenchIcon::Launch))
+            };
+            let ink = if terminal_action == Some(TerminalMenuAction::Close) {
+                theme.status_err
+            } else if selected {
+                theme.text_primary
+            } else {
+                theme.text_muted
             };
             if let Some(icon) = icon {
                 let area = Rect::new(
@@ -314,7 +422,16 @@ impl TextRenderer {
                     14.0 * s,
                     item_rect.height,
                 );
-                self.modal_icon(icon, area, 14.0 * s, theme.text_muted);
+                self.modal_icon(
+                    icon,
+                    area,
+                    14.0 * s,
+                    if terminal_action.is_some() {
+                        ink
+                    } else {
+                        theme.text_muted
+                    },
+                );
             }
             let inset = if icon.is_some() { 30.0 } else { 10.0 } * s;
             self.push_modal_line(ChromeLineSpec {
@@ -325,11 +442,7 @@ impl TextRenderer {
                 bounds: item_rect,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                color: if selected {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                },
+                color: ink,
                 bold: false,
             });
         }
@@ -484,6 +597,10 @@ impl TextRenderer {
                 },
             ),
         ] {
+            if rect == create {
+                self.modal_icon_button(label, rect, WorkbenchIcon::Branch, s, color);
+                continue;
+            }
             self.push_modal_button(ChromeLineSpec {
                 text: label,
                 left: rect.x + 8.0 * s,
@@ -536,21 +653,43 @@ impl TextRenderer {
             bold: false,
         });
 
-        let summary_line = match &cm.branch {
-            Some(branch) => format!("{}  ({branch})", cm.workspace_name),
-            None => cm.workspace_name.clone(),
-        };
+        let inset = if metrics.compact { 8. } else { 16. } * s;
+        let line = if metrics.compact { 12. } else { 16. };
+        let left = modal.x + inset;
+        let top = modal.y + (metrics.header_height + if metrics.compact { 0. } else { 8. }) * s;
+        let width = (modal.width - 2. * inset).max(0.);
         self.push_modal_line(ChromeLineSpec {
-            text: &summary_line,
-            left: modal.x + 16.0 * s,
-            top: modal.y + (metrics.header_height + if metrics.compact { 0.0 } else { 8.0 }) * s,
-            max_w: (modal.width - 32.0 * s).max(1.0),
-            bounds: modal,
-            font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            text: &cm.workspace_name,
+            left,
+            top,
+            max_w: width,
+            bounds: Rect::new(left, top, width, line * s),
+            font_size_logical: if metrics.compact { 11. } else { 14. } * font_scale,
+            line_height_logical: line * font_scale,
             color: theme.text_primary,
             bold: false,
         });
+        if let Some(branch) = &cm.branch {
+            let branch_top = top + line * s;
+            if let Some(item) = self.build_chrome_text_in_family(
+                ChromeLineSpec {
+                    text: branch,
+                    left,
+                    top: branch_top,
+                    max_w: width,
+                    bounds: Rect::new(left, branch_top, width, line * s),
+                    font_size_logical: if metrics.compact { 10. } else { 12. } * font_scale,
+                    line_height_logical: line * font_scale,
+                    color: theme.branch_accent.unwrap_or(theme.text_muted),
+                    bold: false,
+                },
+                false,
+                false,
+                glyphon::Family::Monospace,
+            ) {
+                self.modal_items.push(item);
+            }
+        }
 
         if cm.is_dirty {
             let warn_rect = close_modal_dirty_banner_rect(modal, dpi);
@@ -573,20 +712,38 @@ impl TextRenderer {
 
         let mut push_checkbox_text =
             |rect: Rect, checked: Option<bool>, label: &str, color: theme::Rgba| {
-                let line = match checked {
-                    Some(true) => format!("[x] {label}"),
-                    Some(false) => format!("[ ] {label}"),
-                    None => label.to_owned(),
+                let left = if let Some(checked) = checked {
+                    let square = modal_choice_box(rect, s);
+                    if checked {
+                        self.push_modal_button(ChromeLineSpec {
+                            text: "✓",
+                            left: square.x,
+                            top: square.y,
+                            max_w: square.width,
+                            bounds: square,
+                            font_size_logical: 12. * font_scale,
+                            line_height_logical: 16. * font_scale,
+                            color,
+                            bold: false,
+                        });
+                    }
+                    square.right() + 8. * s
+                } else {
+                    rect.x
                 };
                 self.push_modal_line(ChromeLineSpec {
-                    text: &line,
-                    left: rect.x + 10.0 * s,
-                    top: rect.y + (rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                    max_w: (rect.width - 20.0 * s).max(1.0),
+                    text: label,
+                    left,
+                    top: rect.y + (rect.height - 16. * s) * 0.5,
+                    max_w: (rect.right() - left).max(0.),
                     bounds: rect,
-                    font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-                    color,
+                    font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
+                    line_height_logical: 16. * font_scale,
+                    color: if checked.is_some() {
+                        theme.text_primary
+                    } else {
+                        color
+                    },
                     bold: false,
                 });
             };
@@ -596,7 +753,7 @@ impl TextRenderer {
             compose_rect,
             (!cm.compose_teardown_unavailable).then_some(cm.compose_down),
             if !cm.compose_teardown_unavailable {
-                "Stop Docker Compose (c)"
+                "Stop Compose services (c)"
             } else {
                 "Compose teardown unavailable"
             },
@@ -611,7 +768,7 @@ impl TextRenderer {
             push_checkbox_text(
                 wt_rect,
                 Some(cm.remove_worktree),
-                "Remove git worktree (w)",
+                "Remove Git worktree (w)",
                 if cm.remove_worktree {
                     theme.status_busy
                 } else {
@@ -656,23 +813,19 @@ impl TextRenderer {
         });
 
         let confirm_rect = close_modal_confirm_rect(modal, dpi);
-        self.push_modal_button(ChromeLineSpec {
-            text: if cm.submitting {
+        self.modal_icon_button(
+            if cm.submitting {
                 "Closing…"
             } else if metrics.compact {
                 "Close"
             } else {
                 "Close workspace"
             },
-            left: confirm_rect.x + button_pad,
-            top: confirm_rect.y + (confirm_rect.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-            max_w: (confirm_rect.width - 2.0 * button_pad).max(1.0),
-            bounds: confirm_rect,
-            font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
-            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-            color: theme.status_err,
-            bold: false,
-        });
+            confirm_rect,
+            WorkbenchIcon::Close,
+            s,
+            theme.status_err,
+        );
 
         if metrics.compact || cm.submitting {
             return;
@@ -723,27 +876,38 @@ impl TextRenderer {
             (modal.width - 2. * inset).max(0.),
             (cancel.y - content_top - 5. * s).max(0.),
         );
-        let summary = "The daemon will stop this terminal’s process.";
-        let detail = state.closing_terminal_label();
-        let text = detail
-            .as_ref()
-            .map_or_else(|| summary.to_owned(), |label| format!("{summary}\n{label}"));
-        if let Some(item) = self.build_chrome_text(
-            ChromeLineSpec {
-                text: &text,
-                top: content.y,
-                left: content.x,
-                max_w: content.width,
-                bounds: content,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
-                color: theme.text_primary,
-                bold: false,
-            },
-            false,
-            true,
-        ) {
-            self.modal_items.push(item);
+        let line = 16. * s;
+        let mut top = content.y;
+        for (text, color) in
+            std::iter::once((state.closing_terminal_notice().to_owned(), theme.text_muted)).chain(
+                state
+                    .closing_terminal_label()
+                    .map(|label| (label, theme.text_primary)),
+            )
+        {
+            if let Some(item) = self.build_chrome_text(
+                ChromeLineSpec {
+                    text: &text,
+                    top,
+                    left: content.x,
+                    max_w: content.width,
+                    bounds: Rect::new(
+                        content.x,
+                        top,
+                        content.width,
+                        (content.bottom() - top).max(0.),
+                    ),
+                    font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
+                    line_height_logical: 16. * font_scale,
+                    color,
+                    bold: false,
+                },
+                false,
+                true,
+            ) {
+                top += (item.buffer.layout_runs().count() as f32 * line) + 3. * s;
+                self.modal_items.push(item);
+            }
         }
         let enabled = state
             .terminal_close_modal
@@ -761,17 +925,35 @@ impl TextRenderer {
                 },
             ),
         ] {
-            self.push_modal_button(ChromeLineSpec {
+            let icon_space = if text == "Close terminal" && rect.width >= 112. * s {
+                20. * s
+            } else {
+                0.
+            };
+            let label_rect = Rect::new(
+                rect.x + icon_space,
+                rect.y,
+                rect.width - icon_space,
+                rect.height,
+            );
+            let label = ChromeLineSpec {
                 text,
-                left: rect.x,
+                left: label_rect.x,
                 top: rect.y,
-                max_w: rect.width - 4. * s,
-                bounds: rect,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                max_w: label_rect.width - 4. * s,
+                bounds: label_rect,
+                font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
                 color,
                 bold: false,
-            });
+            };
+            if let Some(item) = self.build_chrome_item(label, true) {
+                if icon_space > 0. {
+                    let icon = Rect::new(item.left - icon_space, rect.y, 14. * s, rect.height);
+                    self.modal_icon(WorkbenchIcon::Close, icon, 14. * s, color);
+                }
+                self.modal_items.push(item);
+            }
         }
     }
 
@@ -801,17 +983,24 @@ impl TextRenderer {
             (decline.y - target_top - 8.0 * s).max(0.0),
         );
         let font_scale = s / self.scale_factor;
-        for (text, top, color, bold) in [
-            (title.as_str(), modal.y + 5.0 * s, theme.text_primary, false),
-            (prompt.requester_label(), body_top, theme.text_muted, false),
+        let title_top = modal.y + 5. * s;
+        self.modal_icon(
+            WorkbenchIcon::Warning,
+            Rect::new(modal.x + pad, title_top, 14. * s, 20. * s),
+            14. * s,
+            theme.text_primary,
+        );
+        for (text, top, color, indent) in [
+            (title.as_str(), title_top, theme.text_primary, 21. * s),
+            (prompt.requester_label(), body_top, theme.text_muted, 0.),
         ] {
             self.push_modal_line(ChromeLineSpec {
                 text,
                 top,
                 color,
-                bold,
-                left: modal.x + pad,
-                max_w: inner_width,
+                bold: false,
+                left: modal.x + pad + indent,
+                max_w: (inner_width - indent).max(1.),
                 bounds: modal,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
@@ -871,22 +1060,20 @@ impl TextRenderer {
                 });
             }
         }
-        for (text, rect, color) in [
-            ("Decline", decline, theme.text_primary),
-            ("Approve", approve, theme.border_focused),
-        ] {
-            self.push_modal_button(ChromeLineSpec {
-                text,
-                left: rect.x,
-                top: rect.y,
-                max_w: rect.width - 4.0 * s,
-                bounds: rect,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
-                color,
-                bold: false,
-            });
-        }
+        self.modal_icon_button(
+            "Decline",
+            decline,
+            WorkbenchIcon::Close,
+            s,
+            theme.text_primary,
+        );
+        self.modal_icon_button(
+            "Approve",
+            approve,
+            WorkbenchIcon::Check,
+            s,
+            theme.border_focused,
+        );
     }
 
     pub(super) fn build_search_bar_items(

@@ -32,7 +32,156 @@ fn runner() -> Assignment {
 }
 
 #[test]
+fn split_session_tabs_follow_focus_and_switch_between_same_role_terminals() {
+    let mut ws = workspace("Split sessions");
+    let mut another_agent = ws.panes[0].clone();
+    another_agent.id = PaneId::new();
+    let target = another_agent.id;
+    ws.panes.push(another_agent);
+    let runner = ws
+        .panes
+        .iter()
+        .find(|pane| pane.role == PaneRole::Runner)
+        .unwrap()
+        .id;
+    let workspace = ws.id;
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .select_session(workspace, PaneRole::Runner, runner);
+    w.app.state.zoomed = false;
+    for scale in [1, 2] {
+        let metrics = metrics(1440, scale);
+        let layout = w.app.layout_for(metrics);
+        let tab = layout
+            .named_tabs
+            .iter()
+            .find(|tab| tab.kind.session() == Some(target))
+            .unwrap();
+        let runner_header = layout.pane(PaneRole::Runner).unwrap().header;
+        assert_eq!(tab.rect.y, runner_header.y);
+        assert!(tab.rect.right() <= layout.terminal_tools[0].1.x);
+        click(&mut w.app, metrics, tab.rect);
+        assert_eq!(w.app.state.focused_pane_id(), Some(target));
+        let active = w.app.layout_for(metrics);
+        assert!(
+            active
+                .named_tabs
+                .iter()
+                .all(|tab| tab.rect.y == active.pane(PaneRole::Agent).unwrap().header.y)
+        );
+        assert_eq!(w.app.state.pane_id_for_role(PaneRole::Runner), Some(runner));
+        w.app
+            .state
+            .select_session(workspace, PaneRole::Runner, runner);
+    }
+    w.app
+        .state
+        .select_session(workspace, PaneRole::Agent, target);
+    let active = w.app.state.panes.get_mut(&target).unwrap();
+    active.summary.agent_state = Some(daedalus_proto::AgentState::Thinking);
+    active.requested_scroll_offset = 1;
+    let narrow = w.app.layout_for(metrics(320, 1));
+    let selected = narrow
+        .named_tabs
+        .iter()
+        .find(|tab| tab.kind.session() == Some(target))
+        .unwrap();
+    assert!(selected.rect.width >= 36., "{:?}", selected.rect);
+    assert!(
+        narrow
+            .terminal_tools
+            .iter()
+            .any(|(tool, _)| *tool == daedalus_ui::layout::TerminalTool::Actions)
+    );
+}
+
+#[test]
+fn saved_runner_picker_starts_only_the_reviewed_keyboard_choice() {
+    use winit::keyboard::KeyCode;
+
+    let press = |w: &mut Workbench, code, key| {
+        w.app.key_pressed(code, &Key::Named(key), None, false);
+    };
+    let unit = Assignment {
+        id: "unit".into(),
+        name: "Unit tests".into(),
+        ..runner()
+    };
+    let integration = Assignment {
+        id: "integration".into(),
+        name: "Integration tests".into(),
+        argv: vec!["cargo".into(), "test".into(), "--test".into(), "api".into()],
+        ..runner()
+    };
+    let mut ws = workspace("Saved runners");
+    let id = ws.id;
+    ws.setup = Some(vec![unit.clone(), integration.clone()]);
+    let mut w = Workbench::new();
+    w.app.project_setups.set_daemon_backed(true);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    assert_eq!(w.app.state.active_test_workspace(), Some(id));
+
+    w.app.handle_ui_action(UiAction::RunTests);
+    assert_eq!(w.app.state.palette_len(), 2);
+    assert!(w.idle());
+    let tree = crate::accessibility::workbench_tree(
+        &w.app.state,
+        320.,
+        460.,
+        1.,
+        &mut w.app.terminal_controls,
+    );
+    let focused = tree
+        .nodes
+        .iter()
+        .find(|(node, _)| *node == tree.focus)
+        .unwrap();
+    assert_eq!(focused.1.label(), Some("Unit tests"));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == accesskit::Role::Dialog
+                && node.label() == Some("Saved runners"))
+    );
+    press(&mut w, KeyCode::Escape.into(), NamedKey::Escape);
+    assert!(w.idle() && !w.app.state.action_palette.open);
+
+    w.app.handle_ui_action(UiAction::RunTests);
+    press(&mut w, KeyCode::ArrowDown.into(), NamedKey::ArrowDown);
+    press(&mut w, KeyCode::Enter.into(), NamedKey::Enter);
+    assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+        workspace_id, assignment, launch: AssignmentLaunch::ReviewedRunner, ..
+    } if workspace_id == id && assignment == integration));
+
+    w.app.handle_ui_action(UiAction::RunTests);
+    press(&mut w, KeyCode::ArrowDown.into(), NamedKey::ArrowDown);
+    let changed = Assignment {
+        argv: vec!["cargo".into(), "test".into(), "--release".into()],
+        ..integration
+    };
+    w.app
+        .project_setups
+        .workspace_changed(id, vec![unit.clone(), changed]);
+    press(&mut w, KeyCode::Enter.into(), NamedKey::Enter);
+    assert!(w.idle());
+
+    w.app
+        .project_setups
+        .workspace_changed(id, vec![unit.clone()]);
+    w.app.handle_ui_action(UiAction::RunTests);
+    assert!(!w.app.state.action_palette.open);
+    assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+        workspace_id, assignment, launch: AssignmentLaunch::SavedRunner, ..
+    } if workspace_id == id && assignment == unit));
+}
+
+#[test]
 fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
+    use winit::keyboard::KeyCode;
+
     let mut w = Workbench::new();
     let mut ws = workspace("Sessions project");
     ws.panes.truncate(1);
@@ -40,6 +189,16 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
     let id = ws.id;
     let runner = runner();
     ws.setup = Some(vec![runner.clone()]);
+    ws.manifest = Some(daedalus_proto::WorkspaceManifest {
+        actions: vec![daedalus_proto::CustomAction {
+            id: "format".into(),
+            label: "Format sources".into(),
+            target: PaneRole::Agent,
+            command: "format".into(),
+            shortcut: None,
+        }],
+        ..Default::default()
+    });
     w.app.project_setups.set_daemon_backed(true);
     w.app.project_setups.absorb(std::slice::from_ref(&ws));
     w.app.state.set_workspaces(vec![ws]);
@@ -57,7 +216,55 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
         assert!(layout.layout_button.is_none());
         click(&mut w.app, metrics, launch);
         assert!(!w.app.state.settings.open);
+        let rows: Vec<_> = w
+            .app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|action| action.label())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Launch or stop sessions",
+                "Run saved tests",
+                "Project actions",
+                "Workspace settings",
+                "Worktrees",
+                "Manage status",
+                "Diagnostics",
+                "Close workspace",
+            ]
+        );
+        let (menu, _) = action_palette_layout(
+            metrics.size.width as f32,
+            metrics.size.height as f32,
+            metrics.scale_factor,
+            rows.len(),
+            0,
+        );
+        click(
+            &mut w.app,
+            metrics,
+            picker_item_rect(menu, 0, metrics.scale_factor),
+        );
         assert_eq!(w.app.state.palette_len(), 2);
+        w.app.key_pressed(
+            KeyCode::Escape.into(),
+            &Key::Named(NamedKey::Escape),
+            None,
+            false,
+        );
+        assert_eq!(w.app.state.palette_len(), rows.len());
+        assert_eq!(w.app.state.action_palette.selected_index, 0);
+        click(
+            &mut w.app,
+            metrics,
+            picker_item_rect(menu, 0, metrics.scale_factor),
+        );
         let (modal, _) = action_palette_layout(
             metrics.size.width as f32,
             metrics.size.height as f32,
@@ -100,6 +307,109 @@ fn workbench_launch_opens_saved_sessions_and_stops_live_panes_without_saving() {
             if workspace_id == id && assignment == runner
     ));
     assert!(w.idle());
+}
+
+#[test]
+fn project_actions_escape_reopens_the_parent_only_when_opened_from_launch() {
+    use winit::keyboard::{KeyCode, ModifiersState};
+
+    let press = |w: &mut Workbench, code, key| {
+        w.app.key_pressed(code, &Key::Named(key), None, false);
+    };
+    let mut ws = workspace("Project actions");
+    let target = ws.id;
+    ws.manifest = Some(daedalus_proto::WorkspaceManifest {
+        actions: vec![daedalus_proto::CustomAction {
+            id: "format".into(),
+            label: "Format sources".into(),
+            target: PaneRole::Agent,
+            command: "format".into(),
+            shortcut: None,
+        }],
+        ..Default::default()
+    });
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.handle_ui_action(UiAction::OpenWorkspaceActions);
+    press(&mut w, KeyCode::ArrowDown.into(), NamedKey::ArrowDown);
+    press(&mut w, KeyCode::Enter.into(), NamedKey::Enter);
+    assert_eq!(w.app.state.palette_len(), 1);
+    press(&mut w, KeyCode::Escape.into(), NamedKey::Escape);
+    assert!(w.app.state.action_palette.is_workspace_actions_picker());
+    assert_eq!(w.app.state.action_palette.selected_index, 1);
+    press(&mut w, KeyCode::Enter.into(), NamedKey::Enter);
+    press(&mut w, KeyCode::Enter.into(), NamedKey::Enter);
+    assert!(
+        matches!(w.command(), UiCommand::RunWorkspaceAction { workspace_id, action_id }
+        if workspace_id == target && action_id == "format")
+    );
+
+    let primary = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    w.app.modifiers = primary | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::KeyA.into(),
+        &Key::Character("A".into()),
+        None,
+        false,
+    );
+    w.app.modifiers = ModifiersState::empty();
+    assert!(w.app.state.action_palette.open);
+    assert_eq!(w.app.state.palette_len(), 1);
+    press(&mut w, KeyCode::Escape.into(), NamedKey::Escape);
+    assert!(!w.app.state.action_palette.open && w.idle());
+}
+
+#[test]
+fn project_action_confirmation_revalidates_the_displayed_manifest_action() {
+    fn manifest(app: &mut DaedalusApp) -> &mut Vec<daedalus_proto::CustomAction> {
+        &mut app
+            .state
+            .active_workspace_mut()
+            .unwrap()
+            .manifest
+            .as_mut()
+            .unwrap()
+            .actions
+    }
+
+    let mut ws = workspace("Manifest refresh");
+    let workspace_id = ws.id;
+    ws.manifest = Some(daedalus_proto::WorkspaceManifest {
+        actions: ["format", "lint"]
+            .into_iter()
+            .map(|name| daedalus_proto::CustomAction {
+                id: name.into(),
+                label: name.into(),
+                target: PaneRole::Agent,
+                command: name.into(),
+                shortcut: None,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![ws]);
+
+    w.app.handle_ui_action(UiAction::ToggleActionPalette);
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    manifest(&mut w.app).swap(0, 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::RunWorkspaceAction { workspace_id: target, action_id }
+        if target == workspace_id && action_id == "lint")
+    );
+
+    w.app.handle_ui_action(UiAction::OpenWorkspaceActions);
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    manifest(&mut w.app)[0].command = "updated-lint".into();
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.idle());
+    assert!(w.app.state.toast.as_ref().unwrap().0.contains("changed"));
 }
 
 #[test]
@@ -296,6 +606,57 @@ fn late_agent_launch_keeps_a_newer_agent_tab_selected() {
             w.app.state.focused_pane_id(),
             Some(if navigate { newer.id } else { pane })
         );
+    }
+}
+
+#[test]
+fn saved_non_runner_sessions_request_the_exact_named_assignment() {
+    for (role, daemon_backed, expected) in [
+        (PaneRole::Agent, true, AssignmentLaunch::ReviewedAssignment),
+        (
+            PaneRole::Service,
+            true,
+            AssignmentLaunch::ReviewedAssignment,
+        ),
+        (PaneRole::Service, false, AssignmentLaunch::Direct),
+    ] {
+        let assignment = Assignment {
+            id: "named-session".into(),
+            name: "Named session".into(),
+            role,
+            argv: vec!["sh".into(), "-c".into(), "echo Named session".into()],
+        };
+        let mut ws = workspace("Saved session identity");
+        let workspace_id = ws.id;
+        ws.panes.clear();
+        ws.setup = Some(vec![assignment.clone()]);
+        let mut w = Workbench::new();
+        w.app.project_setups = ProjectSetups::in_dir(w.root.path().join("settings"));
+        w.app.project_setups.set_daemon_backed(daemon_backed);
+        if daemon_backed {
+            w.app.project_setups.absorb(std::slice::from_ref(&ws));
+        } else {
+            ws.setup = None;
+            let (_, baseline) = w
+                .app
+                .project_setups
+                .settings_draft(workspace_id, Vec::new())
+                .unwrap();
+            assert!(
+                w.app
+                    .project_setups
+                    .save_settings(workspace_id, vec![assignment.clone()], &baseline)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        w.app.state.set_workspaces(vec![ws]);
+
+        w.app.handle_ui_action(UiAction::OpenSessions);
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        assert!(matches!(w.command(), UiCommand::LaunchAssignment {
+            workspace_id: target, assignment: launched, launch, ..
+        } if target == workspace_id && launched == assignment && launch == expected));
     }
 }
 

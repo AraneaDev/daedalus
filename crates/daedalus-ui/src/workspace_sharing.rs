@@ -21,6 +21,13 @@ impl DaedalusApp {
         mut operation: WorkbenchOperation,
         request: ClientMessage,
     ) -> bool {
+        let widget_action = matches!(
+            operation,
+            WorkbenchOperation::WidgetAction { .. } | WorkbenchOperation::WidgetButton { .. }
+        );
+        if widget_action && self.state.pending_widget_action.is_some() {
+            return false;
+        }
         if let WorkbenchOperation::WidgetAction { navigation, .. }
         | WorkbenchOperation::WidgetButton { navigation, .. }
         | WorkbenchOperation::ImportCreation { navigation, .. } = &mut operation
@@ -36,11 +43,16 @@ impl DaedalusApp {
             _ => None,
         };
         let template_import = operation.template_import_token();
+        let pending = widget_action.then(|| (id, operation.clone()));
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
             operation,
             request: Box::new(request),
         });
+        if queued && pending.is_some() {
+            self.state.pending_widget_action = pending;
+            self.request_redraw();
+        }
         if !queued && self.state.settings.widget_workspace == Some(id) {
             if let Some(token) = widget_test {
                 self.state.settings.custom.finish_widget_test(token);
@@ -120,6 +132,15 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         response: Result<ResponsePayload, String>,
     ) {
+        if self
+            .state
+            .pending_widget_action
+            .as_ref()
+            .is_some_and(|(workspace, pending)| *workspace == id && *pending == operation)
+        {
+            self.state.pending_widget_action = None;
+            self.request_redraw();
+        }
         if operation == WorkbenchOperation::StatusEdit {
             match response {
                 Ok(ResponsePayload::Ok) => self.show_toast("Workspace status updated.", false),
@@ -136,7 +157,9 @@ impl DaedalusApp {
         }
         let applies = match operation {
             WorkbenchOperation::WidgetButton { navigation, .. } => {
-                self.state.launch_selection_is_current(id, navigation) && !self.state.settings.open
+                self.state.launch_selection_is_current(id, navigation)
+                    && !self.state.has_input_overlay()
+                    && !daedalus_ui::agent_board::is_visible(&self.state)
             }
             WorkbenchOperation::WidgetAction {
                 ref widget,
@@ -146,6 +169,8 @@ impl DaedalusApp {
             } => {
                 self.state.launch_selection_is_current(id, navigation)
                     && settings
+                    && self.state.active_overlay()
+                        == Some(daedalus_ui::state::ActiveOverlay::Settings)
                     && self.state.settings.is_custom_page()
                     && self
                         .state
@@ -320,6 +345,9 @@ impl DaedalusApp {
             self.open_widget_details(index);
             return;
         };
+        if self.state.pending_widget_action.is_some() {
+            return;
+        }
         let (cols, rows) = self.launch_pane_size();
         if self.state.connection != ConnectionState::Connected
             || !self.request_workbench_as(
@@ -328,6 +356,7 @@ impl DaedalusApp {
                     widget: widget.clone(),
                     revision,
                     navigation: 0,
+                    element,
                 },
                 ClientMessage::ActivateWidget {
                     workspace_id: id,

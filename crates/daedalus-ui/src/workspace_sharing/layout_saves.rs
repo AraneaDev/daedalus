@@ -252,16 +252,19 @@ impl DaedalusApp {
 
     pub(super) fn reconcile_workbench_layout(&mut self, id: WorkspaceId, layout: &WorkbenchLayout) {
         self.layout_workspace = Some(id);
-        let previous = self
+        let shared_layout_changed = self
             .state
             .workbench
             .as_ref()
             .filter(|(workspace, _)| *workspace == id)
-            .map(|(_, state)| state);
+            .is_none_or(|(_, previous)| &previous.document.layout != layout);
+        if shared_layout_changed {
+            self.cancel_divider_drag();
+        }
         if !self.pointer.dragging_divider() {
             if let Some(layout) = self.layout_saves.get(&id).map(|save| save.desired.clone()) {
                 self.show_workbench_layout(&layout);
-            } else if previous.is_none_or(|previous| &previous.document.layout != layout) {
+            } else if shared_layout_changed {
                 self.show_workbench_layout(layout);
             }
         }

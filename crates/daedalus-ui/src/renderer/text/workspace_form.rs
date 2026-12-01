@@ -1,5 +1,6 @@
 use super::{AppState, ChromeLineSpec, Rect, TextRenderer, Theme};
 use crate::renderer::workbench_icons::WorkbenchIcon;
+use crate::workspace_form::Control;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -60,7 +61,7 @@ impl TextRenderer {
                 area.height * h,
             )
         };
-        let title = row(0.02, 0.17);
+        let title = form.title_rect(modal);
         let title_indent = 21.0 * scale;
         self.modal_icon(
             WorkbenchIcon::Folder,
@@ -87,16 +88,6 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        if let Some(band) = form.recent_heading(modal) {
-            line(
-                "Recent projects",
-                band,
-                super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-                theme.text_primary,
-                false,
-                false,
-            );
-        }
         line(
             form.heading(),
             Rect {
@@ -109,29 +100,39 @@ impl TextRenderer {
             false,
             false,
         );
+        let mut actions = Vec::new();
         for (control, rect) in form.controls(modal) {
-            let primary = control == crate::workspace_form::Control::Save;
+            if control == Control::Recent(0)
+                && let Some(band) = form.recent_heading(modal)
+            {
+                line(
+                    "Recent projects",
+                    band,
+                    super::MODAL_TITLE_FONT_SIZE_LOGICAL,
+                    theme.text_primary,
+                    false,
+                    false,
+                );
+            }
             let columns = ((rect.width - 8.0 * scale) / glyph_width) as usize;
             let label = form.visible_label(control, columns);
-            line(
-                &label,
-                rect,
-                14.0,
-                if !form.enabled(control) {
-                    theme.text_muted
-                } else if primary {
-                    theme.border_focused
-                } else {
-                    theme.text_primary
-                },
-                false,
-                matches!(
-                    control,
-                    crate::workspace_form::Control::Cancel
-                        | crate::workspace_form::Control::CreateOnly
-                        | crate::workspace_form::Control::Save
-                ),
-            );
+            let color = if !form.enabled(control) {
+                theme.text_muted
+            } else if control == Control::Save {
+                theme.border_focused
+            } else {
+                theme.text_primary
+            };
+            let icon = match control {
+                Control::CreateOnly => Some(WorkbenchIcon::Folder),
+                Control::Save => Some(WorkbenchIcon::Clipboard),
+                _ => None,
+            };
+            if let Some(icon) = icon {
+                actions.push((label, rect, icon, color));
+            } else {
+                line(&label, rect, 14.0, color, false, control == Control::Cancel);
+            }
         }
         let feedback = row(0.59, 0.16);
         if let Some(error) = &form.error {
@@ -149,6 +150,9 @@ impl TextRenderer {
             }
         } else {
             line(form.hint(), feedback, 12.0, theme.text_muted, false, false);
+        }
+        for (label, rect, icon, color) in actions {
+            self.modal_icon_button(&label, rect, icon, scale, color);
         }
     }
 }

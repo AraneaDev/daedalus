@@ -1559,6 +1559,69 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
 }
 
 #[test]
+fn agent_board_pagination_keeps_focus_on_a_visible_control_at_both_ends() {
+    use daedalus_ui::agent_board::is_visible;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board pagination");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let proposals = (0..20)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: format!("Review change {index}"),
+            done_when: "Checks pass".into(),
+            artifacts: vec![],
+            claimed: false,
+        })
+        .collect();
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals,
+            ..Default::default()
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (820, 300).into(),
+        scale_factor: 2.,
+        cell: (16., 36.),
+    };
+    let first = w.app.layout_for(metrics).agent_board.unwrap();
+    assert!(first.max_first > 1);
+    w.app.focus_agent_board(Action::Page(1));
+
+    for (steps, expected_first, expected_focus) in [
+        (1, first.max_first, Action::Page(-1)),
+        (-1, 0, Action::Page(1)),
+    ] {
+        for _ in 0..first.max_first {
+            let page = w.app.layout_for(metrics).agent_board.unwrap();
+            w.app.activate_agent_board_with_page(
+                Action::Page(steps),
+                Some((page.first, page.max_first)),
+            );
+        }
+        let landed = w.app.layout_for(metrics).agent_board.unwrap();
+        assert!(is_visible(&w.app.state));
+        assert_eq!(landed.first, expected_first);
+        assert_eq!(
+            w.app.state.agent_board.focused.as_ref(),
+            Some(&expected_focus)
+        );
+        assert!(
+            landed
+                .items
+                .iter()
+                .any(|item| item.action.as_ref() == Some(&expected_focus))
+        );
+    }
+}
+
+#[test]
 fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
     use daedalus_proto::agent_bus::{Event, EventKind, Outcome};
     use daedalus_ui::agent_board::{Field, Tab};

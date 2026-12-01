@@ -2,6 +2,7 @@ use super::{Control, SettingsDialog};
 use crate::layout::Rect;
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
+use winit::keyboard::{Key, NamedKey};
 
 const MAX_WIDTH: f32 = 940.;
 const MAX_HEIGHT: f32 = 710.;
@@ -16,8 +17,9 @@ const ROW: f32 = 42.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
 const OUTPUT_HEADER: f32 = 44.;
-const OUTPUT_ROW: f32 = 24.;
+const OUTPUT_ROW: f32 = 22.;
 const OUTPUT_FOOTER: f32 = 64.;
+const OUTPUT_GUIDANCE: f32 = 32.;
 
 pub struct SettingsLayout {
     pub modal: Rect,
@@ -47,7 +49,13 @@ impl SettingsDialog {
         let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
         let preferred_height = if self.is_standalone_output() {
             let rows = self.detail_line_count().min(self.detail_page_size());
-            (OUTPUT_HEADER + 46. + rows as f32 * OUTPUT_ROW + OUTPUT_FOOTER).clamp(220., MAX_HEIGHT)
+            let (summary, minimum) = if self.is_runner_output() {
+                (0., 220.)
+            } else {
+                (28., 154.)
+            };
+            (OUTPUT_HEADER + 20. + summary + rows as f32 * OUTPUT_ROW + self.output_footer_height())
+                .clamp(minimum, MAX_HEIGHT)
         } else {
             MAX_HEIGHT
         };
@@ -111,19 +119,50 @@ impl SettingsDialog {
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
         let footer_top = modal.bottom() - FOOTER * unit;
 
-        let page_size = (((footer_top - top) / (ROW * unit)).floor() as usize).max(1);
-        let max_first_row = content.len().saturating_sub(page_size);
+        let inline_output = self.inline_widget_output().is_some();
+        let mut offsets = vec![0.];
+        for row in content {
+            let extent = if inline_output && matches!(row.as_slice(), [Control::CustomDetail(_)]) {
+                OUTPUT_ROW
+            } else {
+                ROW
+            };
+            offsets.push(offsets.last().copied().unwrap_or_default() + extent);
+        }
+        let available = (footer_top - top) / unit;
+        let total = offsets.last().copied().unwrap_or_default();
+        let max_first_row = offsets
+            .partition_point(|offset| *offset < total - available)
+            .min(content.len().saturating_sub(1));
         let mut first_row = self.first_row.min(max_first_row);
         if let Some(row) = content
             .iter()
             .position(|controls| controls.contains(&self.focus))
         {
-            first_row = first_row
-                .clamp(row.saturating_sub(page_size - 1), row)
-                .min(max_first_row);
+            let earliest = offsets
+                .partition_point(|offset| *offset < offsets[row + 1] - available)
+                .min(row);
+            first_row = first_row.clamp(earliest, row).min(max_first_row);
         }
+        let end_row = offsets
+            .partition_point(|offset| *offset <= offsets[first_row] + available)
+            .saturating_sub(1)
+            .max(first_row + 1)
+            .min(content.len());
 
         let mut controls = Vec::new();
+        if self.has_header_close() {
+            let size = 32. * unit;
+            controls.push((
+                Control::CloseSettings,
+                Rect::new(
+                    title.right() - size,
+                    title.y + (title.height - size) / 2.,
+                    size,
+                    size,
+                ),
+            ));
+        }
         let rail_inset = if widget_editor { 13. } else { 9. };
         let rail = wide.then(|| {
             Rect::new(
@@ -151,11 +190,7 @@ impl SettingsDialog {
                         modal.y
                             + (header + item_start + index as f32 * item_stride + separation)
                                 * unit,
-                        (if widget_editor {
-                            item_width
-                        } else {
-                            NAV_WIDTH - MARGIN * 0.5
-                        }) * unit,
+                        item_width * unit,
                         item_height * unit,
                     ),
                 ));
@@ -175,23 +210,24 @@ impl SettingsDialog {
                 );
             }
         }
-        for (index, row) in content.iter().skip(first_row).take(page_size).enumerate() {
+        for (index, row) in content.iter().enumerate().take(end_row).skip(first_row) {
             let row_width = if max_first_row > 0 {
                 width - 10. * unit
             } else {
                 width
             };
-            push_row(
-                &mut controls,
-                row,
-                content_left,
-                top + index as f32 * ROW * unit,
-                row_width,
-                unit,
-            );
+            let y = top + (offsets[index] - offsets[first_row]) * unit;
+            if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
+                controls.push((
+                    *control,
+                    Rect::new(content_left, y, row_width, OUTPUT_ROW * unit),
+                ));
+            } else {
+                push_row(&mut controls, row, content_left, y, row_width, unit);
+            }
         }
         let actions_width = if widget_editor {
-            width.min(400. * unit)
+            width.min(424. * unit)
         } else if has_navigation {
             width
         } else {
@@ -213,9 +249,9 @@ impl SettingsDialog {
                 3. * unit,
                 footer_top - top,
             );
-            let thumb_height = track.height * (page_size as f32 / content.len() as f32);
+            let thumb_height = track.height * (available / total).clamp(0., 1.);
             let thumb_offset =
-                (track.height - thumb_height) * (first_row as f32 / max_first_row as f32);
+                (track.height - thumb_height) * (offsets[first_row] / offsets[max_first_row]);
             let thumb = Rect::new(track.x, track.y + thumb_offset, track.width, thumb_height);
             (track, thumb)
         });
@@ -248,8 +284,18 @@ impl SettingsDialog {
         self.layout(modal, 1.).controls.into_iter()
     }
 
+    fn output_footer_height(&self) -> f32 {
+        if self.is_runner_output() || self.detail_line_count() > self.detail_page_size() {
+            OUTPUT_FOOTER
+        } else {
+            MARGIN
+        }
+    }
+
     fn output_layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
-        let unit = dpi.min(modal.width / 296.).min(modal.height / 184.);
+        let footer_height = self.output_footer_height();
+        let min_height = OUTPUT_HEADER + 10. + 28. + OUTPUT_GUIDANCE + OUTPUT_ROW + footer_height;
+        let unit = dpi.min(modal.width / 296.).min(modal.height / min_height);
         let inset = MARGIN * unit;
         let width = modal.width - 2. * inset;
         let x = modal.x + inset;
@@ -260,18 +306,24 @@ impl SettingsDialog {
             0.
         };
         let section = Rect::new(x, title.bottom() + 10. * unit, width, summary_height * unit);
-        let guidance_height = if self.custom.action_output {
-            0.
-        } else {
-            30. * unit
-        };
-        let guidance = Rect::new(x, section.bottom(), width, guidance_height);
-        let footer_top = modal.bottom() - OUTPUT_FOOTER * unit;
+        let footer_top = modal.bottom() - footer_height * unit;
         let pitch = OUTPUT_ROW * unit;
-        let top = guidance.bottom();
-        let visible = (((footer_top - top) / pitch).floor() as usize).max(1);
         let rows = self.rows();
         let (actions, rows) = rows[1..].split_last().expect("output actions");
+        let unassisted_rows = (((footer_top - section.bottom()) / pitch).floor() as usize).max(1);
+        let needs_guidance = !self.custom.action_output || rows.len() > unassisted_rows;
+        let guidance = Rect::new(
+            x,
+            section.bottom(),
+            width,
+            if needs_guidance {
+                OUTPUT_GUIDANCE * unit
+            } else {
+                0.
+            },
+        );
+        let top = guidance.bottom();
+        let visible = (((footer_top - top) / pitch).floor() as usize).max(1);
         let max_first_row = rows.len().saturating_sub(visible);
         let first_row = self.first_row.min(max_first_row);
         let scrollbar_width = if max_first_row > 0 { 10. * unit } else { 0. };
@@ -285,15 +337,37 @@ impl SettingsDialog {
             );
             controls.extend(controls_row.iter().map(|&control| (control, body)));
         }
-        let actions_width = width.min(136. * unit * actions.len() as f32);
+        let runner = self.is_runner_output();
+        let action_width = if runner { 150. } else { 136. };
+        let footer_actions = if runner {
+            actions.as_slice()
+        } else {
+            &actions[..actions.len() - 1]
+        };
+        let actions_width = if runner {
+            width.min((36. + action_width * (footer_actions.len() - 1) as f32) * unit)
+        } else {
+            width.min(action_width * unit * footer_actions.len() as f32)
+        };
         push_row(
             &mut controls,
-            actions,
+            footer_actions,
             x + width - actions_width,
             modal.bottom() - 46. * unit,
             actions_width,
             unit,
         );
+        if !runner {
+            controls.push((
+                Control::Cancel,
+                Rect::new(
+                    title.right() - 32. * unit,
+                    title.y + 7. * unit,
+                    32. * unit,
+                    30. * unit,
+                ),
+            ));
+        }
         let scrollbar = (max_first_row > 0).then(|| {
             let track = Rect::new(x + width - 3. * unit, top, 3. * unit, footer_top - top);
             let thumb_height = track.height * visible as f32 / rows.len() as f32;
@@ -310,7 +384,16 @@ impl SettingsDialog {
             section,
             guidance,
             navigation: section,
-            hint: Rect::new(x, footer_top, width, 18. * unit),
+            hint: Rect::new(
+                x,
+                footer_top,
+                width,
+                if footer_actions.is_empty() {
+                    0.
+                } else {
+                    18. * unit
+                },
+            ),
             rail: None,
             preview: None,
             scrollbar,
@@ -325,8 +408,37 @@ impl SettingsDialog {
         let layout = self.layout(modal, dpi);
         let first_row = layout
             .first_row
-            .saturating_add_signed(steps.saturating_neg())
-            .min(layout.max_first_row);
+            .saturating_add_signed(steps.saturating_neg());
+        self.scroll_to(first_row, &layout, dpi);
+    }
+
+    pub fn scroll_output_key(&mut self, key: &Key, w: f32, h: f32, dpi: f32) -> bool {
+        if !self.is_standalone_output() {
+            return false;
+        }
+        let layout = self.layout(self.modal_rect(w, h, dpi), dpi);
+        let page = layout
+            .controls
+            .iter()
+            .filter(|(control, _)| matches!(control, Control::CustomDetail(_)))
+            .count()
+            .saturating_sub(1)
+            .max(1);
+        let first_row = match key {
+            Key::Named(NamedKey::ArrowUp) => layout.first_row.saturating_sub(1),
+            Key::Named(NamedKey::ArrowDown) => layout.first_row + 1,
+            Key::Named(NamedKey::PageUp) => layout.first_row.saturating_sub(page),
+            Key::Named(NamedKey::PageDown) => layout.first_row + page,
+            Key::Named(NamedKey::Home) => 0,
+            Key::Named(NamedKey::End) => layout.max_first_row,
+            _ => return false,
+        };
+        self.scroll_to(first_row, &layout, dpi);
+        true
+    }
+
+    fn scroll_to(&mut self, first_row: usize, layout: &SettingsLayout, dpi: f32) {
+        let first_row = first_row.min(layout.max_first_row);
         if first_row == layout.first_row {
             return;
         }
@@ -339,7 +451,7 @@ impl SettingsDialog {
             self.page_control()
         };
         if self
-            .layout(modal, dpi)
+            .layout(layout.modal, dpi)
             .controls
             .iter()
             .any(|(control, _)| *control == previous_focus)
@@ -413,9 +525,13 @@ fn push_row(
     use Control::*;
     let count = row.len() as f32;
     let gap = 7. * unit;
-    let available = width - (count - 1.) * gap;
+    let compact_close = row.contains(&ForwardOutput) && row.contains(&Cancel);
+    let close_width = if compact_close { 36. * unit } else { 0. };
+    let available = width - (count - 1.) * gap - close_width;
     let weights = |control| match control {
+        Cancel if compact_close => 0.,
         ForwardOutput if row.len() == 4 => 1.6,
+        ForwardOutput if row.len() == 2 => 1.3,
         Argument(_) if row.len() == 2 => 4.,
         ServicePreset | RunnerPreset if row.len() == 2 => 3.,
         ServiceWidget | RunnerWidget if row.len() == 2 => 2.,
@@ -427,7 +543,11 @@ fn push_row(
     let total = row.iter().copied().map(weights).sum::<f32>();
     let mut left = x;
     for &control in row {
-        let part = available * weights(control) / total;
+        let part = if control == Cancel && compact_close {
+            close_width
+        } else {
+            available * weights(control) / total
+        };
         controls.push((control, Rect::new(left, y, part, 36. * unit)));
         left += part + gap;
     }

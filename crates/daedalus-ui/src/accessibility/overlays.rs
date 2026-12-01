@@ -29,7 +29,7 @@ pub(super) fn append(
             daedalus_ui::setup_review::modal_rect(width, height, scale),
         ),
         SETTINGS => settings::fields(
-            &state.settings,
+            state,
             &mut node,
             nodes,
             state.settings.modal_rect(width, height, scale),

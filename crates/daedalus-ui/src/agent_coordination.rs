@@ -17,6 +17,9 @@ mod task_details;
 
 impl DaedalusApp {
     pub(super) fn open_agent_board(&mut self) {
+        if !daedalus_ui::agent_board::is_visible(&self.state) {
+            self.state.advance_terminal_navigation();
+        }
         self.sync_agent_board_workspace();
         let terminal = self.state.focused_pane_id();
         let panel = &mut self.state.agent_board;
@@ -390,7 +393,11 @@ impl DaedalusApp {
         self.activate_agent_board_with_page(action, page);
     }
 
-    fn activate_agent_board_with_page(&mut self, action: Action, page: Option<(usize, usize)>) {
+    pub(super) fn activate_agent_board_with_page(
+        &mut self,
+        action: Action,
+        page: Option<(usize, usize)>,
+    ) {
         let visible = agent_board::is_visible(&self.state);
         let workspace = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
@@ -620,7 +627,14 @@ impl DaedalusApp {
             Action::Page(steps) => {
                 let (first, max_first) = page.unwrap_or_default();
                 panel.first = first.saturating_add_signed(steps).min(max_first);
-                if !matches!(panel.focused, Some(Action::Page(_))) {
+                if max_first > 0 && matches!(panel.focused, Some(Action::Page(_))) {
+                    // The layout removes Previous on the first page and Next on the last.
+                    if panel.first == 0 {
+                        panel.focused = Some(Action::Page(1));
+                    } else if panel.first == max_first {
+                        panel.focused = Some(Action::Page(-1));
+                    }
+                } else {
                     panel.focused = Some(
                         if panel
                             .editor

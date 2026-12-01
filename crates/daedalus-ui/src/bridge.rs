@@ -120,6 +120,7 @@ pub enum WorkbenchOperation {
         widget: String,
         revision: u64,
         navigation: u64,
+        element: Option<usize>,
     },
     ImportPreview(uuid::Uuid),
     DecodeTemplateImport(uuid::Uuid),
@@ -144,6 +145,7 @@ impl WorkbenchOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignmentLaunch {
     Direct,
+    ReviewedAssignment,
     SavedRunner,
     ReviewedRunner,
 }

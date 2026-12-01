@@ -39,6 +39,7 @@ All successful replies include an event cursor.
 | `settings.update` | Write | `document`, `revision`, `scope` (optional), `workspace_id` | `Workbench` or `WorkbenchConflict` |
 | `setup.inspect` | Read | `executables`, `root_dir` | `SetupInspection` |
 | `setup.install` | Write | `argv`, `cols`, `rows`, `workspace_id` | `PaneSpawned` |
+| `setup.launch_assignment` | Write | `cols`, `expected`, `rows`, `workspace_id` | `PaneSpawned` |
 | `setup.launch_reviewed` | Write | `cols`, `expected`, `launch`, `rows`, `workspace_id` | `setup` |
 | `setup.launch_runner` | Write | `cols`, `expected`, `rows`, `workspace_id` | `PaneSpawned` |
 | `setup.save_and_launch` | Write | `assignments`, `cols`, `expected`, `launch`, `rows`, `workspace_id` | `setup` |

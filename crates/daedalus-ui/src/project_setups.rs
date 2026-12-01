@@ -108,6 +108,14 @@ impl ProjectSetups {
         self.load_or(id, Vec::new())
     }
 
+    pub fn is_daemon_assignment(&self, id: WorkspaceId, assignment: &Assignment) -> bool {
+        self.daemon_backed
+            && self
+                .confirmed
+                .get(&id)
+                .is_some_and(|entries| entries.contains(assignment))
+    }
+
     pub fn settings_draft(
         &self,
         id: WorkspaceId,

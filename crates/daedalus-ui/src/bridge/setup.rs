@@ -71,24 +71,40 @@ pub(super) async fn launch_assignment(
         None
     };
     let use_saved_runner = match launch {
-        AssignmentLaunch::Direct => false,
+        AssignmentLaunch::Direct | AssignmentLaunch::ReviewedAssignment => false,
         AssignmentLaunch::SavedRunner => conn.capabilities.runner_assignment_supported,
         AssignmentLaunch::ReviewedRunner => conn.capabilities.guarded_runner_assignment_supported,
     };
-    let summary = if launch != AssignmentLaunch::Direct && conn.supports("setup.launch_runner") {
-        let action = ActionRequest::LaunchRunner {
-            workspace_id,
-            expected: assignment.clone(),
-            cols,
-            rows,
-        };
+    let typed = match launch {
+        AssignmentLaunch::ReviewedAssignment if conn.supports("setup.launch_assignment") => {
+            Some(ActionRequest::LaunchAssignment {
+                workspace_id,
+                expected: assignment.clone(),
+                cols,
+                rows,
+            })
+        }
+        AssignmentLaunch::SavedRunner | AssignmentLaunch::ReviewedRunner
+            if conn.supports("setup.launch_runner") =>
+        {
+            Some(ActionRequest::LaunchRunner {
+                workspace_id,
+                expected: assignment.clone(),
+                cols,
+                rows,
+            })
+        }
+        _ => None,
+    };
+    let summary = if let Some(action) = typed {
+        let action_id = action.id();
         match conn
             .action(action)
             .await
             .and_then(typed_actions::rpc_value)?
         {
             ResponsePayload::PaneSpawned(summary) => summary,
-            _ => return Err(typed_actions::unexpected("setup.launch_runner")),
+            _ => return Err(typed_actions::unexpected(action_id)),
         }
     } else if use_saved_runner {
         match conn

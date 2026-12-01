@@ -2,7 +2,7 @@ use super::{DaedalusApp, play_notification_ping};
 use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
     bridge::{PaneSelection, UiCommand, UiEvent},
-    state::ConnectionState,
+    state::{ConnectionState, WorkspaceImageTab},
 };
 
 mod snapshot_recovery;
@@ -69,6 +69,8 @@ impl DaedalusApp {
         board.refresh_at = None;
         board.plans.disconnected();
         self.state.pending_image_preview = None;
+        self.state.pending_widget_action = None;
+        self.state.toast_widget_level = None;
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
@@ -187,12 +189,26 @@ impl DaedalusApp {
                 token,
                 result,
             } => {
-                if self.state.pending_image_preview == Some((pane_id, token)) {
-                    self.state.pending_image_preview = None;
-                    if self.state.focused_pane_id() == Some(pane_id) {
+                if self
+                    .state
+                    .pending_image_preview
+                    .as_ref()
+                    .is_some_and(|(pane, request, _)| (*pane, *request) == (pane_id, token))
+                {
+                    let (_, _, path) = self.state.pending_image_preview.take().unwrap();
+                    if self.state.focused_pane_id() == Some(pane_id)
+                        && let Some(workspace) = self.state.active_workspace_id
+                    {
                         match result {
                             Ok(image) if image.valid() => {
-                                self.state.image_preview = Some((pane_id, image));
+                                self.state.close_search();
+                                self.state.image_preview = Some(WorkspaceImageTab {
+                                    id: token,
+                                    workspace,
+                                    path,
+                                    image,
+                                    selected: true,
+                                });
                             }
                             Ok(_) => self.show_toast("Invalid preview received.", true),
                             Err(error) => self.show_toast(error, true),
@@ -533,6 +549,8 @@ impl DaedalusApp {
         }
         self.state.recap.select(self.state.active_workspace_id);
         if previous_workspace != self.state.active_workspace_id {
+            self.cancel_divider_drag();
+            self.prepare_active_workbench_layout();
             self.sync_bridge_workspace();
             self.state.focused_divider = None;
             self.reveal_active_workspace();
