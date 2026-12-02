@@ -537,6 +537,13 @@ fn push_row(
         controls.push((DiagnosticCopy, Rect::new(x + 43. * unit, y, size, size)));
         return;
     }
+    if let [argument @ Argument(_), remove @ DropArgument(_)] = row {
+        let size = 36. * unit;
+        let gap = 7. * unit;
+        controls.push((*argument, Rect::new(x, y, width - size - gap, size)));
+        controls.push((*remove, Rect::new(x + width - size, y, size, size)));
+        return;
+    }
     let width = if matches!(row, [DiagnosticTheme, StatusPage]) {
         width.min(400. * unit)
     } else {
@@ -551,7 +558,6 @@ fn push_row(
         Cancel if compact_close => 0.,
         ForwardOutput if row.len() == 4 => 1.6,
         ForwardOutput if row.len() == 2 => 1.3,
-        Argument(_) if row.len() == 2 => 4.,
         ServicePreset | RunnerPreset if row.len() == 2 => 3.,
         ServiceWidget | RunnerWidget if row.len() == 2 => 2.,
         CustomBack if row.len() == 3 => 1.2,

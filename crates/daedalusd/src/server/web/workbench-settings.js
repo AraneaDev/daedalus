@@ -326,7 +326,7 @@ function addSettingsAssignment(assignment = {}) {
     }
   });
   labeledInput(field, "Executable preset", identity + "-preset", preset);
-  const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1));
+  const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1), { compact: true });
   const launch = element("input");
   launch.type = "checkbox";
   const label = element("label");

@@ -634,7 +634,7 @@ fn settings_frame_shows_selected_command_and_validation_feedback() {
             .iter()
             .filter(|glyph| glyph.id == WorkbenchIcon::Add as u16)
             .count(),
-        4
+        5 // Four preset shortcuts plus Add argument.
     );
     let width = add.buffer.layout_runs().next().unwrap().line_w;
     let left_gap = icon.left - add.bounds.left as f32;

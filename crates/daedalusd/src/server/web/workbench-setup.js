@@ -144,7 +144,7 @@ function assignmentFieldValue(input, saved = "", edited = (value) => value) {
   };
 }
 
-function assignmentArguments(parent, id, label, values = [], onChange) {
+function assignmentArguments(parent, id, label, values = [], { onChange, compact = false } = {}) {
   const list = element("div");
   list.className = "assignment-arguments";
   const rows = [];
@@ -153,11 +153,12 @@ function assignmentArguments(parent, id, label, values = [], onChange) {
     append("").focus();
     updateLabels();
     onChange?.();
-  });
+  }, undefined, compact ? "add" : undefined);
   function updateLabels() {
     rows.forEach((row, index) => {
       row.label.textContent = label() + (index + 1);
       row.remove.setAttribute("aria-label", "Remove " + row.label.textContent.toLowerCase());
+      if (compact) row.remove.title = row.remove.getAttribute("aria-label");
     });
   }
   function append(value) {
@@ -168,14 +169,15 @@ function assignmentArguments(parent, id, label, values = [], onChange) {
     const { read } = assignmentFieldValue(input, value);
     if (onChange) input.addEventListener("input", onChange);
     const [rowLabel] = labeledInput(row, "", id + "-argument-" + ++sequence, input);
-    const remove = button("Remove", () => {
+    const remove = button(compact ? "" : "Remove", () => {
       const index = rows.findIndex((entry) => entry.input === input);
       rows.splice(index, 1);
       row.remove();
       (rows[index]?.input ?? rows.at(-1)?.input ?? add).focus();
       updateLabels();
       onChange?.();
-    });
+    }, undefined, compact ? "close" : undefined);
+    if (compact) remove.classList.add("dialog-icon-only");
     row.append(remove);
     list.append(row);
     rows.push({ input, label: rowLabel, remove, read });
@@ -231,7 +233,7 @@ function addAssignment(assignment = {}, launch = false) {
   const argumentsEditor = element("div");
   argumentsEditor.className = "review-assignment-arguments";
   const args = assignmentArguments(argumentsEditor, fieldId, () => reviewLabels[role.value] + " argument ",
-    assignment.argv?.slice(1), updateSetupTools);
+    assignment.argv?.slice(1), { onChange: updateSetupTools });
   const remove = button("Remove", () => {
     field.remove();
     byId("add-assignment").focus();

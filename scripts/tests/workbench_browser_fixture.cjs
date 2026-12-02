@@ -6204,8 +6204,21 @@ test("Launch presets change the executable without changing its arguments", asyn
   await executable.fill("./my tool");
   assert.equal(await preset.inputValue(), "");
   assert.equal(await argument.inputValue(), "two words");
+  const remove = settings.getByRole("button", { name: "Remove argument 1", exact: true });
+  const button = await remove.boundingBox();
+  const field = await argument.boundingBox();
+  assert(button.x >= field.x + field.width && Math.abs(button.y - field.y) <= 2);
+  assert(button.width === 44 && button.height >= 44);
+  assert(await remove.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/close.svg")));
   assert.equal(await settings.getByRole("textbox", { name: "Assignment name" }).inputValue(), "claude");
   assert.equal(await settings.getByRole("combobox", { name: "Role", exact: true }).inputValue(), "agent");
+  await settings.getByRole("button", { name: "Add argument", exact: true }).click();
+  await settings.getByRole("textbox", { name: "Argument 2", exact: true }).fill("line one\nline two");
+  await remove.click();
+  assert.equal(await argument.inputValue(), "line one\nline two");
+  assert(await argument.evaluate((input) => input === document.activeElement));
+  assert.equal(await remove.getAttribute("title"), "Remove argument 1");
   assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 

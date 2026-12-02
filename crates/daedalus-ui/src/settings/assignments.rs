@@ -199,8 +199,8 @@ impl SettingsDialog {
                 c.field_label().unwrap(),
                 self.value(c).unwrap_or_default()
             ),
-            DropArgument(i) => format!("Remove {}", i + 1),
-            AddArgument => "+ Argument".into(),
+            DropArgument(i) => format!("Remove argument {}", i + 1),
+            AddArgument => "Add argument".into(),
             PreviousArguments => "‹ Arguments".into(),
             NextArguments => "Arguments ›".into(),
             Prev => "‹ Previous".into(),

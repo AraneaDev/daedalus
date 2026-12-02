@@ -1176,6 +1176,24 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 .assignment-argument label { display: block; margin-block-start: var(--space-2); }
 .assignment-argument textarea { min-height: 2rem; resize: vertical; }
 .assignment-argument button { margin-block-end: var(--space-1); }
+#assignment-settings .assignment-arguments {
+  display: grid; gap: var(--space-1); margin-block-start: var(--space-2);
+}
+#assignment-settings .assignment-arguments:empty { display: none; }
+#assignment-settings .assignment-argument {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--space-1) var(--space-2); align-items: start;
+}
+#assignment-settings .assignment-argument label { grid-column: 1 / -1; margin: 0; color: var(--muted); }
+#assignment-settings .assignment-argument textarea { min-width: 0; min-height: 36px; margin: 0; }
+#assignment-settings .assignment-argument button { margin: 0; }
+@media (min-width: 744px) {
+  #assignment-settings .assignment-argument { grid-template-columns: 110px minmax(0, 1fr) max-content; }
+  #assignment-settings .assignment-argument label { grid-column: auto; padding-block-start: var(--space-2); }
+}
+@media (max-width: 780px), (pointer: coarse) {
+  #assignment-settings .assignment-argument textarea { min-height: 44px; }
+}
 .assignment-status { color: var(--muted); }
 #setup-review {
   --dialog-inset: 12px;

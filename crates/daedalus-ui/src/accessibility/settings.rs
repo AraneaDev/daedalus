@@ -146,7 +146,6 @@ pub(super) fn fields(
             }
             _ => {
                 let label = match control {
-                    Control::DropArgument(i) => format!("Remove argument {}", i + 1),
                     Control::PreviousArguments => "Previous arguments".into(),
                     Control::NextArguments => "Next arguments".into(),
                     Control::Prev => "Previous assignment".into(),

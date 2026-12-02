@@ -3134,6 +3134,15 @@ fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
         .find(|(control, _)| *control == Control::DropArgument(0))
         .unwrap()
         .1;
+    assert_eq!(first.width, first.height);
+    let argument = painted
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::Argument(0))
+        .unwrap()
+        .1;
+    assert_eq!(argument.y, first.y);
+    assert!(argument.right() < first.x);
     let (x, y) = (first.x + 5., first.y + 5.);
     w.app.pointer.position = (x, y);
     w.app.record_painted_settings_controls(metrics);

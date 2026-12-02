@@ -522,7 +522,12 @@ impl TextRenderer {
                 );
                 continue;
             }
+            if matches!(c, Control::DropArgument(_)) {
+                navigation_icons.push((WorkbenchIcon::Close, r, color));
+                continue;
+            }
             let icon = match c {
+                Control::AddArgument => Some(WorkbenchIcon::Add),
                 Control::Add
                 | Control::Agy
                 | Control::Claude
