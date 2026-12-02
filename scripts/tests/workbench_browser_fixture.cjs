@@ -1881,7 +1881,23 @@ for (const [colorScheme, focusInk] of [
     await page.emulateMedia({ forcedColors: "none" });
     await cancel.press("Enter");
     await page.getByRole("button", { name: "New Git worktree" }).press("Enter");
-    const branch = page.getByRole("dialog", { name: "New Git Worktree" }).getByLabel("Branch", { exact: true });
+    const worktree = page.getByRole("dialog", { name: "New Git Worktree" });
+    const heading = worktree.getByRole("heading", { name: "New Git Worktree" });
+    const header = await heading.evaluate((node) => {
+      const row = node.getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const icon = getComputedStyle(node, "::before");
+      return {
+        inset: row.left - dialog.left + parseFloat(style.paddingLeft),
+        height: row.height,
+        alignment: style.alignItems,
+        iconHeight: icon.height,
+        gap: style.columnGap,
+      };
+    });
+    assert.deepEqual(header, { inset: 13, height: 38, alignment: "center", iconHeight: "14px", gap: "7px" });
+    const branch = worktree.getByLabel("Branch", { exact: true });
     assert.deepEqual(await branch.evaluate(fieldStyle), [true, underline, "none", "none"]);
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture) {

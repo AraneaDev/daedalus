@@ -861,12 +861,11 @@ dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgb(0 0 0 / 55%); }
 dialog > :is(header, h2) {
   margin: calc(-1 * var(--dialog-inset)) calc(-1 * var(--dialog-inset)) var(--space-3);
-  min-height: 38px; padding: 0 var(--dialog-inset);
+  min-height: 38px; padding: 0 var(--space-3);
   border-bottom: 1px solid var(--line); background: var(--header); font-size: 14px; font-weight: 400;
 }
 dialog > h2, dialog > h2.dialog-icon { display: flex; align-items: center; }
 dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; overflow-wrap: anywhere; }
-dialog > header { padding-inline: var(--space-3); }
 :is(dialog > header > button.dialog-icon, #failure-form .dialog-icon-only) {
   position: relative; flex: none; justify-content: center;
   inline-size: var(--button-min-height); min-height: var(--button-min-height);

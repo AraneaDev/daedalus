@@ -126,8 +126,7 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 #[test]
 fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     use crate::layout::overlays::{
-        PICKER_TITLE_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, choice_picker_layout,
-        worktree_content_scale, worktree_modal_rect,
+        choice_picker_layout, worktree_content_scale, worktree_modal_rect,
     };
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
@@ -232,11 +231,27 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
         "New Git Worktree",
         WorkbenchIcon::Branch,
         modal,
-        (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.) * unit,
+        38. * unit,
         unit,
     );
 
     frame.state.worktree_modal.open = false;
+
+    frame
+        .state
+        .terminal_close_modal
+        .open(frame.state.focused_pane_id().unwrap());
+    let (modal, _) = crate::layout::overlays::confirmation_rects(width, height, 1.);
+    assert_title(
+        &mut frame,
+        "Close terminal?",
+        WorkbenchIcon::Close,
+        modal,
+        38.,
+        1.,
+    );
+    frame.state.terminal_close_modal = Default::default();
+
     frame.state.picker.toggle();
     let picker = choice_picker_layout(
         width,
@@ -251,7 +266,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
         "Add agent",
         WorkbenchIcon::Launch,
         picker.modal,
-        PICKER_TITLE_HEIGHT * picker.unit,
+        38. * picker.unit,
         picker.unit,
     );
 
@@ -265,7 +280,7 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
         "Command palette",
         WorkbenchIcon::CommandSearch,
         picker.modal,
-        PICKER_TITLE_HEIGHT * picker.unit,
+        32. * picker.unit,
         picker.unit,
     );
 }

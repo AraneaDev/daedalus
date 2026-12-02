@@ -3,12 +3,12 @@ use super::{
     selection_background,
 };
 use crate::layout::overlays::{
-    WORKTREE_HEADER_LOGICAL_HEIGHT, choice_picker_layout, close_modal_cancel_rect,
-    close_modal_compose_rect, close_modal_confirm_rect, close_modal_control_rect,
-    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
-    close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box, search_case_box,
-    search_controls, search_query_rect, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect, worktree_modal_rect,
+    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    close_modal_confirm_rect, close_modal_control_rect, close_modal_dirty_banner_rect,
+    close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
+    close_workspace_modal_rect, modal_choice_box, search_case_box, search_controls,
+    search_query_rect, worktree_button_rects, worktree_content_scale, worktree_input_rect,
+    worktree_modal_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
@@ -550,7 +550,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.0) * scale,
+            crate::layout::MODAL_HEADER_HEIGHT * scale,
         );
 
         // Branch input box
@@ -625,7 +625,7 @@ impl OverlayQuads<'_> {
             self.screen,
             self.theme,
             self.border_w,
-            (header.header_height - 2.0) * header.scale,
+            header.header_height * header.scale,
         );
         push_control(
             self.quads,
@@ -666,7 +666,7 @@ impl OverlayQuads<'_> {
             screen,
             theme,
             border_w,
-            (metrics.header_height - 2.0) * metrics.scale,
+            metrics.header_height * metrics.scale,
         );
 
         // Dirty worktree warning banner
@@ -761,7 +761,7 @@ impl OverlayQuads<'_> {
             self.screen,
             self.theme,
             self.border_w,
-            (metrics.header_height - 2.) * metrics.scale,
+            metrics.header_height * metrics.scale,
         );
         let state = &self.state.terminal_close_modal;
         let confirm_enabled = state

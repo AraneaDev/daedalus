@@ -1,15 +1,13 @@
-use super::{BUTTON_HEIGHT, FIELD_HEIGHT, PaneRect, Rect, button_in};
+use super::{BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, PaneRect, Rect, button_in};
 use crate::state::{CloseWorkspaceControl, CloseWorkspaceModalState};
 
 pub use super::picker::{
     ChoicePickerLayout, action_palette_layout, choice_picker_layout, picker_item_rect,
     picker_modal_rect, picker_row_stride, preset_picker_layout,
 };
-pub(crate) use super::picker::{PICKER_TITLE_HEIGHT, picker_content_scale};
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
 const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 226.0;
-pub(crate) const WORKTREE_HEADER_LOGICAL_HEIGHT: f32 = 38.0;
 const WORKTREE_INPUT_LOGICAL_HEIGHT: f32 = 36.0;
 const WORKTREE_PAD_LOGICAL: f32 = 20.0;
 
@@ -18,7 +16,6 @@ const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
 
 const CLOSE_MODAL_LOGICAL_WIDTH: f32 = 440.0;
 const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 272.0;
-const CLOSE_MODAL_HEADER_LOGICAL_HEIGHT: f32 = 38.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
@@ -66,7 +63,7 @@ pub fn worktree_input_rect(modal: Rect, scale_factor: f32) -> Rect {
     let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
     let x = modal.x + pad;
     let w = (modal.width - 2.0 * pad).max(0.0);
-    let y = modal.y + (WORKTREE_HEADER_LOGICAL_HEIGHT + 38.0) * s;
+    let y = modal.y + (MODAL_HEADER_HEIGHT + 38.0) * s;
     Rect::new(x, y, w, WORKTREE_INPUT_LOGICAL_HEIGHT * s)
 }
 
@@ -171,11 +168,7 @@ pub(crate) fn close_modal_metrics(modal: Rect, scale_factor: f32) -> CloseModalM
     CloseModalMetrics {
         compact,
         scale,
-        header_height: if compact {
-            25.0
-        } else {
-            CLOSE_MODAL_HEADER_LOGICAL_HEIGHT
-        },
+        header_height: if compact { 25.0 } else { MODAL_HEADER_HEIGHT },
         row_height: if compact {
             22.0
         } else {

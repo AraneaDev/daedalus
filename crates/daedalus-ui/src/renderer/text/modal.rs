@@ -5,16 +5,14 @@ use super::{
     MODAL_TITLE_LINE_HEIGHT_LOGICAL, Rect, Theme, WorkspaceLayout, label_with_trailing_detail,
     truncate_left_with_ellipsis,
 };
-use crate::layout::TerminalTool;
 use crate::layout::overlays::{
-    PICKER_TITLE_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
-    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
-    picker_content_scale, picker_item_rect, search_case_box, search_controls, search_query_rect,
-    search_submit_rect, worktree_button_rects, worktree_content_scale, worktree_input_rect,
-    worktree_modal_rect,
+    search_case_box, search_controls, search_query_rect, search_submit_rect, worktree_button_rects,
+    worktree_content_scale, worktree_input_rect, worktree_modal_rect,
 };
+use crate::layout::{MODAL_HEADER_HEIGHT, MODAL_HEADER_INSET, TerminalTool};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
     AgentPreset, FailureRecipients, GlobalCommand, SearchState, SessionAction, TerminalMenuAction,
@@ -111,18 +109,18 @@ impl PickerKind {
 
 fn picker_hint<'a>(
     text: &'a str,
-    modal: Rect,
-    scale: f32,
+    layout: &ChoicePickerLayout,
     device_scale: f32,
     theme: &Theme,
 ) -> ChromeLineSpec<'a> {
-    let font_scale = scale / device_scale;
+    let font_scale = layout.unit / device_scale;
+    let inset = MODAL_HEADER_INSET * layout.unit;
     ChromeLineSpec {
         text,
-        left: modal.x + 16. * scale,
-        top: modal.y + PICKER_TITLE_HEIGHT * scale,
-        max_w: (modal.width - 32. * scale).max(1.),
-        bounds: modal,
+        left: layout.modal.x + inset,
+        top: layout.title().bottom(),
+        max_w: (layout.modal.width - 2. * inset).max(1.),
+        bounds: layout.modal,
         font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
         line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
         color: theme.text_muted,
@@ -164,7 +162,7 @@ impl TextRenderer {
         trailing_width: f32,
     ) {
         // Match the browser's 12 px header padding inside the 1 px dialog border.
-        let inset = crate::layout::MODAL_HEADER_INSET * scale;
+        let inset = MODAL_HEADER_INSET * scale;
         let icon_size = 14. * scale;
         let gap = 7. * scale;
         let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;
@@ -186,25 +184,21 @@ impl TextRenderer {
 
     fn build_picker_header(
         &mut self,
-        modal: Rect,
+        layout: &ChoicePickerLayout,
         theme: &Theme,
         kind: PickerKind,
         trailing_width: f32,
     ) {
-        let scale = picker_content_scale(modal, self.scale_factor);
-        let (title, hint) = kind.labels(scale < self.scale_factor);
+        let (title, hint) = kind.labels(layout.unit < self.scale_factor);
         self.push_dialog_title(
             title,
             kind.icon(),
-            Rect {
-                height: PICKER_TITLE_HEIGHT * scale,
-                ..modal
-            },
-            scale,
+            layout.title(),
+            layout.unit,
             theme.text_primary,
             trailing_width,
         );
-        self.push_modal_line(picker_hint(hint, modal, scale, self.scale_factor, theme));
+        self.push_modal_line(picker_hint(hint, layout, self.scale_factor, theme));
     }
 
     pub(super) fn build_failure_recipient_items(
@@ -216,23 +210,24 @@ impl TextRenderer {
         screen_h: f32,
     ) {
         let s = self.scale_factor;
-        let (modal, visible) = action_palette_layout(
+        let layout = choice_picker_layout(
             screen_w,
             screen_h,
             s,
             choices.agents.len(),
             choices.selected,
+            false,
         );
         let kind = if choices.report_revision.is_some() {
             PickerKind::ReportRecipient
         } else {
             PickerKind::Recipient
         };
-        self.build_picker_header(modal, theme, kind, 0.);
-        let s = picker_content_scale(modal, self.scale_factor);
+        self.build_picker_header(&layout, theme, kind, 0.);
+        let s = layout.unit;
         let font_scale = s / self.scale_factor;
-        for (row, index) in visible.enumerate() {
-            let rect = picker_item_rect(modal, row, self.scale_factor);
+        for (row, index) in layout.visible.clone().enumerate() {
+            let rect = layout.row(row);
             let selected = choices.selected == index;
             let pane = choices.agents[index];
             let max_w = (rect.width - 20. * s).max(1.);
@@ -280,7 +275,6 @@ impl TextRenderer {
             (AgentPreset::ALL.len(), state.picker.selected_index)
         };
         let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
-        let modal = layout.modal;
         let kind = if global {
             PickerKind::Global
         } else if state.action_palette.is_saved_runner_picker() {
@@ -303,10 +297,7 @@ impl TextRenderer {
             self.push_dialog_title(
                 title,
                 kind.icon(),
-                Rect {
-                    height: PICKER_TITLE_HEIGHT * s,
-                    ..modal
-                },
+                layout.title(),
                 s,
                 theme.text_primary,
                 layout.close().width,
@@ -348,7 +339,7 @@ impl TextRenderer {
                 bold: false,
             });
         } else {
-            self.build_picker_header(modal, theme, kind, layout.close().width);
+            self.build_picker_header(&layout, theme, kind, layout.close().width);
         }
         self.modal_icon(
             WorkbenchIcon::Close,
@@ -501,7 +492,7 @@ impl TextRenderer {
             "New Git Worktree",
             WorkbenchIcon::Branch,
             Rect {
-                height: (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.) * s,
+                height: MODAL_HEADER_HEIGHT * s,
                 ..modal
             },
             s,
@@ -669,7 +660,7 @@ impl TextRenderer {
             "Close workspace?",
             WorkbenchIcon::Close,
             Rect {
-                height: (metrics.header_height - 2.) * s,
+                height: metrics.header_height * s,
                 ..modal
             },
             s,
@@ -888,7 +879,7 @@ impl TextRenderer {
             "Close terminal?",
             WorkbenchIcon::Close,
             Rect {
-                height: (metrics.header_height - 2.) * s,
+                height: metrics.header_height * s,
                 ..modal
             },
             s,
@@ -1013,7 +1004,7 @@ impl TextRenderer {
             &title,
             WorkbenchIcon::Warning,
             Rect {
-                height: (metrics.header_height - 2.) * s,
+                height: metrics.header_height * s,
                 ..modal
             },
             s,
@@ -1216,25 +1207,26 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
-    use crate::layout::overlays::preset_picker_layout;
     use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn picker_shortcuts_fit_the_compact_header_above_the_first_row() {
         for (width, height, scale) in [(320., 144., 1.), (640., 288., 2.), (300., 96., 2.)] {
-            let (modal, _) = preset_picker_layout(width, height, scale, 3);
-            let row = picker_item_rect(modal, 0, scale);
-            let unit = picker_content_scale(modal, scale);
+            let layout =
+                choice_picker_layout(width, height, scale, AgentPreset::ALL.len(), 3, false);
+            let row = layout.row(0);
+            let unit = layout.unit;
             for kind in [
                 PickerKind::Preset,
                 PickerKind::Action,
                 PickerKind::Recipient,
             ] {
                 let (title, hint) = kind.labels(unit < scale);
-                let hint = picker_hint(hint, modal, unit, scale, &Theme::dark());
-                assert!(modal.y + PICKER_TITLE_HEIGHT * unit <= hint.top);
+                let hint = picker_hint(hint, &layout, scale, &Theme::dark());
+                assert!(layout.title().bottom() <= hint.top);
                 assert!(hint.top + hint.line_height_logical * scale <= row.y);
-                let header_text_width = modal.width - (2. * 13. + 14. + 7.) * unit;
+                let header_text_width =
+                    layout.modal.width - (2. * MODAL_HEADER_INSET + 14. + 7.) * unit;
                 assert!(
                     title.width() as f32 * MODAL_TITLE_FONT_SIZE_LOGICAL * 0.65 * unit
                         <= header_text_width,

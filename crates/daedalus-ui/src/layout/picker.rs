@@ -1,13 +1,16 @@
-use super::{BUTTON_HEIGHT, FIELD_HEIGHT, Rect, modal_header_action, overlays::sanitize_scale};
+use super::{
+    BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, Rect, modal_header_action,
+    overlays::sanitize_scale,
+};
 use crate::state::AgentPreset;
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
-const PICKER_HINT_HEADER_HEIGHT: f32 = 50.0;
+const PICKER_HINT_HEADER_HEIGHT: f32 = MODAL_HEADER_HEIGHT + 18.;
 const PICKER_ITEM_LOGICAL_GAP: f32 = 4.0;
 const PICKER_PAD_LOGICAL: f32 = 12.0;
 
-pub(crate) const PICKER_TITLE_HEIGHT: f32 = BUTTON_HEIGHT + 3.;
-const PICKER_SEARCH_HEADER_HEIGHT: f32 = PICKER_TITLE_HEIGHT + FIELD_HEIGHT + 4.;
+const COMMAND_TITLE_HEIGHT: f32 = 32.;
+const PICKER_SEARCH_HEADER_HEIGHT: f32 = COMMAND_TITLE_HEIGHT + FIELD_HEIGHT + 4.;
 
 /// Layout shared by painting, pointer hit testing and accessibility for choice dialogs.
 pub struct ChoicePickerLayout {
@@ -15,6 +18,7 @@ pub struct ChoicePickerLayout {
     pub visible: std::ops::Range<usize>,
     pub(crate) unit: f32,
     header: f32,
+    has_query: bool,
 }
 
 impl ChoicePickerLayout {
@@ -22,14 +26,20 @@ impl ChoicePickerLayout {
         picker_row(self.modal, index, self.unit, self.header)
     }
 
+    pub(crate) fn title(&self) -> Rect {
+        let height = if self.has_query {
+            COMMAND_TITLE_HEIGHT
+        } else {
+            MODAL_HEADER_HEIGHT
+        };
+        Rect {
+            height: height * self.unit,
+            ..self.modal
+        }
+    }
+
     pub fn close(&self) -> Rect {
-        modal_header_action(
-            Rect {
-                height: PICKER_TITLE_HEIGHT * self.unit,
-                ..self.modal
-            },
-            self.unit,
-        )
+        modal_header_action(self.title(), self.unit)
     }
 
     pub fn query(&self) -> Rect {
@@ -82,6 +92,7 @@ pub fn choice_picker_layout(
         visible: start..(start + rows).min(count),
         unit,
         header,
+        has_query,
     }
 }
 
@@ -113,7 +124,7 @@ pub fn picker_row_stride(scale: f32) -> f32 {
     (BUTTON_HEIGHT + PICKER_ITEM_LOGICAL_GAP) * sanitize_scale(scale)
 }
 
-pub(crate) fn picker_content_scale(modal: Rect, scale: f32) -> f32 {
+fn picker_content_scale(modal: Rect, scale: f32) -> f32 {
     picker_scale(modal, scale, PICKER_HINT_HEADER_HEIGHT)
 }
 
@@ -147,7 +158,7 @@ fn query_rect(modal: Rect, unit: f32) -> Rect {
     let pad = PICKER_PAD_LOGICAL * unit;
     Rect::new(
         modal.x + pad,
-        modal.y + (PICKER_TITLE_HEIGHT + 1.) * unit,
+        modal.y + (COMMAND_TITLE_HEIGHT + 1.) * unit,
         (modal.width - 2. * pad).max(0.),
         FIELD_HEIGHT * unit,
     )
