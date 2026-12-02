@@ -1251,6 +1251,107 @@ fn widget_report_uses_flat_readings_and_wraps_long_values() {
 }
 
 #[test]
+fn compact_widget_report_scrolls_through_every_wrapped_line_of_one_reading() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{WidgetDisplay, WidgetResult, WorkbenchState, WorkspaceDocument},
+    };
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.custom_supported = true;
+    settings.open_custom_page();
+    let mut document = WorkspaceDocument::new("Build".into());
+    document
+        .widgets
+        .push(pinned_widget("Pipeline", WidgetDisplay::default()));
+    settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document,
+        repo_baseline: None,
+    });
+    assert!(settings.open_widget_report(0));
+    let value = format!(
+        "{}End of the report.",
+        "Check the configured workspace. ".repeat(18)
+    );
+    settings.update_widget_detail_result(WidgetResult {
+        label: "Needs review".into(),
+        level: StatusLevel::Warn,
+        details: vec![("Config check".into(), value.clone())],
+        element_values: Default::default(),
+    });
+
+    let (width, height, dpi) = (600., 480., 1.5);
+    frame
+        .renderer
+        .resize(&frame.queue, width as u32, height as u32, dpi);
+    let visible_glyphs = |frame: &Frame| {
+        let reading = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == value)
+            .expect("report reading is visible");
+        reading
+            .buffer
+            .layout_runs()
+            .filter(|run| {
+                (reading.top + run.line_top).round() >= reading.bounds.top as f32
+                    && (reading.top + run.line_top + run.line_height).round()
+                        <= reading.bounds.bottom as f32 + 1.
+            })
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.start..glyph.end))
+            .collect::<Vec<_>>()
+    };
+    let scroll = |frame: &mut Frame, key| {
+        assert!(
+            frame
+                .state
+                .settings
+                .scroll_output_key(&Key::Named(key), width, height, dpi)
+        );
+        frame.labels(width, height);
+    };
+
+    frame.labels(width, height);
+    let start = visible_glyphs(&frame);
+    assert!(start.iter().any(|range| range.start == 0));
+    assert!(!start.iter().any(|range| range.end == value.len()));
+    let mut visited = start.clone();
+    for _ in 0..value.len() {
+        scroll(&mut frame, NamedKey::ArrowDown);
+        visited.extend(visible_glyphs(&frame));
+        if visited.iter().any(|range| range.end == value.len()) {
+            break;
+        }
+    }
+    assert!(
+        value
+            .char_indices()
+            .all(|(at, ch)| ch.is_whitespace() || visited.iter().any(|range| range.contains(&at)))
+    );
+    scroll(&mut frame, NamedKey::End);
+    assert!(
+        visible_glyphs(&frame)
+            .iter()
+            .any(|range| range.end == value.len())
+    );
+    let settings = &frame.state.settings;
+    assert_eq!(
+        settings
+            .controls(settings.modal_rect(width, height, dpi))
+            .filter(|(control, _)| *control == Control::CustomDetail(0))
+            .count(),
+        1
+    );
+    scroll(&mut frame, NamedKey::Home);
+    assert_eq!(visible_glyphs(&frame), start);
+}
+
+#[test]
 fn import_review_styles_content_as_readable_summary() {
     use daedalus_proto::{
         StatusLevel, WorkspaceId,

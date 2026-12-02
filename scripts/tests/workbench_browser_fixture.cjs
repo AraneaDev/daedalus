@@ -4487,7 +4487,9 @@ test("short widget reports respond to paging keys from the settings header", asy
     await page.emulateMedia({ colorScheme: "dark" });
     await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
       cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "service", result: {
-        label: "Ready", level: "ok", details: Array.from({ length: 18 }, (_, i) => ["Reading " + (i + 1), "Value " + (i + 1)]),
+        label: "Ready", level: "ok",
+        details: Array.from({ length: 18 }, (_, i) => ["Reading " + (i + 1), i === 17
+          ? "Check the configured workspace. ".repeat(18) + "End of the report." : "Value " + (i + 1)]),
       } }]),
     } }));
   });
@@ -4506,6 +4508,15 @@ test("short widget reports respond to paging keys from the settings header", asy
       const area = document.getElementById(id);
       return Math.abs(area.scrollTop + area.clientHeight - area.scrollHeight) < 2;
     }, scrollerId, { timeout: 5000 });
+    assert(await settings.locator("dd").filter({ hasText: "End of the report." }).evaluate((node, id) => {
+      const area = document.getElementById(id).getBoundingClientRect();
+      const lastLine = document.createRange();
+      const text = node.lastChild;
+      lastLine.setStart(text, text.length - "End of the report.".length);
+      lastLine.setEnd(text, text.length);
+      const tail = lastLine.getBoundingClientRect();
+      return tail.top >= area.top && tail.bottom <= area.bottom;
+    }, scrollerId));
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture && scrollerId === "settings-content") {
       await settings.screenshot({ path: join(capture, "browser-widget-report-keyboard-end.png") });

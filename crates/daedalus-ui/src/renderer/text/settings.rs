@@ -228,7 +228,6 @@ impl TextRenderer {
                 false,
             );
         }
-        let mut report_rows = Vec::new();
         let mut output_actions = Vec::new();
         let mut navigation_icons = Vec::new();
         let mut compact_navigation_labels = Vec::new();
@@ -309,7 +308,6 @@ impl TextRenderer {
                 }
             }
             if dialog.is_widget_report_text(c) {
-                report_rows.push((c, r));
                 continue;
             }
             if let Control::CustomDetail(index) = c
@@ -862,13 +860,17 @@ impl TextRenderer {
                 false,
             );
         }
-        for (control, rect) in report_rows {
+        for reading in &layout.report_readings {
+            let control = reading.control;
+            let rect = reading.bounds;
             let (caption, value) = dialog
                 .widget_report_reading(control)
                 .unwrap_or_else(|| (None, std::borrow::Cow::Owned(dialog.label(control))));
             use crate::settings::{REPORT_FONT, REPORT_INSET, REPORT_LINE};
             let mut value_rect = rect;
-            if let Some(caption) = caption {
+            if reading.first_line == 0
+                && let Some(caption) = caption
+            {
                 let caption_rect = Rect {
                     height: REPORT_LINE * scale,
                     ..rect
@@ -887,21 +889,34 @@ impl TextRenderer {
                 value_rect.y += caption_rect.height;
                 value_rect.height -= caption_rect.height;
             }
-            if let Some(item) = self.build_chrome_text(
-                ChromeLineSpec {
-                    text: &value,
-                    left: value_rect.x + REPORT_INSET * scale,
-                    top: value_rect.y,
-                    max_w: value_rect.width - 2. * REPORT_INSET * scale,
-                    bounds: value_rect,
-                    font_size_logical: REPORT_FONT * scale / dpi,
-                    line_height_logical: REPORT_LINE * scale / dpi,
-                    color: theme.text_primary,
-                    bold: false,
-                },
-                false,
-                true,
-            ) {
+            let first_line = reading
+                .first_line
+                .saturating_sub(usize::from(caption.is_some()));
+            if value_rect.height > 0.
+                && let Some(item) = self.build_chrome_text_with(
+                    ChromeLineSpec {
+                        text: &value,
+                        left: value_rect.x + REPORT_INSET * scale,
+                        top: value_rect.y,
+                        max_w: value_rect.width - 2. * REPORT_INSET * scale,
+                        bounds: value_rect,
+                        font_size_logical: REPORT_FONT * scale / dpi,
+                        line_height_logical: REPORT_LINE * scale / dpi,
+                        color: theme.text_primary,
+                        bold: false,
+                    },
+                    false,
+                    true,
+                    glyphon::Family::SansSerif,
+                    |buffer, attrs, shaping| {
+                        use glyphon::cosmic_text::{Ellipsize, Scroll};
+                        buffer.set_text(&value, attrs, shaping, None);
+                        buffer.set_ellipsize(Ellipsize::None);
+                        let line_height = buffer.metrics().line_height;
+                        buffer.set_scroll(Scroll::new(0, first_line as f32 * line_height, 0.));
+                    },
+                )
+            {
                 self.modal_items.push(item);
             }
         }

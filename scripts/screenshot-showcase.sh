@@ -29,6 +29,14 @@ cd "$scratch/orbit-services"
 
 git init -q -b feature/healthcheck
 demo_port=$(python3 -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 0)); print(sock.getsockname()[1])')
+cat > validate-config.py <<'PY'
+import json
+
+details = [["Check", "Config paths"]]
+details.extend([f"Reading {number:02}", f"Value {number:02}"] for number in range(1, 15))
+details.append(["Reading 15", "Check the configured workspace. " * 18 + "End of the report."])
+print(json.dumps({"label": "Configuration needs review", "level": "error", "details": details}))
+PY
 cat > service.py <<'PY'
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -112,7 +120,7 @@ python3 -B -m unittest -v
 printf '\n\033[1;32m✓\033[0m  Workspace checks passed\n'
 exec cat
 SH
-git add service.py test_service.py agent.sh agent-review.sh runner.sh
+git add service.py test_service.py agent.sh agent-review.sh runner.sh validate-config.py
 # Keep the demo log and diff readable in the narrower Agent pane beside the board.
 git -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm 'Add health endpoint'
 sed -i 's/"status": "starting"/"status": "ok"/' service.py
@@ -279,7 +287,7 @@ status = "text"
 [[widgets.definition.sources]]
 id = "config"
 kind = "command"
-command = { argv = ["printf", '{"label":"Configuration needs review","level":"error","details":[["Check","Config paths"],["Reading 01","Value 01"],["Reading 02","Value 02"],["Reading 03","Value 03"],["Reading 04","Value 04"],["Reading 05","Value 05"],["Reading 06","Value 06"],["Reading 07","Value 07"],["Reading 08","Value 08"],["Reading 09","Value 09"],["Reading 10","Value 10"],["Reading 11","Value 11"],["Reading 12","Value 12"],["Reading 13","Value 13"],["Reading 14","Value 14"],["Reading 15","Value 15"]]}'] }
+command = { argv = ["python3", "-B", "validate-config.py"] }
 output = { kind = "widget_result" }
 [[widgets.definition.actions]]
 id = "validate"

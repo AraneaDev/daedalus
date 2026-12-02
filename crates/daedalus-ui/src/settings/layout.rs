@@ -30,10 +30,11 @@ pub(crate) const REPORT_FONT: f32 = 13.;
 pub(crate) const REPORT_LINE: f32 = 18.;
 pub(crate) const REPORT_INSET: f32 = 11.;
 const REPORT_GAP: f32 = 6.;
+const SCROLL_GUTTER: f32 = 10.;
 
 struct ReportTextMeasure {
     fonts: glyphon::FontSystem,
-    lines: std::collections::VecDeque<(String, f32, usize)>,
+    lines: std::collections::VecDeque<(String, f32, f32, usize)>,
 }
 
 thread_local! {
@@ -43,18 +44,25 @@ thread_local! {
     });
 }
 
-fn report_lines(text: &str, width: f32) -> usize {
+fn report_lines(text: &str, width: f32, unit: f32, dpi: f32) -> usize {
     use glyphon::{Attrs, Buffer, Family, Metrics, Shaping, cosmic_text::Wrap};
 
+    let metrics = Metrics::new(
+        REPORT_FONT * unit / dpi * dpi,
+        REPORT_LINE * unit / dpi * dpi,
+    );
     REPORT_TEXT.with_borrow_mut(|cache| {
-        if let Some((_, _, lines)) = cache
-            .lines
-            .iter()
-            .find(|(value, columns, _)| value == text && *columns == width)
+        if let Some((_, _, _, lines)) =
+            cache
+                .lines
+                .iter()
+                .find(|(value, measured_width, scale, _)| {
+                    value == text && *measured_width == width && *scale == metrics.font_size
+                })
         {
             return *lines;
         }
-        let mut buffer = Buffer::new(&mut cache.fonts, Metrics::new(REPORT_FONT, REPORT_LINE));
+        let mut buffer = Buffer::new(&mut cache.fonts, metrics);
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(width.max(1.)), None);
         buffer.set_text(
@@ -68,9 +76,27 @@ fn report_lines(text: &str, width: f32) -> usize {
         if cache.lines.len() == 32 {
             cache.lines.pop_front();
         }
-        cache.lines.push_back((text.to_owned(), width, lines));
+        cache
+            .lines
+            .push_back((text.to_owned(), width, metrics.font_size, lines));
         lines
     })
+}
+
+pub(crate) struct ReportReadingViewport {
+    pub control: Control,
+    pub bounds: Rect,
+    pub first_line: usize,
+}
+
+struct BodyRow<'a> {
+    controls: &'a [Control],
+    reading: Option<ReadingLines>,
+}
+
+struct ReadingLines {
+    first: usize,
+    count: usize,
 }
 
 pub struct SettingsLayout {
@@ -84,6 +110,7 @@ pub struct SettingsLayout {
     pub rail: Option<Rect>,
     pub preview: Option<Rect>,
     pub live_widget_preview: Option<WidgetFooterPreview>,
+    pub(crate) report_readings: Vec<ReportReadingViewport>,
     pub scrollbar: Option<(Rect, Rect)>,
     pub controls: Vec<(Control, Rect)>,
     pub(crate) field_captions: Vec<(Control, Rect)>,
@@ -328,23 +355,55 @@ impl SettingsDialog {
             }
         };
         let mut offsets = vec![0.];
+        let mut body_rows = Vec::new();
+        let report_width = width - SCROLL_GUTTER * unit;
+        let mut push = |row, reading, extent| {
+            body_rows.push(BodyRow {
+                controls: row,
+                reading,
+            });
+            offsets.push(offsets.last().copied().unwrap_or_default() + extent);
+        };
         for row in content {
             let caption_height = field_caption_height(row);
+            if let [control] = row.as_slice()
+                && self.is_widget_report_text(*control)
+            {
+                let content_width = report_width - 2. * REPORT_INSET * unit;
+                let lines = if let Some((caption, value)) = self.widget_report_reading(*control) {
+                    usize::from(caption.is_some()) + report_lines(&value, content_width, unit, dpi)
+                } else {
+                    report_lines(&self.label(*control), content_width, unit, dpi)
+                };
+                let extent = lines as f32 * REPORT_LINE + REPORT_GAP;
+                // Keep short readings together. Oversized readings contribute one
+                // scroll stop per shaped line but retain a single logical control.
+                if extent <= available {
+                    push(
+                        row.as_slice(),
+                        Some(ReadingLines {
+                            first: 0,
+                            count: lines,
+                        }),
+                        extent,
+                    );
+                } else {
+                    for first in 0..lines {
+                        let gap = if first + 1 == lines { REPORT_GAP } else { 0. };
+                        push(
+                            row.as_slice(),
+                            Some(ReadingLines { first, count: 1 }),
+                            REPORT_LINE + gap,
+                        );
+                    }
+                }
+                continue;
+            }
             let extent = match row.as_slice() {
                 [Control::CustomDetail(0)] if live_widget_preview.is_some() => {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
-                [control] if self.is_widget_report_text(*control) => {
-                    let content_width = width / unit - 2. * REPORT_INSET - 10.;
-                    let lines = if let Some((caption, value)) = self.widget_report_reading(*control)
-                    {
-                        usize::from(caption.is_some()) + report_lines(&value, content_width)
-                    } else {
-                        report_lines(&self.label(*control), content_width)
-                    };
-                    (lines as f32 * REPORT_LINE + REPORT_GAP).min(available.max(REPORT_LINE))
-                }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap - caption_height)
@@ -352,26 +411,25 @@ impl SettingsDialog {
                 }
                 _ => ROW,
             };
-            offsets.push(
-                offsets.last().copied().unwrap_or_default()
-                    + pane_widget_heading_height(row)
-                    + caption_height
-                    + extent,
+            push(
+                row.as_slice(),
+                None,
+                pane_widget_heading_height(row) + caption_height + extent,
             );
         }
         let total = offsets.last().copied().unwrap_or_default();
         let max_first_row = offsets
             .partition_point(|offset| *offset < total - available)
-            .min(content.len().saturating_sub(1));
+            .min(body_rows.len().saturating_sub(1));
         let mut first_row = self.first_row.min(max_first_row);
-        if let Some(row) = content
+        if let Some(row) = body_rows
             .iter()
-            .position(|controls| controls.contains(&self.focus))
+            .position(|row| row.controls.contains(&self.focus))
         {
             let mut required_end = row + 1;
             if show_preference_option
-                && content.get(required_end).is_some_and(|controls| {
-                    controls.first().and_then(|control| control.picker()) == Some(self.focus)
+                && body_rows.get(required_end).is_some_and(|row| {
+                    row.controls.first().and_then(|control| control.picker()) == Some(self.focus)
                 })
             {
                 required_end += 1;
@@ -380,10 +438,11 @@ impl SettingsDialog {
                 Control::RunnerDuration | Control::RunnerWarnings
             ) && self.picker_trigger() == Some(self.focus)
             {
-                required_end += content[required_end..]
+                required_end += body_rows[required_end..]
                     .iter()
-                    .take_while(|controls| {
-                        controls.first().and_then(|control| control.picker()) == Some(self.focus)
+                    .take_while(|row| {
+                        row.controls.first().and_then(|control| control.picker())
+                            == Some(self.focus)
                     })
                     .count();
             }
@@ -396,7 +455,7 @@ impl SettingsDialog {
             .partition_point(|offset| *offset <= offsets[first_row] + available)
             .saturating_sub(1)
             .max(first_row + 1)
-            .min(content.len());
+            .min(body_rows.len());
 
         let mut controls = Vec::new();
         if self.has_header_close() {
@@ -460,13 +519,35 @@ impl SettingsDialog {
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut preview_visible = false;
         let mut field_captions = Vec::new();
-        for (index, row) in content.iter().enumerate().take(end_row).skip(first_row) {
+        let mut report_readings: Vec<ReportReadingViewport> = Vec::new();
+        for (index, row) in body_rows.iter().enumerate().take(end_row).skip(first_row) {
+            let row_top = top + (offsets[index] - offsets[first_row]) * unit;
+            if let Some(lines) = &row.reading {
+                let control = row.controls[0];
+                let height = lines.count as f32 * REPORT_LINE * unit;
+                if let Some(viewport) = report_readings
+                    .last_mut()
+                    .filter(|viewport| viewport.control == control)
+                {
+                    viewport.bounds.height = row_top + height - viewport.bounds.y;
+                    controls.last_mut().unwrap().1 = viewport.bounds;
+                } else {
+                    let bounds = Rect::new(content_left, row_top, report_width, height);
+                    report_readings.push(ReportReadingViewport {
+                        control,
+                        bounds,
+                        first_line: lines.first,
+                    });
+                    controls.push((control, bounds));
+                }
+                continue;
+            }
             let row_width = if max_first_row > 0 {
-                width - 10. * unit
+                width - SCROLL_GUTTER * unit
             } else {
                 width
             };
-            let row_top = top + (offsets[index] - offsets[first_row]) * unit;
+            let row = row.controls;
             let heading_height = pane_widget_heading_height(row) * unit;
             let caption_height = field_caption_height(row) * unit;
             let y = row_top + heading_height + caption_height;
@@ -496,7 +577,7 @@ impl SettingsDialog {
             if let [
                 argument @ Control::Argument(_),
                 remove @ Control::DropArgument(_),
-            ] = row.as_slice()
+            ] = row
             {
                 let size = ARGUMENT_FIELD_HEIGHT * unit;
                 let height =
@@ -509,34 +590,26 @@ impl SettingsDialog {
                     *remove,
                     Rect::new(content_left + row_width - size, y, size, size),
                 ));
-            } else if let [Control::CustomDefinition] = row.as_slice() {
+            } else if let [Control::CustomDefinition] = row {
                 let height = (offsets[index + 1] - offsets[index] - argument_gap) * unit;
                 controls.push((
                     Control::CustomDefinition,
                     Rect::new(content_left, y, row_width, height),
                 ));
-            } else if row.as_slice() == [Control::CustomDetail(0)]
+            } else if row == [Control::CustomDetail(0)]
                 && let Some(preview) = &mut live_widget_preview
             {
                 preview.place(content_left, y + 4. * unit);
                 controls.push((Control::CustomDetail(0), preview.bounds));
                 preview_visible = true;
-            } else if let [control] = row.as_slice()
-                && self.is_widget_report_text(*control)
-            {
-                let height = (offsets[index + 1] - offsets[index] - REPORT_GAP) * unit;
-                controls.push((
-                    *control,
-                    Rect::new(content_left, y, row_width, height.max(unit)),
-                ));
-            } else if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
+            } else if inline_output && let [control @ Control::CustomDetail(_)] = row {
                 controls.push((
                     *control,
                     Rect::new(content_left, y, row_width, OUTPUT_ROW * unit),
                 ));
             } else {
                 let row_width = if matches!(
-                    row.as_slice(),
+                    row,
                     [Control::RetryPresetLaunch | Control::ServiceWidget | Control::RunnerWidget]
                 ) {
                     row_width.min(192. * unit)
@@ -609,6 +682,7 @@ impl SettingsDialog {
             rail,
             preview,
             live_widget_preview: live_widget_preview.filter(|_| preview_visible),
+            report_readings,
             scrollbar,
             controls,
             field_captions,
@@ -616,10 +690,7 @@ impl SettingsDialog {
             first_row,
             max_first_row,
             end_row,
-            last_report_row: content.iter().rposition(|row| {
-                row.first()
-                    .is_some_and(|&control| self.is_widget_report_text(control))
-            }),
+            last_report_row: body_rows.iter().rposition(|row| row.reading.is_some()),
         }
     }
 
@@ -740,6 +811,7 @@ impl SettingsDialog {
             rail: None,
             preview: None,
             live_widget_preview: None,
+            report_readings: Vec::new(),
             scrollbar,
             controls,
             field_captions: Vec::new(),
