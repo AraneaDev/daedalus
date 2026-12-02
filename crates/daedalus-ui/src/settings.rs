@@ -1723,7 +1723,7 @@ mod tests {
         );
         assert_eq!(dialog.dialog_title(), "New widget");
         assert!(dialog.page_selected(pages[0]));
-        for width in [420., 1050.] {
+        for width in [320., 420., 1050.] {
             let layout = dialog.layout(dialog.modal_rect(width, 800., 1.), 1.);
             let bounds = |control| {
                 layout
@@ -1733,6 +1733,12 @@ mod tests {
                     .unwrap()
                     .1
             };
+            assert_eq!(layout.section.height, 22. * layout.unit);
+            if width < 500. {
+                assert!((layout.section.x - layout.modal.x - 13. * layout.unit).abs() < 0.001);
+                assert!(bounds(CustomTemplate).bottom() < bounds(LoadWidgetTemplate).y);
+                assert!(bounds(LoadWidgetTemplate).bottom() < bounds(CustomPin).y);
+            }
             for control in [
                 CustomEditorDefinition,
                 CustomAdvanced,

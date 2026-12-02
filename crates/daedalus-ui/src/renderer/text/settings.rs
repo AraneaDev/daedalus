@@ -116,6 +116,11 @@ impl TextRenderer {
         } else {
             navigation_icon(dialog.page_control())
         };
+        let section_left = if widget_editor {
+            section.x - 11. * scale
+        } else {
+            section.x
+        };
         let status_inset = if status_level.is_some() {
             13. * scale
         } else if section_icon.is_some() {
@@ -127,8 +132,8 @@ impl TextRenderer {
             self,
             &dialog.heading(),
             Rect {
-                x: section.x + status_inset,
-                width: section.width - count_width - status_inset,
+                x: section_left + status_inset,
+                width: section.right() - section_left - count_width - status_inset,
                 ..section
             },
             if status_level.is_some() {
@@ -1036,7 +1041,7 @@ impl TextRenderer {
         }
         if let Some(icon) = section_icon {
             let rect = Rect::new(
-                section.x + 11. * scale,
+                section_left + 11. * scale,
                 section.y,
                 14. * scale,
                 section.height,

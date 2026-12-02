@@ -17,6 +17,7 @@ const MAX_HEIGHT: f32 = 710.;
 const MARGIN: f32 = 18.;
 const HEADER: f32 = 54.;
 const SECTION_TITLE: f32 = 34.;
+const WIDGET_SECTION_TITLE: f32 = 22.;
 const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
 const FIELD_CAPTION_HEIGHT: f32 = 20.;
@@ -267,7 +268,17 @@ impl SettingsDialog {
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let navigation = navigation::SettingsNavigation::new(modal.width / dpi, header, navigation);
-        let content_inset = navigation.content_inset().unwrap_or(MARGIN);
+        let body_inset = if widget_editor {
+            crate::layout::MODAL_HEADER_INSET
+        } else {
+            MARGIN
+        };
+        let content_inset = navigation.content_inset().unwrap_or(body_inset);
+        let section_height = if widget_editor {
+            WIDGET_SECTION_TITLE
+        } else {
+            SECTION_TITLE
+        };
         let min_inline_width = if self.is_preferences_page() {
             420.
         } else {
@@ -281,6 +292,12 @@ impl SettingsDialog {
         let section_y = navigation.section_top();
         let show_appearance_preview = self.show_appearance_preview();
         let preview_height = if show_appearance_preview { PREVIEW } else { 0. };
+        let body_gap = if widget_editor { 6. } else { 10. };
+        let content_gap = if show_appearance_preview {
+            3.
+        } else {
+            body_gap
+        };
         let guidance_height = if self.is_workspace_page()
             || self.is_templates_page()
             || matches!(
@@ -332,9 +349,9 @@ impl SettingsDialog {
                 )
             );
         let min_height = section_y
-            + SECTION_TITLE
+            + section_height
             + guidance_height
-            + 10.
+            + body_gap
             + preview_height
             + FOOTER
             + recovery_height
@@ -355,12 +372,12 @@ impl SettingsDialog {
             header * unit,
         );
         let content_left = modal.x + content_inset * unit;
-        let width = modal.right() - MARGIN * unit - content_left;
+        let width = modal.right() - body_inset * unit - content_left;
         let section = Rect::new(
             content_left,
             modal.y + section_y * unit,
             width,
-            SECTION_TITLE * unit,
+            section_height * unit,
         );
         let guidance = Rect::new(
             section.x,
@@ -368,7 +385,6 @@ impl SettingsDialog {
             section.width,
             guidance_height * unit,
         );
-        let content_gap = if show_appearance_preview { 3. } else { 10. };
         let content_top = guidance.bottom() + content_gap * unit;
         let preview = show_appearance_preview
             .then(|| Rect::new(content_left, content_top, width, 40. * unit));

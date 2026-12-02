@@ -5382,6 +5382,11 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
 
+  await page.setViewportSize({ width: 600, height: 720 });
+  const tabletTemplate = await picker.boundingBox();
+  const tabletLoad = await load.boundingBox();
+  const tabletPin = await pin.boundingBox();
+  assert(tabletTemplate.y + tabletTemplate.height <= tabletLoad.y && tabletLoad.y + tabletLoad.height <= tabletPin.y);
   await page.setViewportSize({ width: 320, height: 720 });
   const pickerBounds = await picker.boundingBox();
   const loadBounds = await load.boundingBox();
@@ -5389,7 +5394,20 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   assert(pickerBounds.y + pickerBounds.height <= loadBounds.y);
   assert(loadBounds.y + loadBounds.height <= pinBounds.y);
   assert.equal(pickerBounds.height, 34);
-  assert(pinBounds.height >= 44);
+  assert.equal(pinBounds.height, 36);
+  const pinControl = await pin.getByRole("checkbox").boundingBox();
+  assert(Math.abs(pinControl.x - pinBounds.x - 9) <= 1);
+  const detailOffsets = await values.evaluateAll((fields) => fields.map((field) =>
+    field.getBoundingClientRect().x - field.closest("label").getBoundingClientRect().x));
+  assert(Math.max(...detailOffsets) - Math.min(...detailOffsets) <= 1, "Compact fields should share a caption width");
+  assert.equal((await published.boundingBox()).y - (await executable.boundingBox()).y, 42);
+  assert(await editor.getByRole("combobox", { name: "Output", exact: true }).evaluate((select) => {
+    const style = getComputedStyle(select);
+    const context = document.createElement("canvas").getContext("2d");
+    context.font = style.font;
+    const available = select.clientWidth - parseFloat(style.paddingInlineEnd) - parseFloat(style.paddingInlineStart);
+    return context.measureText(select.selectedOptions[0].textContent).width <= available;
+  }), "The selected Output value should fit beside its caption.");
   assert.equal(loadBounds.height, 29);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   await load.press("Enter");
