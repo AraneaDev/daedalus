@@ -5262,7 +5262,34 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   await details.getByRole("button", { name: "Report result", exact: true }).click();
   const finish = board.getByRole("region", { name: "Report result", exact: true });
   await finish.getByText("Output is green", { exact: true }).waitFor();
-  await finish.getByLabel("Result").fill("All green");
+  const choices = finish.getByRole("group", { name: "Outcome", exact: true });
+  const completed = choices.getByRole("radio", { name: "Completed", exact: true });
+  const blocked = choices.getByRole("radio", { name: "Blocked", exact: true });
+  assert(await choices.isVisible());
+  assert(await completed.isChecked());
+  const result = finish.getByLabel("Result", { exact: true });
+  await result.focus();
+  await page.keyboard.press("Tab");
+  assert(await completed.evaluate((input) => document.activeElement === input));
+  await page.keyboard.press("ArrowRight");
+  assert(await blocked.isChecked());
+  assert(!(await completed.isChecked()));
+  assert(await blocked.evaluate((input) => {
+    const rect = input.parentElement.getBoundingClientRect();
+    const earlier = input.parentElement.previousElementSibling.getBoundingClientRect();
+    const style = getComputedStyle(input.nextElementSibling);
+    return document.activeElement === input && style.outlineStyle === "solid" &&
+      rect.y === earlier.y && rect.height >= 44 && earlier.height >= 44;
+  }));
+  await page.keyboard.press("ArrowLeft");
+  assert(await completed.isChecked());
+  await result.fill("All green");
+  await blocked.focus();
+  await page.keyboard.press("Enter");
+  assert(await blocked.isChecked());
+  assert(!calls.some(({ request }) => request.action === "agent.finish"));
+  await page.keyboard.press("ArrowLeft");
+  assert(await completed.isChecked());
   for (const [control, icon] of [
     [finish.getByRole("heading", { name: "Report result" }), "output"],
     [finish.getByRole("button", { name: "Back", exact: true }), "chevron-left"],
@@ -5273,6 +5300,7 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   }
   await finish.getByRole("button", { name: "Save task outcome" }).click();
   await board.getByText("Task finished.").waitFor();
+  assert(calls.some(({ request }) => request.action === "agent.finish" && request.outcome === "completed"));
   await board.getByRole("button", { name: "Activity", exact: true }).click();
   const outcome = board.getByRole("button", { name: "Completed · worker", exact: true });
   await outcome.click();
@@ -8577,11 +8605,11 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   await board.getByRole("button", { name: task.goal, exact: true }).click();
   await board.getByRole("button", { name: "Report result", exact: true }).click();
   const report = board.getByRole("region", { name: "Report result", exact: true });
-  await report.getByLabel("Outcome").selectOption("blocked");
+  await report.getByRole("radio", { name: "Blocked", exact: true }).check();
   await report.getByLabel("Result").fill("Needs maintainer input");
   await report.getByRole("button", { name: "Save task outcome" }).click();
   await board.getByText("Task finished.", { exact: true }).waitFor();
-  assert(calls.some(({ request }) => request.action === "agent.finish" && request.task === task.id));
+  assert(calls.some(({ request }) => request.action === "agent.finish" && request.task === task.id && request.outcome === "blocked"));
 
   state.workspace = { ...workspace, panes: workspace.panes.filter(({ id }) => id !== secondPane) };
   state.board.tasks = [{ ...task, id: "99999999-9999-4999-8999-999999999999", goal: "Redispatch offline" }];

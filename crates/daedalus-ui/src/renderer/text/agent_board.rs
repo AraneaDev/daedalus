@@ -2,6 +2,7 @@ use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{Action, Appearance, Editor, EditorKind, Field, Item, Tab};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
+use daedalus_proto::agent_bus::Outcome;
 use std::sync::LazyLock;
 
 const TAB_ICON_SIZE: f32 = 12.;
@@ -106,6 +107,8 @@ impl TextRenderer {
         {
             let decoration = match item.action {
                 None if item.appearance == Appearance::EditorTitle => Some((heading, false)),
+                Some(Action::SetOutcome(Outcome::Completed)) => Some((WorkbenchIcon::Check, true)),
+                Some(Action::SetOutcome(Outcome::Blocked)) => Some((WorkbenchIcon::Warning, true)),
                 Some(Action::Submit) => Some((submit, true)),
                 Some(Action::CancelEdit) => {
                     let icon = if item.label == "Cancel" {

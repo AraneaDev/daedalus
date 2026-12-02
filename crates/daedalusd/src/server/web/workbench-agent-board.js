@@ -880,12 +880,37 @@ on("dispatch-task", "click", () => openDispatch(boardView));
 function openFinishTask(view, task) {
   openBoardOperation(view, "Report result", "Save task outcome", "agent.finish", (fields) => {
     fields.append(boardBrief(task, true));
-    requiredSelect(fields, "finish-outcome", "Outcome", [["completed", "Completed"], ["blocked", "Blocked"]]);
-    requiredText(fields, "finish-result", "Result", 4096);
+    requiredText(fields, "finish-result", "Result", 4096, "", 2);
+    const choices = element("fieldset");
+    choices.className = "board-outcome";
+    const legend = element("legend", "Outcome");
+    legend.className = "sr-only";
+    choices.append(legend);
+    for (const [value, text, icon] of [["completed", "Completed", "check"], ["blocked", "Blocked", "warning"]]) {
+      const radio = element("input");
+      radio.type = "radio";
+      radio.name = "finish-outcome";
+      radio.value = value;
+      radio.required = true;
+      radio.checked = value === "completed";
+      radio.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        if (!event.repeat) radio.click();
+      });
+      const caption = element("span", text);
+      setBoardOperationIcon(caption, icon);
+      const label = element("label");
+      label.append(radio, caption);
+      choices.append(label);
+    }
+    fields.append(choices);
   }, () => {
     requireBoard(activeTask(view, task.id)?.claimed && member(view, task.to)?.online,
       "This participant is offline or the task is no longer claimed.");
-    return { name: task.to, task: task.id, outcome: valueOf("finish-outcome"), result: readNonEmpty("finish-result", "Enter a result.") };
+    const outcome = new FormData(byId("board-operation-form")).get("finish-outcome");
+    requireBoard(outcome === "completed" || outcome === "blocked", "Choose a task outcome.");
+    return { name: task.to, task: task.id, outcome, result: readNonEmpty("finish-result", "Enter a result.") };
   }, (_, selected) => {
     if (selected) closeTaskDetails(view);
     return "Task finished.";

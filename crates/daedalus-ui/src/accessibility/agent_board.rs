@@ -13,6 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const BOARD: NodeId = NodeId(28);
 const TOGGLE: NodeId = NodeId(29);
 const EDITOR_FEEDBACK: NodeId = NodeId(32);
+const OUTCOME_GROUP: NodeId = NodeId(33);
 
 fn item_id(
     workspace: WorkspaceId,
@@ -57,6 +58,7 @@ pub(super) fn append(
         let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
         let mut next_editor_run = 1u64 << 63;
+        let mut outcome_group = None;
         for (index, item) in board.items.iter().enumerate() {
             if item.appearance == Appearance::EditorFeedback {
                 continue;
@@ -99,8 +101,11 @@ pub(super) fn append(
                 nodes.push((id, child));
                 continue;
             }
+            let is_outcome = matches!(item.action, Some(Action::SetOutcome(_)));
             let mut child = named(
-                if item.action.is_some() {
+                if is_outcome {
+                    Role::RadioButton
+                } else if item.action.is_some() {
                     Role::Button
                 } else if matches!(
                     item.appearance,
@@ -115,15 +120,17 @@ pub(super) fn append(
             child.set_bounds(bounds(item.rect));
             if let Some(action) = &item.action {
                 child.add_action(AccessAction::Click);
-                if matches!(
-                    action,
-                    Action::Plan(
-                        PlanAction::SelectLead(..)
-                            | PlanAction::ToggleTeammate(..)
-                            | PlanAction::SelectAssignee(..)
-                            | PlanAction::ConfirmStopped(..)
+                if is_outcome
+                    || matches!(
+                        action,
+                        Action::Plan(
+                            PlanAction::SelectLead(..)
+                                | PlanAction::ToggleTeammate(..)
+                                | PlanAction::SelectAssignee(..)
+                                | PlanAction::ConfirmStopped(..)
+                        )
                     )
-                ) {
+                {
                     child.set_toggled((item.appearance == Appearance::Selected).into());
                 } else {
                     child.set_selected(matches!(
@@ -159,8 +166,19 @@ pub(super) fn append(
                     focus = Some(id);
                 }
             }
-            node.push_child(id);
+            if is_outcome {
+                let group = outcome_group.get_or_insert_with(|| {
+                    node.push_child(OUTCOME_GROUP);
+                    named(Role::RadioGroup, "Outcome")
+                });
+                group.push_child(id);
+            } else {
+                node.push_child(id);
+            }
             nodes.push((id, child));
+        }
+        if let Some(group) = outcome_group {
+            nodes.push((OUTCOME_GROUP, group));
         }
         if state.agent_board.workspace == Some(workspace)
             && board.editor_session.is_some()

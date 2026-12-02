@@ -1796,6 +1796,64 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         name: task.to,
         task: task.id,
     }));
+    use accesskit::{Role, Toggled};
+    use daedalus_proto::agent_bus::Outcome;
+
+    let wide_metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(1100, 800),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let wide_layout = w.app.layout_for(wide_metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1100.,
+        800.,
+        1.,
+        &mut controls,
+        None,
+        Some(&wide_layout),
+    );
+    let (_, group) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::RadioGroup && node.label() == Some("Outcome"))
+        .expect("a single accessible Outcome group");
+    let radios: Vec<_> = group
+        .children()
+        .iter()
+        .map(|id| {
+            tree.nodes
+                .iter()
+                .find(|(node_id, _)| node_id == id)
+                .unwrap()
+        })
+        .map(|(_, node)| (node.role(), node.label(), node.toggled()))
+        .collect();
+    assert_eq!(
+        radios,
+        [
+            (Role::RadioButton, Some("Completed"), Some(Toggled::True)),
+            (Role::RadioButton, Some("Blocked"), Some(Toggled::False)),
+        ]
+    );
+    w.app
+        .focus_agent_board(Action::SetOutcome(Outcome::Completed));
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::ArrowRight), None, false)
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::SetOutcome(Outcome::Blocked))
+    );
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().outcome,
+        Outcome::Blocked
+    );
+    assert!(w.idle(), "changing the selection stays in the draft");
+
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let bounds = Rect::new(0., 0., 820., 300.);
     let first = layout(&w.app.state, bounds, 2.);

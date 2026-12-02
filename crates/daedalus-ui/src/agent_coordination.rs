@@ -1,6 +1,6 @@
 use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::WorkspaceId;
-use daedalus_proto::agent_bus::{Board, Event, EventPage, Reply, Request};
+use daedalus_proto::agent_bus::{Board, Event, EventPage, Outcome, Reply, Request};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
     self, Action, BoardLayout, Details, Editor, EditorKind, Field, Tab,
@@ -818,6 +818,19 @@ impl DaedalusApp {
                 _ => {}
             }
             self.request_redraw();
+            return true;
+        }
+        if let (
+            Action::SetOutcome(outcome),
+            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight),
+        ) = (&current, key)
+        {
+            let next = Action::SetOutcome(match outcome {
+                Outcome::Completed => Outcome::Blocked,
+                Outcome::Blocked => Outcome::Completed,
+            });
+            self.state.agent_board.focused = Some(next.clone());
+            self.activate_agent_board(next);
             return true;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key

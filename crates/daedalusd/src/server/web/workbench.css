@@ -2302,6 +2302,26 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #inbox-list li, #inbox-tasks li { padding-block: var(--space-1); color: var(--muted); }
 #agent-join-form { max-width: 32rem; }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
+.board-outcome {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
+  min-inline-size: 0; border: 0; margin: 0; padding: 0;
+}
+.board-outcome label { position: relative; display: flex; min-inline-size: 0; }
+.board-outcome input {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+}
+.board-outcome label > span {
+  flex: 1; justify-content: center; min-height: 29px; padding: 3px 8px;
+  border: 1px solid var(--line); border-radius: 4px; background: var(--header);
+}
+.board-outcome input:checked + span { border-color: var(--accent); background: var(--board-active); color: var(--accent); }
+.board-outcome input:focus-visible + span { outline: 1px solid var(--focus); outline-offset: -2px; }
+@media (max-width: 780px), (pointer: coarse) {
+  .board-outcome label > span { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .board-outcome input:checked + span { border: 2px solid Highlight; }
+}
 #board-operation-fields .board-brief { margin: 0 0 var(--space-2); }
 .board-brief { margin-block: var(--space-3); }
 .board-brief > dt { font-weight: 500; margin-block-start: var(--space-2); }
