@@ -364,6 +364,19 @@ for (const shortcut of byId("settings-preset-create").querySelectorAll("button[d
 }
 
 const triStateOptions = [["default", "Project default"], ["true", "Show"], ["false", "Hide"]];
+const paneWidgetPresets = {
+  service: [["service", "Service"], ["command", "Command"]],
+  runner: [...terminalRunnerLabels, ["command", "Command"]],
+};
+
+function paneWidgetField(group, label, id, input, fullWidth = false) {
+  const field = element("div");
+  if (fullWidth) field.classList.add("pane-widget-full-width");
+  labeledInput(field, label, id, input);
+  group.append(field);
+  return field;
+}
+
 function populatePaneWidgetSettings(value = {}) {
   value ??= {};
   const parent = byId("pane-widget-fields");
@@ -373,15 +386,29 @@ function populatePaneWidgetSettings(value = {}) {
     const field = element("fieldset");
     field.append(element("legend", roleLabels[role]));
     const id = "pane-setting-" + role;
-    labeledInput(field, "Enabled", id + "-enabled", selectOptions(triStateOptions, String(value[role + "_enabled"] ?? "default")));
+    const enabled = selectOptions(triStateOptions, String(value[role + "_enabled"] ?? "default"));
+    paneWidgetField(field, "Enabled", id + "-enabled", enabled);
+
+    const namedPresets = paneWidgetPresets[role];
+    const presetValue = config.preset ?? "";
+    const knownPreset = !presetValue || namedPresets.some(([key]) => key === presetValue);
+    const preset = selectOptions(
+      [["", "Project default"], ...namedPresets, ["custom", "Custom"]],
+      knownPreset ? presetValue : "custom",
+    );
+    paneWidgetField(field, "Preset", id + "-preset", preset);
+    const customPreset = textInput();
+    customPreset.value = knownPreset ? "" : presetValue;
+    const customField = paneWidgetField(field, "Custom preset", id + "-custom-preset", customPreset, true);
+    const syncCustom = () => { customField.hidden = preset.value !== "custom"; };
+    preset.addEventListener("change", syncCustom);
+    syncCustom();
+
     const label = textInput();
     label.value = config.label ?? "";
-    labeledInput(field, "Label", id + "-label", label);
-    const preset = textInput();
-    preset.value = config.preset ?? "";
-    labeledInput(field, "Preset", id + "-preset", preset);
-    labeledInput(field, "Show duration", id + "-duration", selectOptions(triStateOptions, String(config.show_duration ?? "default")));
-    labeledInput(field, "Show warnings", id + "-warnings", selectOptions(triStateOptions, String(config.show_warnings ?? "default")));
+    paneWidgetField(field, "Label", id + "-label", label, true);
+    paneWidgetField(field, "Show duration", id + "-duration", selectOptions(triStateOptions, String(config.show_duration ?? "default")));
+    paneWidgetField(field, "Show warnings", id + "-warnings", selectOptions(triStateOptions, String(config.show_warnings ?? "default")));
     parent.append(field);
   }
   byId("show-cargo-test").checked = !value.hide_cargo_test;
@@ -391,12 +418,15 @@ function populatePaneWidgetSettings(value = {}) {
 function readPaneWidgets() {
   const field = (role, name) => valueOf("pane-setting-" + role + "-" + name);
   const tri = (value) => value === "default" ? null : value === "true";
-  const config = (role) => ({
-    preset: field(role, "preset").trim() || null,
-    label: field(role, "label").trim() || null,
-    show_duration: tri(field(role, "duration")),
-    show_warnings: tri(field(role, "warnings")),
-  });
+  const config = (role) => {
+    const preset = field(role, "preset");
+    return {
+      preset: (preset === "custom" ? field(role, "custom-preset").trim() : preset) || null,
+      label: field(role, "label").trim() || null,
+      show_duration: tri(field(role, "duration")),
+      show_warnings: tri(field(role, "warnings")),
+    };
+  };
   return {
     service: config("service"), runner: config("runner"),
     service_enabled: tri(field("service", "enabled")), runner_enabled: tri(field("runner", "enabled")),

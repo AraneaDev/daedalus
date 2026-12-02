@@ -7536,6 +7536,61 @@ test("pane widget settings keep Cargo shortcuts reachable and save visibility by
   assert(await check.isChecked());
 });
 
+test("pane widget settings offer desktop presets and preserve custom values", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.pane_widgets = {
+      service: { preset: "custom", show_warnings: true },
+      runner: { preset: "cargo-test" },
+    };
+  });
+  const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Workspace settings" });
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await opener.click();
+  await dialog.getByRole("button", { name: "Pane widgets", exact: true }).click();
+  const service = dialog.getByRole("group", { name: "Service", exact: true });
+  const runner = dialog.getByRole("group", { name: "Runner", exact: true });
+  const servicePreset = service.getByRole("combobox", { name: "Preset", exact: true });
+  const runnerPreset = runner.getByRole("combobox", { name: "Preset", exact: true });
+  const custom = service.getByRole("textbox", { name: "Custom preset", exact: true });
+
+  assert.equal(await custom.inputValue(), "custom");
+  assert.deepEqual(await servicePreset.locator("option").allTextContents(), ["Project default", "Service", "Command", "Custom"]);
+  assert.deepEqual(await runnerPreset.locator("option").allTextContents(), ["Project default", "Cargo Test", "Cargo Check", "Command", "Custom"]);
+  assert.equal(await runnerPreset.inputValue(), "cargo-test");
+  const enabled = runner.getByRole("combobox", { name: "Enabled", exact: true });
+  assert.equal((await runnerPreset.boundingBox()).y, (await enabled.boundingBox()).y);
+  const duration = runner.getByRole("combobox", { name: "Show duration", exact: true });
+  const warnings = runner.getByRole("combobox", { name: "Show warnings", exact: true });
+  assert.equal((await duration.boundingBox()).y, (await warnings.boundingBox()).y);
+
+  await custom.fill("my-service");
+  await servicePreset.selectOption("service");
+  assert.equal(await custom.count(), 0);
+  await servicePreset.selectOption({ label: "Custom" });
+  assert.equal(await custom.inputValue(), "my-service");
+  await runnerPreset.selectOption({ label: "Cargo Check" });
+  await enabled.selectOption("false");
+  await duration.selectOption("false");
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert((await runnerPreset.boundingBox()).y > (await enabled.boundingBox()).y);
+  assert((await warnings.boundingBox()).y > (await duration.boundingBox()).y);
+  await dialog.getByRole("button", { name: "Save shared settings" }).press("Enter");
+  await dialog.getByText("Shared settings saved.").waitFor();
+  assert.equal(state.settings.document.pane_widgets.service.preset, "my-service");
+  assert.equal(state.settings.document.pane_widgets.service.show_warnings, true);
+  assert.equal(state.settings.document.pane_widgets.runner.preset, "cargo-check");
+  assert.equal(state.settings.document.pane_widgets.runner_enabled, false);
+  assert.equal(state.settings.document.pane_widgets.runner.show_duration, false);
+  assert.equal(await servicePreset.inputValue(), "custom");
+  assert.equal(await custom.inputValue(), "my-service");
+
+  await runnerPreset.selectOption({ label: "Project default" });
+  await dialog.getByRole("button", { name: "Save shared settings" }).press("Enter");
+  await poll(() => state.settings.document.pane_widgets.runner.preset === null);
+  assert.equal(state.settings.document.pane_widgets.runner_enabled, false);
+});
+
 test("Cargo footer shortcuts launch and select a runner in the current workspace", async (t) => {
   const workspace = { ...userWorkspace, project: { ...userWorkspace.project, tools: ["Cargo"] } };
   const { page, calls } = await start(t, workspace, (_, state) => {
