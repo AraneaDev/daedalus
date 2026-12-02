@@ -1373,6 +1373,18 @@ impl SettingsDialog {
     }
 
     pub fn click(&mut self, x: f32, y: f32, w: f32, h: f32, dpi: f32) -> SettingsAction {
+        self.click_with_widget_pending(x, y, w, h, dpi, false)
+    }
+
+    pub fn click_with_widget_pending(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        dpi: f32,
+        widget_pending: bool,
+    ) -> SettingsAction {
         let layout = self.layout(self.modal_rect(w, h, dpi), dpi);
         self.first_row = layout.first_row;
         layout
@@ -1382,6 +1394,7 @@ impl SettingsDialog {
             .find(|(_, r)| r.contains(x, y))
             .map(|(control, _)| *control)
             .or_else(|| self.picker_trigger())
+            .filter(|control| !(widget_pending && matches!(control, CustomViewAction(_))))
             .map_or(SettingsAction::None, |control| self.activate(control))
     }
 

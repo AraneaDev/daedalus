@@ -577,6 +577,15 @@ impl DaedalusApp {
             _ => None,
         };
         self.update_terminal_tool_hover(terminal_tool);
+        let widget_action_pending = match hit.target {
+            HitTarget::CustomWidget(Some(widget)) => {
+                self.state.widget_footer_action_pending(widget, None)
+            }
+            HitTarget::WidgetElementAction { widget, element } => self
+                .state
+                .widget_footer_action_pending(widget, Some(element)),
+            _ => false,
+        };
         if let Some(window) = &self.window {
             use winit::window::CursorIcon;
             window.set_cursor(match hit.divider {
@@ -590,6 +599,7 @@ impl DaedalusApp {
                     CursorIcon::Pointer
                 }
                 None if hit.viewport_available
+                    && !widget_action_pending
                     && matches!(
                         hit.target,
                         HitTarget::CustomWidget(_)

@@ -292,8 +292,6 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
     w.app.state.workbench = Some((id, state));
     let viewport = metrics(700, 460, 1);
     let layout = w.app.layout_for(viewport);
-    click(&mut w.app, viewport, layout.widget_buttons[0].1);
-
     let mut controls = accessibility::TerminalControls::default();
     let tree = accessibility::workbench_tree(&w.app.state, 700., 460., 1., &mut controls);
     let (target_node, _) = tree
@@ -301,22 +299,29 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
         .iter()
         .find(|(_, node)| node.label() == Some("Open runner terminal"))
         .unwrap();
-    let target = controls
-        .action(
-            &w.app.state,
-            &ActionRequest {
-                target_node: *target_node,
-                target_tree: TreeId::ROOT,
-                action: Action::Click,
-                data: None,
-            },
-        )
-        .unwrap();
+    let request = ActionRequest {
+        target_node: *target_node,
+        target_tree: TreeId::ROOT,
+        action: Action::Click,
+        data: None,
+    };
+    click(&mut w.app, viewport, layout.widget_buttons[0].1);
     for index in 0..2 {
         if index == 1 {
-            // Accessibility can initiate a new action once the first reply arrives.
+            // The same accessibility control works again once the first reply arrives.
+            let target = controls.action(&w.app.state, &request).unwrap();
             w.app.activate_session(target);
         }
+        let tree = accessibility::workbench_tree(&w.app.state, 700., 460., 1., &mut controls);
+        let button = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == request.target_node)
+            .unwrap()
+            .1;
+        assert!(button.is_disabled());
+        assert!(!button.supports_action(Action::Click));
+        assert!(controls.action(&w.app.state, &request).is_none());
         let UiCommand::Workbench {
             request, operation, ..
         } = w.command()
@@ -393,6 +398,59 @@ fn button_details_show_cached_status_and_the_primary_action_beyond_the_first_fou
 }
 
 #[test]
+fn pending_widget_actions_are_independent_across_workspaces() {
+    let mut w = Workbench::new();
+    let first = workspace("First widget workspace");
+    let second = workspace("Second widget workspace");
+    let first_id = first.id;
+    let second_id = second.id;
+    w.app.state.set_workspaces(vec![first, second]);
+    let mut stored = widgets(&[true]);
+    stored.document.widgets[0]
+        .definition
+        .as_mut()
+        .unwrap()
+        .display
+        .primary_action = Some("terminal".into());
+    let start = |w: &mut Workbench, workspace_id| {
+        w.app.state.select_workspace(workspace_id);
+        w.app.state.workbench = Some((workspace_id, stored.clone()));
+        assert!(!w.app.state.widget_actions_pending());
+        w.app.activate_session(HitTarget::CustomWidget(Some(0)));
+        let UiCommand::Workbench {
+            operation,
+            workspace_id: owner,
+            ..
+        } = w.command()
+        else {
+            panic!("expected an action in the selected workspace");
+        };
+        assert_eq!(owner, workspace_id);
+        assert!(w.app.state.widget_actions_pending());
+        operation
+    };
+    let first_action = start(&mut w, first_id);
+    let second_action = start(&mut w, second_id);
+    w.app
+        .workbench_response(first_id, first_action, Err("Old action failed".into()));
+    assert!(w.app.state.widget_actions_pending());
+    assert!(w.app.state.toast.is_none());
+    w.app.workbench_response(
+        second_id,
+        second_action,
+        Err("Current action failed".into()),
+    );
+    assert!(!w.app.state.widget_actions_pending());
+    assert!(
+        w.app
+            .state
+            .toast
+            .as_ref()
+            .is_some_and(|(message, _, _)| message == "Current action failed")
+    );
+}
+
+#[test]
 fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     let mut w = Workbench::new();
     let ws = workspace("Widget elements");
@@ -433,6 +491,40 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     assert!(!w.app.state.settings.open);
 
     assert!(w.app.state.widget_action_in_view());
+    let layout = w.app.layout_for(metrics(1000, 660, 1));
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1000.,
+        660.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (button_id, button) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("View diff"))
+        .unwrap();
+    assert!(button.is_disabled());
+    assert!(!button.supports_action(Action::Click));
+    assert!(
+        controls
+            .action(
+                &w.app.state,
+                &ActionRequest {
+                    target_node: *button_id,
+                    target_tree: TreeId::ROOT,
+                    action: Action::Click,
+                    data: None,
+                }
+            )
+            .is_none()
+    );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Open Widget 0 widget") && node.supports_action(Action::Click)
+    }));
     w.app.activate_session(HitTarget::WidgetElementAction {
         widget: 0,
         element: 1,
@@ -452,7 +544,7 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
             }),
         ))),
     });
-    assert!(w.app.state.pending_widget_action.is_none());
+    assert!(w.app.state.pending_widget_actions.is_empty());
     assert_eq!(
         w.app.state.toast.as_ref().map(|toast| toast.0.as_str()),
         Some("An unrelated notice")
@@ -1360,4 +1452,43 @@ fn settings_accessibility_does_not_retarget_a_reordered_widget_action() {
     w.app.handle_settings_action(action);
     assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
         if matches!(request.as_ref(), ClientMessage::InvokeWidgetAction { action, .. } if action == "terminal")));
+    let tree = draw(&w.app.state, &mut controls);
+    let runner = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Open runner terminal"))
+        .unwrap();
+    assert!(runner.1.is_disabled());
+    assert!(!runner.1.supports_action(Action::Click));
+    let pending_click = ActionRequest {
+        target_node: runner.0,
+        ..current
+    };
+    assert!(accessibility::settings_action(&mut w.app.state, &pending_click).is_none());
+    let control = w.app.state.settings.focus;
+    let viewport = metrics(960, 640, 1);
+    let modal = w.app.state.settings.modal_rect(960., 640., 1.);
+    let button = w
+        .app
+        .state
+        .settings
+        .layout(modal, 1.)
+        .controls
+        .into_iter()
+        .find(|(candidate, _)| *candidate == control)
+        .unwrap()
+        .1;
+    let revision = w.app.state.settings.revision();
+    w.app.state.settings.error = Some("Widget report refresh failed".into());
+    click(&mut w.app, viewport, button);
+    w.app.settings_key(&Key::Named(NamedKey::Enter));
+    assert_eq!(
+        w.app.state.settings.error.as_deref(),
+        Some("Widget report refresh failed")
+    );
+    assert_eq!(w.app.state.settings.revision(), revision);
+    assert!(w.commands.try_recv().is_err());
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Refresh widget") && node.supports_action(Action::Click)
+    }));
 }

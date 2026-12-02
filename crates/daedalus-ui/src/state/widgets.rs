@@ -23,6 +23,22 @@ fn footer_action(
 }
 
 impl AppState {
+    pub fn widget_footer_action_pending(&self, widget: usize, element: Option<usize>) -> bool {
+        self.widget_actions_pending()
+            && self.workbench.as_ref().is_some_and(|(workspace, state)| {
+                self.active_workspace_id == Some(*workspace)
+                    && state.revision != 0
+                    && state
+                        .document
+                        .widgets
+                        .get(widget)
+                        .filter(|widget| widget.pinned)
+                        .and_then(|widget| state.document.widget_definition(widget))
+                        .and_then(|definition| footer_action(definition, element))
+                        .is_some()
+            })
+    }
+
     pub fn widget_action_origin(
         &self,
         widget: usize,

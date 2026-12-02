@@ -10,7 +10,7 @@ use daedalus_ui::{
     state::{ActiveOverlay, AgentPreset, ConnectionState, WorkspaceView},
 };
 use uuid::Uuid;
-use winit::keyboard::Key;
+use winit::keyboard::{Key, NamedKey};
 
 pub(super) fn initial_assignments(
     ws: &WorkspaceView,
@@ -755,6 +755,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn settings_key(&mut self, key: &Key) {
+        if *key == Key::Named(NamedKey::Enter)
+            && self
+                .state
+                .settings_widget_action_pending(self.state.settings.focus)
+        {
+            return;
+        }
         if self.form_paste_key(key) {
             if let Some(text) = self.form_clipboard() {
                 self.state.settings.insert_text(&text);

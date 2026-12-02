@@ -72,7 +72,7 @@ impl DaedalusApp {
         board.refresh_at = None;
         board.plans.disconnected();
         self.state.pending_image_preview = None;
-        self.state.pending_widget_action = None;
+        self.state.pending_widget_actions.clear();
         self.state.toast_widget_level = None;
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;

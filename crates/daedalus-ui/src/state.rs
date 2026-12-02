@@ -232,7 +232,7 @@ pub struct AppState {
     pub toast: Option<(String, bool, Instant)>,
     pub toast_widget_level: Option<daedalus_proto::StatusLevel>,
     toast_paused_at: Option<Instant>,
-    pub pending_widget_action: Option<(WorkspaceId, crate::bridge::WorkbenchOperation)>,
+    pub pending_widget_actions: HashMap<WorkspaceId, crate::bridge::WorkbenchOperation>,
 }
 
 impl Default for AppState {
@@ -336,7 +336,7 @@ impl AppState {
             toast: None,
             toast_widget_level: None,
             toast_paused_at: None,
-            pending_widget_action: None,
+            pending_widget_actions: HashMap::new(),
         }
     }
 
@@ -1263,15 +1263,28 @@ impl AppState {
         self.toast_widget_level = Some(result.level);
     }
 
+    pub fn widget_actions_pending(&self) -> bool {
+        self.active_workspace_id
+            .is_some_and(|workspace| self.pending_widget_actions.contains_key(&workspace))
+    }
+
+    pub fn settings_widget_action_pending(&self, control: crate::settings::Control) -> bool {
+        matches!(control, crate::settings::Control::CustomViewAction(_))
+            && self.widget_actions_pending()
+    }
+
     pub fn widget_action_in_view(&self) -> bool {
         use crate::bridge::WorkbenchOperation::{WidgetAction, WidgetButton};
-        let Some((workspace, operation)) = &self.pending_widget_action else {
+        let Some(workspace) = self.active_workspace_id else {
+            return false;
+        };
+        let Some(operation) = self.pending_widget_actions.get(&workspace) else {
             return false;
         };
         match operation {
             WidgetButton { navigation, .. } => {
                 !self.has_input_overlay()
-                    && self.launch_selection_is_current(*workspace, *navigation)
+                    && self.launch_selection_is_current(workspace, *navigation)
             }
             WidgetAction {
                 widget,
@@ -1284,7 +1297,7 @@ impl AppState {
                         .settings
                         .custom
                         .matches_detail_session(widget, *detail_session)
-                    && self.launch_selection_is_current(*workspace, *navigation)
+                    && self.launch_selection_is_current(workspace, *navigation)
             }
             _ => false,
         }

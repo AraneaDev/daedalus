@@ -65,7 +65,12 @@ fn handle_overlay_click(
     } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
         OverlayClick::WorkspaceForm(state.workspace_form.click(x, y, width, height, scale))
     } else if overlay == Some(ActiveOverlay::Settings) {
-        OverlayClick::Settings(state.settings.click(x, y, width, height, scale))
+        let pending = state.widget_actions_pending();
+        OverlayClick::Settings(
+            state
+                .settings
+                .click_with_widget_pending(x, y, width, height, scale, pending),
+        )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
         let (modal, visible) = action_palette_layout(
             width,

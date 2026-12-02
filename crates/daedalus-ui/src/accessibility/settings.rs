@@ -169,7 +169,8 @@ pub(super) fn fields(
             continue;
         }
 
-        let enabled = settings.enabled(control);
+        let focusable = settings.enabled(control);
+        let enabled = focusable && !state.settings_widget_action_pending(control);
         let read_only = settings.is_read_only_text(control);
         let mut node = match settings.checkbox_checked(control) {
             _ if settings.is_output_heading(control)
@@ -290,9 +291,10 @@ pub(super) fn fields(
                 button
             }
         };
-        if enabled {
+        if focusable {
             node.add_action(Action::Focus);
-        } else if !read_only {
+        }
+        if !enabled && !read_only {
             node.set_disabled();
         }
         node.set_bounds(bounds(rect));
@@ -341,7 +343,7 @@ pub(crate) fn settings_action(
     {
         return None;
     }
-    let settings = &mut state.settings;
+    let settings = &state.settings;
     let index = (request.target_node.0 as u32).checked_sub(FIRST_CONTROL)? / 2;
     let index = index as usize;
     if id(settings, control_offset(index)) != request.target_node {
@@ -351,6 +353,10 @@ pub(crate) fn settings_action(
         .control_order()
         .nth(index)
         .filter(|&control| settings.enabled(control))?;
+    if request.action == Action::Click && state.settings_widget_action_pending(control) {
+        return None;
+    }
+    let settings = &mut state.settings;
     match request.action {
         Action::Focus => settings.set_focus(control),
         Action::Click if control.field_label().is_none() => {

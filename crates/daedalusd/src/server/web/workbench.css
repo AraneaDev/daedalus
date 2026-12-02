@@ -413,6 +413,9 @@ main {
   display: flex; flex-direction: column-reverse; align-items: flex-end; gap: var(--space-1);
   width: max-content; max-width: min(34rem, calc(100vw - 24px)); pointer-events: none;
 }
+#workbench-notices:has(#widget-action-progress:not(:empty)) {
+  inset-block-end: calc(var(--workbench-footer-height, 0px) + var(--space-1));
+}
 body:has(dialog[open]) #workbench-notices { visibility: hidden; }
 #status, #widget-action-progress { max-width: 100%; margin: 0; overflow-wrap: anywhere; }
 #status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

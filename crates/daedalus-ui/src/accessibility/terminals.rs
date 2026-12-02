@@ -389,7 +389,11 @@ impl TerminalControls {
                     );
                 control.set_description(description);
             }
-            control.add_action(Action::Click);
+            if action.is_some() && state.widget_actions_pending() {
+                control.set_disabled();
+            } else {
+                control.add_action(Action::Click);
+            }
             if let Some((rect, row)) = layout.and_then(|layout| {
                 let rect = layout
                     .widget_buttons
@@ -429,10 +433,14 @@ impl TerminalControls {
                             .unwrap_or_else(|| next_control_group(&mut self.serial));
                         self.widget_cells.insert(key, cell_id);
                         group.push_child(cell_id);
-                        nodes.push((
-                            cell_id,
-                            widget_cell_node(cell.bounds, &cell.text, cell.kind),
-                        ));
+                        let mut cell_node = widget_cell_node(cell.bounds, &cell.text, cell.kind);
+                        if cell.kind == WidgetFooterCellKind::Button
+                            && state.widget_actions_pending()
+                        {
+                            cell_node.clear_actions();
+                            cell_node.set_disabled();
+                        }
+                        nodes.push((cell_id, cell_node));
                     }
                     if let Some(details) = details {
                         group.push_child(details);
@@ -516,6 +524,9 @@ impl TerminalControls {
     }
 
     fn widget_element_action(&self, state: &AppState, target: NodeId) -> Option<HitTarget> {
+        if state.widget_actions_pending() {
+            return None;
+        }
         let (workspace, stored) = state.workbench.as_ref()?;
         let (key, _) = self.widget_cells.iter().find(|(_, id)| **id == target)?;
         if Some(*workspace) != state.active_workspace_id
@@ -940,7 +951,8 @@ impl TerminalControls {
             for (index, widget) in stored.document.widgets.iter().enumerate() {
                 if let Some(node) = self.widgets.get(&(*workspace, widget.id.clone())) {
                     if *node == request.target_node {
-                        return Some(HitTarget::CustomWidget(Some(index)));
+                        let blocked = state.widget_footer_action_pending(index, None);
+                        return (!blocked).then_some(HitTarget::CustomWidget(Some(index)));
                     }
                     if widget.pinned && NodeId(node.0 + 2) == request.target_node {
                         return Some(HitTarget::WidgetDetails(index));

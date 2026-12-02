@@ -13,7 +13,11 @@ daemon_pid=
 ui_pid=
 cleanup() {
     if [[ -n $ui_pid ]]; then kill "$ui_pid" 2>/dev/null || true; wait "$ui_pid" 2>/dev/null || true; fi
-    if [[ -n $daemon_pid ]]; then kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; fi
+    if [[ -n $daemon_pid ]]; then
+        kill -CONT "$daemon_pid" 2>/dev/null || true
+        kill "$daemon_pid" 2>/dev/null || true
+        wait "$daemon_pid" 2>/dev/null || true
+    fi
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -380,6 +384,7 @@ click() {
 }
 settings_control() {
     python3 -B - "$@" <<'PY_SETTINGS'
+import re
 import subprocess
 import sys
 from workbench import Accessibility, until
@@ -398,6 +403,23 @@ if actions == ["focus"]:
     until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
 elif actions == ["focused"]:
     until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+elif actions == ["disabled"]:
+    def disabled(node):
+        reply = a11y.call(node, "org.a11y.atspi.Accessible.GetState")
+        words = re.findall(r"uint32 (\d+)", reply)
+        # ATSPI_STATE_ENABLED and ATSPI_STATE_SENSITIVE must both be absent.
+        return bool(words and not int(words[0]) & ((1 << 8) | (1 << 24)))
+
+    until(f"disabled {label}", lambda: any(disabled(node) for node in a11y.find_all(tree, label)))
+elif actions == ["enabled"]:
+    until(f"enabled {label}", lambda: any(
+        a11y.center(node, button=True) for node in a11y.find_all(tree, label)
+    ))
+elif actions == ["hidden"]:
+    until(f"hide {label}", lambda: not a11y.find(tree, label))
+elif actions == ["dismiss-if-open"]:
+    if a11y.find(tree, label):
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
 elif actions == ["scroll"]:
     def reveal():
         if a11y.find(tree, label):
@@ -432,6 +454,18 @@ capture_settings() {
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
 capture footer-widgets "${width}x60+0+$((height - 60))"
+xdotool windowsize --sync "$window" 1920 1080
+# Keep the fixture daemon's reply pending while the desktop renders the action state.
+kill -STOP "$daemon_pid"
+settings_control "View diff" activate
+settings_control "Connected. Running widget action…"
+settings_control "View diff" disabled
+settings_control "Run tests" disabled
+settings_control "Details for Worktree" enabled
+capture widget-action-pending 1920x1080+0+0
+kill -CONT "$daemon_pid"
+settings_control "Connected. Running widget action…" hidden
+settings_control "Widget output" dismiss-if-open
 compact_width=1110
 xdotool windowsize --sync "$window" "$compact_width" "$height"
 capture compact-footer-widgets "${compact_width}x60+0+$((height - 60))"

@@ -14,6 +14,7 @@ pub(super) struct FooterWidget<'a> {
     display: Option<&'a WidgetDisplay>,
     action: Option<&'a NamedAction>,
     result: Option<&'a WidgetResult>,
+    action_pending: bool,
 }
 
 impl<'a> FooterWidget<'a> {
@@ -26,7 +27,9 @@ impl<'a> FooterWidget<'a> {
             .iter()
             .find(|report| report.id == widget.id)
             .map(|report| &report.result);
-        Some(Self::from_definition(&widget.name, definition, result))
+        let mut footer = Self::from_definition(&widget.name, definition, result);
+        footer.action_pending = footer.action.is_some() && state.widget_actions_pending();
+        Some(footer)
     }
 
     pub(super) fn from_definition(
@@ -41,6 +44,7 @@ impl<'a> FooterWidget<'a> {
                 .filter(|definition| definition.display.elements.is_empty())
                 .and_then(WidgetDefinition::primary_action),
             result,
+            action_pending: false,
         }
     }
 
@@ -54,6 +58,7 @@ impl<'a> FooterWidget<'a> {
             display: Some(display),
             action: None,
             result: Some(result),
+            action_pending: false,
         }
     }
 
@@ -73,7 +78,9 @@ impl<'a> FooterWidget<'a> {
     }
 
     pub(super) fn text_color(&self, theme: &Theme) -> Rgba {
-        if self.style() == WidgetStyle::Button {
+        if self.action_pending {
+            theme.text_muted
+        } else if self.style() == WidgetStyle::Button {
             theme.border_focused
         } else {
             theme.text_primary

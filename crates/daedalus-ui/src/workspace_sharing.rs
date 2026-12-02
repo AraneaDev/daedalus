@@ -26,7 +26,7 @@ impl DaedalusApp {
             operation,
             WorkbenchOperation::WidgetAction { .. } | WorkbenchOperation::WidgetButton { .. }
         );
-        if widget_action && self.state.pending_widget_action.is_some() {
+        if widget_action && self.state.pending_widget_actions.contains_key(&id) {
             return false;
         }
         if let WorkbenchOperation::WidgetAction { navigation, .. }
@@ -49,14 +49,14 @@ impl DaedalusApp {
         };
         let template_import = operation.template_import_token();
         let widget_save = operation.widget_save_token();
-        let pending = widget_action.then(|| (id, operation.clone()));
+        let pending = widget_action.then(|| operation.clone());
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
             operation,
             request: Box::new(request),
         });
-        if queued && pending.is_some() {
-            self.state.pending_widget_action = pending;
+        if queued && let Some(pending) = pending {
+            self.state.pending_widget_actions.insert(id, pending);
             self.request_redraw();
         }
         if !queued && self.state.settings.widget_workspace == Some(id) {
@@ -151,13 +151,8 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         response: Result<ResponsePayload, String>,
     ) {
-        if self
-            .state
-            .pending_widget_action
-            .as_ref()
-            .is_some_and(|(workspace, pending)| *workspace == id && *pending == operation)
-        {
-            self.state.pending_widget_action = None;
+        if self.state.pending_widget_actions.get(&id) == Some(&operation) {
+            self.state.pending_widget_actions.remove(&id);
             self.request_redraw();
         }
         if let WorkbenchOperation::StatusEdit(token) = operation {
@@ -506,7 +501,7 @@ impl DaedalusApp {
             self.open_widget_details(index);
             return;
         };
-        if self.state.pending_widget_action.is_some() {
+        if self.state.widget_actions_pending() {
             return;
         }
         let (cols, rows) = self.launch_pane_size();

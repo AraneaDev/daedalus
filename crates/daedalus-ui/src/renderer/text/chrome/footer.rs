@@ -42,7 +42,7 @@ impl TextRenderer {
                 bounds.width = details.x - bounds.x;
             }
             if let Some(row) = layout.widget_row(index) {
-                let items = self.widget_row_text(row, theme, s);
+                let items = self.widget_row_text(row, theme, s, state.widget_actions_pending());
                 self.chrome_items.extend(items);
                 continue;
             }
@@ -137,6 +137,7 @@ impl TextRenderer {
         row: &WidgetFooterRow,
         theme: &Theme,
         scale: f32,
+        actions_pending: bool,
     ) -> Vec<crate::renderer::text::ChromeTextItem> {
         let trailing = row.text_inset * scale;
         let mut items = Vec::new();
@@ -156,6 +157,7 @@ impl TextRenderer {
                 {
                     status_color(level, theme, theme.text_primary)
                 }
+                WidgetFooterCellKind::Button if actions_pending => theme.text_muted,
                 WidgetFooterCellKind::Status(_)
                 | WidgetFooterCellKind::Counter
                 | WidgetFooterCellKind::Progress { .. } => theme.text_muted,

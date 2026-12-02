@@ -23,6 +23,10 @@ function createWidgetSurfaces({
   more.hidden = true;
   const observer = new ResizeObserver(layoutPinnedWidgets);
   observer.observe(pinned);
+  const notices = byId("workbench-notices");
+  new ResizeObserver(() => {
+    notices.style.setProperty("--workbench-footer-height", footer.offsetHeight + "px");
+  }).observe(footer);
   compact.addEventListener("change", layoutPinnedWidgets);
   document.addEventListener("workbench:workspace", syncWidgetActionProgress);
   document.addEventListener("workbench:pane", syncWidgetActionProgress);

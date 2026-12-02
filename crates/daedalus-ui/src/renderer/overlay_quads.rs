@@ -441,7 +441,9 @@ impl OverlayQuads<'_> {
                 continue;
             }
             let field = Rect::new(rect.x, rect.y, rect.width, rect.height);
-            let primary = control.primary() && state.settings.enabled(control);
+            let primary = control.primary()
+                && state.settings.enabled(control)
+                && !state.settings_widget_action_pending(control);
             let border = if state.settings.focus == control {
                 theme.text_muted
             } else if primary {

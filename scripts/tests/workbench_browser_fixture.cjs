@@ -8560,25 +8560,38 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
-    state.settings.document.widgets = [{
-      id: "fixture", name: "First check", pinned: true, definition: {
-        sources: [], rules: [], actions: [{ id: "check", label: "Check worktree", kind: "diff" }],
-        display: { elements: [{ kind: "button", action: "check" }] },
+    state.settings.document.widgets = [
+      { id: "worktree", name: "Worktree", action: "diff", label: "View diff" },
+      { id: "checks", name: "Checks", action: "test", label: "Run tests" },
+    ].map(({ id, name, action, label }) => ({
+      id, name, pinned: true, definition: {
+        sources: [], rules: [], actions: [{ id: action, label, kind: "diff" }],
+        display: { elements: [{ kind: "label", text: name }, { kind: "button", action }] },
       },
-    }];
+    }));
     await page.route("**/api/v2/actions/widget.activate", async (route) => {
       const response = await route.fetch();
       await held;
       await route.fulfill({ response });
     });
-  });
-  const action = page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name: "Check worktree" });
+  }, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const action = strip.getByRole("button", { name: "View diff", exact: true });
   await action.press("Enter");
   await poll(() => calls.filter(({ request }) => request.action === "widget.activate").length === 1);
   const progress = page.getByRole("status").filter({ hasText: "Running widget action…" });
   assert.equal(await action.getAttribute("aria-disabled"), "true");
   assert(await action.evaluate((node) => node === document.activeElement));
   await progress.waitFor();
+  assert.equal(await strip.getByRole("button", { name: "Run tests", exact: true }).getAttribute("aria-disabled"), "true");
+  assert(await strip.getByRole("button", { name: "Details for Worktree", exact: true }).isEnabled());
+  const pendingBounds = await progress.boundingBox();
+  const footerBounds = await page.locator("#workbench-footer").boundingBox();
+  assert(pendingBounds.y + pendingBounds.height <= footerBounds.y, "progress should clear the widget footer");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-action-pending.png") });
   await page.evaluate(() => announce("A remote workspace action returned a long error message. ".repeat(5), true));
   const status = page.getByTestId("workbench-status");
   for (const width of [320, 743, 744, 780, 781, 1440]) {

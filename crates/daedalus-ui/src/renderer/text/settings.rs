@@ -546,7 +546,7 @@ impl TextRenderer {
                 label = "Remove".into();
             }
             let read_only = dialog.is_read_only_text(c);
-            let enabled = dialog.enabled(c);
+            let enabled = dialog.enabled(c) && !state.settings_widget_action_pending(c);
             let color = if read_only {
                 theme.text_primary
             } else if !enabled {
@@ -961,7 +961,7 @@ impl TextRenderer {
                 self.modal_items.extend(items.into_iter().flatten());
             }
             for row in &preview.rows {
-                let items = self.widget_row_text(row, theme, scale);
+                let items = self.widget_row_text(row, theme, scale, false);
                 self.modal_items.extend(items);
             }
         }
