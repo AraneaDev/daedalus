@@ -156,6 +156,33 @@ impl DaedalusApp {
                     panel.focused = Some(back_action(panel));
                     panel.first = 0;
                 }
+                if let Some(editor) = panel
+                    .editor
+                    .as_mut()
+                    .filter(|editor| editor.kind == EditorKind::NewGoal)
+                {
+                    let available = board.participants.iter().any(|member| member.online);
+                    if !available {
+                        editor.plan_lead_open = false;
+                    }
+                    match &panel.focused {
+                        Some(Action::Plan(
+                            PlanAction::GoalLeadPicker(_) | PlanAction::SelectLead(..),
+                        )) if !available => {
+                            panel.focused = Some(Action::Field(Field::Goal, editor.session));
+                        }
+                        Some(Action::Plan(PlanAction::SelectLead(_, name)))
+                            if !board
+                                .participants
+                                .iter()
+                                .any(|member| member.online && member.name == *name) =>
+                        {
+                            panel.focused =
+                                Some(Action::Plan(PlanAction::GoalLeadPicker(editor.session)));
+                        }
+                        _ => {}
+                    }
+                }
                 panel.plans.board = Some(board);
                 panel.sync_participant_removal_focus();
                 if closed_editor && panel.plans.view.is_none() {
@@ -348,16 +375,25 @@ impl DaedalusApp {
             PlanAction::RegisterTerminal(session, pane) => {
                 self.register_goal_terminal(session, pane)
             }
+            PlanAction::GoalLeadPicker(session) => {
+                if let Some(editor) = plan_editor(panel, session)
+                    && editor.kind == EditorKind::NewGoal
+                {
+                    editor.plan_lead_open = !editor.plan_lead_open;
+                    panel.focused = Some(Action::Plan(PlanAction::GoalLeadPicker(session)));
+                }
+            }
             PlanAction::SelectLead(session, name) => {
                 if online(panel, &name)
                     && let Some(editor) = plan_editor(panel, session)
                     && editor.kind == EditorKind::NewGoal
-                    && editor.plan_lead != name
+                    && editor.plan_lead_open
                 {
                     // The previous lead becomes available for explicit teammate selection.
                     editor.plan_team.retain(|member| *member != name);
-                    editor.plan_lead = name.clone();
-                    panel.focused = Some(Action::Plan(PlanAction::SelectLead(session, name)));
+                    editor.plan_lead = name;
+                    editor.plan_lead_open = false;
+                    panel.focused = Some(Action::Plan(PlanAction::GoalLeadPicker(session)));
                 }
             }
             PlanAction::ToggleTeammate(session, name) => {

@@ -3,7 +3,7 @@ use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{Board, Event, EventPage, Outcome, Reply, Request};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, BoardLayout, Details, Editor, EditorKind, Field, Tab,
+    self, Action, BoardLayout, Details, Editor, EditorKind, Field, PlanAction, Tab,
 };
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
 use daedalus_ui::input::SearchMove;
@@ -570,6 +570,7 @@ impl DaedalusApp {
         if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
             panel.task_filter_open = false;
         }
+        close_goal_lead_picker_unless(&mut panel.editor, &action);
         match action {
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
@@ -951,7 +952,9 @@ impl DaedalusApp {
             self.activate_agent_board(if panel.task_filter_open {
                 Action::TaskFilter
             } else if let Some(editor) = panel.editor.as_ref() {
-                if let Some(field) = editor.open_participant_picker
+                if editor.plan_lead_open {
+                    Action::Plan(PlanAction::GoalLeadPicker(editor.session))
+                } else if let Some(field) = editor.open_participant_picker
                     && !panel.editor_submitting()
                 {
                     Action::ParticipantPicker(field, editor.session)
@@ -1108,7 +1111,8 @@ impl DaedalusApp {
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
             && (self.move_task_filter_focus(&current, *direction == NamedKey::ArrowDown)
-                || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown))
+                || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
+                || self.move_goal_lead_focus(&current, *direction == NamedKey::ArrowDown))
         {
             return true;
         }
@@ -1204,6 +1208,52 @@ impl DaedalusApp {
         true
     }
 
+    fn move_goal_lead_focus(&mut self, current: &Action, forward: bool) -> bool {
+        let session = match current {
+            Action::Plan(
+                PlanAction::GoalLeadPicker(session) | PlanAction::SelectLead(session, _),
+            ) => *session,
+            _ => return false,
+        };
+        let panel = &self.state.agent_board;
+        let (Some(editor), Some(board)) = (&panel.editor, &panel.plans.board) else {
+            return false;
+        };
+        if editor.session != session {
+            return false;
+        }
+        let picker = Action::Plan(PlanAction::GoalLeadPicker(session));
+        if !editor.plan_lead_open {
+            if forward && current == &picker {
+                self.activate_agent_board(picker);
+                return true;
+            }
+            return false;
+        }
+        let options: Vec<_> = std::iter::once(picker)
+            .chain(
+                board
+                    .participants
+                    .iter()
+                    .filter(|member| member.online)
+                    .map(|member| {
+                        Action::Plan(PlanAction::SelectLead(session, member.name.clone()))
+                    }),
+            )
+            .collect();
+        let index = options
+            .iter()
+            .position(|option| option == current)
+            .unwrap_or_default();
+        let next = if forward {
+            (index + 1).min(options.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        self.focus_agent_board(options[next].clone());
+        true
+    }
+
     fn move_agent_board_focus(
         &mut self,
         board: Option<&BoardLayout>,
@@ -1250,9 +1300,16 @@ impl DaedalusApp {
         if let Some(scroll) = list {
             choices.extend(scroll.actions.iter());
         }
+        choices.retain(|action| !matches!(action, Action::Plan(PlanAction::SelectLead(..))));
         if choices.is_empty() {
             return;
         }
+        let current = match current {
+            Action::Plan(PlanAction::SelectLead(session, _)) => {
+                Action::Plan(PlanAction::GoalLeadPicker(session))
+            }
+            action => action,
+        };
         let index = choices
             .iter()
             .position(|action| *action == &current)
@@ -1337,6 +1394,7 @@ impl DaedalusApp {
     }
 
     fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<usize>) {
+        close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
         if let Some(first) = anchor {
             self.state.agent_board.first = first;
         }
@@ -1436,4 +1494,16 @@ fn merge_events(events: &mut Vec<Event>, page: EventPage) -> u64 {
         events.drain(..events.len() - RETAINED_EVENTS);
     }
     page.cursor
+}
+
+fn close_goal_lead_picker_unless(editor: &mut Option<Editor>, action: &Action) {
+    if let Some(editor) = editor
+        && !matches!(
+            action,
+            Action::Plan(PlanAction::GoalLeadPicker(session) | PlanAction::SelectLead(session, _))
+                if *session == editor.session
+        )
+    {
+        editor.plan_lead_open = false;
+    }
 }

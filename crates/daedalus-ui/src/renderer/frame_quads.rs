@@ -237,6 +237,35 @@ pub(super) fn collect_prepared_quads(
 
         let focused =
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
+        if let Appearance::Checkbox { checked } = item.appearance {
+            if focused {
+                push_control(
+                    quads,
+                    item.rect,
+                    theme.bg_header,
+                    theme.text_muted,
+                    border_w,
+                    6. * s,
+                );
+            }
+            push_control(
+                quads,
+                item.checkbox_bounds(s),
+                if checked {
+                    theme.border_focused.with_alpha(0.16)
+                } else {
+                    theme.bg_header
+                },
+                if checked {
+                    theme.border_focused
+                } else {
+                    theme.text_muted
+                },
+                border_w,
+                3. * s,
+            );
+            return;
+        }
         let (fill, stroke) = match item.appearance {
             Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
             Appearance::AttentionSurface => (theme.bg_header, theme.border_unfocused),
@@ -256,7 +285,9 @@ pub(super) fn collect_prepared_quads(
                     theme.border_focused.with_alpha(0.45)
                 },
             ),
-            Appearance::DisabledRemove(_) | Appearance::DisabledAttention => (
+            Appearance::DisabledRemove(_)
+            | Appearance::DisabledAttention
+            | Appearance::DisabledPicker => (
                 theme.bg_header.with_alpha(0.64),
                 theme.border_unfocused.with_alpha(0.64),
             ),

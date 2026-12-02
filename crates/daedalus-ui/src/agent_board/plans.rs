@@ -27,6 +27,7 @@ pub enum PlanAction {
     Close,
     NewGoal,
     RegisterTerminal(Uuid, PaneId),
+    GoalLeadPicker(Uuid),
     SelectLead(Uuid, String),
     ToggleTeammate(Uuid, String),
     SelectAssignee(Uuid, Option<String>),
@@ -699,18 +700,36 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                         Appearance::Muted,
                     );
                 }
-                list.text("Lead", Appearance::Section);
-                for member in board.participants.iter().filter(|member| member.online) {
-                    let appearance = if editor.plan_lead == member.name {
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
-                    };
+                let online = || board.participants.iter().filter(|member| member.online);
+                let lead_online = online().any(|member| member.name == editor.plan_lead);
+                let lead = if editor.plan_lead.is_empty() {
+                    "Select an online lead".into()
+                } else if lead_online {
+                    editor.plan_lead.clone()
+                } else {
+                    format!("{} · offline", editor.plan_lead)
+                };
+                if online().next().is_some() {
                     list.action(
-                        &format!("Lead · {}", member.name),
-                        PlanAction::SelectLead(editor.session, member.name.clone()),
-                        appearance,
+                        &format!("Lead · {lead}"),
+                        PlanAction::GoalLeadPicker(editor.session),
+                        Appearance::Button,
                     );
+                    if editor.plan_lead_open {
+                        for member in online() {
+                            list.action(
+                                &format!("Lead · {}", member.name),
+                                PlanAction::SelectLead(editor.session, member.name.clone()),
+                                if member.name == editor.plan_lead {
+                                    Appearance::Selected
+                                } else {
+                                    Appearance::Button
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    list.text(&format!("Lead · {lead}"), Appearance::DisabledPicker);
                 }
                 list.text("Teammates", Appearance::Section);
                 for member in board
@@ -718,10 +737,8 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                     .iter()
                     .filter(|member| member.online && member.name != editor.plan_lead)
                 {
-                    let appearance = if editor.plan_team.contains(&member.name) {
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
+                    let appearance = Appearance::Checkbox {
+                        checked: editor.plan_team.contains(&member.name),
                     };
                     list.action(
                         &format!("Teammate · {}", member.name),
@@ -738,16 +755,12 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
                     {
                         selected_offline = true;
                         list.action(
-                            &format!("Remove offline teammate {name}"),
+                            &format!("Teammate · {name} · offline"),
                             PlanAction::ToggleTeammate(editor.session, name.clone()),
-                            Appearance::Selected,
+                            Appearance::Checkbox { checked: true },
                         );
                     }
                 }
-                let lead_online = board
-                    .participants
-                    .iter()
-                    .any(|member| member.online && member.name == editor.plan_lead);
                 if !lead_online {
                     list.text("Select an online lead.", Appearance::Muted);
                 }

@@ -1,6 +1,6 @@
 use super::{bounds, editable_field, editable_multiline_field, named};
 use accesskit::{
-    Action as AccessAction, ActionData, ActionRequest, Live, Node, NodeId, Role, TreeId,
+    Action as AccessAction, ActionData, ActionRequest, HasPopup, Live, Node, NodeId, Role, TreeId,
 };
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
@@ -14,6 +14,7 @@ const BOARD: NodeId = NodeId(28);
 const TOGGLE: NodeId = NodeId(29);
 const EDITOR_FEEDBACK: NodeId = NodeId(32);
 const OUTCOME_GROUP: NodeId = NodeId(33);
+const GOAL_LEAD_OPTIONS: NodeId = NodeId(34);
 
 fn item_id(
     workspace: WorkspaceId,
@@ -59,6 +60,11 @@ pub(super) fn append(
         node.set_bounds(bounds(board.bounds));
         let mut next_editor_run = 1u64 << 63;
         let mut outcome_group = None;
+        let mut lead_options = None;
+        let has_lead_options = board
+            .items
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Plan(PlanAction::SelectLead(..)))));
         for (index, item) in board.items.iter().enumerate() {
             if matches!(
                 item.appearance,
@@ -105,9 +111,22 @@ pub(super) fn append(
                 continue;
             }
             let is_outcome = matches!(item.action, Some(Action::SetOutcome(_)));
+            let is_lead_option =
+                matches!(item.action, Some(Action::Plan(PlanAction::SelectLead(..))));
             let mut child = named(
                 if is_outcome {
                     Role::RadioButton
+                } else if matches!(item.appearance, Appearance::Checkbox { .. }) {
+                    Role::CheckBox
+                } else if is_lead_option {
+                    Role::ListBoxOption
+                } else if item.appearance == Appearance::DisabledPicker
+                    || matches!(
+                        item.action,
+                        Some(Action::Plan(PlanAction::GoalLeadPicker(_)))
+                    )
+                {
+                    Role::ComboBox
                 } else if item.action.is_some()
                     || matches!(
                         item.appearance,
@@ -148,6 +167,11 @@ pub(super) fn append(
             if item.appearance == Appearance::DisabledAttention {
                 child.set_disabled();
             }
+            if item.appearance == Appearance::DisabledPicker {
+                child.set_disabled();
+                child.set_label("Lead");
+                child.set_value(item.label.strip_prefix("Lead · ").unwrap_or(&item.label));
+            }
             if let Some(description) = item.description.as_deref() {
                 child.set_description(description);
             }
@@ -163,12 +187,13 @@ pub(super) fn append(
                 } else {
                     child.add_action(AccessAction::Click);
                 }
-                if is_outcome
+                if let Appearance::Checkbox { checked } = item.appearance {
+                    child.set_toggled(checked.into());
+                } else if is_outcome
                     || matches!(
                         action,
                         Action::Plan(
-                            PlanAction::SelectLead(..)
-                                | PlanAction::ToggleTeammate(..)
+                            PlanAction::ToggleTeammate(..)
                                 | PlanAction::SelectAssignee(..)
                                 | PlanAction::ConfirmStopped(..)
                         )
@@ -185,6 +210,29 @@ pub(super) fn append(
                 match action {
                     Action::TaskFilter => {
                         child.set_expanded(state.agent_board.task_filter_open);
+                    }
+                    Action::Plan(PlanAction::GoalLeadPicker(session)) => {
+                        if let Some(editor) = state
+                            .agent_board
+                            .editor
+                            .as_ref()
+                            .filter(|editor| editor.session == *session)
+                        {
+                            child.set_label("Lead");
+                            child.set_value(
+                                item.label.strip_prefix("Lead · ").unwrap_or(&item.label),
+                            );
+                            child.set_has_popup(HasPopup::Listbox);
+                            child.set_expanded(editor.plan_lead_open);
+                            child.add_action(if editor.plan_lead_open {
+                                AccessAction::Collapse
+                            } else {
+                                AccessAction::Expand
+                            });
+                            if has_lead_options {
+                                child.set_controls(vec![GOAL_LEAD_OPTIONS]);
+                            }
+                        }
                     }
                     Action::ParticipantPicker(field, session) => {
                         if let Some(editor) = state
@@ -219,10 +267,19 @@ pub(super) fn append(
                     named(Role::RadioGroup, "Outcome")
                 });
                 group.push_child(id);
+            } else if is_lead_option {
+                let options = lead_options.get_or_insert_with(|| {
+                    node.push_child(GOAL_LEAD_OPTIONS);
+                    named(Role::ListBox, "Online leads")
+                });
+                options.push_child(id);
             } else {
                 node.push_child(id);
             }
             nodes.push((id, child));
+        }
+        if let Some(options) = lead_options {
+            nodes.push((GOAL_LEAD_OPTIONS, options));
         }
         if let Some(group) = outcome_group {
             nodes.push((OUTCOME_GROUP, group));
@@ -283,6 +340,19 @@ pub(super) fn action(
             let text = field.filter_input(text).unwrap_or_default();
             Some(Action::SetField(*field, *session, text))
         }
+        (
+            Some(action @ Action::Plan(PlanAction::GoalLeadPicker(session))),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => state
+            .agent_board
+            .editor
+            .as_ref()
+            .is_some_and(|editor| {
+                editor.session == *session
+                    && editor.plan_lead_open == (desired == AccessAction::Collapse)
+            })
+            .then(|| action.clone()),
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }

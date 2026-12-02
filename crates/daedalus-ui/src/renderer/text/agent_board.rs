@@ -3,7 +3,7 @@ use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET,
     COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT, INBOX_META_SIZE,
-    Item, Tab,
+    Item, PlanAction, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -100,9 +100,9 @@ impl TextRenderer {
             Appearance::ActivityStatus { failed: true } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
             }
-            Appearance::DisabledRemove(_) | Appearance::DisabledAttention => {
-                (13., theme.text_primary.with_alpha(0.64), false)
-            }
+            Appearance::DisabledRemove(_)
+            | Appearance::DisabledAttention
+            | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
             Appearance::InboxMeta | Appearance::BriefLine => {
                 (INBOX_META_SIZE, theme.text_muted, false)
             }
@@ -153,6 +153,29 @@ impl TextRenderer {
             color: fg,
             bold,
         };
+        if let Appearance::Checkbox { checked } = item.appearance {
+            let square = item.checkbox_bounds(s);
+            if checked && square.width >= 6. * s {
+                self.workspace_glyph(
+                    WorkbenchIcon::Check,
+                    square.x + 2. * s,
+                    square.y + 2. * s,
+                    square.width - 4. * s,
+                    theme.border_focused,
+                );
+            }
+            let left = square.right() + 7. * s;
+            self.push_chrome_line(ChromeLineSpec {
+                text: item
+                    .label
+                    .strip_prefix("Teammate · ")
+                    .unwrap_or(&item.label),
+                left,
+                max_w: (rect.right() - padding - left).max(1.),
+                ..spec
+            });
+            return;
+        }
         if let Some((heading, submit)) = state
             .agent_board
             .editor
@@ -276,7 +299,18 @@ impl TextRenderer {
                     self.chrome_items.push(item);
                 }
             }
-            Some(Action::TaskFilter | Action::ParticipantPicker(..)) => {
+            None if item.appearance == Appearance::DisabledPicker => {
+                let (_, value) = item
+                    .label
+                    .split_once(" · ")
+                    .unwrap_or(("Lead", &item.label));
+                self.board_field_text(spec, "Lead", value, 0., theme);
+            }
+            Some(
+                Action::TaskFilter
+                | Action::ParticipantPicker(..)
+                | Action::Plan(PlanAction::GoalLeadPicker(_)),
+            ) => {
                 let (caption, expanded) =
                     match item.action {
                         Some(Action::ParticipantPicker(field, _)) => (
@@ -284,6 +318,14 @@ impl TextRenderer {
                             state.agent_board.editor.as_ref().is_some_and(|editor| {
                                 editor.open_participant_picker == Some(field)
                             }),
+                        ),
+                        Some(Action::Plan(PlanAction::GoalLeadPicker(_))) => (
+                            "Lead",
+                            state
+                                .agent_board
+                                .editor
+                                .as_ref()
+                                .is_some_and(|editor| editor.plan_lead_open),
                         ),
                         _ => ("Participant filter", state.agent_board.task_filter_open),
                     };

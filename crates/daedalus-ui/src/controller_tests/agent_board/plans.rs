@@ -414,6 +414,7 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     click(&mut w, Action::Plan(PlanAction::NewGoal));
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     w.app.commit_text("Verify reconnect".into());
+    click(&mut w, Action::Plan(PlanAction::GoalLeadPicker(session)));
     click(
         &mut w,
         Action::Plan(PlanAction::SelectLead(session, "reviewer".into())),
@@ -438,7 +439,7 @@ fn reconnect_discards_retired_reads_and_preserves_new_goal_choices() {
     assert!(w.app.state.agent_board.plans.board.is_none());
     board.participants[2].online = false;
     snapshot(&mut w, id, read, board.clone());
-    assert!(shown(&w, "Remove offline teammate builder"));
+    assert!(shown(&w, "Teammate · builder · offline"));
     assert!(!shown(&w, "Create goal"));
     click(
         &mut w,
@@ -1418,6 +1419,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     plan_board.participants = board.participants.clone();
     let read = refresh_goal_plan(&mut w, id);
     snapshot(&mut w, id, read, plan_board.clone());
+    click_label(&mut w, "Lead · Select an online lead");
     click_label(&mut w, "Lead · builder");
 
     plan_board.participants[0].online = false;
@@ -1427,6 +1429,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     let read = refresh_goal_plan(&mut w, id);
     snapshot(&mut w, id, read, plan_board.clone());
     assert!(shown(&w, "Another goal is active"));
+    assert!(shown(&w, "Lead · builder · offline"));
     assert!(shown(&w, "Select an online lead"));
     assert!(!shown(&w, "Open lead terminal"));
     assert!(!shown(&w, "Copy lead brief"));
@@ -1680,4 +1683,50 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
         w.app.state.agent_board.details,
         Some(Details::Task(proposal_id))
     );
+}
+
+#[test]
+fn goal_lead_picker_collapses_after_selection_and_updates_teammates() {
+    let mut w = Workbench::new();
+    let ws = workspace("Goal roster");
+    let lead = ws.panes[0].id;
+    start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            participants: vec![
+                participant("builder", lead, true),
+                participant("reviewer", PaneId::new(), true),
+            ],
+            ..Default::default()
+        },
+    );
+    click_label(&mut w, "New goal");
+    assert!(!shown(&w, "Lead · reviewer"));
+    click_label(&mut w, "Lead · builder");
+    assert!(shown(&w, "Lead · reviewer"));
+    assert!(w.app.agent_board_key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape),
+        None,
+        false
+    ));
+    assert!(!shown(&w, "Lead · reviewer"));
+    click_label(&mut w, "Lead · builder");
+    click_label(&mut w, "Lead · reviewer");
+    assert!(!shown(&w, "Lead · builder"));
+    assert!(shown(&w, "Lead · reviewer"));
+    assert!(shown(&w, "Teammate · builder"));
+    assert!(!shown(&w, "Teammate · reviewer"));
+    let draft = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(draft.plan_lead, "reviewer");
+    assert!(draft.plan_team.is_empty());
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == "Teammate · builder"
+            && item.appearance == Appearance::Checkbox { checked: false }
+    }));
+    click_label(&mut w, "Teammate · builder");
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == "Teammate · builder"
+            && item.appearance == Appearance::Checkbox { checked: true }
+    }));
 }

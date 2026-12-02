@@ -653,8 +653,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       }
     }
   });
-  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true, ...browserOptions });
-  page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  const { deviceScaleFactor = 1, ...launchOptions } = browserOptions;
+  browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM, headless: true, ...launchOptions });
+  page = await browser.newPage({ viewport: { width: 320, height: 720 }, deviceScaleFactor });
   page.setDefaultTimeout(3000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -9661,13 +9662,37 @@ test("Agent Board goal drafts show the selection while editing in place", async 
       { name: "lead", pane: fixture.pane, online: true },
       { name: "reviewer", pane: secondPane, online: true },
     ];
-  });
+    const task = (index, goal, to, claimed = false) => ({
+      id: "88888888-8888-4888-8888-" + String(index).padStart(12, "0"),
+      from: "lead", to, goal, done_when: "Check the release.", artifacts: [], claimed,
+    });
+    state.board.proposals = [
+      task(1, "Check the release notes", "lead"),
+      task(2, "Review deployment notes", "reviewer"),
+      task(3, "Review deployment notes", "lead"),
+      task(4, "Review the full release log", "reviewer"),
+    ];
+    state.board.tasks = [
+      task(5, "Check service restart handling", "reviewer"),
+      task(6, "Review the readiness endpoint", "reviewer", true),
+    ];
+  }, { deviceScaleFactor: 1.5 });
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 960, height: 600 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "New goal", exact: true }).click();
-  const goal = board.getByRole("region", { name: "New goal", exact: true }).getByLabel("Goal", { exact: true });
+  const draft = board.getByRole("region", { name: "New goal", exact: true });
+  await draft.getByRole("checkbox", { name: "reviewer", exact: true }).check();
+  const goal = draft.getByLabel("Goal", { exact: true });
+  const back = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
+  const heading = await draft.getByRole("heading", { name: "New goal", exact: true }).boundingBox();
+  const create = await draft.getByRole("button", { name: "Create goal", exact: true }).boundingBox();
+  assert(Math.abs(back.y - heading.y) < 14, "Back should stay beside the draft heading");
+  assert(create.y + create.height >= 576, "Create goal should sit at the bottom of the draft");
+  const goalLabel = await draft.locator('label[for="plan-goal"]').boundingBox();
+  const goalField = await goal.boundingBox();
+  assert.equal(goalLabel.y, goalField.y, "Goal caption and input should share a row");
   await goal.fill("Review the platform build");
   await goal.press("Home");
   for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");
@@ -9676,6 +9701,22 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-draft-selection.png") });
   await page.keyboard.insertText("Verify");
   assert.equal(await goal.inputValue(), "Verify the platform build");
+
+  const notice = page.getByTestId("workbench-status");
+  await notice.evaluate((node) => { node.textContent = "Workspace settings saved."; });
+  const noticeBounds = await notice.boundingBox();
+  assert(noticeBounds.y + noticeBounds.height <= create.y, "Notices should clear Create goal");
+  await notice.evaluate((node) => { node.textContent = ""; });
+
+  await page.setViewportSize({ width: 960, height: 220 });
+  const taskList = board.locator("#board-destinations");
+  const taskScroll = await taskList.evaluate((node) => node.scrollTop);
+  const fields = draft.locator("#board-operation-fields");
+  await draft.getByRole("checkbox", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
+  assert(await fields.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await taskList.evaluate((node) => node.scrollTop), taskScroll);
+  const footer = await draft.getByRole("button", { name: "Create goal", exact: true }).boundingBox();
+  assert(footer.y + footer.height <= 220);
 });
 
 test("Agent Board scrolls the task list independently of its inspector", async (t) => {

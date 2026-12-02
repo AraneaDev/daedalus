@@ -465,11 +465,11 @@ function openGoalDraft(view, draft) {
       unavailable.length ? unavailable.join(", ") + (unavailable.length === 1 ? " is" : " are") +
         " offline. Update your goal roles to continue." : "";
     byId("board-operation-submit").disabled = Boolean(issue.textContent) || !draft.lead;
-    addTerminal.disabled = !availableAgentPanes(view).length;
+    addTerminal.hidden = !availableAgentPanes(view).length;
   }
 
   openBoardOperation(view, "New goal", "Create goal", "agent.plan.apply", (fields) => {
-    const goal = requiredText(fields, "plan-goal", "Goal", 4096, draft.goal);
+    const goal = requiredText(fields, "plan-goal", "Goal", 4096, draft.goal, 1);
     goal.addEventListener("input", () => { draft.goal = goal.value; });
     lead = requiredSelect(fields, "plan-lead", "Lead", [], "");
     lead.addEventListener("change", () => {

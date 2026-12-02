@@ -518,7 +518,16 @@ xdotool key End
 settings_control "Review the readiness endpoint"
 capture agent-board-list-scroll 562x720+0+0
 xdotool windowsize --sync "$window" 1440 900
+xdotool key Home
 settings_control "New goal" activate
+settings_control "Goal" focused
+xdotool key Tab
+settings_control "Lead" focused
+xdotool key space
+settings_control "Lead · reviewer"
+xdotool key Escape
+settings_control "Lead" focused
+xdotool key shift+Tab
 settings_control "Goal" focused
 xdotool type 'Review the platform build'
 xdotool key Home

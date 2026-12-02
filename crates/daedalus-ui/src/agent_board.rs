@@ -375,11 +375,13 @@ pub enum Appearance {
     AttentionTitle,
     AttentionReason,
     DisabledAttention,
+    DisabledPicker,
     Task { selected: bool },
     Button,
     Selected,
     Primary,
     Approval,
+    Checkbox { checked: bool },
     Input,
 }
 
@@ -393,6 +395,19 @@ pub struct Item {
 }
 
 impl Item {
+    pub(crate) fn checkbox_bounds(&self, scale: f32) -> Rect {
+        let inset = BOARD_TEXT_INSET * scale;
+        let size = (14. * scale)
+            .min(self.rect.height)
+            .min((self.rect.width - 2. * inset).max(0.));
+        Rect::new(
+            self.rect.x + inset,
+            self.rect.y + (self.rect.height - size) / 2.,
+            size,
+            size,
+        )
+    }
+
     pub fn task_recipient<'a>(&self, panel: &'a AgentBoard) -> Option<&'a str> {
         let Some(Action::TaskDetails(id)) = self.action else {
             return None;
@@ -1752,7 +1767,23 @@ fn layout_inspector(
         rows.iter()
             .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))
     });
-    let (page, max_first) = scroll_range(&offsets, viewport.height, panel.details_first, focused);
+    let (mut page, max_first) =
+        scroll_range(&offsets, viewport.height, panel.details_first, focused);
+    if let Some(row) = focused
+        && matches!(
+            panel.focused,
+            Some(Action::Plan(PlanAction::GoalLeadPicker(_)))
+        )
+        && panel
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.plan_lead_open)
+        && row + 1 == page.end
+        && row + 1 < rows.len()
+        && offsets[row + 2] - offsets[row] <= viewport.height
+    {
+        (page, _) = scroll_range(&offsets, viewport.height, page.start, Some(row + 1));
+    }
     let first = page.start;
     for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
         push(
@@ -2374,7 +2405,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 let scroll =
                     layout_inspector(panel, header, rows, content, row_height, scale, &mut push);
                 if let Some((submit, footer)) = footer {
-                    let span = (176. * scale).min(footer.width);
+                    let span = (112. * scale).min(footer.width);
                     push(submit, footer.y, row_height, footer.right() - span, span);
                     goal_footer = Some(footer);
                 }

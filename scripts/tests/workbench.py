@@ -1018,6 +1018,7 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Tasks")
     ui.click_control("New goal")
     edit("Goal", "review the workspace rollout")
+    ui.click_control("Lead")
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
     edit("Participant name", "reviewer")
@@ -1031,7 +1032,7 @@ def exercise_agent_board(ui, cli):
     )
     ui.click_control("Teammate · reviewer")
     # The draft may have opened before the plan roster reflected the earlier Leave.
-    offline_teammate = f"Remove offline teammate {worker['name']}"
+    offline_teammate = f"Teammate · {worker['name']} · offline"
     if ui.find(offline_teammate):
         ui.click_control(offline_teammate)
     ui.click_control("Create goal")
