@@ -739,6 +739,8 @@ impl TextRenderer {
                 }
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
+                Control::CustomMove => Some(WorkbenchIcon::ChevronUp),
+                Control::CustomMoveLater => Some(WorkbenchIcon::ChevronDown),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
                 Control::Remove | Control::CustomRemove | Control::CustomDiscardDefinition => {
                     Some(WorkbenchIcon::Close)

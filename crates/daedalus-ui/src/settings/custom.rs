@@ -21,6 +21,10 @@ impl SettingsDialog {
                 .ne(snapshot.document.widgets.iter().map(|widget| &widget.id))
         });
         self.custom.accept_snapshot(snapshot);
+        if matches!(self.focus, CustomMove | CustomMoveLater) && !self.enabled(self.focus) {
+            let target = self.custom.selected_index().map_or(CustomNew, SelectWidget);
+            self.set_focus(target);
+        }
         if widget_targets_changed
             || self.custom.detail_session() != detail_session
             || conflict != self.custom.widget_draft_conflicted()
@@ -73,8 +77,8 @@ impl SettingsDialog {
         }
         if self.custom.selected().is_some() {
             rows.extend([
-                vec![CustomEdit, CustomInspect],
-                vec![CustomDuplicate, CustomMove, CustomPin, CustomRemove],
+                vec![CustomEdit, CustomInspect, CustomDuplicate],
+                vec![CustomMove, CustomMoveLater, CustomPin, CustomRemove],
             ]);
         }
         rows.push(vec![Cancel]);
@@ -108,6 +112,7 @@ impl SettingsDialog {
             CustomDuplicate => "Duplicate".into(),
             CustomRemove => "Remove widget".into(),
             CustomMove => "Move earlier".into(),
+            CustomMoveLater => "Move later".into(),
             CustomPin => {
                 if draft
                     .map(|draft| draft.widget.pinned)
@@ -157,6 +162,11 @@ impl SettingsDialog {
             }),
             CustomPin => self.custom.draft.is_some() || self.custom.selected().is_some(),
             CustomMove => self.custom.selected_index().is_some_and(|index| index > 0),
+            CustomMoveLater => self.custom.state.as_ref().is_some_and(|state| {
+                self.custom
+                    .selected_index()
+                    .is_some_and(|index| index + 1 < state.document.widgets.len())
+            }),
             CustomApplyImport => self.can_apply_import(),
             CustomResolve | CustomResolveIncoming => {
                 !self.custom.is_reviewing_import() && self.next_import_conflict().is_some()
@@ -313,7 +323,12 @@ impl SettingsDialog {
                     }
                     _ if matches!(
                         control,
-                        CustomSave | CustomDuplicate | CustomMove | CustomRemove | CustomPin
+                        CustomSave
+                            | CustomDuplicate
+                            | CustomMove
+                            | CustomMoveLater
+                            | CustomRemove
+                            | CustomPin
                     ) =>
                     {
                         let save_draft = if control == CustomSave {
@@ -439,7 +454,7 @@ impl SettingsDialog {
                     revision,
                     widget_id,
                 },
-                CustomMove => {
+                CustomMove | CustomMoveLater => {
                     let position = document
                         .widgets
                         .iter()
@@ -521,9 +536,14 @@ impl SettingsDialog {
                     widgets.remove(index);
                 }));
             }
-            CustomMove => {
+            CustomMove | CustomMoveLater => {
                 return Ok(editor.update_selected(id, |widgets, index| {
-                    widgets.swap(index, index - 1);
+                    let target = if control == CustomMove {
+                        index - 1
+                    } else {
+                        index + 1
+                    };
+                    widgets.swap(index, target);
                 }));
             }
             CustomTemplate

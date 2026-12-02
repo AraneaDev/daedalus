@@ -121,6 +121,7 @@ pub enum Control {
     CustomRemove,
     CustomPin,
     CustomMove,
+    CustomMoveLater,
     CustomSharing,
     CustomBack,
     CustomTemplate,

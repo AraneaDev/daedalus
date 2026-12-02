@@ -52,6 +52,8 @@ Open **Settings → Custom widgets → New widget** to start from a blank widget
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
 Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
+In **Custom widgets**, select a saved widget and use **Move earlier** or **Move later**
+to change its position in the list and, when pinned, on the bottom bar.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. Open **View widget details** in Custom widgets
 to inspect status and other actions for a button widget. The Cargo Test and Cargo Check

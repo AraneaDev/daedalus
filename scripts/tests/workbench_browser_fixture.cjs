@@ -10618,12 +10618,22 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   await original.getByRole("button", { name: "Duplicate", exact: true }).click();
   await settings.getByText("Widget duplicated.").waitFor();
   const duplicate = cards.filter({ has: page.getByRole("heading", { name: "Build health copy", exact: true }) });
-  await duplicate.getByRole("button", { name: "Move earlier" }).click();
+  const earlier = duplicate.getByRole("button", { name: "Move earlier" });
+  const later = duplicate.getByRole("button", { name: "Move later" });
+  assert.equal(await earlier.getAttribute("data-icon"), "chevron-up");
+  assert.equal(await later.getAttribute("data-icon"), "chevron-down");
+  await earlier.click();
   await settings.getByText("Widget moved.").waitFor();
   assert.deepEqual(await chooser.getByRole("button").allTextContents(), ["Build health copy", "Build health", "Quality"]);
   const selectedCopy = chooser.getByRole("button", { name: "Build health copy", exact: true });
   assert.equal(await selectedCopy.getAttribute("aria-current"), "true");
   assert(await selectedCopy.evaluate((node) => node === document.activeElement));
+  assert(await earlier.isDisabled());
+  await later.click();
+  await settings.getByText("Widget moved.").waitFor();
+  assert.deepEqual(await chooser.getByRole("button").allTextContents(), ["Build health", "Build health copy", "Quality"]);
+  assert.equal(await selectedCopy.getAttribute("aria-current"), "true");
+  assert(await later.evaluate((node) => node === document.activeElement));
 
   const resultCalls = calls.filter(({ request }) => request.action === "widget.results").length;
   await settings.getByRole("button", { name: "Refresh widget list" }).click();
@@ -10649,12 +10659,13 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert.deepEqual(action("duplicate"), {
     action: "widget.duplicate", workspace_id: fixture.workspace, revision: 4, widget_id: "health", new_id,
   });
-  assert.deepEqual(action("move"), {
-    action: "widget.move", workspace_id: fixture.workspace, revision: 5, widget_id: new_id, position: 1,
-  });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "widget.move").map(({ request }) => request), [
+    { action: "widget.move", workspace_id: fixture.workspace, revision: 5, widget_id: new_id, position: 1 },
+    { action: "widget.move", workspace_id: fixture.workspace, revision: 6, widget_id: new_id, position: 2 },
+  ]);
   assert.deepEqual(action("refresh"), { action: "widget.refresh", workspace_id: fixture.workspace, widget: new_id });
   assert.deepEqual(action("remove"), {
-    action: "widget.remove", workspace_id: fixture.workspace, revision: 6, widget_id: new_id,
+    action: "widget.remove", workspace_id: fixture.workspace, revision: 7, widget_id: new_id,
   });
 });
 

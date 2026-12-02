@@ -841,9 +841,11 @@ function renderWidgetSettings() {
     const controls = element("div");
     controls.className = "controls";
     const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
-    const earlier = button("Move earlier", move(selected), "widget.move");
+    const earlier = button("Move earlier", move(selected), "widget.move", "chevron-up");
+    earlier.dataset.focusKey = "move-earlier";
     earlier.disabled = selected === 0;
-    const later = button("Move later", move(selected + 2), "widget.move");
+    const later = button("Move later", move(selected + 2), "widget.move", "chevron-down");
+    later.dataset.focusKey = "move-later";
     later.disabled = selected === widgets.length - 1;
     const definition = currentDefinition(state.document, widget);
     controls.append(
@@ -911,7 +913,11 @@ function widgetOperation(action, fields, trigger, message) {
     if (restoreFocus && !trigger.isConnected && document.activeElement === document.body &&
         byId("settings").open && browserSettings.section === "widgets") {
       const selected = byId("widget-settings-picker").querySelector('[aria-current="true"]');
-      (selected ?? byId("new-widget")).focus({ preventScroll: true });
+      const move = action === "widget.move" && browserSettings.widgetSelection === fields.widget_id
+        ? [...byId("widget-settings-list").querySelectorAll("button[data-focus-key]:enabled")]
+          .find((button) => button.dataset.focusKey === trigger.dataset.focusKey)
+        : null;
+      (move ?? selected ?? byId("new-widget")).focus({ preventScroll: true });
     }
     settingsStatus(message);
     void refreshWorkspaceSurface(workspace, true);

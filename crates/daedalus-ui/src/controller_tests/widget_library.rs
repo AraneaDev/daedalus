@@ -46,9 +46,13 @@ fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> 
         panic!("Expected a typed widget mutation");
     };
     assert_eq!(action.id(), expected);
-    if let daedalus_proto::actions_v2::ActionRequest::WidgetMove { position, .. } = action.as_ref()
+    if let daedalus_proto::actions_v2::ActionRequest::WidgetMove {
+        widget_id,
+        position,
+        ..
+    } = action.as_ref()
     {
-        assert_eq!(*position, 1);
+        assert_eq!(document.widgets[*position - 1].id, *widget_id);
     }
     reply(
         w,
@@ -505,6 +509,20 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     activate(&mut w, Control::CustomMove);
     let reordered = accept_edit(&mut w, id, "widget.move");
     assert_eq!(reordered.widgets[0].id, duplicated.widgets[1].id);
+    assert_eq!(w.app.state.settings.focus, Control::SelectWidget(0));
+    assert!(!w.app.state.settings.enabled(Control::CustomMove));
+    assert!(w.app.state.settings.enabled(Control::CustomMoveLater));
+    activate(&mut w, Control::CustomMoveLater);
+    let restored = accept_edit(&mut w, id, "widget.move");
+    assert_eq!(restored.widgets, duplicated.widgets);
+    let settings = &w.app.state.settings;
+    assert_eq!(
+        settings.custom.selected().unwrap().id,
+        duplicated.widgets[1].id
+    );
+    assert!(settings.enabled(Control::CustomMove));
+    assert!(!settings.enabled(Control::CustomMoveLater));
+    assert_eq!(settings.focus, Control::SelectWidget(1));
     activate(&mut w, Control::CustomPrev);
     activate(&mut w, Control::CustomPin);
     let pinned = accept_edit(&mut w, id, "widget.pin");
