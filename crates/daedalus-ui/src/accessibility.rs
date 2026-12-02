@@ -156,16 +156,13 @@ pub(super) fn action(
         && state.connection == ConnectionState::Connected
     {
         let modal = &state.worktree_modal;
-        if let Some(tree) = modal.selected_worktree()
-            && controls.worktree_open_id(modal.session(), &tree.path) == Some(request.target_node)
+        if let Some(path) = controls.worktree_open_path(modal.session(), request.target_node)
+            && modal.worktrees.iter().any(|tree| tree.path == path)
         {
-            return Some(UiAction::WorktreeOpenExisting);
+            return Some(UiAction::WorktreeOpenCheckout(path.to_owned()));
         }
-        match request.target_node.0.checked_sub(branch.0) {
-            Some(3) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(-1)),
-            Some(4) if modal.discovery_error.is_some() => return Some(UiAction::WorktreeRefresh),
-            Some(5) if modal.worktrees.len() > 1 => return Some(UiAction::WorktreeCycle(1)),
-            _ => {}
+        if request.target_node.0 == branch.0 + 4 && modal.discovery_error.is_some() {
+            return Some(UiAction::WorktreeRefresh);
         }
     }
     if request.action != Action::Click {
@@ -611,54 +608,49 @@ mod tests {
     }
 
     #[test]
-    fn worktree_open_action_does_not_retarget_after_browsing() {
+    fn checkout_buttons_keep_their_own_paths_across_selection_changes() {
         use daedalus_proto::GitWorktreeInfo;
         let mut state = agent_workspace();
         state.connection = ConnectionState::Connected;
         state.worktree_discovery_supported = true;
         state.worktree_modal.open();
-        state.worktree_modal.worktrees = ["feature-one", "feature-two"]
+        state.worktree_modal.worktrees = ["main", "feature"]
             .into_iter()
             .map(|branch| GitWorktreeInfo {
                 path: format!("/tmp/{branch}").into(),
                 branch: Some(branch.into()),
                 head: "revision".into(),
-                is_primary: false,
+                is_primary: branch == "main",
                 is_detached: false,
             })
             .collect();
         let mut controls = TerminalControls::default();
-        let worktree_action = |state: &AppState, controls: &mut TerminalControls| {
-            let tree = workbench_tree(state, 800., 600., 1., controls);
-            let target = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| {
-                    node.label()
-                        .is_some_and(|label| label.starts_with("Open feature-"))
-                })
-                .unwrap()
-                .0;
-            ActionRequest {
-                target_tree: TreeId::ROOT,
-                target_node: target,
-                action: Action::Click,
-                data: None,
-            }
+        let render = workbench_tree(&state, 800., 600., 1., &mut controls);
+        let rows: Vec<_> = render
+            .nodes
+            .iter()
+            .filter(|(_, row)| row.label().is_some_and(|label| label.contains("/tmp/")))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let click = |target_node| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node,
+            action: Action::Click,
+            data: None,
         };
-        let before = worktree_action(&state, &mut controls);
-        assert_eq!(
-            super::action(&state, &before, &controls),
-            Some(UiAction::WorktreeOpenExisting)
-        );
+        let primary = click(rows[0].0);
+        let other = click(rows[1].0);
         state.worktree_modal.advance_worktree(1);
-        let after = worktree_action(&state, &mut controls);
-        assert_ne!(before.target_node, after.target_node);
-        assert_eq!(super::action(&state, &before, &controls), None);
         assert_eq!(
-            super::action(&state, &after, &controls),
-            Some(UiAction::WorktreeOpenExisting)
+            super::action(&state, &primary, &controls),
+            Some(UiAction::WorktreeOpenCheckout("/tmp/main".into()))
         );
+        assert_eq!(
+            super::action(&state, &other, &controls),
+            Some(UiAction::WorktreeOpenCheckout("/tmp/feature".into()))
+        );
+        state.worktree_modal.open();
+        assert_eq!(super::action(&state, &primary, &controls), None);
     }
 
     #[test]

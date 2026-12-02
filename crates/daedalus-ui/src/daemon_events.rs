@@ -275,13 +275,10 @@ impl DaedalusApp {
                 let modal = &mut self.state.worktree_modal;
                 if modal.open && modal.session() == session {
                     modal.discovery_pending = false;
-                    modal.worktree_index = 0;
+                    modal.reset_checkouts();
                     match result {
                         Ok(worktrees) => {
-                            modal.worktrees = worktrees
-                                .into_iter()
-                                .filter(|tree| !tree.is_primary)
-                                .collect();
+                            modal.worktrees = worktrees;
                             modal.discovery_error = None;
                         }
                         Err(error) => modal.discovery_error = Some(error),

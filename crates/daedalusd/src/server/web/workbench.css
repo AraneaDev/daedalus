@@ -1038,6 +1038,15 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #worktree-picker { padding: var(--space-1); border: 1px solid var(--line); border-radius: 5px; }
 #worktree-picker-heading, #worktree-root { margin: 0 var(--space-1); font-size: 12px; }
 #worktree-root { overflow-wrap: anywhere; }
+#worktree-list {
+  max-block-size: clamp(calc(var(--button-min-height) + 4px), calc(100dvh - 19rem),
+    calc(4 * var(--button-min-height) + 3 * var(--space-1) + 4px));
+  overscroll-behavior: contain;
+}
+#worktree-list > p { margin: 0; overflow-wrap: anywhere; }
+#worktree-list button > span {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 #worktree-form .dialog-actions { justify-content: flex-end; gap: var(--space-2); }
 #worktree-form .dialog-actions button { flex: 0 1 144px; }
 #settings:has(:is(#settings-diagnostics, #settings-status-editor):not([hidden])) > #settings-notice { display: none; }

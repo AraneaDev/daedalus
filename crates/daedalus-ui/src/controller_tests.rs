@@ -3083,6 +3083,53 @@ fn workspace_recent_projects_scroll_with_wheel_and_thumb() {
 }
 
 #[test]
+fn worktree_checkouts_scroll_and_open_the_clicked_path() {
+    let mut w = Workbench::new();
+    w.app.state.worktree_discovery_supported = true;
+    w.app.state.worktree_modal.open();
+    let session = w.app.state.worktree_modal.session();
+    w.app.handle_daemon_event(UiEvent::WorktreesDiscovered {
+        session,
+        result: Ok((0..7)
+            .map(|index| daedalus_proto::GitWorktreeInfo {
+                path: format!("/project/checkouts/{index}").into(),
+                branch: Some(format!("topic-{index}")),
+                head: "revision".into(),
+                is_primary: index == 0,
+                is_detached: false,
+            })
+            .collect()),
+    });
+    let metrics = ViewportMetrics {
+        size: (816, 493).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let list = w.app.worktree_list_layout(metrics);
+    assert_eq!(list.visible, 0..4);
+    w.app.pointer.position = (list.viewport.x + 3., list.viewport.y + 3.);
+    w.app
+        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+    let list = w.app.worktree_list_layout(metrics);
+    assert_eq!(list.visible, 1..5);
+    let (track, thumb) = list.scrollbar.unwrap();
+    w.app.pointer.position = (track.x + 1., thumb.y + thumb.height / 2.);
+    w.app.click_at(metrics);
+    w.app
+        .move_pointer(track.x + 1., track.bottom(), Some(metrics));
+    w.app.pointer.end_drag();
+    let list = w.app.worktree_list_layout(metrics);
+    assert_eq!(list.visible, 3..7);
+    let row = list.row(6);
+    w.app.pointer.position = (row.x + 3., row.y + 3.);
+    w.app.click_at(metrics);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorkspace { root_dir, .. }
+        if root_dir == std::path::Path::new("/project/checkouts/6"))
+    );
+}
+
+#[test]
 fn worktree_fallback_uses_folder_suggestion() {
     let mut w = Workbench::new();
     w.app.handle_daemon_event(UiEvent::DaemonCapabilities {

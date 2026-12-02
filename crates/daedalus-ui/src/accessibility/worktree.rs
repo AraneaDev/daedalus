@@ -3,8 +3,7 @@ use super::{
 };
 use accesskit::{Action, Invalid, Live, Node, NodeId, Role, TextPosition, TextSelection, Toggled};
 use daedalus_ui::layout::overlays::{
-    worktree_branch_intents, worktree_button_rects, worktree_discovery_rects, worktree_input_rect,
-    worktree_modal_rect,
+    WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
 use daedalus_ui::state::{AppState, WorktreeModalState};
 
@@ -16,7 +15,14 @@ pub(super) fn append_fields(
     controls: &mut TerminalControls,
 ) -> NodeId {
     let (branch, cancel, create) = worktree_controls(state);
-    let modal = worktree_modal_rect(width, height, scale);
+    let worktree = &state.worktree_modal;
+    let (modal, list) = WorktreeListLayout::for_view(
+        width,
+        height,
+        scale,
+        worktree.worktrees.len(),
+        worktree.checkout_scroll,
+    );
     node.set_bounds(bounds(modal));
     let mut field = named(Role::TextInput, "Branch name");
     field.set_bounds(bounds(worktree_input_rect(modal, scale)));
@@ -40,7 +46,6 @@ pub(super) fn append_fields(
     }
     node.push_child(branch);
     nodes.push((branch, field));
-    let worktree = &state.worktree_modal;
     let mut focus = branch;
     for (index, (intent, rect)) in WorktreeModalState::BRANCH_INTENTS
         .into_iter()
@@ -67,57 +72,44 @@ pub(super) fn append_fields(
         }
     }
     if state.worktree_discovery_supported {
-        let worktree = &state.worktree_modal;
         let connected = state.connection == daedalus_ui::state::ConnectionState::Connected;
-        let browse = worktree.worktrees.len() > 1 && connected;
-        let open = worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
-        let labels = [
-            ("Previous worktree".into(), "Up", browse),
-            (
+        if list.visible.is_empty() {
+            let retry = worktree.discovery_error.is_some();
+            let id = NodeId(branch.0 + 4);
+            let mut item = named(
+                if retry { Role::Button } else { Role::Status },
                 worktree.worktree_status(),
-                if worktree.discovery_error.is_some() {
-                    "F5"
+            );
+            item.set_bounds(bounds(list.row(0)));
+            if let Some(error) = &worktree.discovery_error {
+                item.set_description(error);
+                item.set_keyboard_shortcut("F5");
+                if connected {
+                    item.add_action(Action::Click);
                 } else {
-                    "Shift+Enter"
-                },
-                open && connected,
-            ),
-            ("Next worktree".into(), "Down", browse),
-        ];
-        for (index, ((label, shortcut, enabled), rect)) in labels
-            .into_iter()
-            .zip(worktree_discovery_rects(modal, scale))
-            .enumerate()
-        {
-            let status = index == 1 && !open;
-            let mut control = named(if status { Role::Status } else { Role::Button }, label);
-            control.set_bounds(bounds(rect));
-            if status {
-                control.set_live(Live::Polite);
-            } else {
-                control.set_keyboard_shortcut(shortcut);
-                if enabled {
-                    control.add_action(Action::Click);
-                } else {
-                    control.set_disabled();
+                    item.set_disabled();
                 }
-            }
-            if index == 1 {
-                if let Some(tree) = worktree.selected_worktree() {
-                    control.set_description(tree.path.display().to_string());
-                } else if let Some(error) = &worktree.discovery_error {
-                    control.set_description(error);
-                }
-            }
-            let id = if index == 1
-                && let Some(tree) = worktree.selected_worktree()
-            {
-                controls.register_worktree(worktree.session(), &tree.path)
             } else {
-                NodeId(branch.0 + 3 + index as u64)
-            };
+                item.set_live(Live::Polite);
+            }
             node.push_child(id);
-            nodes.push((id, control));
+            nodes.push((id, item));
+        }
+        for index in list.visible.clone() {
+            let checkout = &worktree.worktrees[index];
+            let id = controls.register_worktree(worktree.session(), &checkout.path);
+            let mut item = named(Role::Button, WorktreeModalState::checkout_label(checkout));
+            item.set_bounds(bounds(list.row(index)));
+            if index == worktree.worktree_index {
+                item.set_keyboard_shortcut("Shift+Enter");
+            }
+            if connected {
+                item.add_action(Action::Click);
+            } else {
+                item.set_disabled();
+            }
+            node.push_child(id);
+            nodes.push((id, item));
         }
     }
     let (cancel_rect, create_rect) = worktree_button_rects(modal, scale);

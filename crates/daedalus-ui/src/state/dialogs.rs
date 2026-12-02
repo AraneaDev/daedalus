@@ -369,6 +369,7 @@ pub struct WorktreeModalState {
     pub discovery_pending: bool,
     pub discovery_error: Option<String>,
     pub worktree_index: usize,
+    pub checkout_scroll: usize,
 }
 
 impl WorktreeModalState {
@@ -399,28 +400,56 @@ impl WorktreeModalState {
         self.worktrees.clear();
         self.discovery_pending = false;
         self.discovery_error = None;
-        self.worktree_index = 0;
+        self.reset_checkouts();
     }
 
     pub fn selected_worktree(&self) -> Option<&daedalus_proto::GitWorktreeInfo> {
         self.worktrees.get(self.worktree_index)
     }
 
-    pub fn worktree_status(&self) -> String {
+    pub fn reset_checkouts(&mut self) {
+        self.worktree_index = 0;
+        self.checkout_scroll = 0;
+    }
+
+    pub fn worktree_status(&self) -> &'static str {
         if self.discovery_pending {
-            "Finding worktrees…".into()
+            "Discovering worktrees…"
         } else if self.discovery_error.is_some() {
-            "Could not load worktrees · F5 to retry".into()
-        } else if let Some(tree) = self.selected_worktree() {
-            let branch = tree.branch.as_deref().unwrap_or("Detached HEAD");
-            format!(
-                "Open {branch} ({}/{})",
-                self.worktree_index + 1,
-                self.worktrees.len()
-            )
+            "Retry loading checkouts"
         } else {
-            "No other worktrees".into()
+            "No worktrees found."
         }
+    }
+
+    pub fn checkout_label(checkout: &daedalus_proto::GitWorktreeInfo) -> String {
+        let branch = checkout.branch.clone().unwrap_or_else(|| {
+            let revision: String = checkout.head.chars().take(8).collect();
+            format!("Detached HEAD · {revision}")
+        });
+        let primary = if checkout.is_primary {
+            " · Primary checkout"
+        } else {
+            ""
+        };
+        format!("{branch}{primary} · {}", checkout.path.display())
+    }
+
+    pub fn scroll_checkouts(&mut self, steps: isize, capacity: usize) -> bool {
+        let max = self.worktrees.len().saturating_sub(capacity);
+        let next = self
+            .checkout_scroll
+            .min(max)
+            .saturating_add_signed(steps)
+            .min(max);
+        let changed = next != self.checkout_scroll;
+        self.checkout_scroll = next;
+        changed
+    }
+
+    pub fn reveal_selected_checkout(&mut self, capacity: usize) {
+        let minimum = (self.worktree_index + 1).saturating_sub(capacity);
+        self.checkout_scroll = self.checkout_scroll.clamp(minimum, self.worktree_index);
     }
 
     pub fn advance_worktree(&mut self, direction: i8) {

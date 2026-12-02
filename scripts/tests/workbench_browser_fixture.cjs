@@ -3882,6 +3882,46 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   assert.deepEqual(errors, []);
 });
 
+test("existing checkouts scroll inside the dialog and discovery can be retried", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 816, height: 493 });
+  const checkouts = Array.from({ length: 7 }, (_, index) => ({
+    path: index === 0 ? userWorkspace.root_dir : `/fixture/feature-${index}`,
+    branch: index === 0 ? "main" : `feature-${index}`,
+    head: "abc", is_primary: index === 0, is_detached: false,
+  }));
+  let attempts = 0;
+  await page.route("**/api/v2/actions/worktree.list", async (route) => {
+    if (++attempts === 1) {
+      await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Discovery failed." } } });
+    } else {
+      await route.fulfill({ json: { result: rpc("Worktrees", checkouts), cursor: fixture.cursor } });
+    }
+  });
+  await page.getByRole("button", { name: "New Git worktree" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Git Worktree" });
+  await dialog.getByText("Discovery failed.", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Retry loading checkouts", exact: true }).press("Enter");
+  const list = dialog.locator("#worktree-list");
+  await list.getByRole("button", { name: /main · Primary checkout/ }).waitFor();
+  assert.equal(await list.getByRole("button").count(), 7);
+  const footer = dialog.locator(".dialog-actions");
+  const before = await footer.boundingBox();
+  assert(await list.evaluate((node) => node.scrollHeight > node.clientHeight));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-worktree-checkouts.png") });
+  const last = list.getByRole("button", { name: /^feature-6/ });
+  await last.focus();
+  assert(await list.evaluate((node) => node.scrollTop > 0));
+  assert.deepEqual(await footer.boundingBox(), before);
+  if (capture) await page.screenshot({ path: join(capture, "browser-worktree-checkouts-end.png") });
+  await last.press("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "workspace.create_manual")
+    .map(({ request }) => request.root_dir), ["/fixture/feature-6"]);
+});
+
 test("worktree retry uses explicit branch intent and dirty removal requires confirmation", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 1440, height: 900 });

@@ -2,13 +2,15 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
-    close_workspace_modal_rect, search_controls, search_submit_rect, worktree_button_rects,
-    worktree_modal_rect,
+    ChoicePickerLayout, WorktreeListLayout, choice_picker_layout, close_modal_cancel_rect,
+    close_modal_compose_rect, close_modal_confirm_rect, close_modal_force_rect,
+    close_modal_worktree_rect, close_workspace_modal_rect, search_controls, search_submit_rect,
+    worktree_branch_intents, worktree_button_rects, worktree_input_rect,
 };
 use daedalus_ui::settings::SettingsAction;
-use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState};
+use daedalus_ui::state::{
+    ActiveOverlay, AgentPreset, AppState, ConnectionState, WorktreeModalState,
+};
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 
 enum OverlayClick {
@@ -120,9 +122,10 @@ fn handle_overlay_click(
             OverlayClick::Consumed
         }
     } else if overlay == Some(ActiveOverlay::Worktree) {
-        let modal = worktree_modal_rect(width, height, scale);
-        use daedalus_ui::layout::overlays::{worktree_branch_intents, worktree_input_rect};
-        use daedalus_ui::state::WorktreeModalState;
+        let worktree = &state.worktree_modal;
+        let count = worktree.worktrees.len();
+        let (modal, list) =
+            WorktreeListLayout::for_view(width, height, scale, count, worktree.checkout_scroll);
         if worktree_input_rect(modal, scale).contains(x, y) {
             return Some(OverlayClick::Action(UiAction::WorktreeFocusBranch(Some(
                 false,
@@ -136,25 +139,17 @@ fn handle_overlay_click(
                 return Some(OverlayClick::Action(UiAction::WorktreeSelectBranch(intent)));
             }
         }
-        if state.worktree_discovery_supported
-            && state.connection == daedalus_ui::state::ConnectionState::Connected
-        {
-            let [previous, item, next] =
-                daedalus_ui::layout::overlays::worktree_discovery_rects(modal, scale);
-            let worktree = &state.worktree_modal;
-            let action = if item.contains(x, y) && worktree.selected_worktree().is_some() {
-                Some(UiAction::WorktreeOpenExisting)
-            } else if item.contains(x, y) && worktree.discovery_error.is_some() {
-                Some(UiAction::WorktreeRefresh)
-            } else if worktree.worktrees.len() > 1 && previous.contains(x, y) {
-                Some(UiAction::WorktreeCycle(-1))
-            } else if worktree.worktrees.len() > 1 && next.contains(x, y) {
-                Some(UiAction::WorktreeCycle(1))
-            } else {
-                None
-            };
-            if let Some(action) = action {
-                return Some(OverlayClick::Action(action));
+        if state.worktree_discovery_supported && state.connection == ConnectionState::Connected {
+            if let Some(index) = list
+                .visible
+                .clone()
+                .find(|index| list.row(*index).contains(x, y))
+            {
+                let path = worktree.worktrees[index].path.clone();
+                return Some(OverlayClick::Action(UiAction::WorktreeOpenCheckout(path)));
+            }
+            if worktree.discovery_error.is_some() && list.row(0).contains(x, y) {
+                return Some(OverlayClick::Action(UiAction::WorktreeRefresh));
             }
         }
         OverlayClick::Action(worktree_modal_click(
@@ -348,7 +343,7 @@ mod tests {
             (192.0, 128.0, 1.0),
             (640.0, 224.0, 2.0),
         ] {
-            let modal = worktree_modal_rect(w, h, dpi);
+            let modal = daedalus_ui::layout::overlays::worktree_modal_rect(w, h, dpi);
             let (cancel, create) = worktree_button_rects(modal, dpi);
             let field = daedalus_ui::layout::overlays::worktree_input_rect(modal, dpi);
             assert!(field.bottom() < cancel.y && cancel.right() < create.x);

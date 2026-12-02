@@ -1,14 +1,18 @@
 use super::{BUTTON_HEIGHT, FIELD_HEIGHT, MODAL_HEADER_HEIGHT, PaneRect, Rect, button_in};
 use crate::state::{CloseWorkspaceControl, CloseWorkspaceModalState};
 
+mod worktree;
+
+pub(crate) use worktree::worktree_content_scale;
+pub use worktree::{
+    WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
+    worktree_modal_rect,
+};
+
 pub use super::picker::{
     ChoicePickerLayout, action_palette_layout, choice_picker_layout, picker_item_rect,
     picker_modal_rect, picker_row_stride, preset_picker_layout,
 };
-
-const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
-const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 298.;
-const WORKTREE_PAD_LOGICAL: f32 = 17.;
 
 const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;
 const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
@@ -25,82 +29,6 @@ pub(crate) fn sanitize_scale(scale_factor: f32) -> f32 {
     } else {
         1.0
     }
-}
-
-/// Computes the centered physical-pixel rectangle of the "New Git Worktree" modal.
-pub fn worktree_modal_rect(window_w: f32, window_h: f32, scale_factor: f32) -> Rect {
-    let s = sanitize_scale(scale_factor);
-    let margin_x = (12.0 * s).min(window_w.max(0.0) * 0.04);
-    let margin_y = (12.0 * s).min(window_h.max(0.0) * 0.04);
-    let modal_w = (WORKTREE_MODAL_LOGICAL_WIDTH * s).min((window_w - 2.0 * margin_x).max(0.0));
-    let modal_h = (WORKTREE_MODAL_LOGICAL_HEIGHT * s).min((window_h - 2.0 * margin_y).max(0.0));
-    let x = ((window_w - modal_w) * 0.5).max(0.0);
-    let y = ((window_h - modal_h) * 0.5).max(0.0);
-    Rect::new(x, y, modal_w, modal_h)
-}
-
-pub(crate) fn worktree_content_scale(modal: Rect, scale_factor: f32) -> f32 {
-    sanitize_scale(scale_factor).min(modal.height / WORKTREE_MODAL_LOGICAL_HEIGHT)
-}
-
-pub fn worktree_button_rects(modal: Rect, scale_factor: f32) -> (Rect, Rect) {
-    let s = worktree_content_scale(modal, scale_factor);
-    let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
-    let gap = (8.0 * s).min(modal.width * 0.1);
-    let width = ((modal.width - 2.0 * pad - gap) * 0.5)
-        .max(0.)
-        .min(144. * s);
-    let height = super::BUTTON_HEIGHT * s;
-    let y = modal.bottom() - 16.0 * s - height;
-    (
-        Rect::new(modal.right() - pad - 2.0 * width - gap, y, width, height),
-        Rect::new(modal.right() - pad - width, y, width, height),
-    )
-}
-
-/// Computes the physical-pixel rectangle of the branch input field inside the worktree modal.
-pub fn worktree_input_rect(modal: Rect, scale_factor: f32) -> Rect {
-    let s = worktree_content_scale(modal, scale_factor);
-    let pad = (WORKTREE_PAD_LOGICAL * s).min(modal.width * 0.1);
-    let x = modal.x + pad;
-    let w = (modal.width - 2.0 * pad).max(0.0);
-    let y = modal.y + (MODAL_HEADER_HEIGHT + 33.) * s;
-    Rect::new(x, y, w, FIELD_HEIGHT * s)
-}
-
-pub fn worktree_branch_intents(modal: Rect, scale: f32) -> [Rect; 2] {
-    let input = worktree_input_rect(modal, scale);
-    let s = worktree_content_scale(modal, scale);
-    let y = input.bottom() + 24. * s;
-    let width = input.width / 2.;
-    [
-        Rect::new(input.x, y, width, BUTTON_HEIGHT * s),
-        Rect::new(input.x + width, y, width, BUTTON_HEIGHT * s),
-    ]
-}
-
-pub(crate) fn worktree_discovery_panel(modal: Rect, scale: f32) -> Rect {
-    let input = worktree_input_rect(modal, scale);
-    let s = worktree_content_scale(modal, scale);
-    Rect::new(input.x, input.bottom() + 58. * s, input.width, 72. * s)
-}
-
-pub fn worktree_discovery_rects(modal: Rect, scale: f32) -> [Rect; 3] {
-    let panel = worktree_discovery_panel(modal, scale);
-    let s = worktree_content_scale(modal, scale);
-    let inset = (8. * s).min(panel.width * 0.1);
-    let button = (29. * s).min(panel.width * 0.16);
-    let y = panel.bottom() - (8. + BUTTON_HEIGHT) * s;
-    [
-        Rect::new(panel.x + inset, y, button, BUTTON_HEIGHT * s),
-        Rect::new(
-            panel.x + inset + button,
-            y,
-            (panel.width - 2. * (inset + button)).max(0.),
-            BUTTON_HEIGHT * s,
-        ),
-        Rect::new(panel.right() - inset - button, y, button, BUTTON_HEIGHT * s),
-    ]
 }
 
 /// Computes the top-right floating physical-pixel rectangle of the scrollback search bar

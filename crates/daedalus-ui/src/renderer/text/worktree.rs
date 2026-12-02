@@ -4,8 +4,8 @@ use super::{
 };
 use crate::layout::MODAL_HEADER_HEIGHT;
 use crate::layout::overlays::{
-    worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_discovery_panel, worktree_discovery_rects, worktree_input_rect, worktree_modal_rect,
+    WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
+    worktree_input_rect,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{ConnectionState, WorktreeModalState};
@@ -20,11 +20,13 @@ impl TextRenderer {
         screen_h: f32,
     ) {
         let dpi = self.scale_factor;
-        let modal = worktree_modal_rect(screen_w, screen_h, dpi);
+        let worktree = &state.worktree_modal;
+        let count = worktree.worktrees.len();
+        let (modal, list) =
+            WorktreeListLayout::for_view(screen_w, screen_h, dpi, count, worktree.checkout_scroll);
         let s = worktree_content_scale(modal, dpi);
         let font_scale = s / dpi;
         let input_rect = worktree_input_rect(modal, s);
-        let worktree = &state.worktree_modal;
 
         self.push_dialog_title(
             "New Git Worktree",
@@ -147,7 +149,7 @@ impl TextRenderer {
         }
 
         if state.worktree_discovery_supported {
-            let panel = worktree_discovery_panel(modal, dpi);
+            let panel = list.panel;
             self.push_modal_line(label_line(
                 "Existing checkouts",
                 panel.x + 8. * s,
@@ -169,33 +171,58 @@ impl TextRenderer {
                     bold: false,
                 });
             }
-            let label = worktree.worktree_status();
-            let browse = worktree.worktrees.len() > 1;
-            let can_open =
-                worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
-            let [previous, open, next] = worktree_discovery_rects(modal, dpi);
-            let arrow_color = if browse {
-                theme.text_primary
-            } else {
-                theme.text_muted
-            };
-            self.modal_icon(WorkbenchIcon::ChevronLeft, previous, 14.0 * s, arrow_color);
-            self.modal_icon(WorkbenchIcon::ChevronRight, next, 14.0 * s, arrow_color);
-            self.push_modal_button(ChromeLineSpec {
-                text: &label,
-                left: open.x + 4. * s,
-                top: open.y + (open.height - 16. * s) / 2.,
-                max_w: (open.width - 8. * s).max(0.),
-                bounds: open,
-                font_size_logical: 12. * font_scale,
-                line_height_logical: 16. * font_scale,
-                color: if can_open {
+            if list.visible.is_empty() {
+                let row = list.row(0);
+                if worktree.discovery_error.is_some() {
+                    self.modal_icon_button(
+                        worktree.worktree_status(),
+                        row,
+                        WorkbenchIcon::Refresh,
+                        s,
+                        theme.text_primary,
+                    );
+                } else {
+                    self.push_modal_line(label_line(
+                        worktree.worktree_status(),
+                        row.x + 8. * s,
+                        row.y + (row.height - 17. * s) / 2.,
+                        (row.width - 16. * s).max(0.),
+                        theme.text_muted,
+                    ));
+                }
+            }
+            for index in list.visible.clone() {
+                let checkout = &worktree.worktrees[index];
+                let row = list.row(index);
+                let label = WorktreeModalState::checkout_label(checkout);
+                let color = if state.connection == ConnectionState::Connected {
                     theme.text_primary
                 } else {
                     theme.text_muted
-                },
-                bold: false,
-            });
+                };
+                self.modal_icon(
+                    WorkbenchIcon::ChevronRight,
+                    Rect::new(row.x + 4. * s, row.y, 14. * s, row.height),
+                    12. * s,
+                    color,
+                );
+                let width = (row.width - 30. * s).max(0.);
+                let label = super::truncate_right_with_ellipsis(
+                    &label,
+                    (width / (7. * s).max(1.)) as usize,
+                );
+                self.push_modal_line(ChromeLineSpec {
+                    text: &label,
+                    left: row.x + 22. * s,
+                    top: row.y + (row.height - 17. * s) / 2.,
+                    max_w: width,
+                    bounds: row,
+                    font_size_logical: 13. * font_scale,
+                    line_height_logical: 17. * font_scale,
+                    color,
+                    bold: false,
+                });
+            }
         }
 
         let (cancel, create) = worktree_button_rects(modal, dpi);

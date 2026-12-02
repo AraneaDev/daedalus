@@ -93,6 +93,7 @@ pub enum UiAction {
     WorktreeModalCancel,
     WorktreeCycle(i8),
     WorktreeOpenExisting,
+    WorktreeOpenCheckout(std::path::PathBuf),
     WorktreeRefresh,
     CloseModalToggleCompose,
     CloseModalToggleWorktree,
@@ -187,6 +188,7 @@ impl KeyRepeatGuard {
                 | UiAction::WorktreeModalConfirm
                 | UiAction::WorktreeModalCancel
                 | UiAction::WorktreeOpenExisting
+                | UiAction::WorktreeOpenCheckout(_)
                 | UiAction::WorktreeRefresh
                 | UiAction::CloseModalToggleCompose
                 | UiAction::CloseModalToggleWorktree

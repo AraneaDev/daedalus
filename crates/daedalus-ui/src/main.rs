@@ -52,6 +52,7 @@ enum ScrollTarget {
     Recipients,
     LocalApproval,
     WorkspaceRecent,
+    WorktreeCheckouts,
     Actions,
     Pane(PaneId),
     TerminalMouse(PaneId),
@@ -738,6 +739,7 @@ impl DaedalusApp {
             | UiAction::WorktreeModalCancel
             | UiAction::WorktreeCycle(_)
             | UiAction::WorktreeOpenExisting
+            | UiAction::WorktreeOpenCheckout(_)
             | UiAction::WorktreeRefresh
             | UiAction::CloseModalToggleCompose
             | UiAction::CloseModalToggleWorktree
@@ -1235,6 +1237,27 @@ impl DaedalusApp {
                     );
                     choices.advance(steps.saturating_neg());
                     self.request_redraw();
+                }
+            }
+            ActiveOverlay::Worktree => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let list = self.worktree_list_layout(metrics);
+                if list.viewport.contains(x, y) {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::WorktreeCheckouts,
+                        delta,
+                        list.row_stride,
+                    );
+                    if self
+                        .state
+                        .worktree_modal
+                        .scroll_checkouts(steps.saturating_neg(), list.capacity)
+                    {
+                        self.request_redraw();
+                    }
+                } else {
+                    self.wheel_scroll = WheelScroll::default();
                 }
             }
             ActiveOverlay::WorkspaceForm => {

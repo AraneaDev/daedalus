@@ -36,6 +36,7 @@ pub(super) struct PointerState {
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     settings_scroll_drag: Option<(u64, f32)>,
     recent_scroll_drag: Option<(u64, f32)>,
+    worktree_scroll_drag: Option<(u64, f32)>,
     sidebar_scroll_drag: Option<(Option<WorkspaceId>, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
@@ -74,6 +75,19 @@ struct PointerHit {
     viewport_available: bool,
 }
 
+fn scrollbar_motion(track: Rect, thumb: Rect, y: f32, grab: Option<f32>) -> (f32, Option<f32>) {
+    let grab = grab.unwrap_or_else(|| {
+        if (thumb.y..=thumb.bottom()).contains(&y) {
+            y - thumb.y
+        } else {
+            thumb.height / 2.
+        }
+    });
+    let travel = track.height - thumb.height;
+    let fraction = (travel > 0.).then(|| (y - track.y - grab) / travel);
+    (grab, fraction)
+}
+
 impl PointerState {
     pub(super) fn dragging_divider(&self) -> bool {
         self.divider_drag.is_some()
@@ -84,6 +98,7 @@ impl PointerState {
         self.drag_anchor = None;
         self.settings_scroll_drag = None;
         self.recent_scroll_drag = None;
+        self.worktree_scroll_drag = None;
         self.sidebar_scroll_drag = None;
     }
 
@@ -212,6 +227,7 @@ impl DaedalusApp {
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_settings_scrollbar(metrics, None)
             || self.drag_recent_scrollbar(metrics, None)
+            || self.drag_worktree_scrollbar(metrics, None)
             || self.dispatch_overlay_click(metrics)
         {
             return;
@@ -649,6 +665,13 @@ impl DaedalusApp {
             return;
         }
         self.pointer.recent_scroll_drag = None;
+        if let Some(drag) = self.pointer.worktree_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_worktree_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.worktree_scroll_drag = None;
         if let Some(grab) = self.pointer.board_scroll_drag
             && let Some(metrics) = metrics
             && self.drag_board_scrollbar(metrics, Some(grab))
@@ -748,19 +771,8 @@ impl DaedalusApp {
         if drag.is_none() && !layout.scrollbar_hit(x, y) {
             return false;
         }
-        let grab = drag.map_or_else(
-            || {
-                if y >= thumb.y && y <= thumb.bottom() {
-                    y - thumb.y
-                } else {
-                    thumb.height * 0.5
-                }
-            },
-            |(_, grab)| grab,
-        );
-        let travel = track.height - thumb.height;
-        if travel > 0. {
-            let fraction = (y - track.y - grab) / travel;
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        if let Some(fraction) = fraction {
             settings.scroll_to_fraction(fraction, &layout, dpi);
         }
         self.pointer.settings_scroll_drag = Some((settings.revision(), grab));
@@ -792,21 +804,43 @@ impl DaedalusApp {
         if drag.is_none() && !form.recent_scrollbar_hit(modal, x, y) {
             return false;
         }
-        let grab = drag.map_or_else(
-            || {
-                if (thumb.y..thumb.bottom()).contains(&y) {
-                    y - thumb.y
-                } else {
-                    thumb.height / 2.
-                }
-            },
-            |(_, grab)| grab,
-        );
-        let travel = track.height - thumb.height;
-        if travel > 0. {
-            form.scroll_recent_to_fraction((y - track.y - grab) / travel);
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        if let Some(fraction) = fraction {
+            form.scroll_recent_to_fraction(fraction);
         }
         self.pointer.recent_scroll_drag = Some((form.session(), grab));
+        self.request_redraw();
+        true
+    }
+
+    fn drag_worktree_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(u64, f32)>,
+    ) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::Worktree) {
+            return false;
+        }
+        let list = self.worktree_list_layout(metrics);
+        let worktree = &mut self.state.worktree_modal;
+        if drag.is_some_and(|(session, _)| session != worktree.session()) {
+            return false;
+        }
+        let count = worktree.worktrees.len();
+        let Some((track, thumb)) = list.scrollbar else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if drag.is_none() && (!list.viewport.contains(x, y) || x < list.row(0).right()) {
+            return false;
+        }
+        let (grab, fraction) = scrollbar_motion(track, thumb, y, drag.map(|(_, grab)| grab));
+        if let Some(fraction) = fraction {
+            worktree.checkout_scroll = (fraction.clamp(0., 1.)
+                * count.saturating_sub(list.capacity) as f32)
+                .round() as usize;
+        }
+        self.pointer.worktree_scroll_drag = Some((worktree.session(), grab));
         self.request_redraw();
         true
     }

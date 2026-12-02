@@ -3,12 +3,12 @@ use super::{
     selection_background,
 };
 use crate::layout::overlays::{
-    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    WorktreeListLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_control_rect, close_modal_dirty_banner_rect,
     close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
     close_workspace_modal_rect, modal_choice_box, search_case_box, search_controls,
     search_query_rect, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_discovery_panel, worktree_input_rect, worktree_modal_rect,
+    worktree_input_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
@@ -542,7 +542,10 @@ impl OverlayQuads<'_> {
         let s = self.s;
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
-        let modal = worktree_modal_rect(screen_w, screen_h, s);
+        let worktree = &state.worktree_modal;
+        let count = worktree.worktrees.len();
+        let (modal, list) =
+            WorktreeListLayout::for_view(screen_w, screen_h, s, count, worktree.checkout_scroll);
         let scale = worktree_content_scale(modal, s);
         push_modal_frame(
             quads,
@@ -567,7 +570,6 @@ impl OverlayQuads<'_> {
             border_w,
             6.0 * s,
         );
-        let worktree = &state.worktree_modal;
         if !worktree.intent_focused {
             push_focus_underline(quads, input_rect, scale, theme.text_muted);
         }
@@ -604,27 +606,40 @@ impl OverlayQuads<'_> {
         if state.worktree_discovery_supported {
             push_control(
                 quads,
-                worktree_discovery_panel(modal, s),
+                list.panel,
                 theme.picker_bg,
                 theme.border_unfocused,
                 border_w,
                 5. * s,
             );
-            let browse = worktree.worktrees.len() > 1;
-            let page = worktree.selected_worktree().is_some() || worktree.discovery_error.is_some();
-            let [previous, item, next] =
-                crate::layout::overlays::worktree_discovery_rects(modal, s);
-            for (rect, visible) in [(previous, browse), (item, page), (next, browse)] {
-                if visible {
-                    push_control(
-                        quads,
-                        rect,
-                        theme.bg_header,
-                        theme.border_unfocused,
-                        border_w,
-                        5. * s,
-                    );
-                }
+            if worktree.discovery_error.is_some() {
+                push_control(
+                    quads,
+                    list.row(0),
+                    theme.bg_header,
+                    theme.border_unfocused,
+                    border_w,
+                    5. * s,
+                );
+            }
+            for index in list.visible.clone() {
+                let fill = if count > 1 && index == worktree.worktree_index {
+                    selection_background(theme)
+                } else {
+                    theme.bg_header
+                };
+                push_control(
+                    quads,
+                    list.row(index),
+                    fill,
+                    theme.border_unfocused,
+                    border_w,
+                    5. * s,
+                );
+            }
+            if let Some((track, thumb)) = list.scrollbar {
+                quads.push(QuadInstance::new(track, theme.border_unfocused));
+                quads.push(QuadInstance::new(thumb, theme.text_muted.with_alpha(0.65)));
             }
         }
         let (cancel, create) = worktree_button_rects(modal, s);

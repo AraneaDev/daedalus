@@ -35,7 +35,8 @@ pub(crate) struct TerminalControls {
     local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, NodeId)>,
-    worktree_open: Option<(u64, PathBuf, NodeId)>,
+    worktree_session: u64,
+    worktree_rows: HashMap<PathBuf, NodeId>,
     sidebar: WorkspaceControls,
     add_agent: Option<(WorkspaceId, Option<PaneId>, NodeId)>,
     terminal_tools: Option<(WorkspaceId, PaneId, NodeId)>,
@@ -304,17 +305,25 @@ impl TerminalControls {
     }
 
     pub(super) fn register_worktree(&mut self, session: u64, path: &Path) -> NodeId {
-        if let Some(id) = self.worktree_open_id(session, path) {
-            return id;
+        if self.worktree_session != session {
+            self.worktree_rows.clear();
+            self.worktree_session = session;
+        }
+        if let Some(id) = self.worktree_rows.get(path) {
+            return *id;
         }
         let id = next_control_group(&mut self.serial);
-        self.worktree_open = Some((session, path.to_owned(), id));
+        self.worktree_rows.insert(path.to_owned(), id);
         id
     }
 
-    pub(super) fn worktree_open_id(&self, session: u64, path: &Path) -> Option<NodeId> {
-        let (current, selected, id) = self.worktree_open.as_ref()?;
-        (*current == session && selected == path).then_some(*id)
+    pub(super) fn worktree_open_path(&self, session: u64, id: NodeId) -> Option<&Path> {
+        if self.worktree_session != session {
+            return None;
+        }
+        self.worktree_rows
+            .iter()
+            .find_map(|(path, node)| (*node == id).then_some(path.as_path()))
     }
 
     pub(super) fn register_search(&mut self, session: u64) -> NodeId {

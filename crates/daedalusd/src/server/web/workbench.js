@@ -2467,7 +2467,6 @@ function showWorktrees(event) {
   byId("worktree-form").reset();
   byId("worktree-root").textContent = repo;
   byId("worktree-status").textContent = "";
-  byId("worktree-list").textContent = "Discovering worktrees…";
   if (byId("workspace-menu").open) swapDialog("workspace-menu", "worktrees");
   else showDialog("worktrees", event.currentTarget);
   void listWorktrees(view);
@@ -2479,22 +2478,36 @@ function isCurrentWorktrees(view) {
     view.generation === workspaceGeneration && activeWorkspace?.project?.repository === view.repo;
 }
 async function listWorktrees(view) {
+  if (!isCurrentWorktrees(view)) return;
   const target = byId("worktree-list");
+  if (target.contains(document.activeElement)) byId("branch").focus();
+  const pending = element("p", "Discovering worktrees…");
+  pending.setAttribute("role", "status");
+  target.replaceChildren(pending);
   try {
     const result = rpc(await execute("worktree.list", { repo_dir: view.repo }), "Worktrees");
     if (!isCurrentWorktrees(view)) return;
-    const controls = result.map(({ branch, path, is_primary: primary, head }) => button(
-      (branch ?? head.slice(0, 8)) + (primary ? " · Primary checkout" : "") + " · " + path,
-      (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
+    const controls = result.map(({ branch, path, is_primary: primary, head }) => {
+      const label = (branch ?? ("Detached HEAD · " + head.slice(0, 8))) + (primary ? " · Primary checkout" : "") + " · " + path;
+      const control = button(null, (event) => void inDialog("worktrees", "worktree-status", event.currentTarget, async () => {
         if (!isCurrentWorktrees(view)) throw new Error("The workspace changed. Reopen Worktrees to continue.");
         const entries = rpc(await execute("workspace.list"), "Workspaces");
         const workspace = entries.find(({ root_dir: root }) => root === path) ?? await createManual(branch ?? head.slice(0, 8), path);
         byId("worktrees").close();
         await chooseWorkspace(workspace.id);
-      }), "workspace.create_manual"));
+      }), "workspace.create_manual", "chevron-right");
+      control.append(element("span", label));
+      control.title = label;
+      return control;
+    });
     target.replaceChildren(...(controls.length ? controls : [element("p", "No worktrees found.")]));
   } catch (error) {
-    if (isCurrentWorktrees(view)) target.textContent = error.message;
+    if (isCurrentWorktrees(view)) {
+      const status = element("p", error.message);
+      status.setAttribute("role", "status");
+      target.replaceChildren(status, button("Retry loading checkouts", () => void listWorktrees(view),
+        "worktree.list", "refresh"));
+    }
   }
 }
 on("worktree-form", "submit", (event) => {
