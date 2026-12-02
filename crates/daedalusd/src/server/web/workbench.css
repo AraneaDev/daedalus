@@ -1033,6 +1033,12 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings[open] { min-height: min(470px, calc(100dvh - 24px)); }
 #settings-content { min-width: 0; }
 :is(#settings-content, #shared-settings-form, #widget-editor-content) > section > h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 400; }
+#settings-launch-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--space-2); margin-block-end: var(--space-2);
+}
+#settings-launch-heading h3 { margin: 0; font-size: 14px; font-weight: 400; }
+#settings-launch-position { color: var(--muted); font-size: 13px; text-align: end; }
 .pane-widget-guidance { margin: 0 0 var(--space-1); color: var(--muted); font-size: 13px; }
 #cargo-shortcut-settings { display: flex; flex-wrap: wrap; column-gap: var(--space-4); }
 #cargo-shortcut-settings .checkbox { min-height: 36px; font-size: 13px; }
@@ -1267,6 +1273,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 #assignment-settings .assignment-argument label { grid-column: 1 / -1; margin: 0; color: var(--muted); }
 #assignment-settings .assignment-argument textarea { min-width: 0; min-height: 36px; margin: 0; }
 #assignment-settings .assignment-argument button { margin: 0; }
+#assignment-settings .assignment-remove { justify-content: center; }
 @media (min-width: 744px) {
   #assignment-settings > fieldset { display: grid; gap: 6px; border: 0; margin: var(--space-2) 0 0; padding: 0; }
   #assignment-settings .assignment-field {
@@ -1294,7 +1301,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   #assignment-settings .assignment-field:has(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
 }
 @media (max-width: 780px), (pointer: coarse) {
-  #assignment-settings .assignment-argument textarea { min-height: 44px; }
+  #assignment-settings :is(.assignment-argument textarea, .assignment-remove) { min-height: 44px; }
   #assignment-settings .assignment-field > :is(input, select, textarea) { min-height: 44px; }
 }
 .assignment-status { color: var(--muted); }

@@ -6593,6 +6593,9 @@ test("Launch presets keep plain Save open with safe focus and no launch", async 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const position = settings.locator("#settings-launch-position");
+  await position.waitFor();
+  assert.equal(await position.textContent(), "1 of 2");
   const name = settings.getByRole("textbox", { name: "Assignment name" });
   const marked = settings.getByRole("checkbox", { name: "Launch after saving" });
   const save = settings.getByRole("button", { name: "Save shared settings" });
@@ -6600,9 +6603,11 @@ test("Launch presets keep plain Save open with safe focus and no launch", async 
   const originalPaneCount = state.workspace.panes.length;
 
   await settings.getByRole("button", { name: "Checks · Runner", exact: true }).click();
+  assert.equal(await position.textContent(), "2 of 2");
   await marked.check();
   await save.click();
   await status.waitFor({ timeout: 3500 });
+  assert.equal(await position.textContent(), "2 of 2");
   assert(await settings.getByRole("button", { name: "Checks · Runner", exact: true })
     .evaluate((button) => button === document.activeElement));
   assert(await marked.isChecked());
@@ -6829,18 +6834,44 @@ test("Launch presets change the executable without changing its arguments", asyn
   assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 
-test("Launch presets keep Save available when there is no preset to launch", async (t) => {
-  const { page } = await start(t);
+test("Launch presets update the heading position and preserve focus as presets are added and removed", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const heading = settings.getByRole("heading", { name: "Launch presets", exact: true });
+  const position = heading.locator("..").getByRole("status");
+  await position.waitFor({ timeout: 1500 });
+  const assertPosition = async (label) => assert.equal(await position.textContent(), label);
+  await assertPosition("No assignments");
   const launch = settings.getByRole("button", { name: "Save and launch selected", exact: true });
+  const addCommand = settings.getByRole("button", { name: "Add command", exact: true });
+  const remove = settings.getByRole("button", { name: "Remove assignment", exact: true });
   assert(await launch.isDisabled());
   assert(await settings.getByRole("button", { name: "Save shared settings", exact: true }).isEnabled());
-  await settings.getByRole("button", { name: "Add command", exact: true }).click();
+  await addCommand.click();
+  await assertPosition("1 of 1");
   assert(await launch.isEnabled());
-  await settings.getByRole("button", { name: "Remove assignment", exact: true }).click();
+  await settings.getByRole("button", { name: "Add Claude", exact: true }).click();
+  await assertPosition("2 of 2");
+  const claude = settings.getByRole("button", { name: "claude · Agent", exact: true });
+  await settings.getByRole("button", { name: "Untitled preset · Runner", exact: true }).click();
+  await assertPosition("1 of 2");
+  const [titleBounds, positionBounds] = await Promise.all([heading.boundingBox(), position.boundingBox()]);
+  assert(titleBounds.x + titleBounds.width < positionBounds.x);
+  assert(Math.abs(titleBounds.y + titleBounds.height / 2 - positionBounds.y - positionBounds.height / 2) <= 2);
+  assert((await remove.boundingBox()).height >= 44);
+  assert(await remove.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/close.svg")));
+  await remove.click();
+  await assertPosition("1 of 1");
+  assert(await claude.evaluate((node) => document.activeElement === node));
+  await remove.click();
+  await assertPosition("No assignments");
+  assert(await addCommand.evaluate((node) => document.activeElement === node));
   assert(await launch.isDisabled());
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 
 test("Launch presets keep Save and launch visible with the editor scrolled on a phone", async (t) => {
@@ -6898,6 +6929,7 @@ test("launch presets keep one visible editor and reveal an invalid preset before
   await settings.getByRole("button", { name: "Workspace", exact: true }).click();
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   assert(await editors.getByLabel("Executable", { exact: true }).evaluate((node) => node === document.activeElement));
+  assert.equal(await settings.locator("#settings-launch-position").textContent(), "1 of 2");
   assert.equal(state.launches, 0);
   await editors.getByLabel("Executable preset").selectOption("codex");
   await settings.getByRole("button", { name: "Save shared settings" }).click();

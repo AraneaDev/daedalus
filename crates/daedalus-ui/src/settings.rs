@@ -663,7 +663,7 @@ impl SettingsDialog {
             .is_some_and(|value| !value.is_empty())
     }
 
-    pub(crate) fn position_label(&self) -> String {
+    pub fn position_label(&self) -> String {
         if self.is_custom_page() && (self.custom.sharing || self.is_standalone_output()) {
             let pages = self.detail_line_count().div_ceil(self.detail_page_size());
             if pages > 1 {

@@ -337,7 +337,11 @@ impl SettingsDialog {
                     .assignments
                     .selected
                     .min(self.assignments.drafts.len().saturating_sub(1));
-                self.focus = Add;
+                self.focus = if self.assignments.is_empty() {
+                    Add
+                } else {
+                    SelectAssignment(self.assignments.selected)
+                };
             }
             LaunchAfterSaving => {
                 let draft = &mut self.assignments.drafts[self.assignments.selected];

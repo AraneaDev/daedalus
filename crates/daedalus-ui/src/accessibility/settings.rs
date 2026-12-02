@@ -48,6 +48,9 @@ pub(super) fn fields(
     let heading = settings.heading();
     if !heading.is_empty() {
         let mut heading = named(Role::Heading, heading);
+        if settings.is_assignments_page() {
+            heading.set_description(settings.position_label());
+        }
         heading.set_bounds(bounds(layout.section));
         dialog.push_child(heading_id);
         nodes.push((heading_id, heading));
@@ -687,6 +690,33 @@ mod tests {
             }
         }
         assert!(click(&mut state, Control::Launch).is_none());
+    }
+
+    #[test]
+    fn launch_preset_heading_describes_position_and_removal_focuses_the_remaining_preset() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        let check_heading = |state: &AppState, position, focus| {
+            let tree = crate::accessibility::tree(state, 320., 480., 1.);
+            let (_, heading) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Heading)
+                .unwrap();
+            assert_eq!(heading.label(), Some("Launch presets"));
+            assert_eq!(heading.description(), Some(position));
+            assert_eq!(tree.focus, control_id(&state.settings, focus));
+        };
+        check_heading(&state, "No assignments", Control::Add);
+        click(&mut state, Control::Codex);
+        check_heading(&state, "1 of 1", Control::Name);
+        click(&mut state, Control::Claude);
+        check_heading(&state, "2 of 2", Control::Name);
+        click(&mut state, Control::SelectAssignment(0));
+        click(&mut state, Control::Remove);
+        check_heading(&state, "1 of 1", Control::SelectAssignment(0));
+        click(&mut state, Control::Remove);
+        check_heading(&state, "No assignments", Control::Add);
     }
 
     #[test]

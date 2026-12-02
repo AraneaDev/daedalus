@@ -101,7 +101,12 @@ impl TextRenderer {
         let count_width = if position.is_empty() {
             0.
         } else {
-            (105.0 * scale).min(section.width * 0.30)
+            let (width, fraction) = if dialog.is_assignments_page() {
+                (120.0, 0.45)
+            } else {
+                (105.0, 0.30)
+            };
+            (width * scale).min(section.width * fraction)
         };
         let status_level = dialog.widget_output_level();
         let section_icon = if output {
@@ -708,7 +713,7 @@ impl TextRenderer {
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
-                Control::CustomRemove | Control::CustomDiscardDefinition => {
+                Control::Remove | Control::CustomRemove | Control::CustomDiscardDefinition => {
                     Some(WorkbenchIcon::Close)
                 }
                 Control::ServiceWidget | Control::RunnerWidget => {

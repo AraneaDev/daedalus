@@ -276,11 +276,15 @@ on("load-settings-current", "click", () => {
 
 function selectSettingsAssignment(selected) {
   browserSettings.assignmentId = selected?.dataset.id ?? null;
-  for (const field of byId("assignment-settings").children) {
+  const fields = [...byId("assignment-settings").children];
+  for (const field of fields) {
     field.hidden = field !== selected;
     if (field.hidden) field.pickerButton.removeAttribute("aria-current");
     else field.pickerButton.setAttribute("aria-current", "true");
   }
+  const position = byId("settings-launch-position");
+  const label = selected ? `${fields.indexOf(selected) + 1} of ${fields.length}` : "No assignments";
+  if (position.textContent !== label) position.textContent = label;
   byId("settings-launch-hint").hidden = !selected;
   syncSettingsLaunchControls();
 }
@@ -297,7 +301,7 @@ function addSettingsAssignment(assignment = {}) {
   const identity = "saved-assignment-" + crypto.randomUUID();
   field.dataset.id = assignment.id ?? crypto.randomUUID();
   field.hidden = true;
-  const heading = element("legend", assignment.name ?? "Launch assignment");
+  const heading = element("legend");
   heading.className = "sr-only";
   field.append(heading);
   const name = textInput();
@@ -312,7 +316,7 @@ function addSettingsAssignment(assignment = {}) {
   field.id = identity;
   field.pickerButton = picker;
   const refreshPickerLabel = () => {
-    heading.textContent = name.value.trim() || "Launch assignment";
+    heading.textContent = name.value.trim() || "Untitled preset";
     picker.textContent = heading.textContent + " · " + roleLabels[role.value];
   };
   name.addEventListener("input", refreshPickerLabel);
@@ -347,13 +351,15 @@ function addSettingsAssignment(assignment = {}) {
   label.append(launch, document.createTextNode(" Launch after saving"));
   const controls = element("div");
   controls.className = "controls";
-  controls.append(label, button("Remove assignment", () => {
+  const remove = button("Remove assignment", () => {
     const next = field.nextElementSibling ?? field.previousElementSibling;
     field.remove();
     picker.remove();
     selectSettingsAssignment(next);
     (next?.pickerButton ?? byId("new-settings-assignment")).focus();
-  }));
+  }, null, "close");
+  remove.classList.add("assignment-remove");
+  controls.append(label, remove);
   field.append(controls);
   field.inputs = { name, role, readExecutable: executableValue.read, args, launch };
   container.append(field);
