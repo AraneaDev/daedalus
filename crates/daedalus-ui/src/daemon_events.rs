@@ -80,6 +80,7 @@ impl DaedalusApp {
         self.seeding_workbench.clear();
         self.watched_workbench = None;
         self.widget_refresh_at = None;
+        self.state.settings.custom.interrupt_report_refresh();
         self.setup_disconnected();
         self.workspace_settings_disconnected();
         self.state.settings.interrupt_workspace_settings_save();

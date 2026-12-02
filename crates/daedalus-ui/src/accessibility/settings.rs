@@ -80,6 +80,7 @@ pub(super) fn fields(
     } else if let Some((message, failed)) = settings
         .status_feedback()
         .or_else(|| settings.preset_launch_feedback())
+        .or_else(|| settings.widget_report_refresh_feedback())
         .or_else(|| {
             settings
                 .widget_save_feedback()

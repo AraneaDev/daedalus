@@ -101,8 +101,6 @@ impl SettingsDialog {
             }
             CustomActionNext => editor.detail_action_page += 1,
             CustomRefresh => {
-                editor.action_output = false;
-                editor.detail_page = 0;
                 let widget = editor.selected().ok_or("Select a widget to refresh")?;
                 return Ok(Some(ClientMessage::GetWidgetResults {
                     workspace_id: id,
@@ -273,6 +271,15 @@ impl SettingsDialog {
             .result_detail_lines()
             .nth(index - self.composed_detail_count())?;
         Some((label, Cow::Borrowed(value)))
+    }
+
+    pub fn accept_widget_report_refresh(&mut self, result: WidgetResult) {
+        if self.custom.action_output {
+            self.custom.action_output = false;
+            self.custom.detail_page = 0;
+            self.first_row = 0;
+        }
+        self.update_widget_detail_result(result);
     }
 
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {

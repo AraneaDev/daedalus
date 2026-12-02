@@ -1556,6 +1556,129 @@ fn manual_widget_refresh_ignores_results_for_an_older_workbench_snapshot() {
 }
 
 #[test]
+fn widget_report_refresh_keeps_the_reading_and_reports_failure_before_retry() {
+    use daedalus_proto::workbench::{
+        WidgetDefinition, WidgetInstance, WidgetResult, WidgetSnapshot,
+    };
+
+    let ws = workspace("Widget report refresh");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let mut state = workbench_snapshot(1);
+    state.document.widgets.push(WidgetInstance {
+        id: "checks".into(),
+        name: "Checks".into(),
+        pinned: true,
+        template: None,
+        definition: Some(WidgetDefinition::default()),
+    });
+    let snapshot = |label: &str| WidgetSnapshot {
+        id: "checks".into(),
+        result: WidgetResult {
+            label: label.into(),
+            level: daedalus_proto::StatusLevel::Ok,
+            details: vec![],
+            element_values: Default::default(),
+        },
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(state)),
+    );
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::WidgetResults(vec![snapshot(
+            "Recorded result",
+        )])),
+    );
+    w.app.open_widget_details(Some(0));
+    w.commands.try_iter().for_each(drop);
+    let announces = |w: &Workbench, expected: &str| {
+        let tree = accessibility::workbench_tree(
+            &w.app.state,
+            1100.,
+            700.,
+            1.,
+            &mut accessibility::TerminalControls::default(),
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(expected))
+        );
+    };
+
+    apply_control(&mut w, Control::CustomRefresh);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected refresh")
+    };
+    announces(&w, "Refreshing widget result…");
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Recorded result"
+    );
+    apply_control(&mut w, Control::CustomRefresh);
+    assert!(w.commands.try_recv().is_err());
+
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Err("Could not refresh the source.".into()),
+    );
+    announces(&w, "Could not refresh the source.");
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Recorded result"
+    );
+
+    apply_control(&mut w, Control::CustomRefresh);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected retry")
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetResults(vec![snapshot(
+            "Updated result",
+        )])),
+    );
+    announces(&w, "Widget result refreshed.");
+    assert_eq!(
+        w.app.state.settings.custom.preview.as_ref().unwrap().label,
+        "Updated result"
+    );
+
+    apply_control(&mut w, Control::CustomRefresh);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected refresh")
+    };
+    apply_control(&mut w, Control::PreferencesPage);
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    assert!(
+        w.app
+            .state
+            .settings
+            .widget_report_refresh_feedback()
+            .is_none()
+    );
+    daemon_workbench_reply(&mut w, id, operation, Err("Retired request failed.".into()));
+    assert!(
+        w.app
+            .state
+            .settings
+            .widget_report_refresh_feedback()
+            .is_none()
+    );
+    assert!(w.app.state.settings.error.is_none());
+}
+
+#[test]
 fn modern_folder_updates_reload_authoritative_setups_for_each_workspace() {
     let mut w = Workbench::new();
     let mut a = workspace("Portable");

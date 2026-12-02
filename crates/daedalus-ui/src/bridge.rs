@@ -114,7 +114,10 @@ pub enum WorkbenchOperation {
         save_draft: Option<uuid::Uuid>,
     },
     WidgetPreview(uuid::Uuid),
-    WidgetRefresh(u64),
+    WidgetRefresh {
+        revision: u64,
+        token: uuid::Uuid,
+    },
     WidgetAction {
         widget: String,
         detail_session: uuid::Uuid,

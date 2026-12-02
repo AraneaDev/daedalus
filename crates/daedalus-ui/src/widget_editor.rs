@@ -25,6 +25,13 @@ enum WidgetSelection {
     Cleared,
 }
 
+#[derive(Clone, Debug)]
+struct ReportRefresh {
+    session: uuid::Uuid,
+    token: uuid::Uuid,
+    outcome: Option<Result<(), String>>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WidgetEditor {
     pub state: Option<WorkbenchState>,
@@ -50,6 +57,7 @@ pub struct WidgetEditor {
     widget_test: Option<(uuid::Uuid, String, WidgetDefinition)>,
     tested_widget: Option<(String, WidgetDefinition)>,
     detail_session: Option<uuid::Uuid>,
+    report_refresh: Option<ReportRefresh>,
     import_review: ImportReview,
 }
 
@@ -103,12 +111,71 @@ impl WidgetEditor {
         self.detail_page = 0;
         self.detail_action_page = 0;
         self.detail_session = Some(uuid::Uuid::new_v4());
+        self.report_refresh = None;
         true
     }
 
     pub(crate) fn close_details(&mut self) {
         self.showing_details = false;
         self.detail_session = None;
+        self.report_refresh = None;
+    }
+
+    pub(crate) fn clear_report_refresh(&mut self) {
+        self.report_refresh = None;
+    }
+
+    pub(crate) fn start_report_refresh(&mut self) -> Option<uuid::Uuid> {
+        let session = self.detail_session?;
+        if self
+            .active_report_refresh()
+            .is_some_and(|refresh| refresh.outcome.is_none())
+        {
+            return None;
+        }
+        let token = uuid::Uuid::new_v4();
+        self.report_refresh = Some(ReportRefresh {
+            session,
+            token,
+            outcome: None,
+        });
+        Some(token)
+    }
+
+    fn active_report_refresh(&self) -> Option<&ReportRefresh> {
+        self.report_refresh
+            .as_ref()
+            .filter(|refresh| self.showing_details && self.detail_session == Some(refresh.session))
+    }
+
+    pub fn matches_report_refresh(&self, token: uuid::Uuid) -> bool {
+        self.active_report_refresh()
+            .is_some_and(|refresh| refresh.token == token && refresh.outcome.is_none())
+    }
+
+    pub fn finish_report_refresh(&mut self, token: uuid::Uuid, outcome: Result<(), String>) {
+        if self.matches_report_refresh(token)
+            && let Some(refresh) = &mut self.report_refresh
+        {
+            refresh.outcome = Some(outcome);
+        }
+    }
+
+    pub fn interrupt_report_refresh(&mut self) {
+        if let Some(token) = self.active_report_refresh().map(|refresh| refresh.token) {
+            self.finish_report_refresh(
+                token,
+                Err("Connection lost. Refresh again after reconnecting.".into()),
+            );
+        }
+    }
+
+    pub(crate) fn report_refresh_feedback(&self) -> Option<(&str, bool)> {
+        Some(match &self.active_report_refresh()?.outcome {
+            None => ("Refreshing widget result…", false),
+            Some(Ok(())) => ("Widget result refreshed.", false),
+            Some(Err(message)) => (message.as_str(), true),
+        })
     }
 
     pub(crate) fn detail_session(&self) -> Option<uuid::Uuid> {
@@ -356,6 +423,7 @@ impl WidgetEditor {
             let widget_changed = Some(selected) != next_widget || definition_changed;
             let clear_action_output = self.action_output && widget_changed;
             if widget_changed {
+                self.clear_report_refresh();
                 self.detail_session = Some(uuid::Uuid::new_v4());
             }
             if definition_changed || clear_action_output {

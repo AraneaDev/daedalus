@@ -711,7 +711,9 @@ impl SettingsDialog {
             if self.is_saving() || self.error.is_some() || self.widget_recovery_hint().is_some() {
                 Some(self.hint())
             } else {
-                self.widget_save_feedback()
+                self.widget_report_refresh_feedback()
+                    .map(|(message, _)| message)
+                    .or_else(|| self.widget_save_feedback())
                     .or_else(|| self.preset_launch_feedback().map(|(message, _)| message))
             };
         if let Some(message) = feedback {
@@ -735,6 +737,12 @@ impl SettingsDialog {
         self.label(control)
     }
 
+    pub fn widget_report_refresh_feedback(&self) -> Option<(&str, bool)> {
+        self.is_custom_page()
+            .then(|| self.custom.report_refresh_feedback())
+            .flatten()
+    }
+
     pub(crate) fn hint(&self) -> &str {
         if self.preset_launch.pending.is_some() {
             "Starting terminals…"
@@ -750,6 +758,8 @@ impl SettingsDialog {
             self.preset_launch_feedback()
                 .filter(|(_, failed)| *failed || !self.select_all || !self.field_has_text())
         }) {
+            message
+        } else if let Some((message, _)) = self.widget_report_refresh_feedback() {
             message
         } else if let Some(message) = self.widget_save_feedback() {
             message
@@ -1254,7 +1264,11 @@ impl SettingsDialog {
         let previous_dialog_page = self.page;
         let previous_editor_page = self.widget_editor_page();
         let was_widget_report = self.is_widget_report();
+        let was_widget_details = self.is_custom_page() && self.custom.showing_details;
         let action = self.apply_control(control);
+        if was_widget_details && (!self.is_custom_page() || !self.custom.showing_details) {
+            self.custom.clear_report_refresh();
+        }
         if previous_dialog_page == Page::Status && self.page != Page::Status {
             self.detach_status_feedback();
         }

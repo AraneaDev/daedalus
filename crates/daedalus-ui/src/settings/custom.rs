@@ -296,10 +296,14 @@ impl SettingsDialog {
                     ClientMessage::GetWidgetResults {
                         refresh: Some(_), ..
                     } => {
-                        let Some(state) = self.custom.state.as_ref() else {
+                        let Some(revision) = self.custom.state.as_ref().map(|state| state.revision)
+                        else {
                             return SettingsAction::None;
                         };
-                        WorkbenchOperation::WidgetRefresh(state.revision)
+                        let Some(token) = self.custom.start_report_refresh() else {
+                            return SettingsAction::None;
+                        };
+                        WorkbenchOperation::WidgetRefresh { revision, token }
                     }
                     ClientMessage::InvokeWidgetAction { widget, .. } => {
                         let Some(revision) = self.custom.state.as_ref().map(|state| state.revision)

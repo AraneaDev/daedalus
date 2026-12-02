@@ -77,7 +77,9 @@ impl<'a> WidgetLane<'a> {
                 }
             }
         }
-        if let Some(message) = status {
+        if let Some(message) = status
+            && !matches!(operation, super::WorkbenchOperation::WidgetRefresh { .. })
+        {
             self.sink.emit(UiEvent::Toast {
                 message: message.into(),
                 is_error: false,

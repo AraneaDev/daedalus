@@ -440,6 +440,9 @@ xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Details for Release checklist" activate
 settings_control "Refresh widget"
 capture_settings footer-widget-readings 740
+settings_control "Refresh widget" activate
+settings_control "Widget result refreshed."
+capture_settings footer-widget-refresh 740
 xdotool key Escape
 xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Workspace details" activate

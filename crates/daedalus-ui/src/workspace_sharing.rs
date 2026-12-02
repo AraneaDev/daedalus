@@ -43,6 +43,10 @@ impl DaedalusApp {
             WorkbenchOperation::ImportCreation { token, .. } => Some(token),
             _ => None,
         };
+        let report_refresh = match operation {
+            WorkbenchOperation::WidgetRefresh { token, .. } => Some(token),
+            _ => None,
+        };
         let template_import = operation.template_import_token();
         let widget_save = operation.widget_save_token();
         let pending = widget_action.then(|| (id, operation.clone()));
@@ -56,6 +60,13 @@ impl DaedalusApp {
             self.request_redraw();
         }
         if !queued && self.state.settings.widget_workspace == Some(id) {
+            if let Some(token) = report_refresh {
+                self.state.settings.custom.finish_report_refresh(
+                    token,
+                    Err("Reconnect to refresh the widget result.".into()),
+                );
+                return false;
+            }
             if let Some(token) = widget_test {
                 self.state.settings.custom.finish_widget_test(token);
             }
@@ -160,6 +171,10 @@ impl DaedalusApp {
             return;
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
+        if let WorkbenchOperation::WidgetRefresh { revision, token } = operation {
+            self.widget_report_refresh_response(id, revision, token, settings, response);
+            return;
+        }
         if let Some(token) = operation.template_import_token()
             && (!settings || !self.state.settings.custom.matches_template_import(token))
         {
@@ -190,11 +205,6 @@ impl DaedalusApp {
             }
             WorkbenchOperation::WidgetPreview(token) => {
                 settings && self.state.settings.custom.finish_widget_test(token)
-            }
-            WorkbenchOperation::WidgetRefresh(revision) => {
-                self.state.active_workspace_id == Some(id)
-                    && !self.workbench_snapshot_is_stale(id, revision, false)
-                    && (!settings || !self.workbench_snapshot_is_stale(id, revision, true))
             }
             WorkbenchOperation::ImportPreview(token) => {
                 settings && self.state.settings.custom.finish_import_review(token)
@@ -274,6 +284,54 @@ impl DaedalusApp {
             self.state.settings.reconcile_controls(&previous);
         }
         self.request_redraw();
+    }
+
+    fn widget_report_refresh_response(
+        &mut self,
+        id: WorkspaceId,
+        revision: u64,
+        token: uuid::Uuid,
+        settings: bool,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let current = settings
+            && self.state.active_workspace_id == Some(id)
+            && self.state.settings.is_custom_page()
+            && self.state.settings.custom.matches_report_refresh(token);
+        let fresh = self.state.active_workspace_id == Some(id)
+            && !self.workbench_snapshot_is_stale(id, revision, false)
+            && (!settings || !self.workbench_snapshot_is_stale(id, revision, true));
+        let outcome = match response {
+            Ok(ResponsePayload::WidgetResults(results)) if fresh => {
+                let selected = current
+                    .then(|| self.state.settings.custom.selected())
+                    .flatten()
+                    .and_then(|widget| results.iter().find(|snapshot| snapshot.id == widget.id))
+                    .map(|snapshot| snapshot.result.clone());
+                self.state.widget_results = results;
+                if let Some(result) = selected {
+                    let settings = &mut self.state.settings;
+                    let previous = settings.control_order().collect::<Vec<_>>();
+                    settings.accept_widget_report_refresh(result);
+                    settings.reconcile_controls(&previous);
+                    Ok(())
+                } else {
+                    Err("The widget returned no result. Refresh again to retry.".into())
+                }
+            }
+            _ if !fresh => Err("Widget settings changed. Refresh again.".into()),
+            Err(error) => Err(error),
+            Ok(_) => Err("Unexpected widget refresh response.".into()),
+        };
+        if current {
+            self.state
+                .settings
+                .custom
+                .finish_report_refresh(token, outcome);
+        }
+        if current || fresh {
+            self.request_redraw();
+        }
     }
 
     fn finish_workbench_operation(&mut self, operation: WorkbenchOperation) {

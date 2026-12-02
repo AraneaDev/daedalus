@@ -61,7 +61,8 @@ Custom widgets also shows status and other actions. The Cargo Test and Cargo Che
 templates start a runner terminal when clicked.
 Use **Page Up** and **Page Down** to scroll a widget report. On desktop, **Home**
 and **End** jump to the start and end across report pages. Scrolling also moves
-through wrapped lines within a long reading.
+through wrapped lines within a long reading. **Refresh** keeps the recorded result
+visible while it runs and reports its outcome in the widget report.
 An action on the bottom bar shows a short status notice or opens **Widget output** for a
 detailed result, such as a Git patch. Scroll or page through longer output. In **Custom widgets**,
 action results appear in the widget details.

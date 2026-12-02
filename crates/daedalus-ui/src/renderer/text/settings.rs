@@ -809,6 +809,7 @@ impl TextRenderer {
                 !read_only,
             );
         }
+        let refresh_feedback = dialog.widget_report_refresh_feedback();
         let inline_result = dialog.inline_widget_output();
         let inline_summary = inline_result.map(|result| result.status_text());
         let forwarding = state.runner_forwarding_hint();
@@ -822,6 +823,7 @@ impl TextRenderer {
             || dialog.preset_launch_feedback().is_some()
             || dialog.widget_recovery_hint().is_some()
             || dialog.widget_save_feedback().is_some()
+            || refresh_feedback.is_some()
         {
             dialog.hint()
         } else if dialog.error.is_none() && state.widget_action_in_view() {
@@ -843,11 +845,12 @@ impl TextRenderer {
                     || dialog
                         .status_feedback()
                         .or_else(|| dialog.preset_launch_feedback())
+                        .or(refresh_feedback)
                         .is_some_and(|(_, failed)| failed)
                 {
                     theme.status_err
-                } else if let Some(result) =
-                    inline_result.filter(|_| !state.widget_action_in_view())
+                } else if let Some(result) = inline_result
+                    .filter(|_| !state.widget_action_in_view() && refresh_feedback.is_none())
                 {
                     match result.level {
                         daedalus_proto::StatusLevel::Info => theme.text_muted,

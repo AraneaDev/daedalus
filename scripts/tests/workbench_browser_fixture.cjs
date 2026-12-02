@@ -10946,6 +10946,7 @@ test("widget conflict reloads the newest saved definition and focuses the name",
 
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);
+  await page.emulateMedia({ colorScheme: "dark" });
   const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };
   state.settings.document.widgets = [
     { id: "health", name: "Health", pinned: false, definition },
@@ -11001,6 +11002,14 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   const refreshResult = duplicate.getByRole("button", { name: "Refresh result" });
   await refreshResult.press("Enter");
   await duplicate.getByText("Checks just refreshed", { exact: false }).waitFor();
+  await settings.getByText("Widget result refreshed.", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await settings.screenshot({ path: join(capture, "browser-footer-widget-refresh.png") });
+    if (viewport) await page.setViewportSize(viewport);
+  }
   assert(await refreshResult.evaluate((node) => node === document.activeElement));
   let finishRefresh;
   let refreshStarted;
