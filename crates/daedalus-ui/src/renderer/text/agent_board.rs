@@ -1,5 +1,8 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
-use crate::agent_board::{Action, Appearance, Editor, EditorKind, Field, Item, Tab};
+use crate::agent_board::{
+    Action, Appearance, BOARD_TEXT_INSET, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT,
+    INBOX_META_SIZE, Item, Tab,
+};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
 use daedalus_proto::agent_bus::Outcome;
@@ -77,9 +80,8 @@ impl TextRenderer {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
-            Appearance::Muted | Appearance::InboxMeta | Appearance::EditorFeedback => {
-                (12., theme.text_muted, false)
-            }
+            Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
+            Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
                 (13., theme.border_focused, false)
             }
@@ -90,10 +92,10 @@ impl TextRenderer {
         };
         let line = match item.appearance {
             Appearance::MessageBody => 18.,
-            Appearance::InboxMeta => 16.,
+            Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
             _ => font * 1.35,
         };
-        let padding = 9. * s;
+        let padding = BOARD_TEXT_INSET * s;
         let spec = ChromeLineSpec {
             text: &item.label,
             left: rect.x + padding,

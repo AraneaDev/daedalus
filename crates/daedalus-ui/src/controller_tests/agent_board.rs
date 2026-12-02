@@ -782,6 +782,12 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         daedalus_ui::layout::Rect::new(0., 0., 320., 780.),
         1.,
     );
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.label == "In progress · Review the build")
+    );
     let wide_rows: Vec<_> = compact
         .items
         .iter()

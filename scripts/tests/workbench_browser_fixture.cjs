@@ -7715,7 +7715,7 @@ test("Agent Board starts messages with an online sender and preserves stale choi
 
 test("Agent Board permits custom registration and reads persisted inbox and timeline events", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
-  const { page, calls } = await start(t, workspace);
+  const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
@@ -7737,6 +7737,11 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await board.getByRole("button", { name: "Save approval mode" }).click();
   await board.getByText("Approval mode updated.").waitFor();
   assert.equal(await direct.getAttribute("aria-current"), "true");
+  const goal = "Review the build\n  Verify the logs\n" + "W".repeat(96);
+  state.board.tasks.push({
+    id: "c2fd7049-a70d-4509-b7e7-cecc82d301a2", from: "custom-lead", to: "reviewer",
+    goal, done_when: "Build reviewed", artifacts: [], claimed: true,
+  });
   await board.getByRole("button", { name: "Open inbox · reviewer", exact: true }).press("Enter");
   const thread = board.getByRole("heading", { name: "Inbox for reviewer", exact: true });
   await thread.waitFor();
@@ -7744,6 +7749,19 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert.equal(await board.getByRole("region", { name: "Inbox", exact: true })
     .getByRole("button", { name: "Open inbox · reviewer", exact: true }).getAttribute("aria-current"), "true");
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  const task = inbox.getByRole("list", { name: "Inbox tasks" }).getByRole("listitem");
+  assert.equal(await task.innerText(), "In progress · " + goal);
+  assert(await task.evaluate((node) => {
+    const text = node.firstChild;
+    const lineTop = (offset) => {
+      const character = document.createRange();
+      character.setStart(text, offset);
+      character.setEnd(text, offset + 1);
+      return character.getBoundingClientRect().top;
+    };
+    return lineTop(text.data.indexOf("Verify")) - lineTop(0) === 16 &&
+      node.scrollWidth <= node.clientWidth;
+  }));
   const refresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
   assert(await refresh.evaluate((node) =>
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));

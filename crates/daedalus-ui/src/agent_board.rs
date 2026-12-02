@@ -1,6 +1,8 @@
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventKind, Outcome, Request, Task};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
+use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+use std::cell::RefCell;
 use std::{
     collections::HashMap,
     sync::{
@@ -731,7 +733,139 @@ fn event_rows(
     }
 }
 
-fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
+pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+pub(crate) const INBOX_META_SIZE: f32 = 12.;
+pub(crate) const INBOX_META_LINE_HEIGHT: f32 = 16.;
+const BOARD_ITEM_GAP: f32 = 4.;
+
+struct InboxLabelLayout {
+    fonts: FontSystem,
+    geometry: Option<(f32, f32)>,
+    labels: HashMap<String, InboxLabel>,
+}
+
+struct InboxLabel {
+    lines: Vec<String>,
+    seen: bool,
+}
+
+thread_local! {
+    static INBOX_LABEL_LAYOUT: RefCell<InboxLabelLayout> = RefCell::new(InboxLabelLayout {
+        fonts: FontSystem::new(),
+        geometry: None,
+        labels: HashMap::new(),
+    });
+}
+
+fn inbox_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32) -> Vec<String> {
+    use glyphon::cosmic_text::{LineIter, Wrap};
+
+    let mut buffer = Buffer::new(
+        fonts,
+        Metrics::new(INBOX_META_SIZE * scale, INBOX_META_LINE_HEIGHT * scale),
+    );
+    let attrs = Attrs::new().family(Family::SansSerif);
+    buffer.set_wrap(Wrap::None);
+    let mut fits = |candidate: &str| {
+        buffer.set_text(candidate, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(fonts, false);
+        buffer.layout_runs().all(|run| run.line_w <= width)
+    };
+
+    let mut lines = Vec::new();
+    for (range, _) in LineIter::new(text) {
+        let authored = &text[range];
+        if authored.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let ends: Vec<_> = authored
+            .grapheme_indices(true)
+            .skip(1)
+            .map(|(index, _)| index)
+            .chain(std::iter::once(authored.len()))
+            .collect();
+        let mut start = 0;
+        let mut remaining = ends.as_slice();
+        while !remaining.is_empty() {
+            // Search near the visible line before probing longer prefixes.
+            let mut probe = 32.min(remaining.len());
+            let mut known_fit = 0;
+            while fits(&authored[start..remaining[probe - 1]]) {
+                known_fit = probe;
+                if probe == remaining.len() {
+                    break;
+                }
+                probe = (probe * 2).min(remaining.len());
+            }
+            let fitting = known_fit
+                + remaining[known_fit..probe].partition_point(|end| fits(&authored[start..*end]));
+            let last = remaining[fitting.saturating_sub(1)];
+            let word_end = (last < authored.len())
+                .then(|| {
+                    authored[start..last]
+                        .grapheme_indices(true)
+                        .rev()
+                        .find(|(_, grapheme)| grapheme.chars().all(char::is_whitespace))
+                        .map(|(index, grapheme)| start + index + grapheme.len())
+                        .filter(|&end| {
+                            !authored[start..end].trim().is_empty() && fits(&authored[start..end])
+                        })
+                })
+                .flatten();
+            let end = word_end.unwrap_or(last);
+            lines.push(authored[start..end].to_owned());
+            remaining = &remaining[remaining.partition_point(|offset| *offset <= end)..];
+            start = end;
+        }
+    }
+    if text.is_empty() || text.ends_with(['\r', '\n']) {
+        lines.push(String::new());
+    }
+    lines
+}
+
+impl InboxLabelLayout {
+    fn append(&mut self, rows: &mut Rows, text: String, width: f32, scale: f32) {
+        let cached = match self.labels.entry(text) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let lines = inbox_label_lines(&mut self.fonts, entry.key(), width, scale);
+                entry.insert(InboxLabel { lines, seen: false })
+            }
+        };
+        cached.seen = true;
+        rows.extend(
+            cached
+                .lines
+                .iter()
+                .map(|line| vec![label(line, Appearance::InboxMeta)]),
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_label_wrap_keeps_all_source_characters() {
+    let mut fonts = FontSystem::new();
+    let width = 112.;
+    let text = format!(
+        "Queued · Review the build\r\n\n  Verify\tthe logs\r{} שלום 🌏",
+        "W".repeat(96)
+    );
+    let lines = inbox_label_lines(&mut fonts, &text, width, 1.);
+    assert!(lines.iter().any(String::is_empty));
+    assert!(lines.iter().any(|line| line.starts_with("  Verify")));
+    assert_eq!(lines.concat(), text.replace(['\r', '\n'], ""));
+    for line in &lines {
+        assert_eq!(
+            inbox_label_lines(&mut fonts, line, width, 1.),
+            std::slice::from_ref(line)
+        );
+    }
+}
+
+fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale: f32) -> Rows {
     if board.participants.is_empty() {
         return vec![vec![label(
             "No participants are registered.",
@@ -777,35 +911,45 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
                 format!("{count} messages")
             };
             rows.push(vec![label(summary, Appearance::InboxMeta)]);
-            // Budget space for wide glyphs before paginating the thread into single rows.
-            let label_columns = (width * 7 / 12).max(1);
-            let message_columns = (width * 7 / 9).max(1);
-            for task in &inbox.tasks {
-                let status = if task.claimed {
-                    "In progress"
-                } else {
-                    "Queued"
-                };
-                append_wrapped_as(
-                    &mut rows,
-                    &format!("{status} · {}", task.goal),
-                    label_columns,
-                    Appearance::InboxMeta,
-                );
-            }
-            for event in inbox.events.iter().rev() {
-                if let EventKind::Message { from, to, text } = &event.kind {
-                    append_wrapped_as(
-                        &mut rows,
-                        &format!("{from} → {to}"),
-                        label_columns,
-                        Appearance::InboxMeta,
-                    );
-                    append_wrapped_as(&mut rows, text, message_columns, Appearance::MessageBody);
-                } else {
-                    event_rows(&mut rows, std::iter::once(event.clone()), width, false);
+            let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
+            INBOX_LABEL_LAYOUT.with_borrow_mut(|layout| {
+                let geometry = Some((label_width, scale));
+                if layout.geometry != geometry {
+                    layout.geometry = geometry;
+                    layout.labels.clear();
                 }
-            }
+                let message_columns = (width * 7 / 9).max(1);
+                for task in &inbox.tasks {
+                    let status = if task.claimed {
+                        "In progress"
+                    } else {
+                        "Queued"
+                    };
+                    layout.append(
+                        &mut rows,
+                        format!("{status} · {}", task.goal),
+                        label_width,
+                        scale,
+                    );
+                }
+                for event in inbox.events.iter().rev() {
+                    if let EventKind::Message { from, to, text } = &event.kind {
+                        layout.append(&mut rows, format!("{from} → {to}"), label_width, scale);
+                        append_wrapped_as(
+                            &mut rows,
+                            text,
+                            message_columns,
+                            Appearance::MessageBody,
+                        );
+                    } else {
+                        event_rows(&mut rows, std::iter::once(event.clone()), width, false);
+                    }
+                }
+                // Keep measurements for the current Inbox, including retained authors.
+                layout
+                    .labels
+                    .retain(|_, cached| std::mem::take(&mut cached.seen));
+            });
         } else {
             rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
         }
@@ -1226,7 +1370,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             let rect = Rect::new(
                 left + offset,
                 y,
-                (width - 4. * scale).max(0.),
+                (width - BOARD_ITEM_GAP * scale).max(0.),
                 if height < row_height {
                     height
                 } else {
@@ -1406,7 +1550,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         tasks
                     }
                     Tab::Participants => participants_rows(state, snapshot),
-                    Tab::Inbox => inbox_rows(panel, snapshot, width),
+                    Tab::Inbox => {
+                        let span = if wide && panel.details.is_some() {
+                            list_span
+                        } else {
+                            w
+                        };
+                        inbox_rows(panel, snapshot, text_columns(span), span, scale)
+                    }
                     Tab::Activity => activity_rows(
                         panel,
                         snapshot,
