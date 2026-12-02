@@ -199,10 +199,13 @@ impl DaedalusApp {
             panel.notice = None;
             panel.write_view = Some((panel.tab, panel.details));
         }
-        let expected_mode = if matches!(request, Request::Dispatch { .. }) {
-            panel.editor.as_ref().map(|editor| editor.mode)
-        } else {
-            None
+        let expected_mode = match &request {
+            Request::Dispatch { .. } => panel.editor.as_ref().map(|editor| editor.mode),
+            Request::SetApprovalMode { mode } => panel
+                .approval_draft
+                .filter(|draft| draft.mode == *mode)
+                .map(|draft| draft.reviewed),
+            _ => None,
         };
         panel.refresh_at = Some(Instant::now() + Duration::from_secs(2));
         let scope = panel.scope.clone();
@@ -333,6 +336,8 @@ impl DaedalusApp {
         let confirmed = std::mem::take(&mut panel.confirmed);
         panel.refresh_at = Some(Instant::now() + Duration::from_secs(2));
         let next = panel.deferred.take();
+        let queued_policy =
+            panel.approval_draft.is_some() && matches!(next, Some(Request::SetApprovalMode { .. }));
         let mut removed_inbox = None;
         let roster_ready = result.is_ok();
         let failed_refresh = confirmed && result.is_err();
@@ -340,6 +345,15 @@ impl DaedalusApp {
             confirmed || result.is_ok() && active.as_ref().is_some_and(agent_board::is_write);
         match result {
             Ok(board) => {
+                if panel
+                    .approval_draft
+                    .is_some_and(|draft| draft.mode == board.mode)
+                {
+                    panel.approval_draft = None;
+                    if panel.focused == Some(Action::SaveMode) {
+                        panel.focused = Some(Action::Mode(board.mode));
+                    }
+                }
                 if timeline_missing {
                     panel.timeline_error = Some("Unexpected Activity response.".into());
                 }
@@ -484,6 +498,7 @@ impl DaedalusApp {
                     Some(Request::Reject { .. }) => Some("Task rejected."),
                     Some(Request::Cancel { .. }) => Some("Task canceled."),
                     Some(Request::Finish { .. }) => Some("Task finished."),
+                    Some(Request::SetApprovalMode { .. }) => Some("Approval mode updated."),
                     _ => None,
                 };
                 if let Some(notice) = notice {
@@ -536,6 +551,7 @@ impl DaedalusApp {
         }
         let queued_refresh = visible && panel.refresh_queued;
         let next = next
+            .filter(|_| !queued_policy || visible && panel.approval_draft.is_some())
             .filter(|request| {
                 !matches!(request, Request::Inbox { name, .. }
                 if panel.tab != Tab::Inbox || panel.inbox_member.as_ref() != Some(name))
@@ -644,6 +660,7 @@ impl DaedalusApp {
                 panel.plans.view = None;
                 panel.editor = None;
                 panel.suspended_goal = None;
+                panel.discard_approval_draft();
                 if let Some(pane) =
                     restore.filter(|pane| Some(*pane) != self.state.focused_pane_id())
                 {
@@ -975,12 +992,64 @@ impl DaedalusApp {
                 self.cancel_reviewed_task(task, redispatch);
             }
             Action::FollowUp(sequence) => self.open_task_follow_up(sequence),
+            Action::Mode(mode) => {
+                if !visible
+                    || panel.tab != Tab::Participants
+                    || panel.editor.is_some()
+                    || panel
+                        .active_request
+                        .as_ref()
+                        .is_some_and(agent_board::is_write)
+                    || panel.deferred.as_ref().is_some_and(agent_board::is_write)
+                {
+                    return;
+                }
+                let Some(reviewed) = panel.snapshot.as_ref().map(|board| board.mode) else {
+                    return;
+                };
+                panel.approval_draft =
+                    (mode != reviewed).then_some(agent_board::ApprovalDraft { mode, reviewed });
+                panel.focused = Some(Action::Mode(mode));
+                if !panel.needs_review {
+                    panel.notice = None;
+                }
+            }
+            Action::SaveMode => {
+                if !visible || panel.tab != Tab::Participants || panel.editor.is_some() {
+                    return;
+                }
+                let Some(draft) = panel.approval_draft else {
+                    return;
+                };
+                if panel
+                    .active_request
+                    .as_ref()
+                    .is_some_and(agent_board::is_write)
+                    || panel.deferred.as_ref().is_some_and(agent_board::is_write)
+                {
+                    return;
+                }
+                if panel
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|board| board.mode != draft.reviewed)
+                {
+                    panel.error = Some(
+                        "The approval policy changed. Review the current policy before saving."
+                            .into(),
+                    );
+                } else {
+                    panel.focused = Some(Action::SaveMode);
+                    self.request_agent_board(Request::SetApprovalMode { mode: draft.mode });
+                }
+            }
             Action::Focus(pane) => {
                 panel.attention_return = None;
                 panel.focused = None;
                 panel.visible = Some(false);
                 panel.editor = None;
                 panel.suspended_goal = None;
+                panel.discard_approval_draft();
                 panel.details = None;
                 self.activate_session(HitTarget::SelectSession(pane));
             }
@@ -989,7 +1058,6 @@ impl DaedalusApp {
                     Action::Lead(name) => Request::SelectOrchestrator { name },
                     Action::Approve(task) => Request::Approve { task },
                     Action::Reject(task) => Request::Reject { task },
-                    Action::Mode(mode) => Request::SetApprovalMode { mode },
                     Action::Request(request) => request,
                     _ => unreachable!(),
                 };

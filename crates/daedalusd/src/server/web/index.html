@@ -235,8 +235,13 @@
                   <button type="button" data-board-policy="require_approval" aria-pressed="false" disabled>Require approval</button>
                   <button type="button" data-board-policy="auto_start" aria-pressed="false" disabled>Direct dispatch</button>
                 </div>
-                <button id="save-approval-mode" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
+                <button id="save-approval-mode" class="dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode" hidden>Save approval mode</button>
               </div>
+              <button id="refresh-participants" class="dialog-icon board-compact-action" data-icon="refresh"
+                type="button" aria-label="Refresh participants" title="Refresh participants" data-agent-action="agent.list">
+                <span class="board-refresh-tooltip" aria-hidden="true">Refresh participants</span>
+              </button>
+              <p id="participants-status" class="board-meta" role="status" aria-live="polite"></p>
               <div id="board-agent-list"></div>
               <form id="agent-join-form" data-agent-action="agent.join">
                 <h2 class="dialog-icon" data-icon="add">Register participant</h2>

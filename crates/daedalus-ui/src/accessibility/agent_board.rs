@@ -202,6 +202,18 @@ pub(super) fn append(
                 }
                 if let Appearance::Checkbox { checked } = item.appearance {
                     child.set_toggled(checked.into());
+                } else if let Action::Mode(mode) = action {
+                    let current = state.agent_board.snapshot.as_ref().map(|board| board.mode);
+                    let choice = state
+                        .agent_board
+                        .approval_draft
+                        .map(|draft| draft.mode)
+                        .or(current);
+                    child.set_selected(current == Some(*mode));
+                    child.set_toggled((choice == Some(*mode)).into());
+                    if item.appearance == Appearance::PendingChoice {
+                        child.set_description("Unsaved selection");
+                    }
                 } else if is_outcome
                     || matches!(
                         action,

@@ -8785,7 +8785,13 @@ test("split divider geometry and writes stay with their workspace during a confl
 });
 
 test("Agent Board approval policy buttons do not overwrite a changed baseline", async (t) => {
-  const { page, calls, state } = await start(t);
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
@@ -8793,10 +8799,21 @@ test("Agent Board approval policy buttons do not overwrite a changed baseline", 
   const direct = policy.getByRole("button", { name: "Direct dispatch", exact: true });
   await direct.press("Enter");
   assert.equal(await direct.getAttribute("aria-pressed"), "true");
+  const save = policy.getByRole("button", { name: "Save approval mode", exact: true });
+  assert(await save.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/save.svg")));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    const viewport = page.viewportSize();
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 816, height: 493 });
+    await board.getByRole("heading", { name: "reviewer", exact: true }).waitFor();
+    await page.screenshot({ path: join(capture, "browser-agent-board-approval-mode.png") });
+    await page.setViewportSize(viewport);
+  }
   state.agentBeforeRequest = (request) => {
     if (request.action === "agent.board") state.board.mode = "auto_start";
   };
-  await policy.getByRole("button", { name: "Save approval mode" }).press("Enter");
+  await save.press("Enter");
   await board.getByText("The approval policy changed. Review the current policy before saving.").waitFor();
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   assert.equal(await direct.getAttribute("aria-current"), "true");
@@ -10184,8 +10201,14 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await board.getByText("Participant removed.").waitFor();
   await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });
 
-  assert.deepEqual(calls.filter(({ request }) => request.action === "agent.list")[0].request,
-    { action: "agent.list", workspace_id: fixture.workspace });
+  const refresh = board.getByRole("button", { name: "Refresh participants", exact: true });
+  await refresh.press("Enter");
+  await board.getByText("Participants refreshed.", { exact: true }).waitFor();
+  const lists = calls.filter(({ request }) => request.action === "agent.list");
+  assert(lists.length >= 2);
+  const rosterRequest = { action: "agent.list", workspace_id: fixture.workspace };
+  assert.deepEqual(lists[0].request, rosterRequest);
+  assert.deepEqual(lists.at(-1).request, rosterRequest);
   assert.deepEqual(calls.filter(({ request }) => ["agent.reject", "agent.cancel", "agent.leave"].includes(request.action)).map(({ request }) => request), [
     { action: "agent.reject", workspace_id: fixture.workspace, task: rejected },
     { action: "agent.cancel", workspace_id: fixture.workspace, from: "lead", task: canceled },
@@ -10850,6 +10873,59 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   state.agentBeforeRequest = null;
   await refresh.press("Enter");
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
+});
+
+test("Agent Board refreshes Participants independently when the board read fails", async (t) => {
+  const { page, state, calls } = await start(t);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentBeforeRequest = ({ action }) => {
+    if (action === "agent.board") return "Fixture board unavailable";
+    if (action === "agent.list") return held;
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const boardFailure = board.getByText("Fixture board unavailable", { exact: true });
+  await boardFailure.waitFor();
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const participants = board.getByRole("region", { name: "Participants", exact: true });
+  const refresh = participants.getByRole("button", { name: "Refresh participants", exact: true });
+  await refresh.waitFor({ timeout: 3000 });
+  assert(await refresh.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
+  assert.equal((await refresh.boundingBox()).width, 44);
+  await page.setViewportSize({ width: 816, height: 493 });
+  assert.equal((await refresh.boundingBox()).width, 36);
+  const actions = (action) => calls.filter(({ request }) => request.action === action).map(({ request }) => request);
+  const boardReads = actions("agent.board").length;
+  const status = participants.getByRole("status");
+  await refresh.press("Enter");
+  await status.getByText("Refreshing participants…", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  await refresh.evaluate((button) => button.click());
+  await poll(() => actions("agent.list").length === 1);
+  release("Fixture roster unavailable");
+  await status.getByText(/Fixture roster unavailable/).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+
+  state.agentBeforeRequest = ({ action }) => action === "agent.board" ? "Fixture board unavailable" : undefined;
+  await refresh.press("Enter");
+  await status.getByText("Participants refreshed.", { exact: true }).waitFor();
+  await participants.getByRole("heading", { name: "lead", exact: true }).waitFor();
+  await participants.getByText("Online · Orchestrator", { exact: true }).waitFor();
+  assert(await boardFailure.isVisible());
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  assert.deepEqual(actions("agent.list"), [
+    { action: "agent.list", workspace_id: fixture.workspace },
+    { action: "agent.list", workspace_id: fixture.workspace },
+  ]);
+  assert.equal(actions("agent.board").length, boardReads);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-participants-refresh.png") });
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {

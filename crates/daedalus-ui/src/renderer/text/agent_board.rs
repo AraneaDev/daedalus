@@ -131,14 +131,15 @@ impl TextRenderer {
             Appearance::InboxMeta | Appearance::BriefLine => {
                 (INBOX_META_SIZE, theme.text_muted, false)
             }
-            Appearance::Button if item.action == Some(Action::CheckBoard) => {
-                (13., theme.text_muted, false)
-            }
+            Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
             Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
             Appearance::Button if compact_navigation => (12., theme.text_primary, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
                 (13., theme.border_focused, false)
+            }
+            Appearance::PendingChoice => {
+                (13., theme.branch_accent.unwrap_or(theme.text_muted), false)
             }
             Appearance::Approval if approval.is_some_and(|style| style.hovered) => {
                 (13., theme.border_focused, false)
@@ -273,15 +274,9 @@ impl TextRenderer {
                     true,
                 );
             }
-            Some(Action::Request(Request::List)) => self.board_editor_label(
-                ChromeLineSpec {
-                    text: "Refresh list",
-                    ..spec
-                },
-                WorkbenchIcon::Refresh,
-                true,
-            ),
-            Some(Action::CheckBoard) if item.refresh_icon_only(s) => {
+            Some(Action::CheckBoard | Action::Request(Request::List))
+                if item.refresh_icon_only(s) =>
+            {
                 let size = (14. * s).min(rect.width).min(rect.height);
                 self.workspace_glyph(
                     WorkbenchIcon::Refresh,
@@ -291,7 +286,7 @@ impl TextRenderer {
                     fg,
                 );
             }
-            Some(Action::CheckBoard) => {
+            Some(Action::CheckBoard | Action::Request(Request::List)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
             Some(Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
@@ -303,6 +298,7 @@ impl TextRenderer {
             Some(Action::Inbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
             }
+            Some(Action::SaveMode) => self.board_editor_label(spec, WorkbenchIcon::Save, true),
             Some(Action::RefreshInbox(_) | Action::RefreshActivity) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }

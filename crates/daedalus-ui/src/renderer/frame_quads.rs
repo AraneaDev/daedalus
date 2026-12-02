@@ -304,6 +304,10 @@ pub(super) fn collect_prepared_quads(
                 theme.border_focused.with_alpha(0.10),
                 theme.border_focused.with_alpha(0.45),
             ),
+            Appearance::PendingChoice => (
+                theme.bg_header,
+                theme.branch_accent.unwrap_or(theme.text_muted),
+            ),
             Appearance::DisabledRemove(_)
             | Appearance::DisabledAttention
             | Appearance::DisabledPicker => (

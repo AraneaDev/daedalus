@@ -45,6 +45,7 @@ pub enum Action {
     Approve(Uuid),
     Reject(Uuid),
     Mode(ApprovalMode),
+    SaveMode,
     Request(Request),
     Edit(EditorKind),
     Field(Field, Uuid),
@@ -133,6 +134,12 @@ pub struct Inbox {
     pub gap: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalDraft {
+    pub mode: ApprovalMode,
+    pub reviewed: ApprovalMode,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct WorkspaceScope(Arc<AtomicBool>);
 
@@ -162,6 +169,7 @@ pub struct AgentBoard {
     pub hovered_action: Option<Action>,
     pub attention_return: Option<AttentionTarget>,
     pub snapshot: Option<Board>,
+    pub approval_draft: Option<ApprovalDraft>,
     pub pending: Option<Uuid>,
     pub deferred: Option<Request>,
     pub refresh_at: Option<Instant>,
@@ -196,6 +204,14 @@ pub struct AgentBoard {
 }
 
 impl AgentBoard {
+    pub fn discard_approval_draft(&mut self) {
+        if self.approval_draft.take().is_some()
+            && matches!(self.deferred, Some(Request::SetApprovalMode { .. }))
+        {
+            self.deferred = None;
+        }
+    }
+
     pub fn can_refresh_board(&self) -> bool {
         (self.supported || self.plans_supported)
             && !self.checking
@@ -384,6 +400,7 @@ pub enum Appearance {
     Task { selected: bool },
     Button,
     Selected,
+    PendingChoice,
     Primary,
     Approval,
     Checkbox { checked: bool },
@@ -402,7 +419,10 @@ pub struct Item {
 
 impl Item {
     pub fn refresh_icon_only(&self, scale: f32) -> bool {
-        self.action == Some(Action::CheckBoard) && self.rect.width < 60. * scale
+        matches!(
+            self.action,
+            Some(Action::CheckBoard | Action::Request(Request::List))
+        ) && self.rect.width < 60. * scale
     }
 
     pub fn visible_rect(&self) -> Rect {
@@ -781,6 +801,7 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
 const PARTICIPANT_ACTION_SPAN: f32 = 152.;
 
 fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
+    let draft = state.agent_board.approval_draft;
     let mut rows = vec![
         vec![label("Approval policy", Appearance::Section)],
         [ApprovalMode::RequireApproval, ApprovalMode::AutoStart]
@@ -791,17 +812,22 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
                     Action::Mode(mode),
                     if board.mode == mode {
                         Appearance::Selected
+                    } else if draft.is_some_and(|draft| draft.mode == mode) {
+                        Appearance::PendingChoice
                     } else {
                         Appearance::Button
                     },
                 )
             })
             .collect(),
-        vec![button(
-            "Refresh participants",
-            Action::Request(Request::List),
-        )],
     ];
+    if draft.is_some() {
+        rows.push(vec![button("Save approval mode", Action::SaveMode)]);
+    }
+    rows.push(vec![button(
+        "Refresh participants",
+        Action::Request(Request::List),
+    )]);
     for pane in eligible_panes(state, board, None) {
         rows.push(vec![
             label(pane_name(state, pane), Appearance::Section),
@@ -2062,7 +2088,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
         .map(|width| width.min(span / 2.));
         let refresh_column = match line.as_slice() {
-            [(_, _, Some(Action::CheckBoard))] => refresh_span.min(span),
+            [(_, _, Some(Action::CheckBoard | Action::Request(Request::List)))] => {
+                refresh_span.min(span)
+            }
             [(_, _, Some(Action::CheckBoard)), _, ..] => refresh_span.min(span / 2.),
             _ => 0.,
         };
@@ -2578,6 +2606,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let body_span = |line: &[Cell], span: f32| {
         if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
             return span.min(176. * scale);
+        }
+        if matches!(line, [(_, _, Some(Action::SaveMode))]) {
+            return span.min((176. + BOARD_ITEM_GAP) * scale);
         }
         if matches!(line, [(_, _, Some(Action::TaskFilter | Action::Filter(_)))]) {
             return span.min(320. * scale);

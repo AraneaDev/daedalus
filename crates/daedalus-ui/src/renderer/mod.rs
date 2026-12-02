@@ -302,7 +302,19 @@ fn chrome_tooltip(
     if state.has_input_overlay() {
         return None;
     }
-    let refresh = Some(crate::agent_board::Action::CheckBoard);
+    use crate::agent_board::Action as BoardAction;
+    let refresh = [
+        (BoardAction::CheckBoard, "Refresh board"),
+        (
+            BoardAction::Request(daedalus_proto::agent_bus::Request::List),
+            "Refresh participants",
+        ),
+    ]
+    .into_iter()
+    .find(|(action, _)| {
+        state.agent_board.hovered_action.as_ref() == Some(action)
+            || state.agent_board.focused.as_ref() == Some(action)
+    });
     let (label, button, header) = if let Some(tool) = state.hovered_terminal_tool {
         let (_, button) = layout
             .terminal_tools
@@ -321,15 +333,15 @@ fn chrome_tooltip(
             button,
             Rect::new(sidebar.x, button.y, sidebar.width, button.height),
         )
-    } else if state.agent_board.hovered_action == refresh || state.agent_board.focused == refresh {
+    } else if let Some((action, label)) = refresh {
         let board = layout.agent_board.as_ref()?;
         let button = board
             .items
             .iter()
-            .find(|item| item.refresh_icon_only(scale))?
+            .find(|item| item.action.as_ref() == Some(&action) && item.refresh_icon_only(scale))?
             .visible_rect();
         (
-            "Refresh board",
+            label,
             button,
             Rect::new(board.bounds.x, button.y, board.bounds.width, button.height),
         )

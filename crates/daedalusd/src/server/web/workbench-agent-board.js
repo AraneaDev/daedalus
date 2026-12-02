@@ -77,6 +77,8 @@ function showAgentBoard(focus = true) {
   for (const id of ["join-agent", "send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
   byId("reload-board").removeAttribute("aria-disabled");
+  byId("refresh-participants").removeAttribute("aria-disabled");
+  participantsStatus("");
   for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
     const list = byId(id);
     list.replaceChildren();
@@ -223,19 +225,52 @@ on("reload-board", "click", async () => {
   }
 });
 
-async function readAgentList(view) {
-  if (!view.state || view.writing) return;
-  const previous = view.state;
-  try {
-    const { participants, orchestrator } = await agentRead(view, "agent.list");
-    if (isCurrentBoard(view) && view.state === previous && !view.writing && view.section === "participants") {
-      view.state = { ...previous, participants, orchestrator };
-      renderBoard(view);
-    }
-  } catch (error) {
-    if (isCurrentBoard(view) && view.section === "participants") boardStatus(error.message, true);
-  }
+function participantsStatus(message, failed = false) {
+  const notice = byId("participants-status");
+  notice.toggleAttribute("data-error", failed);
+  notice.setAttribute("aria-live", failed ? "assertive" : "polite");
+  if (notice.textContent !== message) notice.textContent = message;
 }
+
+function readAgentList(view, explicit = false) {
+  if (view.writing || (!explicit && !view.state)) return;
+  if (view.rosterRead) return view.rosterRead;
+  const previous = view.state;
+  const current = () => isCurrentBoard(view) && !view.writing && view.section === "participants";
+  view.rosterRead = agentRead(view, "agent.list").then((roster) => {
+    if (!current() || view.state !== previous) return false;
+    if (previous) {
+      view.state = { ...previous, participants: roster.participants, orchestrator: roster.orchestrator };
+      renderBoard(view);
+    } else {
+      renderParticipantCards(view, roster);
+    }
+    return true;
+  }).catch((error) => {
+    if (current()) {
+      if (view.refreshingParticipants) participantsStatus("Could not refresh participants. " + error.message, true);
+      else boardStatus(error.message, true);
+    }
+    return false;
+  }).finally(() => { view.rosterRead = null; });
+  return view.rosterRead;
+}
+on("refresh-participants", "click", async () => {
+  const view = boardView;
+  if (!view || !isCurrentBoard(view) || view.section !== "participants" || view.writing || view.refreshingParticipants) return;
+  const control = byId("refresh-participants");
+  view.refreshingParticipants = true;
+  control.setAttribute("aria-disabled", "true");
+  participantsStatus("Refreshing participants…");
+  const updated = await readAgentList(view, true);
+  view.refreshingParticipants = false;
+  if (isCurrentBoard(view)) {
+    control.removeAttribute("aria-disabled");
+    if (byId("participants-status").textContent === "Refreshing participants…") {
+      participantsStatus(updated && view.section === "participants" ? "Participants refreshed." : "");
+    }
+  }
+});
 
 async function writeBoard(view, action, fields, success, operation = null) {
   if (!isCurrentBoard(view) || view.writing) return;
@@ -740,12 +775,10 @@ function renderJoinPicker(view, workspace = activeWorkspace) {
 on("join-agent-pane", "change", () => {
   if (boardView && isCurrentBoard(boardView)) renderJoinPicker(boardView);
 });
-function renderMembers(view) {
-  const { participants } = view.state;
-  renderApprovalPolicy(view);
+function renderParticipantCards(view, { participants, orchestrator }) {
   const active = view.plans?.active;
   stableList(byId("board-agent-list"), JSON.stringify([
-    participants, view.state.orchestrator, view.state.tasks, view.state.proposals, active?.lead, active?.team,
+    participants, orchestrator, view.state?.tasks, view.state?.proposals, active?.lead, active?.team,
   ]), () =>
     participants.length ? participants.map((entry) => {
       const { name, pane, online } = entry;
@@ -754,8 +787,9 @@ function renderMembers(view) {
       card.dataset.focusGroup = name;
       const heading = element("header");
       heading.append(element("h3", name), element("p", (online ? "Online" : "Offline") +
-        (view.state.orchestrator === name ? " · Orchestrator" : "")));
+        (orchestrator === name ? " · Orchestrator" : "")));
       card.append(heading);
+      if (!view.state) return card;
       const controls = element("div");
       controls.className = "controls";
       const assignments = [...view.state.proposals, ...view.state.tasks].filter(({ to }) => to === name).length;
@@ -778,7 +812,7 @@ function renderMembers(view) {
       tasks.dataset.focusKey = "participant-tasks";
       controls.append(inboxOpener(view, name, true), tasks);
       if (online) {
-        if (view.state.orchestrator !== name) {
+        if (orchestrator !== name) {
           const lead = button("Set orchestrator", () =>
             void writeBoard(view, "agent.select_orchestrator", () => {
               requireBoard(member(view, name)?.online, "This participant is offline.");
@@ -815,6 +849,11 @@ function renderMembers(view) {
       }
       return card;
     }) : [element("p", "No participants are registered.")], "button", boardDestination(view));
+}
+function renderMembers(view) {
+  const { participants } = view.state;
+  renderApprovalPolicy(view);
+  renderParticipantCards(view, view.state);
   renderJoinPicker(view);
   const compose = byId("send-agent-message");
   compose.disabled = !onlineMembers(view).length;

@@ -136,7 +136,9 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
 
     workbench
         .app
-        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+        .activate_agent_board(Action::Request(Request::SetApprovalMode {
+            mode: ApprovalMode::AutoStart,
+        }));
     assert!(workbench.idle());
     workbench
         .app
@@ -1052,6 +1054,105 @@ fn board_refresh_feedback_updates_one_live_region_without_moving_focus() {
 }
 
 #[test]
+fn approval_policy_is_reviewed_before_desktop_saves_it() {
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Approval policy");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    let save_action = |w: &Workbench| {
+        rendered_board(w)
+            .items
+            .into_iter()
+            .find(|item| item.label == "Save approval mode")
+            .and_then(|item| item.action)
+    };
+    w.app
+        .activate_agent_board(Action::Mode(ApprovalMode::RequireApproval));
+    assert!(w.idle());
+    assert_eq!(save_action(&w), None);
+    w.app
+        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+    assert!(w.idle(), "choosing a mode must not write it");
+    let save = save_action(&w).unwrap();
+    assert_eq!(
+        w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
+        ApprovalMode::RequireApproval
+    );
+    w.app.activate_agent_board(Action::CheckBoard);
+    let read = board_request(&w, id, Request::Board);
+    w.app.activate_agent_board(save);
+    assert!(w.idle(), "the reviewed write waits for the current read");
+    board_reply(&mut w, id, read, Ok(Board::default()));
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request: Request::SetApprovalMode { mode },
+        check,
+        ..
+    } = w.command()
+    else {
+        panic!("Save approval mode must send the chosen policy");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(mode, ApprovalMode::AutoStart);
+    assert_eq!(check.mode, Some(ApprovalMode::RequireApproval));
+    board_reply(
+        &mut w,
+        id,
+        ticket,
+        Ok(Board {
+            mode,
+            ..Board::default()
+        }),
+    );
+    assert_eq!(save_action(&w), None);
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .notice
+            .as_ref()
+            .map(|(message, _)| message.as_str()),
+        Some("Approval mode updated.")
+    );
+}
+
+#[test]
+fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Approval policy refresh");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    let mode = ApprovalMode::AutoStart;
+    w.app.activate_agent_board(Action::Mode(mode));
+    w.app.activate_agent_board(Action::CheckBoard);
+    let read = board_request(&w, id, Request::Board);
+    w.app.activate_agent_board(Action::SaveMode);
+    assert!(w.idle());
+    board_reply(
+        &mut w,
+        id,
+        read,
+        Ok(Board {
+            mode,
+            ..Board::default()
+        }),
+    );
+    assert!(w.idle(), "the latest policy already matches the choice");
+    assert!(w.app.state.agent_board.approval_draft.is_none());
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
+}
+
+#[test]
 fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_read() {
     use daedalus_ui::agent_board::Tab;
 
@@ -1080,7 +1181,8 @@ fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_rea
     let timeline = board_request(&w, id, Request::Timeline { after: 0 });
     w.app.activate_agent_board(Action::CheckBoard);
     let mode = ApprovalMode::AutoStart;
-    w.app.activate_agent_board(Action::Mode(mode));
+    w.app
+        .activate_agent_board(Action::Request(Request::SetApprovalMode { mode }));
     board_reply(&mut w, id, timeline, Ok(Board::default()));
     let write = board_request(&w, id, Request::SetApprovalMode { mode });
     board_reply(&mut w, id, write, Err("Write was not confirmed".into()));
@@ -1764,7 +1866,9 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     let mutation = board_request(&w, id, finish.clone());
     assert!(w.app.agent_board_deadline().is_none());
     w.app
-        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+        .activate_agent_board(Action::Request(Request::SetApprovalMode {
+            mode: ApprovalMode::AutoStart,
+        }));
     w.app.activate_agent_board(Action::Lead("builder".into()));
     assert!(w.idle());
     assert_eq!(
@@ -2496,7 +2600,9 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
         Some("No standalone task is ready to claim.")
     );
     w.app
-        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+        .activate_agent_board(Action::Request(Request::SetApprovalMode {
+            mode: ApprovalMode::AutoStart,
+        }));
     assert!(w.idle());
     w.app.handle_daemon_event(UiEvent::Disconnected);
     let panel = &w.app.state.agent_board;
@@ -2505,7 +2611,9 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     assert!(panel.error.as_deref().unwrap().contains("Reconnect"));
     board_reply(&mut w, id, pending, Ok(Board::default()));
     w.app
-        .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
+        .activate_agent_board(Action::Request(Request::SetApprovalMode {
+            mode: ApprovalMode::AutoStart,
+        }));
     assert!(w.idle());
 
     w.app.handle_daemon_event(UiEvent::Connected);
@@ -4251,22 +4359,19 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
     ];
     for (width, columns) in [(320., 2), (1120., 5)] {
         let board = layout(&w.app.state, Rect::new(0., 0., width, 760.), 1.);
-        for action in [
-            Action::Mode(ApprovalMode::RequireApproval),
-            Action::Request(Request::List),
-        ] {
-            let item = board
+        let button = |action| {
+            board
                 .items
                 .iter()
                 .find(|item| item.action.as_ref() == Some(&action))
-                .unwrap();
-            assert!(
-                (140. ..=152.).contains(&item.rect.width),
-                "{} width: {}",
-                item.label,
-                item.rect.width
-            );
-        }
+                .unwrap()
+        };
+        let policy = button(Action::Mode(ApprovalMode::RequireApproval));
+        assert!((140. ..=152.).contains(&policy.rect.width));
+        let refresh = button(Action::Request(Request::List));
+        assert_eq!(refresh.rect.width, if width <= 630. { 44. } else { 36. });
+        assert_eq!(refresh.rect.height, 29.);
+        assert!(refresh.refresh_icon_only(1.));
         let controls = board
             .items
             .iter()

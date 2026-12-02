@@ -67,6 +67,7 @@ impl DaedalusApp {
         board.write_view = None;
         board.checking = false;
         board.snapshot = None;
+        board.approval_draft = None;
         board.submitted_editor = None;
         board.redispatch = None;
         board.cancel_stage = None;

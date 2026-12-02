@@ -163,6 +163,9 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                 return Err("Choose an online recipient and check the current orchestrator.");
             }
         }
+        Request::SetApprovalMode { .. } if check.mode.is_some_and(|mode| mode != board.mode) => {
+            return Err("The approval policy changed. Review the current policy before saving.");
+        }
         Request::Approve { task } | Request::Reject { task }
             if !board.proposals.iter().any(|proposal| proposal.id == *task) =>
         {
@@ -368,6 +371,28 @@ mod tests {
             );
         }
         connection.close().await;
+    }
+
+    #[test]
+    fn approval_policy_preflight_requires_the_reviewed_mode() {
+        let mode = ApprovalMode::AutoStart;
+        let request = Request::SetApprovalMode { mode };
+        let check = AgentBoardCheck {
+            mode: Some(ApprovalMode::RequireApproval),
+            ..AgentBoardCheck::default()
+        };
+        assert_eq!(validate(&Board::default(), &request, check), Ok(()));
+        assert_eq!(
+            validate(
+                &Board {
+                    mode,
+                    ..Board::default()
+                },
+                &request,
+                check
+            ),
+            Err("The approval policy changed. Review the current policy before saving.")
+        );
     }
 
     #[test]
