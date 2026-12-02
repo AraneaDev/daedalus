@@ -56,6 +56,7 @@ pub enum Action {
     RefreshInbox(String),
     RefreshActivity,
     CheckBoard,
+    TaskFilter,
     Filter(Option<String>),
     ParticipantTasks(String),
     TaskDetails(Uuid),
@@ -187,6 +188,7 @@ pub struct AgentBoard {
     pub activity_refresh_pending: bool,
     pub details: Option<Details>,
     pub filter: Option<String>,
+    pub task_filter_open: bool,
 }
 
 impl AgentBoard {
@@ -302,6 +304,8 @@ impl AgentBoard {
                 Action::Attention(_)
                     | Action::Inbox(_)
                     | Action::RefreshInbox(_)
+                    | Action::TaskFilter
+                    | Action::Filter(_)
                     | Action::TaskDetails(_)
                     | Action::ResultDetails(_)
             )
@@ -610,28 +614,28 @@ fn columns(lists: &[&Rows]) -> Rows {
 fn task_rows(panel: &AgentBoard, board: &Board, wide: bool) -> Rows {
     let mut rows = Vec::new();
     if !board.participants.is_empty() {
-        rows.push(vec![label("Filter by participant", Appearance::Muted)]);
-        let filters = std::iter::once((None, "All participants")).chain(
-            board
-                .participants
-                .iter()
-                .map(|member| (Some(member.name.clone()), member.name.as_str())),
-        );
-        let filters: Vec<_> = filters
-            .map(|(name, text)| {
-                let appearance = if panel.filter == name {
+        let current = panel.filter.as_deref().unwrap_or("All participants");
+        rows.push(vec![button(
+            format!("Participant filter · {current}"),
+            Action::TaskFilter,
+        )]);
+        if panel.task_filter_open {
+            for name in std::iter::once(None)
+                .chain(board.participants.iter().map(|member| Some(&member.name)))
+            {
+                let text = name.map(String::as_str).unwrap_or("All participants");
+                let appearance = if panel.filter.as_ref() == name {
                     Appearance::Selected
                 } else {
                     Appearance::Button
                 };
-                control(text, Action::Filter(name), appearance)
-            })
-            .collect();
-        rows.extend(
-            filters
-                .chunks(if wide { 4 } else { 2 })
-                .map(<[Cell]>::to_vec),
-        );
+                rows.push(vec![control(
+                    text,
+                    Action::Filter(name.cloned()),
+                    appearance,
+                )]);
+            }
+        }
     }
     for member in &board.participants {
         let queued = board
@@ -1954,6 +1958,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let body_span = |line: &[Cell], span: f32| {
         if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
             return span.min(176. * scale);
+        }
+        if matches!(line, [(_, _, Some(Action::TaskFilter | Action::Filter(_)))]) {
+            return span.min(320. * scale);
         }
         if panel.tab == Tab::Participants
             && panel.editor.is_none()

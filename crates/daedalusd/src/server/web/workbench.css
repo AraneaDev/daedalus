@@ -2239,6 +2239,15 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #timeline-status[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; }
 #board-destinations { min-width: 0; }
+.board-task-filter { position: relative; width: min(316px, 100%); }
+.board-task-filter label {
+  position: absolute; inset: 0 auto 0 9px; display: flex; align-items: center;
+  color: var(--muted); font-size: 12px; pointer-events: none;
+}
+#agent-board #board-task-filter {
+  width: 100%; padding-inline-start: 50%; border-radius: 6px; background-color: var(--header);
+}
+#agent-board #board-task-filter:focus-visible { border-color: var(--focus); outline: none; }
 #board-tasks > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
 #board-attention h2, #board-task-list h3 { padding-inline: 9px; margin: 0; }
 #board-attention-list { gap: 4px; margin-block: 4px; }
@@ -2252,7 +2261,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board .plan-board:not(:empty) { gap: 4px; margin-block-end: 4px; }
 #agent-board .plan-board > button { justify-self: stretch; }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
-#board-plan:has(.plan-overview[data-expanded]) ~ :is(.controls:has(#board-task-filter), #board-task-list) { display: none; }
+#board-plan:has(.plan-overview[data-expanded]) ~ :is(.board-task-filter, #board-task-list) { display: none; }
 #agent-board .plan-overview[data-expanded] {
   border: 0; border-radius: 0; background: transparent;
 }

@@ -754,7 +754,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     let panel = &w.app.state.agent_board;
     assert_eq!(panel.tab, daedalus_ui::agent_board::Tab::Tasks);
     assert_eq!(panel.filter.as_deref(), Some("builder"));
-    assert_eq!(panel.focused, Some(Action::Filter(Some("builder".into()))));
+    assert_eq!(panel.focused, Some(Action::TaskFilter));
     let items = w.app.layout_for(metrics).agent_board.unwrap().items;
     assert!(items.iter().any(|item| item.label == "Review the changes"));
     assert!(!items.iter().any(|item| item.label == "Review the plan"));
@@ -2298,6 +2298,129 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
             .items
             .iter()
             .any(|item| item.action == Some(Action::TaskDetails(proposal.id)))
+    );
+}
+
+#[test]
+fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Tab;
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Task filter");
+    let id = ws.id;
+    let names = (0..20)
+        .map(|i| format!("worker-{i:02}"))
+        .collect::<Vec<_>>();
+    let participants = names
+        .iter()
+        .map(|name| Participant {
+            name: name.clone(),
+            pane: PaneId::new(),
+            online: false,
+        })
+        .collect();
+    let board = Board {
+        participants,
+        ..Default::default()
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, board);
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(440, 520),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let items = |w: &Workbench| w.app.layout_for(metrics).agent_board.unwrap().items;
+    let collapsed = items(&w);
+    assert!(
+        collapsed
+            .iter()
+            .any(|item| item.label == "Participant filter · All participants")
+    );
+    assert!(
+        !collapsed
+            .iter()
+            .any(|item| matches!(item.action, Some(Action::Filter(_))))
+    );
+
+    w.app.activate_agent_board(Action::TaskFilter);
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        440.,
+        520.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    assert!(tree.nodes.iter().any(|(id, node)| {
+        *id == tree.focus
+            && node.label() == Some("Participant filter · All participants")
+            && node.is_expanded() == Some(true)
+    }));
+    for _ in 0..=names.len() {
+        assert!(
+            w.app
+                .agent_board_key(&Key::Named(NamedKey::ArrowDown), None, false)
+        );
+    }
+    let last = Action::Filter(names.last().cloned());
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&last));
+    assert!(
+        items(&w)
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&last))
+    );
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
+    );
+    assert_eq!(w.app.state.agent_board.filter.as_ref(), names.last());
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    assert!(!w.app.state.agent_board.task_filter_open);
+
+    w.app.activate_agent_board(Action::TaskFilter);
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Escape), None, false)
+    );
+    assert!(!w.app.state.agent_board.task_filter_open);
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    assert_eq!(w.app.state.agent_board.filter.as_ref(), names.last());
+    assert!(w.idle(), "the filter uses the current snapshot");
+
+    let mut snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
+    snapshot.tasks.push(Task {
+        id: uuid::Uuid::new_v4(),
+        from: names[0].clone(),
+        to: names.last().unwrap().clone(),
+        goal: "Keep focus in the task list".into(),
+        done_when: "The next control is usable".into(),
+        artifacts: vec![],
+        claimed: false,
+    });
+    w.app.activate_agent_board(Action::CheckBoard);
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(snapshot.clone()));
+    w.app
+        .focus_agent_board(Action::TaskDetails(snapshot.tasks[0].id));
+    w.app
+        .poll_agent_board(Instant::now() + std::time::Duration::from_secs(5));
+    let ticket = board_request(&w, id, Request::Board);
+    snapshot.tasks.clear();
+    board_reply(&mut w, id, ticket, Ok(snapshot));
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+
+    w.app.activate_agent_board(Action::CheckBoard);
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(Board::default()));
+    assert!(w.app.state.agent_board.filter.is_none());
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
     );
 }
 

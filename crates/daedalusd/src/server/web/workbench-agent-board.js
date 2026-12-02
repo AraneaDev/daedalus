@@ -357,7 +357,8 @@ function renderBoard(view) {
 }
 on("board-task-filter", "change", () => {
   boardView.filter = valueOf("board-task-filter");
-  renderTasks(boardView);
+  if (boardView.details && !boardView.operation) closeTaskDetails(boardView, false);
+  else renderTasks(boardView);
 });
 
 function attentionItems(view) {
@@ -505,7 +506,7 @@ function renderTasks(view) {
       group.append(card);
     }
     return group;
-  }));
+  }), "button", byId("board-task-filter"));
   const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
     (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
     .map((name) => [name, managedClaimBlocker(view, name)]);

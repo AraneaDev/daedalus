@@ -9234,12 +9234,33 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await workerTasks.press("Enter");
   const filter = board.getByLabel("Participant filter");
   assert(await filter.isVisible());
+  const [filterRect, captionRect] = await Promise.all([
+    filter.boundingBox(), board.locator(".board-task-filter label").boundingBox(),
+  ]);
+  assert(filterRect.width <= 316 && filterRect.width >= 250);
+  assert(captionRect.x > filterRect.x && captionRect.x + captionRect.width < filterRect.x + filterRect.width / 2);
   assert.equal(await filter.inputValue(), "worker");
   assert(await filter.evaluate((node) => node === document.activeElement));
   const leadTask = board.getByRole("button", { name: "Lead review", exact: true });
   assert.equal(await leadTask.count(), 0);
   await filter.selectOption("");
   await leadTask.waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await leadTask.click();
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByRole("heading", { name: "Lead review", exact: true }).waitFor();
+  await filter.focus();
+  await filter.selectOption("worker");
+  await details.waitFor({ state: "hidden" });
+  assert(await filter.evaluate((node) => node === document.activeElement));
+  assert.equal(await leadTask.count(), 0);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await board.screenshot({ path: join(capture, "browser-agent-board-task-filter.png") });
+    await page.emulateMedia({ colorScheme: null });
+  }
+  await page.setViewportSize({ width: 375, height: 800 });
   await filter.selectOption("worker");
   await board.getByRole("button", { name: "Review notes", exact: true }).click();
   await board.getByRole("button", { name: "Reject task", exact: true }).click();
@@ -9261,7 +9282,6 @@ test("Agent Board lists participants and removes them after rejection or cancell
   assert.equal(await remove.evaluate((node) =>
     document.getElementById(node.getAttribute("aria-describedby"))?.textContent), reason);
   assert(!calls.some(({ request }) => request.action === "agent.leave"));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-blocker.png") });
   const activeGoal = state.plans.active;
   state.plans.active = null;
@@ -9507,6 +9527,16 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  const retained = state.board.proposals.pop();
+  await board.getByRole("button", { name: "A new proposal", exact: true }).focus();
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor({ state: "hidden" });
+  const filter = board.getByLabel("Participant filter");
+  assert(await filter.evaluate((node) => node === document.activeElement));
+  state.board.proposals.push(retained);
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor();
+  await inspect.focus();
   await page.keyboard.press("Enter");
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByText("Confirm the outcome").waitFor();

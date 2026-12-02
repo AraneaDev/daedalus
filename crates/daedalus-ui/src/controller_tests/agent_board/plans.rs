@@ -682,7 +682,10 @@ fn attention_items_route_and_deduplicate() {
                 ..proposal.clone()
             },
         ],
-        participants: vec![participant("builder", writer, false)],
+        participants: vec![
+            participant("builder", writer, false),
+            participant("someone else", live_writer, true),
+        ],
         ..Default::default()
     });
 

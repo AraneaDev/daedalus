@@ -476,6 +476,10 @@ settings_control "Approve" activate
 settings_control "Task approved."
 settings_control "Check service restart handling" focused
 capture agent-board-task-approved 1560x820+0+0
+settings_control "Participant filter · All participants" activate
+settings_control "reviewer" activate
+settings_control "Participant filter · reviewer" focused
+capture agent-board-task-filter 1560x820+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

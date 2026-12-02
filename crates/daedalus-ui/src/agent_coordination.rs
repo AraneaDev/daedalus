@@ -342,6 +342,30 @@ impl DaedalusApp {
                 }) {
                     panel.filter = None;
                 }
+                if board.participants.is_empty() {
+                    if matches!(panel.focused, Some(Action::TaskFilter | Action::Filter(_))) {
+                        panel.focused = Some(Action::Tab(Tab::Tasks));
+                        panel.first = 0;
+                    }
+                    panel.task_filter_open = false;
+                } else if let Some(Action::Filter(Some(name))) = &panel.focused
+                    && !board.participants.iter().any(|member| member.name == *name)
+                {
+                    panel.focused = Some(Action::TaskFilter);
+                }
+                if panel.details.is_none()
+                    && let Some(Action::TaskDetails(id)) = panel.focused
+                    && agent_board::task(&board, id).is_none_or(|task| {
+                        panel.filter.as_ref().is_some_and(|name| task.to != *name)
+                    })
+                {
+                    panel.focused = Some(if board.participants.is_empty() {
+                        Action::Tab(Tab::Tasks)
+                    } else {
+                        Action::TaskFilter
+                    });
+                    panel.first = 0;
+                }
                 let latest = board.recent.last().map_or(0, |event| event.sequence);
                 let more_history = match &active {
                     Some(Request::Timeline { after }) if panel.tab == Tab::Activity => {
@@ -550,6 +574,12 @@ impl DaedalusApp {
         {
             return;
         }
+        if !matches!(
+            action,
+            Action::TaskFilter | Action::Filter(_) | Action::Page(_)
+        ) {
+            panel.task_filter_open = false;
+        }
         match action {
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
@@ -579,8 +609,8 @@ impl DaedalusApp {
                                 board.participants.iter().any(|member| member.name == name)
                             }) =>
                     {
-                        panel.filter = Some(name.clone());
-                        (Tab::Tasks, Action::Filter(Some(name)))
+                        panel.filter = Some(name);
+                        (Tab::Tasks, Action::TaskFilter)
                     }
                     _ => return,
                 };
@@ -834,7 +864,27 @@ impl DaedalusApp {
                     }
                 }
             }
+            Action::TaskFilter => {
+                if panel.tab == Tab::Tasks
+                    && panel
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|board| !board.participants.is_empty())
+                {
+                    panel.task_filter_open = !panel.task_filter_open;
+                    panel.focused = Some(Action::TaskFilter);
+                }
+            }
             Action::Filter(name) => {
+                if name.as_ref().is_some_and(|name| {
+                    !panel.snapshot.as_ref().is_some_and(|board| {
+                        board.participants.iter().any(|member| member.name == *name)
+                    })
+                }) {
+                    return;
+                }
+                panel.task_filter_open = false;
+                panel.focused = Some(Action::TaskFilter);
                 panel.attention_return = None;
                 panel.filter = name;
                 panel.details = None;
@@ -926,7 +976,9 @@ impl DaedalusApp {
         }
         if *key == Key::Named(NamedKey::Escape) {
             let panel = &self.state.agent_board;
-            self.activate_agent_board(if let Some(editor) = panel.editor.as_ref() {
+            self.activate_agent_board(if panel.task_filter_open {
+                Action::TaskFilter
+            } else if let Some(editor) = panel.editor.as_ref() {
                 if let Some(field) = editor.open_participant_picker
                     && !panel.editor_submitting()
                 {
@@ -1032,7 +1084,8 @@ impl DaedalusApp {
             return true;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
-            && self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
+            && (self.move_task_filter_focus(&current, *direction == NamedKey::ArrowDown)
+                || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown))
         {
             return true;
         }
@@ -1047,6 +1100,43 @@ impl DaedalusApp {
             }
             _ => {}
         }
+        true
+    }
+
+    fn move_task_filter_focus(&mut self, current: &Action, forward: bool) -> bool {
+        let panel = &self.state.agent_board;
+        if !matches!(current, Action::TaskFilter | Action::Filter(_)) {
+            return false;
+        }
+        if !panel.task_filter_open {
+            if forward && *current == Action::TaskFilter {
+                self.activate_agent_board(Action::TaskFilter);
+                return true;
+            }
+            return false;
+        }
+        let Some(board) = &panel.snapshot else {
+            return false;
+        };
+        let choices = [Action::TaskFilter, Action::Filter(None)]
+            .into_iter()
+            .chain(
+                board
+                    .participants
+                    .iter()
+                    .map(|member| Action::Filter(Some(member.name.clone()))),
+            )
+            .collect::<Vec<_>>();
+        let index = choices
+            .iter()
+            .position(|choice| choice == current)
+            .unwrap_or_default();
+        let next = if forward {
+            (index + 1).min(choices.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        self.focus_agent_board(choices[next].clone());
         true
     }
 
@@ -1135,6 +1225,13 @@ impl DaedalusApp {
             && let Some(first) = anchor
         {
             self.state.agent_board.first = first;
+        }
+        if !matches!(
+            action,
+            Action::TaskFilter | Action::Filter(_) | Action::Page(_)
+        ) && std::mem::take(&mut self.state.agent_board.task_filter_open)
+        {
+            self.state.agent_board.first = 0;
         }
         if matches!(action, Action::Field(..)) {
             self.activate_agent_board(action);

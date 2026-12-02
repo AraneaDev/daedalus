@@ -167,6 +167,9 @@ pub(super) fn append(
                 }
                 child.add_action(AccessAction::Focus);
                 match action {
+                    Action::TaskFilter => {
+                        child.set_expanded(state.agent_board.task_filter_open);
+                    }
                     Action::ParticipantPicker(field, session) => {
                         if let Some(editor) = state
                             .agent_board

@@ -244,12 +244,17 @@ impl TextRenderer {
                     self.chrome_items.push(item);
                 }
             }
-            Some(Action::ParticipantPicker(field, _)) => {
-                let expanded = state
-                    .agent_board
-                    .editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.open_participant_picker == Some(field));
+            Some(Action::TaskFilter | Action::ParticipantPicker(..)) => {
+                let (caption, expanded) =
+                    match item.action {
+                        Some(Action::ParticipantPicker(field, _)) => (
+                            field.picker_label(),
+                            state.agent_board.editor.as_ref().is_some_and(|editor| {
+                                editor.open_participant_picker == Some(field)
+                            }),
+                        ),
+                        _ => ("Participant filter", state.agent_board.task_filter_open),
+                    };
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp
                 } else {
@@ -263,7 +268,6 @@ impl TextRenderer {
                     size,
                     theme.text_muted,
                 );
-                let caption = field.picker_label();
                 let (_, value) = item
                     .label
                     .split_once(" · ")
@@ -286,9 +290,8 @@ impl TextRenderer {
                     self.push_chrome_line(spec);
                 }
             }
-            Some(Action::TaskDetails(_) | Action::SelectParticipant(..)) | None => {
-                self.push_chrome_line(spec)
-            }
+            Some(Action::TaskDetails(_) | Action::Filter(_) | Action::SelectParticipant(..))
+            | None => self.push_chrome_line(spec),
             Some(_) => self.push_chrome_button(spec),
         }
     }
