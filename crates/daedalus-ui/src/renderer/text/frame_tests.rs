@@ -639,6 +639,29 @@ fn wide_launch_preset_values_use_the_same_column() {
 }
 
 #[test]
+fn pane_widget_settings_show_service_and_runner_groups() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.activate(Control::WidgetsPage);
+    frame.labels(1200., 800.);
+    let labels: Vec<_> = frame
+        .renderer
+        .modal_items
+        .iter()
+        .filter_map(|item| item.buffer.lines.first().map(|line| line.text()))
+        .collect();
+    let service = labels
+        .iter()
+        .position(|label| *label == "Service")
+        .expect("Service heading");
+    let runner = labels
+        .iter()
+        .position(|label| *label == "Runner")
+        .expect("Runner heading");
+    assert!(service < runner);
+}
+
+#[test]
 fn settings_frame_draws_each_visible_argument_line() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);

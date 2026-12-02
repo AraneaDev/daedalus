@@ -124,6 +124,16 @@ pub(super) fn fields(
         dialog.push_child(error_id);
         nodes.push((error_id, status));
     }
+    let mut groups: Vec<_> = layout
+        .pane_widget_groups
+        .into_iter()
+        .map(|section| {
+            let group = section.group;
+            let mut node = named(Role::Group, group.label());
+            node.set_bounds(bounds(section.bounds));
+            (group, id(settings, 117 + group as u64), node)
+        })
+        .collect();
     let controls = layout.controls;
     // Multiline arguments use their own run IDs to leave the settings control offsets intact.
     let mut next_argument_run_id = 1u64 << 63;
@@ -261,11 +271,25 @@ pub(super) fn fields(
         let node_id = id(settings, index as u64);
         if control.is_settings_navigation() {
             navigation.push_child(node_id);
+        } else if let Some(group) = control.pane_widget_group()
+            && let Some((_, group_id, parent)) = groups
+                .iter_mut()
+                .find(|(candidate, _, _)| *candidate == group)
+        {
+            if parent.children().is_empty() {
+                dialog.push_child(*group_id);
+            }
+            parent.push_child(node_id);
         } else {
             dialog.push_child(node_id);
         }
         nodes.push((node_id, node));
     }
+    nodes.extend(
+        groups
+            .into_iter()
+            .map(|(_, group_id, node)| (group_id, node)),
+    );
     if !settings.is_standalone_output() {
         nodes.push((nav_id, navigation));
     }
@@ -331,6 +355,40 @@ mod tests {
     fn click(state: &mut AppState, control: Control) -> Option<SettingsAction> {
         let req = request(&state.settings, control, Action::Click, None);
         settings_action(state, &req)
+    }
+
+    #[test]
+    fn pane_widget_groups_expose_matching_controls_and_picker_options() {
+        use daedalus_proto::PaneRole;
+        use daedalus_ui::settings::PaneWidgetPreset;
+
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.cargo_shortcuts_available = true;
+        click(&mut state, Control::WidgetsPage);
+        click(&mut state, Control::ServicePreset);
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let group = |name| {
+            &tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Group && node.label() == Some(name))
+                .unwrap()
+                .1
+        };
+        let contains = |group_name, control| {
+            group(group_name)
+                .children()
+                .contains(&control_id(&state.settings, control))
+        };
+        assert!(contains("Cargo shortcuts", Control::CargoTestShortcut));
+        assert!(contains("Service", Control::ServicePreset));
+        assert!(contains(
+            "Service",
+            Control::ChoosePaneWidgetPreset(PaneRole::Service, PaneWidgetPreset::Command)
+        ));
+        assert!(!contains("Service", Control::RunnerPreset));
+        assert!(contains("Runner", Control::RunnerPreset));
     }
 
     #[test]

@@ -22,9 +22,9 @@ mod diagnostics;
 mod preset_launch;
 pub use diagnostics::DiagnosticSection;
 mod layout;
-pub use layout::SettingsLayout;
+pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
 mod pane_widgets;
-pub use pane_widgets::PaneWidgetPreset;
+pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
 
 #[derive(Debug)]
 pub enum SettingsAction {
@@ -1643,6 +1643,45 @@ mod tests {
             dialog.click(forward.x + 1., forward.y + 1., width, height, dpi),
             SettingsAction::ForwardRunnerFailure(_, _)
         ));
+    }
+
+    #[test]
+    fn compact_pane_widget_groups_stack_controls_and_keep_save_visible() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(WidgetsPage);
+        let modal = dialog.modal_rect(440., 620., 1.);
+        let initial = dialog.layout(modal, 1.);
+        let rect = |layout: &SettingsLayout, control| {
+            layout
+                .controls
+                .iter()
+                .find(|(c, _)| *c == control)
+                .unwrap()
+                .1
+        };
+        let service_heading = initial
+            .pane_widget_groups
+            .iter()
+            .find(|group| group.group == PaneWidgetGroup::Service)
+            .unwrap()
+            .heading
+            .unwrap();
+        let visibility = rect(
+            &initial,
+            PaneWidgetVisibility(daedalus_proto::PaneRole::Service),
+        );
+        let preset = rect(&initial, ServicePreset);
+        assert!(service_heading.bottom() <= visibility.y);
+        assert!(visibility.bottom() <= preset.y);
+        assert_eq!(visibility.x, preset.x);
+
+        dialog.set_focus(RunnerWarnings);
+        let end = dialog.layout(modal, 1.);
+        let warnings = rect(&end, RunnerWarnings);
+        let save = rect(&end, Save);
+        assert!(warnings.bottom() <= save.y);
+        assert_eq!(save, rect(&initial, Save));
     }
 
     #[test]

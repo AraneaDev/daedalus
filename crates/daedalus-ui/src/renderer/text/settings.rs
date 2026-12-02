@@ -187,6 +187,18 @@ impl TextRenderer {
                 false,
             );
         }
+        for group in &layout.pane_widget_groups {
+            if let Some(heading) = group.heading {
+                line(
+                    group.group.label(),
+                    heading,
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    theme.text_muted,
+                    false,
+                    false,
+                );
+            }
+        }
         if let Some(sample) = layout
             .preview
             .and_then(|preview| dialog.appearance_sample(preview, scale))
@@ -472,10 +484,10 @@ impl TextRenderer {
                 let value_text = display
                     .strip_prefix(&format!("{caption}   "))
                     .unwrap_or(&display);
-                let visible_caption = if matches!(c, Control::CustomPaneWidgetPreset(_)) {
-                    "Custom preset"
-                } else {
-                    &caption
+                let visible_caption = match c {
+                    Control::CustomPaneWidgetPreset(_) => "Custom preset",
+                    Control::ServiceLabel | Control::RunnerLabel => "Label",
+                    _ => &caption,
                 };
                 line(
                     visible_caption,
@@ -538,17 +550,20 @@ impl TextRenderer {
                 label = super::label_with_trailing_detail(name, suffix, columns);
             }
             if let Some(expanded) = dialog.picker_expanded(c) {
-                if matches!(c, Control::ServicePreset | Control::RunnerPreset)
-                    && r.width < 220. * scale
-                {
-                    label = label
-                        .replace(" preset · ", " · ")
-                        .replace("Project default", "Default");
-                }
-                if matches!(c, Control::PaneWidgetVisibility(_)) && r.width < 220. * scale {
-                    label = label
-                        .replace(" visibility · ", " · ")
-                        .replace("Project default", "Default");
+                if let Some((_, value)) = label.split_once(" · ") {
+                    let caption = match c {
+                        Control::ServicePreset | Control::RunnerPreset => Some("Preset"),
+                        Control::PaneWidgetVisibility(_) => Some("Enabled"),
+                        _ => None,
+                    };
+                    if let Some(caption) = caption {
+                        let value = if r.width < 220. * scale && value == "Project default" {
+                            "Default"
+                        } else {
+                            value
+                        };
+                        label = format!("{caption} · {value}");
+                    }
                 }
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp

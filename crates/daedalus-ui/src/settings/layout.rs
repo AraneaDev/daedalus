@@ -1,4 +1,6 @@
-use super::{ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, SettingsDialog};
+use super::{
+    ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, PaneWidgetGroup, SettingsDialog,
+};
 use crate::layout::Rect;
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
@@ -14,6 +16,7 @@ const HEADER: f32 = 54.;
 const SECTION_TITLE: f32 = 34.;
 const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
+const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
 const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
@@ -34,8 +37,15 @@ pub struct SettingsLayout {
     pub preview: Option<Rect>,
     pub scrollbar: Option<(Rect, Rect)>,
     pub controls: Vec<(Control, Rect)>,
+    pub pane_widget_groups: Vec<PaneWidgetGroupLayout>,
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
+}
+
+pub struct PaneWidgetGroupLayout {
+    pub group: PaneWidgetGroup,
+    pub bounds: Rect,
+    pub heading: Option<Rect>,
 }
 
 pub(crate) struct AppearanceSample {
@@ -92,6 +102,8 @@ impl SettingsDialog {
         // small to fit one complete row alongside the navigation and actions.
         let row_height = if self.custom.advanced {
             ROW + DEFINITION_CAPTION_HEIGHT
+        } else if self.is_pane_widgets_page() {
+            ROW + PANE_WIDGET_HEADING_HEIGHT
         } else {
             ROW
         };
@@ -139,6 +151,18 @@ impl SettingsDialog {
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
         let footer_top = modal.bottom() - (FOOTER + recovery_height) * unit;
 
+        let stacked_pane_rows = (self.is_pane_widgets_page() && width / unit < 420.).then(|| {
+            content
+                .iter()
+                .flat_map(|row| match row.as_slice() {
+                    [first, second] if first.pane_widget_group().is_some() => {
+                        vec![vec![*first], vec![*second]]
+                    }
+                    _ => vec![row.clone()],
+                })
+                .collect::<Vec<_>>()
+        });
+        let content = stacked_pane_rows.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
         let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;
@@ -152,7 +176,11 @@ impl SettingsDialog {
                 }
                 _ => ROW,
             };
-            offsets.push(offsets.last().copied().unwrap_or_default() + extent);
+            offsets.push(
+                offsets.last().copied().unwrap_or_default()
+                    + pane_widget_heading_height(row)
+                    + extent,
+            );
         }
         let total = offsets.last().copied().unwrap_or_default();
         let max_first_row = offsets
@@ -234,13 +262,33 @@ impl SettingsDialog {
                 );
             }
         }
+        let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         for (index, row) in content.iter().enumerate().take(end_row).skip(first_row) {
             let row_width = if max_first_row > 0 {
                 width - 10. * unit
             } else {
                 width
             };
-            let y = top + (offsets[index] - offsets[first_row]) * unit;
+            let row_top = top + (offsets[index] - offsets[first_row]) * unit;
+            let heading_height = pane_widget_heading_height(row) * unit;
+            let y = row_top + heading_height;
+            if let Some(group) = row.first().and_then(|control| control.pane_widget_group()) {
+                let bottom =
+                    (top + (offsets[index + 1] - offsets[first_row]) * unit).min(footer_top);
+                if let Some(section) = pane_widget_groups
+                    .last_mut()
+                    .filter(|section| section.group == group)
+                {
+                    section.bounds.height = bottom - section.bounds.y;
+                } else {
+                    pane_widget_groups.push(PaneWidgetGroupLayout {
+                        group,
+                        bounds: Rect::new(content_left, row_top, row_width, bottom - row_top),
+                        heading: (heading_height > 0.)
+                            .then(|| Rect::new(content_left, row_top, row_width, heading_height)),
+                    });
+                }
+            }
             if let [
                 argument @ Control::Argument(_),
                 remove @ Control::DropArgument(_),
@@ -341,6 +389,7 @@ impl SettingsDialog {
             preview,
             scrollbar,
             controls,
+            pane_widget_groups,
             first_row,
             max_first_row,
         }
@@ -464,6 +513,7 @@ impl SettingsDialog {
             preview: None,
             scrollbar,
             controls,
+            pane_widget_groups: Vec::new(),
             first_row,
             max_first_row,
         }
@@ -586,6 +636,14 @@ impl SettingsDialog {
                 .draft
                 .as_ref()
                 .is_some_and(|draft| draft.editing_appearance)
+    }
+}
+
+fn pane_widget_heading_height(row: &[Control]) -> f32 {
+    if matches!(row.first(), Some(Control::PaneWidgetVisibility(_))) {
+        PANE_WIDGET_HEADING_HEIGHT
+    } else {
+        0.
     }
 }
 

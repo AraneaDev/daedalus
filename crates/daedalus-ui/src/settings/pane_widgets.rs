@@ -4,6 +4,45 @@ use Control::*;
 use daedalus_proto::PaneRole;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneWidgetGroup {
+    Cargo,
+    Service,
+    Runner,
+}
+
+impl PaneWidgetGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cargo => "Cargo shortcuts",
+            Self::Service => "Service",
+            Self::Runner => "Runner",
+        }
+    }
+}
+
+impl Control {
+    pub fn pane_widget_group(self) -> Option<PaneWidgetGroup> {
+        let role = match self {
+            CargoTestShortcut | CargoCheckShortcut => return Some(PaneWidgetGroup::Cargo),
+            PaneWidgetVisibility(role)
+            | ChoosePaneWidgetVisibility(role, _)
+            | ChoosePaneWidgetPreset(role, _)
+            | CustomPaneWidgetPreset(role) => role,
+            ServicePreset | ServiceLabel | ServiceWidget => PaneRole::Service,
+            RunnerPreset | RunnerLabel | RunnerWidget | RunnerDuration | RunnerWarnings => {
+                PaneRole::Runner
+            }
+            _ => return None,
+        };
+        match role {
+            PaneRole::Agent => None,
+            PaneRole::Service => Some(PaneWidgetGroup::Service),
+            PaneRole::Runner => Some(PaneWidgetGroup::Runner),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneWidgetPreset {
     ProjectDefault,
     Service,
