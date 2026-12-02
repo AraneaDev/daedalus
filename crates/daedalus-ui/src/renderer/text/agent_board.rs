@@ -1,7 +1,8 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
-    Action, Appearance, BOARD_TEXT_INSET, COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field,
-    INBOX_META_LINE_HEIGHT, INBOX_META_SIZE, Item, Tab,
+    Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT, BOARD_TEXT_INSET,
+    COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT, INBOX_META_SIZE,
+    Item, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -82,6 +83,7 @@ impl TextRenderer {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
+            Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
             Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
@@ -100,6 +102,7 @@ impl TextRenderer {
         let line = match item.appearance {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
+            Appearance::Context => BOARD_CONTEXT_LINE_HEIGHT,
             _ => font * 1.35,
         };
         let padding = if compact_navigation {
@@ -205,6 +208,14 @@ impl TextRenderer {
             }
             Some(Action::RefreshInbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
+            }
+            None if item.appearance == Appearance::Context => {
+                let spec = ChromeLineSpec {
+                    top: rect.y + 3. * s,
+                    ..spec
+                };
+                let text = self.build_chrome_text(spec, false, true);
+                self.chrome_items.extend(text);
             }
             None if item.appearance == Appearance::MessageBody => {
                 if let Some(item) =
@@ -589,6 +600,42 @@ mod tests {
             ]
         );
         assert_eq!(renderer.chrome_items.len(), 4);
+    }
+
+    #[test]
+    fn compact_board_renders_the_complete_orchestrator_context() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            320,
+            100,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let state = AppState::new();
+        let context = Item {
+            rect: Rect::new(0., 0., 172., 88.),
+            label: "Orchestrator · release-coordination-lead · Online".into(),
+            appearance: Appearance::Context,
+            action: None,
+        };
+        renderer.board_label(&context, &state, &theme, 320.);
+        let text = &renderer.chrome_items[0];
+        let lines: Vec<_> = text.buffer.layout_runs().collect();
+        assert!(lines.len() > 1);
+        assert_eq!(
+            lines.last().unwrap().glyphs.last().unwrap().end,
+            context.label.len()
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.line_w <= context.rect.width - 18.)
+        );
     }
 
     #[test]

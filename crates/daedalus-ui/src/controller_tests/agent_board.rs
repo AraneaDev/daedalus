@@ -2735,6 +2735,64 @@ fn managed_plan(
 }
 
 #[test]
+fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::{
+        agent_board::{Tab, layout},
+        layout::Rect,
+    };
+
+    let mut w = Workbench::new();
+    let ws = workspace("Compact board");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    let name = "release-coordination-lead";
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: name.into(),
+                pane,
+                online: true,
+            }],
+            orchestrator: Some(name.into()),
+            ..Default::default()
+        },
+    );
+    let board = layout(&w.app.state, Rect::new(0., 0., 480., 1140.), 1.5);
+    let context = board
+        .items
+        .iter()
+        .find(|item| item.label == format!("Orchestrator · {name} · Online"))
+        .unwrap();
+    let approval = board
+        .items
+        .iter()
+        .find(|item| item.label == "Require approval")
+        .unwrap();
+    let refresh = board
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::CheckBoard))
+        .unwrap();
+    let tabs = board
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Tab(Tab::Participants)))
+        .unwrap();
+    assert!(
+        context.rect.height / 1.5 >= 39.,
+        "the context needs space for multiple lines"
+    );
+    assert!(context.rect.right() < approval.rect.x);
+    assert!(approval.rect.width / 1.5 >= 106.);
+    assert!(context.rect.bottom() <= refresh.rect.y);
+    assert!(refresh.rect.bottom() <= tabs.rect.y);
+}
+
+#[test]
 fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::{Tab, layout};

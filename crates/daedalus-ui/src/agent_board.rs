@@ -256,6 +256,7 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
+    Context,
     InboxMeta,
     MessageBody,
     Card,
@@ -776,14 +777,24 @@ fn event_rows(
 }
 
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
+pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
 pub(crate) const INBOX_META_SIZE: f32 = 12.;
 pub(crate) const INBOX_META_LINE_HEIGHT: f32 = 16.;
 const BOARD_ITEM_GAP: f32 = 4.;
 
-struct InboxLabelLayout {
+struct BoardLabelLayout {
     fonts: FontSystem,
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, InboxLabel>,
+    context: Option<ContextLabel>,
+}
+
+struct ContextLabel {
+    text: String,
+    width: f32,
+    scale: f32,
+    lines: usize,
 }
 
 struct InboxLabel {
@@ -792,11 +803,51 @@ struct InboxLabel {
 }
 
 thread_local! {
-    static INBOX_LABEL_LAYOUT: RefCell<InboxLabelLayout> = RefCell::new(InboxLabelLayout {
+    static BOARD_LABEL_LAYOUT: RefCell<BoardLabelLayout> = RefCell::new(BoardLabelLayout {
         fonts: FontSystem::new(),
         geometry: None,
         labels: HashMap::new(),
+        context: None,
     });
+}
+
+fn context_label_lines(text: &str, width: f32, scale: f32) -> usize {
+    use glyphon::cosmic_text::Wrap;
+
+    BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
+        if let Some(context) = &layout.context
+            && context.text == text
+            && context.width == width
+            && context.scale == scale
+        {
+            return context.lines;
+        }
+        let fonts = &mut layout.fonts;
+        let mut buffer = Buffer::new(
+            fonts,
+            Metrics::new(
+                BOARD_CONTEXT_FONT_SIZE * scale,
+                BOARD_CONTEXT_LINE_HEIGHT * scale,
+            ),
+        );
+        buffer.set_wrap(Wrap::WordOrGlyph);
+        buffer.set_size(Some(width.max(1.)), None);
+        buffer.set_text(
+            text,
+            &Attrs::new().family(Family::SansSerif),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(fonts, false);
+        let lines = buffer.layout_runs().count().max(1);
+        layout.context = Some(ContextLabel {
+            text: text.into(),
+            width,
+            scale,
+            lines,
+        });
+        lines
+    })
 }
 
 fn inbox_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32) -> Vec<String> {
@@ -867,7 +918,7 @@ fn inbox_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32)
     lines
 }
 
-impl InboxLabelLayout {
+impl BoardLabelLayout {
     fn append(&mut self, rows: &mut Rows, text: String, width: f32, scale: f32) {
         let cached = match self.labels.entry(text) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -954,7 +1005,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
             };
             rows.push(vec![label(summary, Appearance::InboxMeta)]);
             let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
-            INBOX_LABEL_LAYOUT.with_borrow_mut(|layout| {
+            BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
                 let geometry = Some((label_width, scale));
                 if layout.geometry != geometry {
                     layout.geometry = geometry;
@@ -1505,6 +1556,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut details = None;
     let mut editor_actions = None;
     let mut top = if stacked_refresh { 2 } else { 1 };
+    let mut context_extra = 0.;
     let plan_page = if current && panel.plans_supported {
         if let Some(editor) = &panel.editor {
             editor
@@ -1586,26 +1638,49 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         })
         .collect();
         let actions = status.split_off(2);
-        let compact_status =
-            !actions.is_empty() && w < (380. + 134. * actions.len() as f32) * scale;
+        let narrow_context = bounds.width <= 630. * scale;
+        let actions_span = 134. * scale * actions.len() as f32;
+        let stacked_actions =
+            !actions.is_empty() && (narrow_context || w < 380. * scale + actions_span);
         if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
-            let actions_span = 134. * scale * actions.len() as f32;
-            if compact_status {
-                push(status, row_y(top), row_height, x, w);
-                top += 1;
-                push(actions, row_y(top), row_height, x, actions_span.min(w));
+            let status_span = if stacked_actions { w } else { w - actions_span };
+            let policy_span = if narrow_context {
+                (128. * scale).min(status_span / 2.)
             } else {
-                push(status, row_y(top), row_height, x, w - actions_span);
+                status_span / 2.
+            };
+            let lead_span = status_span - policy_span;
+            let text_width = lead_span - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+            let lines = context_label_lines(&status[0].0, text_width, scale);
+            let required = (lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale;
+            let downstream = 3 + usize::from(stacked_actions);
+            let limit = capacity.saturating_sub(top + downstream).max(1) as f32 * row_height;
+            let height = required.clamp(row_height, limit);
+            let policy = status.pop().unwrap();
+            status[0].1 = Appearance::Context;
+            push(status, row_y(top), height, x, lead_span);
+            push(vec![policy], row_y(top), height, x + lead_span, policy_span);
+            context_extra = height - row_height;
+            if stacked_actions {
+                top += 1;
+                push(
+                    actions,
+                    row_y(top) + context_extra,
+                    row_height,
+                    x,
+                    actions_span.min(w),
+                );
+            } else {
                 push(
                     actions,
                     row_y(top),
                     row_height,
-                    x + w - actions_span,
+                    x + status_span,
                     actions_span,
                 );
             }
             top += 1;
-            push(navigation, row_y(top), row_height, x, w);
+            push(navigation, row_y(top) + context_extra, row_height, x, w);
             top += 1;
         } else if panel.editor.is_none() && panel.details.is_none() {
             rows.push(navigation);
@@ -1700,6 +1775,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             Appearance::Muted,
         )]);
     }
+    let row_y = |row| row_y(row) + context_extra;
+    let capacity = ((bounds.height - pad * 2. - context_extra) / row_height)
+        .floor()
+        .max(1.) as usize;
     let body_y = row_y(top);
     let body_height = bounds.bottom() - pad - body_y;
     if panel.tab == Tab::Inbox
@@ -1815,7 +1894,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
             push(line, row_y(top + index), row_height, left, inspector_span);
         }
-        let y = bounds.y + pad + top as f32 * row_height;
+        let y = row_y(top);
         let height = (len.saturating_sub(first).min(visible) as f32 * row_height)
             .min((bounds.bottom() - y).max(0.));
         Rect::new(left - 8. * scale, y, inspector_span + 8. * scale, height)
@@ -1845,7 +1924,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             push(vec![cell], row_y(row), row_height, left, span);
             left += span;
         }
-        let y = bounds.y + pad + row as f32 * row_height - 1.5 * scale;
+        let y = row_y(row) - 1.5 * scale;
         Rect::new(
             x,
             y,

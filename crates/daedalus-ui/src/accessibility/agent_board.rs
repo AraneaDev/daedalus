@@ -109,7 +109,10 @@ pub(super) fn append(
                     Role::Button
                 } else if matches!(
                     item.appearance,
-                    Appearance::Title | Appearance::EditorTitle | Appearance::Section
+                    Appearance::Title
+                        | Appearance::EditorTitle
+                        | Appearance::Section
+                        | Appearance::Context
                 ) {
                     Role::Heading
                 } else {
