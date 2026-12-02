@@ -408,7 +408,8 @@ impl OverlayQuads<'_> {
             );
             if control.is_settings_navigation() || widget_choice {
                 let selected = state.settings.page_selected(control);
-                let focused = state.settings.focus == control;
+                let focused = state.settings.focus == control
+                    && (widget_choice || state.settings.navigation_focus_visible);
                 if layout.rail.is_some() && control == crate::settings::Control::AgentDispatch {
                     quads.push(QuadInstance::from_xywh(
                         rect.x,
@@ -427,7 +428,7 @@ impl OverlayQuads<'_> {
                 } else {
                     Rgba::new(0., 0., 0., 0.)
                 };
-                let border = if focused {
+                let border = if focused && widget_choice {
                     theme.text_muted
                 } else if layout.rail.is_none() && !widget_choice {
                     theme.border_unfocused
@@ -435,6 +436,15 @@ impl OverlayQuads<'_> {
                     Rgba::new(0., 0., 0., 0.)
                 };
                 push_control(quads, rect, fill, border, border_w, 6. * unit);
+                if focused && control.is_settings_navigation() {
+                    quads.push(QuadInstance::from_xywh(
+                        rect.x + 10. * unit,
+                        rect.bottom() - 4. * unit,
+                        12. * unit,
+                        border_w,
+                        theme.text_muted,
+                    ));
+                }
                 if selected {
                     let marker =
                         Rect::new(rect.x, rect.y + unit, 2. * unit, rect.height - 2. * unit);

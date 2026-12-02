@@ -1592,6 +1592,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn settings_rail_uses_an_underline_for_keyboard_focus() {
+        use crate::settings::{Control, SettingsAction};
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+        let (mut state, layout) = make_state_with_agent_row();
+        let theme = Theme::dark();
+        let (width, height) = (1200., 800.);
+        state.settings.begin(vec![]);
+        let modal = state.settings.modal_rect(width, height, 1.);
+        assert!(state.settings.layout(modal, 1.).rail.is_some());
+        let (_, diagnostics) = state
+            .settings
+            .controls(modal)
+            .find(|(control, _)| *control == Control::DiagnosticsPage)
+            .unwrap();
+        let (x, y) = (diagnostics.x + 5., diagnostics.y + 5.);
+        let border_is_visible = |state: &AppState| {
+            let (quads, base) = collect_quads(state, &layout, &theme, width, height, 1., (8., 19.));
+            quads[base as usize..].iter().any(|quad| {
+                quad.rect
+                    == [
+                        diagnostics.x,
+                        diagnostics.y,
+                        diagnostics.width,
+                        diagnostics.height,
+                    ]
+                    && quad.color == theme.text_muted.to_array()
+                    && quad.style[1] > 0.
+            })
+        };
+        let underline_is_visible = |state: &AppState| {
+            let (quads, base) = collect_quads(state, &layout, &theme, width, height, 1., (8., 19.));
+            quads[base as usize..].iter().any(|quad| {
+                quad.rect == [diagnostics.x + 10., diagnostics.bottom() - 4., 12., 1.]
+                    && quad.color == theme.text_muted.to_array()
+            })
+        };
+        assert!(matches!(
+            state.settings.click(x, y, width, height, 1.),
+            SettingsAction::RefreshDiagnostics
+        ));
+        assert!(state.settings.page_selected(Control::DiagnosticsPage));
+        assert!(!border_is_visible(&state));
+        assert!(!underline_is_visible(&state));
+        state
+            .settings
+            .key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        state
+            .settings
+            .key(&Key::Named(NamedKey::Tab), ModifiersState::SHIFT);
+        assert_eq!(state.settings.focus, Control::DiagnosticsPage);
+        assert!(!border_is_visible(&state));
+        assert!(underline_is_visible(&state));
+        state.settings.click(x, y, width, height, 1.);
+        assert!(!underline_is_visible(&state));
+    }
+
+    #[test]
     fn terminal_close_focus_has_one_neutral_button_edge() {
         let (mut state, layout) = make_state_with_agent_row();
         state

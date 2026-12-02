@@ -410,6 +410,7 @@ pub struct SettingsDialog {
     pub cargo_shortcuts_available: bool,
     assignments: assignments::AssignmentPage,
     pub focus: Control,
+    pub(crate) navigation_focus_visible: bool,
     pub invalid_field: Option<Control>,
     revision: u64,
     first_row: usize,
@@ -1242,7 +1243,11 @@ impl SettingsDialog {
     }
 
     pub fn set_focus(&mut self, control: Control) {
-        if self.enabled(control) && self.focus != control {
+        if !self.enabled(control) {
+            return;
+        }
+        self.navigation_focus_visible = true;
+        if self.focus != control {
             self.dismiss_picker_outside(control);
             self.focus = control;
             self.from_end = 0;
@@ -1434,7 +1439,10 @@ impl SettingsDialog {
             .map(|(control, _)| *control)
             .or_else(|| self.picker_trigger())
             .filter(|control| !(widget_pending && matches!(control, CustomViewAction(_))))
-            .map_or(SettingsAction::None, |control| self.activate(control))
+            .map_or(SettingsAction::None, |control| {
+                self.navigation_focus_visible = false;
+                self.activate(control)
+            })
     }
 
     pub fn key(&mut self, key: &Key, mods: ModifiersState) -> SettingsAction {
@@ -1469,7 +1477,10 @@ impl SettingsDialog {
             {
                 return self.activate(ApplyPreferenceFont);
             }
-            Key::Named(NamedKey::Enter) => return self.activate(self.focus),
+            Key::Named(NamedKey::Enter) => {
+                self.navigation_focus_visible = true;
+                return self.activate(self.focus);
+            }
             Key::Named(
                 direction @ (NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
@@ -1506,6 +1517,7 @@ impl SettingsDialog {
                 self.move_multiline_caret(*direction);
             }
             Key::Named(NamedKey::Tab) => {
+                self.navigation_focus_visible = true;
                 let enabled: Vec<_> = self
                     .control_order()
                     .filter(|&c| {

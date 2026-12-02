@@ -1210,7 +1210,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 .settings-rail .dialog-icon { justify-content: flex-start; text-align: start; }
 @media (max-width: 743px) {
   .settings-rail button[aria-current="true"] { border-color: var(--control-line); box-shadow: inset 2px 0 var(--accent); }
-  .settings-rail button:focus-visible { outline-offset: -1px; }
 }
 @media (max-width: 743px) and (forced-colors: active) {
   .settings-rail button[aria-current="true"] { border-inline-start-color: Highlight; }
@@ -1331,7 +1330,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   }
   .settings-rail button:is(:hover, [aria-current="true"]) { border-color: transparent; background: var(--tint); }
   .settings-rail button[aria-current="true"] { border-inline-start-color: var(--accent); }
-  .settings-rail button:focus-visible { outline-width: 1px; outline-offset: -2px; }
   #settings-sections { gap: 6px; border-radius: 8px; background: var(--well); }
   #settings-sections button { min-height: 36px; }
   #settings-open-board { position: relative; margin-block-start: var(--space-2); }
@@ -1362,6 +1360,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #widget-editor-footer { grid-area: 3 / 2; border-top: 1px solid var(--line); }
   #widget-editor-footer > .dialog-actions { margin-top: var(--space-2); }
   #widget-editor-footer > .dialog-actions button { min-height: 34px; padding-block: 3px; flex: 0 1 auto; }
+}
+.settings-rail button:focus-visible {
+  outline: none; text-decoration: underline; text-underline-offset: .25em;
 }
 @media (min-width: 781px) and (pointer: fine) {
   :is(#settings-content, #widget-form) :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]) { min-height: 36px; }

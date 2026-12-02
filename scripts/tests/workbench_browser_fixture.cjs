@@ -1368,6 +1368,15 @@ test("Workspace Diagnostics reaches recent activity through the Settings scrollb
   const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
   const activity = report.getByRole("heading", { name: "Recent workspace activity", exact: true });
   const content = dialog.locator("#settings-content");
+  const diagnostics = dialog.getByRole("button", { name: "Diagnostics", exact: true });
+  const diagnosticsFocus = () => diagnostics.evaluate((control) => {
+    const style = getComputedStyle(control);
+    return [style.outlineStyle, style.textDecorationLine];
+  });
+  assert.deepEqual(await diagnosticsFocus(), ["none", "none"]);
+  await diagnostics.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.deepEqual(await diagnosticsFocus(), ["none", "underline"]);
   await activity.waitFor();
   const heading = dialog.getByRole("heading", { name: "Diagnostics and activity", exact: true });
   const guidance = dialog.getByText("Daemon, session and attributed activity.", { exact: true });
@@ -1397,7 +1406,7 @@ test("Workspace Diagnostics reaches recent activity through the Settings scrollb
     const rect = control.getBoundingClientRect();
     return control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   }), "Keyboard focus should reveal a control under the pinned heading");
-  assert(await dialog.getByRole("button", { name: "Diagnostics", exact: true }).isVisible());
+  assert(await diagnostics.isVisible());
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.setViewportSize({ width: 816, height: 493 });
