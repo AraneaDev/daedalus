@@ -48,6 +48,7 @@ pub struct WidgetEditor {
     pub import: Option<WorkspaceImportPreview>,
     pub resolutions: std::collections::BTreeMap<String, daedalus_proto::workbench::ConflictChoice>,
     widget_test: Option<(uuid::Uuid, String, WidgetDefinition)>,
+    tested_widget: Option<(String, WidgetDefinition)>,
     detail_session: Option<uuid::Uuid>,
     import_review: ImportReview,
 }
@@ -138,6 +139,8 @@ impl WidgetEditor {
         }
         let token = uuid::Uuid::new_v4();
         self.preview = None;
+        self.tested_widget = None;
+        self.detail_page = 0;
         self.widget_test = Some((token, name.into(), definition.clone()));
         Some(token)
     }
@@ -146,18 +149,43 @@ impl WidgetEditor {
         let Some((_, name, definition)) = self.widget_test.take_if(|test| test.0 == token) else {
             return false;
         };
+        if self.matches_widget_test(&name, &definition) {
+            self.tested_widget = Some((name, definition));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn matches_widget_test(&self, name: &str, definition: &WidgetDefinition) -> bool {
         !self.sharing
             && self
                 .draft
                 .as_ref()
                 .and_then(|draft| draft.build().ok())
                 .is_some_and(|widget| {
-                    widget.name == name && widget.definition.unwrap_or_default() == definition
+                    widget.name == name && &widget.definition.unwrap_or_default() == definition
                 })
+    }
+
+    pub(crate) fn tested_widget_definition(&self) -> Option<&WidgetDefinition> {
+        self.preview.as_ref()?;
+        let (_, definition) = self.tested_widget.as_ref()?;
+        self.draft.as_ref()?;
+        Some(definition)
+    }
+
+    pub(crate) fn has_current_widget_test(&self) -> bool {
+        self.tested_widget
+            .as_ref()
+            .is_some_and(|(name, definition)| {
+                self.preview.is_some() && self.matches_widget_test(name, definition)
+            })
     }
 
     pub fn clear_preview(&mut self) {
         self.preview = None;
+        self.tested_widget = None;
         self.widget_test = None;
     }
 

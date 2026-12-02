@@ -57,6 +57,12 @@ impl SettingsDialog {
         }
         if self.custom.draft.is_some() {
             let mut rows = self.definition_rows(pages);
+            if !self.custom.advanced && self.custom.has_current_widget_test() {
+                let actions = rows.pop().expect("widget editor actions");
+                rows.push(vec![CustomPreviewHeading]);
+                self.append_detail_rows(&mut rows);
+                rows.push(actions);
+            }
             if self.custom.widget_draft_conflicted() {
                 rows.last_mut()
                     .expect("widget editor actions")
@@ -171,7 +177,7 @@ impl SettingsDialog {
             CustomResolve | CustomResolveIncoming => {
                 !self.custom.is_reviewing_import() && self.next_import_conflict().is_some()
             }
-            CustomDetail(_) => false,
+            CustomPreviewHeading | CustomDetail(_) => false,
             CustomDetailPrev => self.custom.detail_page > 0,
             CustomDetailNext => {
                 (self.custom.detail_page + 1) * self.detail_page_size() < self.detail_line_count()

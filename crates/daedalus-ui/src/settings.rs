@@ -167,6 +167,7 @@ pub enum Control {
     CustomElementAction,
     CustomInspect,
     CustomPreview,
+    CustomPreviewHeading,
     CustomDetail(usize),
     CustomDetailPrev,
     CustomDetailNext,
@@ -572,8 +573,11 @@ impl SettingsDialog {
                 | StatusNoAgents
                 | StatusSourcesEmpty
                 | PresetLaunchFailure(_)
+                | CustomPreviewHeading
         ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
+            || (matches!(control, CustomDetail(_))
+                && self.custom.tested_widget_definition().is_some())
             || (self.is_custom_page()
                 && self.custom.showing_details
                 && matches!(control, CustomDetail(index) if self.output_row(index).is_some() || self.is_composed_detail(index)))
@@ -725,6 +729,7 @@ impl SettingsDialog {
         {
             path
         } else if self.is_custom_page()
+            && (self.custom.draft.is_none() || self.custom.has_current_widget_test())
             && let Some(preview) = &self.custom.preview
         {
             &preview.label
@@ -894,6 +899,13 @@ impl SettingsDialog {
             self.custom.preview.as_ref().map(|result| result.level)
         } else {
             None
+        }
+    }
+
+    pub fn show_widget_test_result(&mut self, result: daedalus_proto::workbench::WidgetResult) {
+        self.custom.preview = Some(result);
+        if self.focus == CustomPreview {
+            self.first_row = usize::MAX;
         }
     }
 

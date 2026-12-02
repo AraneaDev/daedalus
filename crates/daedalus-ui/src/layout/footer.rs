@@ -11,6 +11,12 @@ const WIDGET_BUTTON_MAX_LOGICAL_WIDTH: f32 = 190.;
 const CHROME_GLYPH_LOGICAL_WIDTH: f32 = 9.;
 const UNAVAILABLE: &str = "Unavailable";
 
+pub(crate) fn widget_progress_reading(reading: &str, max: u64) -> Option<(&str, f64)> {
+    let reading = reading.trim();
+    let value = reading.parse::<f64>().ok()?;
+    (value.is_finite() && max > 0).then_some((reading, value))
+}
+
 pub(crate) fn widget_text_inset(density: WidgetDensity) -> f32 {
     match density {
         WidgetDensity::Compact => 4.,
@@ -235,22 +241,19 @@ impl CellContent {
             WidgetElement::Progress { field, max } => {
                 let reading = result
                     .and_then(|result| result.element_value(field))
-                    .unwrap_or_default()
-                    .trim();
-                let value = reading
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite() && *max > 0);
+                    .and_then(|reading| widget_progress_reading(reading, *max));
                 let label = field.label.as_deref().unwrap_or(&field.field);
-                let text = if value.is_some() {
-                    metric_text(label, &format!("{reading}/{max}"))
-                } else {
-                    metric_text(label, UNAVAILABLE)
+                let text = match reading {
+                    Some((reading, _)) => metric_text(label, &format!("{reading}/{max}")),
+                    None => metric_text(label, UNAVAILABLE),
                 };
                 let value_width = text_width(&format!(": {max}/{max}"));
                 (
                     text,
-                    Kind::Progress { value, max: *max },
+                    Kind::Progress {
+                        value: reading.map(|(_, value)| value),
+                        max: *max,
+                    },
                     text_width(label) + value_width.max(text_width(": —")),
                 )
             }

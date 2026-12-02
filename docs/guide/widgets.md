@@ -68,7 +68,8 @@ Choose the click action separately. **Save as template** saves the style, source
 actions together for reuse.
 
 Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
-The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data.
+The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data
+and shows the current status and readings before you save the widget.
 A preferred width is measured in logical pixels and can shrink with the bottom bar. **Automatic**
 uses a soft fill, **Flat** leaves the background clear, and **Outline** draws an accent border.
 Status presentation applies to standalone widgets and Status elements. Standalone widgets

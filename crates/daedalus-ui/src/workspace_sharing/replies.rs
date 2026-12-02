@@ -52,7 +52,7 @@ impl DaedalusApp {
             ResponsePayload::WidgetResult(result)
                 if settings && matches!(operation, WorkbenchOperation::WidgetPreview(_)) =>
             {
-                self.state.settings.custom.preview = Some(result)
+                self.state.settings.show_widget_test_result(result);
             }
             ResponsePayload::WidgetResults(results)
                 if self.state.active_workspace_id == Some(id) =>

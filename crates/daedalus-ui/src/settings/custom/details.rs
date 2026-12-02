@@ -1,4 +1,5 @@
 use super::{Control, SettingsDialog};
+use crate::layout::footer::widget_progress_reading;
 use crate::settings::OutputRow;
 use Control::*;
 use daedalus_proto::workbench::{WidgetDefinition, WidgetElement, WidgetResult};
@@ -44,6 +45,7 @@ impl SettingsDialog {
     pub(super) fn detail_label(&self, control: Control) -> Option<String> {
         Some(match control {
             CustomRefresh => "Refresh widget".into(),
+            CustomPreviewHeading => "Preview result".into(),
             CustomDetailPrev if self.is_standalone_output() => "Previous".into(),
             CustomDetailNext if self.is_standalone_output() => "Next".into(),
             CustomDetailPrev => "‹ Previous lines".into(),
@@ -146,11 +148,18 @@ impl SettingsDialog {
     }
 
     fn composed_details(&self) -> impl Iterator<Item = &WidgetElement> {
-        self.selected_widget_definition()
-            .filter(|_| !self.custom.action_output)
-            .into_iter()
-            .flat_map(|definition| &definition.display.elements)
-            .filter(|element| !matches!(element, WidgetElement::Button { .. }))
+        let tested = self.custom.tested_widget_definition();
+        let definition = tested.or_else(|| self.selected_widget_definition());
+        let status = tested
+            .filter(|definition| !definition.display.elements.contains(&WidgetElement::Status))
+            .map(|_| &WidgetElement::Status);
+        status.into_iter().chain(
+            definition
+                .filter(|_| !self.custom.action_output)
+                .into_iter()
+                .flat_map(|definition| &definition.display.elements)
+                .filter(|element| !matches!(element, WidgetElement::Button { .. })),
+        )
     }
 
     pub(in crate::settings) fn is_composed_detail(&self, index: usize) -> bool {
@@ -185,7 +194,8 @@ impl SettingsDialog {
     }
 
     pub fn is_output_heading(&self, control: Control) -> bool {
-        matches!(control, CustomDetail(index) if matches!(self.output_row(index), Some(OutputRow::Heading(_))))
+        control == CustomPreviewHeading
+            || matches!(control, CustomDetail(index) if matches!(self.output_row(index), Some(OutputRow::Heading(_))))
     }
 
     fn detail_line(&self, index: usize) -> Option<String> {
@@ -284,10 +294,10 @@ fn composed_detail(element: &WidgetElement, result: Option<&WidgetResult>) -> Op
             let value = result.and_then(|result| result.element_value(field));
             Some(match element {
                 WidgetElement::Progress { max, .. } => value
-                    .and_then(|value| value.parse::<u64>().ok())
+                    .and_then(|value| widget_progress_reading(value, *max))
                     .map_or_else(
                         || format!("{label} · Unavailable"),
-                        |value| format!("{label} · {value} / {max}"),
+                        |(reading, _)| format!("{label} · {reading} / {max}"),
                     ),
                 _ => format!("{label} · {}", value.unwrap_or("Unavailable")),
             })

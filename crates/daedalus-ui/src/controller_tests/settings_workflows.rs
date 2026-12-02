@@ -1907,6 +1907,114 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
 }
 
 #[test]
+fn widget_preview_shows_the_tested_elements_before_saving() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{
+            WidgetDefinition, WidgetDisplay, WidgetElement, WidgetField, WidgetInstance,
+            WidgetResult,
+        },
+    };
+
+    let ws = workspace("Live widget preview");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    let mut snapshot = workbench_snapshot(1);
+    let metric = |field: &str, label: &str| WidgetField {
+        source: "build".into(),
+        field: field.into(),
+        label: Some(label.into()),
+    };
+    snapshot.document.widgets.push(WidgetInstance {
+        id: "release".into(),
+        name: "Release checklist".into(),
+        pinned: false,
+        template: None,
+        definition: Some(WidgetDefinition {
+            display: WidgetDisplay {
+                elements: vec![
+                    WidgetElement::Status,
+                    WidgetElement::Counter {
+                        field: metric("passed", "Passed"),
+                    },
+                    WidgetElement::Progress {
+                        field: metric("verified", "Verified"),
+                        max: 10,
+                    },
+                    WidgetElement::Progress {
+                        field: metric("pending", "Pending"),
+                        max: 10,
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    });
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(snapshot)),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::CustomWidgetsPage);
+    apply_control(&mut w, Control::CustomEdit);
+    apply_control(&mut w, Control::CustomPreview);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected a widget preview");
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WidgetResult(WidgetResult {
+            label: "In progress".into(),
+            level: StatusLevel::Warn,
+            element_values: [(
+                "build".into(),
+                [
+                    ("passed".into(), "3".into()),
+                    ("verified".into(), "7.5".into()),
+                    ("pending".into(), "0x10".into()),
+                ]
+                .into(),
+            )]
+            .into(),
+            details: vec![("Source".into(), "Release checks".into())],
+        })),
+    );
+    let settings = &mut w.app.state.settings;
+    let report = |settings: &daedalus_ui::settings::SettingsDialog| {
+        settings
+            .control_order()
+            .filter(|control| matches!(control, Control::CustomDetail(_)))
+            .map(|control| settings.label(control))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        report(settings),
+        [
+            "Status · In progress (Warning)",
+            "Passed · 3",
+            "Verified · 7.5 / 10",
+            "Pending · Unavailable",
+            "Source · Release checks",
+        ]
+    );
+    assert!(settings.is_read_only_text(Control::CustomDetail(2)));
+    let layout = settings.layout(settings.modal_rect(1000., 720., 1.), 1.);
+    assert!(
+        layout
+            .controls
+            .iter()
+            .any(|(control, _)| *control == Control::CustomDetail(2))
+    );
+    settings.set_value(Control::CustomName, "Edited checklist");
+    assert!(report(settings).is_empty());
+}
+
+#[test]
 fn busy_widget_preview_rejection_settles_only_its_request() {
     use daedalus_proto::{StatusLevel, workbench::WidgetResult};
 

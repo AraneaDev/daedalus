@@ -4066,7 +4066,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
       cursor: fixture.cursor, result: rpc("WidgetResults", results),
     } }));
     await page.route("**/api/v2/actions/widget.preview", (route) => route.fulfill({ json: {
-      cursor: fixture.cursor, result: rpc("WidgetResult", results[0].result),
+      cursor: fixture.cursor,
+      result: rpc("WidgetResult", results[route.request().postDataJSON().request.name === "Release checklist" ? 2 : 0].result),
     } }));
   });
   await page.setViewportSize({ width: 1920, height: 800 });
@@ -4175,6 +4176,18 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await preview.getByText("Passed: 3").waitFor();
   assert.equal(await preview.getAttribute("data-surface"), "outline");
   assert.equal(await preview.getByRole("button", { name: "Run tests" }).isDisabled(), true);
+  await editor.getByRole("button", { name: "Back to Settings" }).click();
+  await settings.getByRole("group", { name: "Choose widget" })
+    .getByRole("button", { name: "Release checklist", exact: true }).click();
+  await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Release checklist", exact: true }) })
+    .getByRole("button", { name: "Edit widget" }).click();
+  await editor.getByRole("button", { name: "Preview widget" }).click();
+  await preview.getByText("Warning · In progress").waitFor();
+  await preview.getByText("Verified: 7.5/10").waitFor();
+  const pendingPreview = preview.locator(".widget-strip-progress").filter({ hasText: "Pending:" });
+  assert(await pendingPreview.getByText("—", { exact: true }).isVisible());
+  assert.equal(await pendingPreview.locator("progress").getAttribute("aria-hidden"), "true");
+  if (capture) await preview.screenshot({ path: join(capture, "browser-widget-live-preview.png") });
 });
 
 test("pinned widget chips give their action labels room before status text", async (t) => {
