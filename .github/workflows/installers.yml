@@ -78,8 +78,9 @@ jobs:
           bash packaging/test-macos-installed.sh \
             /Applications/Daedalus.app/Contents/MacOS/daedalus-ui \
             /usr/local/bin/daedalusd /usr/local/bin/daedalus-ctl
-      - name: Build and test Windows installer
+      - name: Build Windows installer
         if: runner.os == 'Windows'
+        timeout-minutes: 6
         shell: pwsh
         run: |
           dotnet tool install --tool-path "$env:RUNNER_TEMP/wix" wix --version 5.0.2
@@ -114,27 +115,51 @@ jobs:
             throw "The welcome dialog does not contain the full license text."
           }
           $view.Close()
-          foreach ($mode in '/i','/x') {
-            $proc = Start-Process msiexec -ArgumentList "$mode `"$msi`" /qn /norestart" -Wait -PassThru
-            if ($proc.ExitCode -ne 0) { throw "Installer exited with $($proc.ExitCode)" }
-            if ($mode -eq '/i') {
-              $programs = [Environment]::GetFolderPath('CommonPrograms')
-              $link = Join-Path $programs 'Daedalus.lnk'
-              if (!(Test-Path -LiteralPath $link)) { throw "Start menu shortcut missing: $link" }
-              $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-              $gui = "$env:ProgramFiles\Daedalus\daedalus-ui.exe"
-              if ($shortcut.TargetPath -ine $gui) { throw "Unexpected shortcut target: $($shortcut.TargetPath)" }
-              $iconPath = ($shortcut.IconLocation -split ',')[0]
-              if (!$iconPath -or !(Test-Path -LiteralPath $iconPath)) { throw "Missing shortcut icon: $iconPath" }
-              $pe = [IO.File]::ReadAllBytes($gui)
-              $peOffset = [BitConverter]::ToInt32($pe, 0x3c)
-              if ([BitConverter]::ToUInt16($pe, $peOffset + 24 + 68) -ne 2) { throw "Workbench opens a console window" }
-              foreach ($bin in 'daedalus-ui','daedalus-ctl','daedalusd') {
-                & "$env:ProgramFiles/Daedalus/$bin.exe" --help
-                if ($LASTEXITCODE) { exit $LASTEXITCODE }
-              }
-              & ./packaging/test-windows-installed.ps1 -InstallDirectory (Split-Path $gui) -Version $env:VERSION
-            }
+      - name: Install Windows package
+        id: windows-install
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $msi = Join-Path (Resolve-Path dist).Path "daedalus-$env:VERSION-x64.msi"
+          $log = Join-Path $env:RUNNER_TEMP 'daedalus-msi-install.log'
+          $proc = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart /L*v `"$log`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
+            throw "Installer exited with $($proc.ExitCode)"
+          }
+      - name: Smoke test installed Windows workbench
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $programs = [Environment]::GetFolderPath('CommonPrograms')
+          $link = Join-Path $programs 'Daedalus.lnk'
+          if (!(Test-Path -LiteralPath $link)) { throw "Start menu shortcut missing: $link" }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          $gui = "$env:ProgramFiles\Daedalus\daedalus-ui.exe"
+          if ($shortcut.TargetPath -ine $gui) { throw "Unexpected shortcut target: $($shortcut.TargetPath)" }
+          $iconPath = ($shortcut.IconLocation -split ',')[0]
+          if (!$iconPath -or !(Test-Path -LiteralPath $iconPath)) { throw "Missing shortcut icon: $iconPath" }
+          $pe = [IO.File]::ReadAllBytes($gui)
+          $peOffset = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, $peOffset + 24 + 68) -ne 2) { throw "Workbench opens a console window" }
+          foreach ($bin in 'daedalus-ui','daedalus-ctl','daedalusd') {
+            & "$env:ProgramFiles/Daedalus/$bin.exe" --help
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & ./packaging/test-windows-installed.ps1 -InstallDirectory (Split-Path $gui) -Version $env:VERSION
+      - name: Uninstall Windows package
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-install.outcome == 'success' }}
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $msi = Join-Path (Resolve-Path dist).Path "daedalus-$env:VERSION-x64.msi"
+          $log = Join-Path $env:RUNNER_TEMP 'daedalus-msi-uninstall.log'
+          $proc = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart /L*v `"$log`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
+            throw "Uninstaller exited with $($proc.ExitCode)"
           }
       - name: Checksum installer
         shell: bash
