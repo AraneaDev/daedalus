@@ -161,9 +161,9 @@ impl SettingsDialog {
             }
             .into(),
             SurfaceChoice(surface) => match surface {
-                WidgetSurface::Automatic => "Automatic surface",
-                WidgetSurface::Flat => "Flat surface",
-                WidgetSurface::Outline => "Outline surface",
+                WidgetSurface::Automatic => "Automatic",
+                WidgetSurface::Flat => "Flat",
+                WidgetSurface::Outline => "Outline",
             }
             .into(),
             StatusChoice(status) => match status {

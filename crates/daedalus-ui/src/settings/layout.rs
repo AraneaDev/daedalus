@@ -1,6 +1,6 @@
 use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, OutputRow, PaneWidgetGroup,
-    SettingsDialog,
+    SettingsDialog, WidgetAppearanceGroup,
 };
 use crate::layout::{Rect, footer::WidgetFooterPreview};
 use daedalus_proto::StatusLevel;
@@ -21,6 +21,7 @@ const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
 const FIELD_CAPTION_HEIGHT: f32 = 20.;
 const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
+const APPEARANCE_CHOICE_HEADING_HEIGHT: f32 = 18.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
 const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
@@ -168,6 +169,7 @@ pub struct SettingsLayout {
     pub controls: Vec<(Control, Rect)>,
     pub(crate) field_captions: Vec<(Control, Rect)>,
     pub pane_widget_groups: Vec<PaneWidgetGroupLayout>,
+    pub widget_appearance_groups: Vec<WidgetAppearanceGroupLayout>,
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
     end_row: usize,
@@ -219,9 +221,14 @@ pub struct PaneWidgetGroupLayout {
     pub heading: Option<Rect>,
 }
 
+pub struct WidgetAppearanceGroupLayout {
+    pub group: WidgetAppearanceGroup,
+    pub bounds: Rect,
+    pub heading: Rect,
+}
+
 pub(crate) struct AppearanceSample {
     pub name: String,
-    pub label: Rect,
     pub bounds: Rect,
     pub display: WidgetDisplay,
     pub result: WidgetResult,
@@ -286,14 +293,12 @@ impl SettingsDialog {
             } else {
                 navigation.len().div_ceil(nav_columns) as f32 * ROW + 12.
             };
-        let preview_height = if self.show_appearance_preview() {
-            PREVIEW
-        } else {
-            0.
-        };
+        let show_appearance_preview = self.show_appearance_preview();
+        let preview_height = if show_appearance_preview { PREVIEW } else { 0. };
         let guidance_height = if self.is_workspace_page()
             || self.is_templates_page()
             || self.widget_editor_page() == Some(Control::CustomEditorDefinition)
+            || show_appearance_preview
             || (self.is_preferences_page() && self.profile_preferences.agent_override.is_none())
         {
             0.
@@ -306,6 +311,8 @@ impl SettingsDialog {
             ROW + DEFINITION_CAPTION_HEIGHT
         } else if self.is_pane_widgets_page() {
             ROW + PANE_WIDGET_HEADING_HEIGHT
+        } else if show_appearance_preview {
+            ROW + APPEARANCE_CHOICE_HEADING_HEIGHT
         } else if stacked_form_fields {
             ROW + FIELD_CAPTION_HEIGHT
         } else {
@@ -374,10 +381,10 @@ impl SettingsDialog {
             section.width,
             guidance_height * unit,
         );
-        let content_top = guidance.bottom() + 10. * unit;
-        let preview = self
-            .show_appearance_preview()
-            .then(|| Rect::new(content_left, content_top, width, 38. * unit));
+        let content_gap = if show_appearance_preview { 3. } else { 10. };
+        let content_top = guidance.bottom() + content_gap * unit;
+        let preview = show_appearance_preview
+            .then(|| Rect::new(content_left, content_top, width, 40. * unit));
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
         let footer_top = modal.bottom() - (FOOTER + recovery_height) * unit;
 
@@ -565,7 +572,7 @@ impl SettingsDialog {
             push(
                 row.as_slice(),
                 None,
-                pane_widget_heading_height(row) + caption_height + extent,
+                row_heading_height(row) + caption_height + extent,
             );
         }
         let total = offsets.last().copied().unwrap_or_default();
@@ -676,6 +683,7 @@ impl SettingsDialog {
             }
         }
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
+        let mut widget_appearance_groups = Vec::new();
         let mut preview_visible = false;
         let mut field_captions = Vec::new();
         let mut report_readings = Vec::new();
@@ -708,7 +716,7 @@ impl SettingsDialog {
                 width
             };
             let row = row.controls;
-            let heading_height = pane_widget_heading_height(row) * unit;
+            let heading_height = row_heading_height(row) * unit;
             let caption_height = field_caption_height(row) * unit;
             let y = row_top + heading_height + caption_height;
             if caption_height > 0. {
@@ -733,6 +741,21 @@ impl SettingsDialog {
                             .then(|| Rect::new(content_left, row_top, row_width, heading_height)),
                     });
                 }
+            }
+            if let Some(group) = row
+                .first()
+                .and_then(|control| control.widget_appearance_group())
+            {
+                widget_appearance_groups.push(WidgetAppearanceGroupLayout {
+                    group,
+                    bounds: Rect::new(
+                        content_left,
+                        row_top,
+                        row_width,
+                        heading_height + 36. * unit,
+                    ),
+                    heading: Rect::new(content_left, row_top, row_width, heading_height),
+                });
             }
             if let [
                 argument @ Control::Argument(_),
@@ -852,7 +875,12 @@ impl SettingsDialog {
             }),
             hint: Rect::new(content_left, footer_top, width, 29. * unit),
             rail,
-            preview,
+            preview: preview.map(|mut preview| {
+                if max_first_row > 0 {
+                    preview.width -= SCROLL_GUTTER * unit;
+                }
+                preview
+            }),
             live_widget_preview: live_widget_preview.filter(|_| preview_visible),
             report_readings,
             output_readings,
@@ -860,6 +888,7 @@ impl SettingsDialog {
             controls,
             field_captions,
             pane_widget_groups,
+            widget_appearance_groups,
             first_row,
             max_first_row,
             end_row,
@@ -983,6 +1012,7 @@ impl SettingsDialog {
             controls,
             field_captions: Vec::new(),
             pane_widget_groups: Vec::new(),
+            widget_appearance_groups: Vec::new(),
             first_row,
             max_first_row,
             end_row: (first_row + visible).min(rows.len()),
@@ -1121,23 +1151,14 @@ impl SettingsDialog {
             display.appearance = appearance;
         }
         display.icon = (!draft.icon.trim().is_empty()).then(|| draft.icon.trim().to_owned());
-        let name = if draft.widget.name.trim().is_empty() {
-            "Widget".into()
-        } else {
-            draft.widget.name.trim().to_owned()
-        };
-        let caption_width = (150. * unit).min(area.width * 0.42);
-        let available = area.width - caption_width;
+        let inset = 4. * unit;
+        let available = (area.width - 2. * inset).max(0.);
         let width = display.appearance.width.map_or(190., f32::from) * unit;
         let height = (24. * unit).min(area.height);
         Some(AppearanceSample {
-            name,
-            label: Rect {
-                width: caption_width,
-                ..area
-            },
+            name: self.appearance_preview_name()?.to_owned(),
             bounds: Rect {
-                x: area.x + caption_width,
+                x: area.x + inset,
                 y: area.y + (area.height - height) * 0.5,
                 width: width.min(available),
                 height,
@@ -1162,11 +1183,13 @@ impl SettingsDialog {
     }
 }
 
-fn pane_widget_heading_height(row: &[Control]) -> f32 {
-    if matches!(row.first(), Some(Control::PaneWidgetVisibility(_))) {
-        PANE_WIDGET_HEADING_HEIGHT
-    } else {
-        0.
+fn row_heading_height(row: &[Control]) -> f32 {
+    match row.first() {
+        Some(Control::PaneWidgetVisibility(_)) => PANE_WIDGET_HEADING_HEIGHT,
+        Some(control) if control.widget_appearance_group().is_some() => {
+            APPEARANCE_CHOICE_HEADING_HEIGHT
+        }
+        _ => 0.,
     }
 }
 
@@ -1191,7 +1214,15 @@ fn push_row(
         width
     };
     let count = row.len() as f32;
-    let gap = 7. * unit;
+    let gap = if row
+        .first()
+        .and_then(|control| control.widget_appearance_group())
+        .is_some()
+    {
+        4. * unit
+    } else {
+        7. * unit
+    };
     let available = width - (count - 1.) * gap;
     let launch_width = 132. * unit;
     let (fixed_control, fixed_width) = if row.contains(&ForwardOutput) && row.contains(&Cancel) {

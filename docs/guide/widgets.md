@@ -81,6 +81,7 @@ the output. In **Custom widgets**, action results appear in the widget details.
 
 Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
+Use **Tab** to move between appearance groups and the arrow keys to select within a group.
 Choose the click action separately. **Save as template** saves the style, sources, and
 actions together for reuse.
 

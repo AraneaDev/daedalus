@@ -7,6 +7,9 @@ use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 const FIRST_CONTROL: u32 = 16;
+const PANE_WIDGET_GROUP_START: u32 = 4;
+const APPEARANCE_GROUP_START: u32 = 7;
+const APPEARANCE_PREVIEW: u32 = 11;
 
 fn id(dialog: &SettingsDialog, offset: u32) -> NodeId {
     // The high nibble identifies Settings, followed by the revision and the local node ID.
@@ -116,6 +119,16 @@ pub(super) fn fields(
         dialog.push_child(error_id);
         nodes.push((error_id, status));
     }
+    if let Some(preview) = layout.preview
+        && let Some(name) = settings.appearance_preview_name()
+    {
+        let preview_id = id(settings, APPEARANCE_PREVIEW);
+        let mut sample = named(Role::Group, "Appearance preview");
+        sample.set_description(format!("{name}: Ready"));
+        sample.set_bounds(bounds(preview));
+        dialog.push_child(preview_id);
+        nodes.push((preview_id, sample));
+    }
     let mut groups: Vec<_> = layout
         .pane_widget_groups
         .into_iter()
@@ -123,9 +136,17 @@ pub(super) fn fields(
             let group = section.group;
             let mut node = named(Role::Group, group.label());
             node.set_bounds(bounds(section.bounds));
-            (group, id(settings, 4 + group as u32), node)
+            (id(settings, PANE_WIDGET_GROUP_START + group as u32), node)
         })
         .collect();
+    groups.extend(layout.widget_appearance_groups.into_iter().map(|section| {
+        let mut node = named(Role::Group, section.group.label());
+        node.set_bounds(bounds(section.bounds));
+        (
+            id(settings, APPEARANCE_GROUP_START + section.group as u32),
+            node,
+        )
+    }));
     let controls = layout.controls;
     let control_order: Vec<_> = settings.control_order().collect();
     let node_offset = |control| {
@@ -191,6 +212,18 @@ pub(super) fn fields(
                 let mut text = Node::new(Role::Label);
                 text.set_value(settings.label(control));
                 text
+            }
+            _ if control.widget_appearance_group().is_some() => {
+                let mut radio = named(Role::RadioButton, settings.label(control));
+                radio.set_toggled(if settings.page_selected(control) {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+                if enabled {
+                    radio.add_action(Action::Click);
+                }
+                radio
             }
             Some(checked) => {
                 let mut checkbox = named(Role::CheckBox, settings.label(control));
@@ -272,10 +305,6 @@ pub(super) fn fields(
                             | Control::SelectAssignment(_)
                             | Control::SelectWidget(_)
                             | Control::SelectTemplate(_)
-                            | Control::StyleChoice(_)
-                            | Control::DensityChoice(_)
-                            | Control::SurfaceChoice(_)
-                            | Control::StatusChoice(_)
                     )
                 {
                     button.set_toggled(if settings.page_selected(control) {
@@ -299,10 +328,17 @@ pub(super) fn fields(
         node.set_bounds(bounds(rect));
         if control.is_settings_navigation() {
             navigation.push_child(node_id);
-        } else if let Some(group) = control.pane_widget_group()
-            && let Some((_, group_id, parent)) = groups
+        } else if let Some(offset) = control
+            .pane_widget_group()
+            .map(|group| PANE_WIDGET_GROUP_START + group as u32)
+            .or_else(|| {
+                control
+                    .widget_appearance_group()
+                    .map(|group| APPEARANCE_GROUP_START + group as u32)
+            })
+            && let Some((group_id, parent)) = groups
                 .iter_mut()
-                .find(|(candidate, _, _)| *candidate == group)
+                .find(|(group_id, _)| *group_id == id(settings, offset))
         {
             if parent.children().is_empty() {
                 dialog.push_child(*group_id);
@@ -313,11 +349,7 @@ pub(super) fn fields(
         }
         nodes.push((node_id, node));
     }
-    nodes.extend(
-        groups
-            .into_iter()
-            .map(|(_, group_id, node)| (group_id, node)),
-    );
+    nodes.extend(groups);
     if !settings.is_standalone_output() {
         nodes.push((nav_id, navigation));
     }
@@ -767,6 +799,40 @@ mod tests {
             Some(Control::CustomAppearance)
         );
         assert!(settings_action(&mut state, &old).is_none());
+        let tree = crate::accessibility::tree(&state, 1024., 760., 1.);
+        let find = |name| {
+            &tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Group && node.label() == Some(name))
+                .unwrap()
+                .1
+        };
+        assert_eq!(
+            find("Appearance preview").description(),
+            Some("Widget: Ready")
+        );
+        for (group, selected) in [
+            ("Style", "Badge"),
+            ("Density", "Standard"),
+            ("Surface", "Automatic"),
+            ("Status display", "Light + text"),
+        ] {
+            let children = find(group).children();
+            assert_eq!(children.len(), 3);
+            for child in children {
+                let radio = &tree.nodes.iter().find(|(id, _)| id == child).unwrap().1;
+                assert_eq!(radio.role(), Role::RadioButton);
+                assert_eq!(
+                    radio.toggled(),
+                    Some(if radio.label() == Some(selected) {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                );
+            }
+        }
     }
 
     #[test]

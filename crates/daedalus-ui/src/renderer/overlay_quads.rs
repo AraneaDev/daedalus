@@ -264,10 +264,17 @@ impl OverlayQuads<'_> {
         if let Some((track, thumb)) = layout.scrollbar {
             super::frame_quads::paint_scrollbar(quads, track, thumb, theme, unit);
         }
-        if let Some(sample) = layout
-            .preview
-            .and_then(|preview| state.settings.appearance_sample(preview, unit))
+        if let Some(preview) = layout.preview
+            && let Some(sample) = state.settings.appearance_sample(preview, unit)
         {
+            push_control(
+                quads,
+                preview,
+                theme.bg_pane,
+                theme.border_unfocused,
+                border_w,
+                5. * unit,
+            );
             super::footer_widget::FooterWidget::appearance_sample(
                 &sample.name,
                 &sample.display,
@@ -450,21 +457,32 @@ impl OverlayQuads<'_> {
             let primary = control.primary()
                 && state.settings.enabled(control)
                 && !state.settings_widget_action_pending(control);
+            let appearance_choice = control.widget_appearance_group().is_some();
+            let selected = state.settings.page_selected(control);
             let border = if state.settings.focus == control {
                 theme.text_muted
+            } else if appearance_choice && selected {
+                theme.border_focused
             } else if primary {
                 theme.border_focused.with_alpha(0.42)
             } else {
                 theme.border_unfocused.with_alpha(0.7)
             };
-            let fill = if primary || state.settings.page_selected(control) {
+            let fill = if primary || selected {
                 selection_background(theme)
             } else if control.field_label().is_some() {
                 theme.bg_pane
             } else {
                 theme.bg_header.with_alpha(0.6)
             };
-            push_control(quads, field, fill, border, border_w, 6.0 * s);
+            push_control(
+                quads,
+                field,
+                fill,
+                border,
+                border_w,
+                if appearance_choice { 4. * unit } else { 6. * s },
+            );
         }
     }
 

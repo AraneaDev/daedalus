@@ -296,12 +296,12 @@ fn appearance_form_validates_and_preserves_widget_edits() {
 
     let accent = control(&dialog, "Accent (#RRGGBB)");
     let width = control(&dialog, "Width (px)");
-    let icon = control(&dialog, "Icon (optional)");
+    let icon = control(&dialog, "Icon");
     let style = control(&dialog, "Button");
     let density = control(&dialog, "Spacious");
-    let surface = control(&dialog, "Flat surface");
+    let surface = control(&dialog, "Flat");
     let status = control(&dialog, "Light only");
-    for label in ["Badge", "Standard", "Automatic surface", "Light + text"] {
+    for label in ["Badge", "Standard", "Automatic", "Light + text"] {
         assert!(dialog.page_selected(control(&dialog, label)));
     }
     let back = control(&dialog, "Definition");

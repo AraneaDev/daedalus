@@ -432,12 +432,14 @@ def exercise(binaries, scratch, screen):
             ui.shortcut("s")
             ui.click_control("Custom widgets")
             ui.click_control("+ New widget")
-            ui.click_control("Template · Blank ↻")
-            ui.wait_control("Template · Git Worktree ↻")
+            ui.click_control("Template · No template")
+            ui.click_control("Git Worktree")
+            ui.click_control("Load template")
+            ui.wait_control("Template · Git Worktree")
             capture(ui, "widget-editor.png")
             ui.click_control("Appearance")
             ui.click_control("Spacious")
-            ui.click_control("Flat surface")
+            ui.click_control("Flat")
             ui.click_control("Save widget")
             until(
                 "custom widget stored on the daemon",

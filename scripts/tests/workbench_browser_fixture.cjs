@@ -5169,12 +5169,31 @@ test("widget Elements can add by type and jump to the same draft after reorderin
 });
 
 test("widget Definition edits common sources and Appearance previews locally", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{
+      id: "worktree", name: "Worktree", pinned: true,
+      definition: { display: { style: "badge", appearance: { accent: "#88B8FF", status: "light" } } },
+    }];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 350, height: 780 });
   await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 816, height: 568 });
+    await settings.getByRole("button", { name: "Worktree", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+    const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
+    await savedEditor.getByRole("button", { name: "Appearance", exact: true }).click();
+    await savedEditor.getByRole("region", { name: "Appearance preview" })
+      .getByText("Worktree", { exact: true }).waitFor();
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-appearance.png") });
+    await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await page.setViewportSize({ width: 350, height: 780 });
+  }
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   const save = editor.getByRole("button", { name: "Save widget" });
@@ -5192,8 +5211,20 @@ test("widget Definition edits common sources and Appearance previews locally", a
   await editor.getByLabel("Open URL").fill("https://example.test/checks");
   await editor.getByLabel("On click").selectOption({ label: "Open link" });
   await editor.getByRole("button", { name: "Appearance", exact: true }).click();
-  await editor.getByRole("radio", { name: "Button", exact: true }).check();
-  await editor.getByRole("radio", { name: "Outline surface", exact: true }).check();
+  const style = editor.getByRole("group", { name: "Style", exact: true });
+  const density = editor.getByRole("group", { name: "Density", exact: true });
+  const surface = editor.getByRole("group", { name: "Surface", exact: true });
+  const status = editor.getByRole("group", { name: "Status display", exact: true });
+  for (const group of [style, density, surface, status]) {
+    assert.equal(await group.getByRole("radio").count(), 3);
+  }
+  await style.getByRole("radio", { name: "Badge", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  assert(await style.getByRole("radio", { name: "Button", exact: true }).isChecked());
+  await page.keyboard.press("Tab");
+  assert(await density.getByRole("radio", { name: "Standard", exact: true })
+    .evaluate((radio) => document.activeElement === radio));
+  await surface.getByRole("radio", { name: "Outline", exact: true }).check();
   const sample = editor.getByRole("region", { name: "Appearance preview" });
   await sample.getByText("Project checks", { exact: true }).waitFor();
   assert.equal(await sample.locator("article").getAttribute("data-surface"), "outline");

@@ -20,6 +20,7 @@ pub use assignments::PresetExecutable;
 mod choices;
 pub use choices::WidgetOutputChoice;
 mod custom;
+pub use custom::WidgetAppearanceGroup;
 mod diagnostics;
 mod preset_launch;
 mod templates;
@@ -321,7 +322,7 @@ impl Control {
             CustomUrl => "Open URL".into(),
             CustomAccent => "Accent (#RRGGBB)".into(),
             CustomWidth => "Width (px)".into(),
-            CustomIcon => "Icon (optional)".into(),
+            CustomIcon => "Icon".into(),
             CustomElementText => "Label text".into(),
             CustomElementSource => "Source ID".into(),
             CustomElementField => "Field name".into(),
@@ -1079,10 +1080,6 @@ impl SettingsDialog {
                     "Build the widget in display order.",
                     "Buttons run their assigned actions.",
                 ],
-                Some(draft) if draft.editing_appearance => [
-                    "Preview changes as you make them.",
-                    "Save widget to apply them here.",
-                ],
                 Some(_) => ["", ""],
                 None => [
                     "Add or edit widgets in this workspace.",
@@ -1451,6 +1448,7 @@ impl SettingsDialog {
         if self.is_saving() {
             return SettingsAction::None;
         }
+        let appearance_group = self.focus.widget_appearance_group();
         match key {
             Key::Named(NamedKey::Escape) => {
                 if let Some(trigger) = self.picker_trigger() {
@@ -1479,6 +1477,28 @@ impl SettingsDialog {
                 return self.activate(ApplyPreferenceFont);
             }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
+            Key::Named(
+                direction @ (NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowDown),
+            ) if mods.is_empty() && appearance_group.is_some() => {
+                let choices: Vec<_> = self
+                    .control_order()
+                    .filter(|control| {
+                        control.widget_appearance_group() == appearance_group
+                            && self.enabled(*control)
+                    })
+                    .collect();
+                if let Some(index) = choices.iter().position(|&control| control == self.focus) {
+                    let step = if matches!(direction, NamedKey::ArrowRight | NamedKey::ArrowDown) {
+                        1
+                    } else {
+                        choices.len() - 1
+                    };
+                    return self.activate(choices[(index + step) % choices.len()]);
+                }
+            }
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
                 if self.picker_trigger().is_some() =>
             {
@@ -1493,7 +1513,17 @@ impl SettingsDialog {
                 self.move_multiline_caret(*direction);
             }
             Key::Named(NamedKey::Tab) => {
-                let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
+                let enabled: Vec<_> = self
+                    .control_order()
+                    .filter(|&c| {
+                        self.enabled(c)
+                            && match c.widget_appearance_group() {
+                                Some(group) if appearance_group == Some(group) => c == self.focus,
+                                Some(_) => self.appearance_choice_selected(c),
+                                None => true,
+                            }
+                    })
+                    .collect();
                 let i = enabled.iter().position(|&c| c == self.focus).unwrap_or(0);
                 self.focus = enabled[(i + if mods.shift_key() {
                     enabled.len() - 1
@@ -2189,6 +2219,13 @@ mod tests {
             dialog.activate(StyleChoice(WidgetStyle::Led)),
             SettingsAction::None
         ));
+        dialog.key(&Key::Named(NamedKey::ArrowRight), ModifiersState::empty());
+        assert_eq!(dialog.focus, StyleChoice(WidgetStyle::Badge));
+        assert!(dialog.page_selected(dialog.focus));
+        dialog.key(&Key::Named(NamedKey::ArrowLeft), ModifiersState::empty());
+        assert_eq!(dialog.focus, StyleChoice(WidgetStyle::Led));
+        dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        assert_eq!(dialog.focus, DensityChoice(WidgetDensity::Standard));
         assert!(matches!(
             dialog.activate(SurfaceChoice(WidgetSurface::Outline)),
             SettingsAction::None
@@ -2205,6 +2242,23 @@ mod tests {
         assert_eq!(sample.name, "Build");
         assert_eq!(sample.result.label, "Ready");
         assert_eq!((sample.bounds.width, sample.bounds.height), (190., 24.));
+
+        dialog.set_focus(CustomAppearance);
+        let reference = dialog.layout(dialog.modal_rect(816., 568., 1.), 1.);
+        assert_eq!(
+            reference
+                .widget_appearance_groups
+                .iter()
+                .map(|section| section.group.label())
+                .collect::<Vec<_>>(),
+            ["Style", "Density", "Surface", "Status display"]
+        );
+        assert!(
+            reference
+                .controls
+                .iter()
+                .any(|(control, _)| *control == CustomWidth)
+        );
 
         assert!(matches!(
             dialog.key(&Key::Character("s".into()), ModifiersState::CONTROL),

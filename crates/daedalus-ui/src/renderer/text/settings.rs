@@ -228,20 +228,24 @@ impl TextRenderer {
                 );
             }
         }
-        let appearance_sample = layout
-            .preview
-            .and_then(|preview| dialog.appearance_sample(preview, scale));
-        if let Some(sample) = &appearance_sample {
+        for group in &layout.widget_appearance_groups {
             line(
                 self,
-                "Appearance preview",
-                sample.label,
+                group.group.label(),
+                Rect {
+                    x: group.heading.x - 8. * scale,
+                    width: group.heading.width + 8. * scale,
+                    ..group.heading
+                },
                 CHROME_SUB_FONT_SIZE_LOGICAL,
                 theme.text_muted,
                 false,
                 false,
             );
         }
+        let appearance_sample = layout
+            .preview
+            .and_then(|preview| dialog.appearance_sample(preview, scale));
         let mut output_actions = Vec::new();
         let mut navigation_icons = Vec::new();
         let mut compact_navigation_labels = Vec::new();

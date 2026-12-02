@@ -8,7 +8,43 @@ mod details;
 mod elements;
 mod sharing;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetAppearanceGroup {
+    Style,
+    Density,
+    Surface,
+    Status,
+}
+
+impl WidgetAppearanceGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Style => "Style",
+            Self::Density => "Density",
+            Self::Surface => "Surface",
+            Self::Status => "Status display",
+        }
+    }
+}
+
+impl Control {
+    pub fn widget_appearance_group(self) -> Option<WidgetAppearanceGroup> {
+        Some(match self {
+            StyleChoice(_) => WidgetAppearanceGroup::Style,
+            DensityChoice(_) => WidgetAppearanceGroup::Density,
+            SurfaceChoice(_) => WidgetAppearanceGroup::Surface,
+            StatusChoice(_) => WidgetAppearanceGroup::Status,
+            _ => return None,
+        })
+    }
+}
+
 impl SettingsDialog {
+    pub fn appearance_preview_name(&self) -> Option<&str> {
+        let name = self.custom.draft.as_ref()?.widget.name.trim();
+        Some(if name.is_empty() { "Widget" } else { name })
+    }
+
     pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
         if self.open_picker == Some(CustomTemplate)
             && self
