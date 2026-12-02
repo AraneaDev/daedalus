@@ -69,6 +69,88 @@ fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> 
 }
 
 #[test]
+fn settings_templates_lists_the_daemon_library_and_applies_the_selected_template() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let ws = workspace("Template library");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let (read, _) = command(&w);
+    let (library, _) = command(&w);
+    let control = |w: &Workbench, label| {
+        let settings = &w.app.state.settings;
+        settings
+            .control_order()
+            .find(|&control| settings.label(control) == label)
+            .unwrap_or_else(|| panic!("Missing settings control: {label}"))
+    };
+    let templates = control(&w, "Templates");
+    activate(&mut w, templates);
+    assert_eq!(w.app.state.settings.heading(), "Widget templates");
+    let template = WidgetTemplate {
+        id: "status-card".into(),
+        name: "Team status".into(),
+        definition: WidgetDefinition::default(),
+    };
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 5,
+            templates: vec![template.clone()],
+        }),
+    );
+    let choice = control(&w, "Team status");
+    activate(&mut w, choice);
+    let use_template = control(&w, "Use template");
+    assert!(!w.app.state.settings.enabled(use_template));
+    reply(
+        &mut w,
+        id,
+        read,
+        ResponsePayload::Workbench(WorkbenchState {
+            revision: 8,
+            document: WorkspaceDocument::new("Template library".into()),
+            repo_baseline: None,
+        }),
+    );
+    assert!(w.app.state.settings.enabled(use_template));
+    w.commands.try_iter().for_each(drop);
+    activate(&mut w, use_template);
+    let (operation, request) = command(&w);
+    let WorkbenchOperation::WidgetMutation { action, .. } = operation else {
+        panic!("Expected a typed widget creation");
+    };
+    let ActionRequest::WidgetCreate {
+        workspace_id,
+        revision,
+        widget,
+    } = *action
+    else {
+        panic!("Expected widget.create");
+    };
+    assert_eq!((workspace_id, revision), (id, 8));
+    assert_eq!(widget.name, "Team status");
+    assert_eq!(widget.template.as_deref(), Some("status-card"));
+    assert!(!widget.pinned);
+    assert!(widget.definition.is_none());
+    let ClientMessage::UpdateWorkbench { document, .. } = request else {
+        panic!("Expected the legacy workspace transaction");
+    };
+    assert_eq!(
+        document.widget_definition(&widget),
+        Some(&template.definition)
+    );
+    assert_eq!(document.widgets, [widget]);
+}
+
+#[test]
 fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
     use daedalus_proto::workbench::WidgetInstance;
     for existing in [false, true] {

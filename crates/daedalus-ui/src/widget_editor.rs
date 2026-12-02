@@ -71,6 +71,10 @@ impl WidgetEditor {
         self.library = library;
     }
 
+    pub(crate) fn template_library_loaded(&self) -> bool {
+        self.template_library_loaded
+    }
+
     pub(crate) fn can_update_template_library(&self) -> bool {
         self.template_library_loaded && self.template_import.is_none()
     }

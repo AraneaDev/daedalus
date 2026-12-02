@@ -292,6 +292,7 @@ impl SettingsDialog {
             0.
         };
         let guidance_height = if self.is_workspace_page()
+            || self.is_templates_page()
             || (self.is_preferences_page() && self.profile_preferences.agent_override.is_none())
         {
             0.
@@ -375,7 +376,8 @@ impl SettingsDialog {
         let split_preset_shortcuts = self.is_assignments_page() && width / unit < 428.;
         let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
-        let stack_widget_choices = self.is_widget_chooser() && modal.width <= 396. * dpi;
+        let stack_widget_choices =
+            (self.is_widget_chooser() || self.is_templates_page()) && modal.width <= 396. * dpi;
         let stacked_rows = (split_preset_shortcuts
             || stack_pane_widgets
             || stack_status_actions
@@ -390,7 +392,10 @@ impl SettingsDialog {
                         [first, second]
                             if (stack_pane_widgets && first.pane_widget_group().is_some())
                                 || (stack_widget_choices
-                                    && matches!(first, Control::SelectWidget(_)))
+                                    && matches!(
+                                        first,
+                                        Control::SelectWidget(_) | Control::SelectTemplate(_)
+                                    ))
                                 || (stack_status_actions
                                     && *first == Control::AgentStateChoice) =>
                         {

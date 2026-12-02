@@ -373,7 +373,10 @@ impl OverlayQuads<'_> {
                 }
                 continue;
             }
-            let widget_choice = matches!(control, Control::SelectWidget(_));
+            let widget_choice = matches!(
+                control,
+                Control::SelectWidget(_) | Control::SelectTemplate(_)
+            );
             if control.is_settings_navigation() || widget_choice {
                 let selected = state.settings.page_selected(control);
                 let focused = state.settings.focus == control;

@@ -271,6 +271,7 @@ pub(super) fn fields(
                             | Control::CustomWidgetsPage
                             | Control::SelectAssignment(_)
                             | Control::SelectWidget(_)
+                            | Control::SelectTemplate(_)
                             | Control::StyleChoice(_)
                             | Control::DensityChoice(_)
                             | Control::SurfaceChoice(_)

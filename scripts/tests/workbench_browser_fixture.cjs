@@ -1937,6 +1937,31 @@ test("Use template updates while the workspace baseline loads and when Settings 
   }
 });
 
+test("Templates lists the same built-in choices shown in desktop Settings", async (t) => {
+  const builtins = [
+    ["git-worktree", "Git Worktree"], ["cargo-test", "Cargo Test"], ["cargo-check", "Cargo Check"],
+    ["clippy", "Clippy"], ["dev-server", "Dev Server"], ["docker-compose", "Docker Compose"],
+    ["custom-status", "Custom Status"],
+  ];
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.library = {
+      revision: 0,
+      templates: builtins.map(([id, name]) => ({ id, name, definition: { display: { elements: [] } } })),
+    };
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 816, height: 568 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  const library = settings.getByRole("region", { name: "Widget template library" });
+  const cards = library.getByRole("article");
+  await cards.last().waitFor();
+  assert.deepEqual(await cards.getByRole("heading").allTextContents(), builtins.map(([, name]) => name));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
+});
+
 test("the terminal fills the desktop work area and fits the PTY it controls", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 2400, height: 1000 });

@@ -48,6 +48,9 @@ When an agent asks for input, its workspace is highlighted in amber with a **Nee
 
 ## Create custom widgets
 
+Open **Workspace settings → Templates** and choose **Use template** to add a library template
+as an unpinned widget. You can edit or pin it under **Custom widgets**.
+
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
 Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**

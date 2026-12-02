@@ -687,6 +687,10 @@ xdotool windowsize --sync "$window" 1224 840
 settings_control "Pane widgets" activate
 settings_control "Save widgets"
 capture_settings pane-widgets 720
+settings_control "Templates" activate
+settings_control "Git Worktree"
+settings_control "Use template"
+capture_settings widget-templates 852
 settings_control "Custom widgets" activate
 xdotool windowsize --sync "$window" 600 960
 settings_control "Close" focus

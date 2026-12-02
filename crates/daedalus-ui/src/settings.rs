@@ -21,6 +21,7 @@ mod choices;
 mod custom;
 mod diagnostics;
 mod preset_launch;
+mod templates;
 pub use diagnostics::DiagnosticSection;
 mod layout;
 pub(crate) use layout::{
@@ -85,6 +86,10 @@ pub enum Control {
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
+    TemplatesPage,
+    SelectTemplate(usize),
+    UseTemplate,
+    TemplateLibraryEmpty,
     AgentDispatch,
     DiagnosticsPage,
     DiagnosticRefresh,
@@ -245,6 +250,7 @@ impl Control {
                 | AssignmentsPage
                 | WidgetsPage
                 | CustomWidgetsPage
+                | TemplatesPage
                 | AgentDispatch
                 | DiagnosticsPage
         ) || self.is_widget_editor_navigation()
@@ -327,6 +333,7 @@ enum Page {
     Assignments,
     PaneWidgets,
     CustomWidgets,
+    Templates,
     Diagnostics,
     Status,
 }
@@ -359,6 +366,7 @@ pub struct SettingsDialog {
     open_picker: Option<Control>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
+    selected_template: Option<String>,
     pub diagnostics: diagnostics::Diagnostics,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
@@ -499,7 +507,11 @@ impl SettingsDialog {
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
-        pages.extend([DiagnosticsPage, PreferencesPage, AgentDispatch]);
+        pages.extend([DiagnosticsPage, PreferencesPage]);
+        if self.custom_supported {
+            pages.push(TemplatesPage);
+        }
+        pages.push(AgentDispatch);
         match self.page {
             Page::Preferences => self.preference_rows(pages),
             Page::Workspace => {
@@ -518,6 +530,7 @@ impl SettingsDialog {
             Page::Assignments => self.assignment_rows(pages),
             Page::PaneWidgets => self.pane_widget_rows(pages),
             Page::CustomWidgets => self.custom_rows(pages),
+            Page::Templates => self.template_rows(pages),
             Page::Diagnostics => self.diagnostic_rows(pages),
             Page::Status => self.status_rows(pages),
         }
@@ -541,6 +554,10 @@ impl SettingsDialog {
 
     pub fn is_diagnostics_page(&self) -> bool {
         self.page == Page::Diagnostics
+    }
+
+    pub(crate) fn is_templates_page(&self) -> bool {
+        self.page == Page::Templates
     }
 
     pub fn is_custom_page(&self) -> bool {
@@ -589,6 +606,7 @@ impl SettingsDialog {
                 | StatusSourcesEmpty
                 | PresetLaunchFailure(_)
                 | CustomPreviewHeading
+                | TemplateLibraryEmpty
         ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
             || self.is_widget_report_text(control)
@@ -659,7 +677,7 @@ impl SettingsDialog {
         if let Some(label) = self.diagnostic_label(c) {
             return label;
         }
-        if let Some(label) = self.custom_label(c) {
+        if let Some(label) = self.template_label(c).or_else(|| self.custom_label(c)) {
             return label;
         }
         if let Some(label) = self
@@ -814,6 +832,8 @@ impl SettingsDialog {
             "Diagnostics and activity".into()
         } else if self.page == Page::Status {
             "Publish workspace status".into()
+        } else if self.is_templates_page() {
+            "Widget templates".into()
         } else if self.is_custom_page() {
             if self.custom.sharing {
                 "Workspace sharing".into()
@@ -1030,6 +1050,7 @@ impl SettingsDialog {
                 "See the latest result and actions.",
                 "Refresh checks the widget sources.",
             ],
+            Page::Templates => ["", ""],
             Page::CustomWidgets if self.custom.advanced => [
                 "Edit the widget definition as JSON.",
                 "Apply to the draft, then save.",
@@ -1071,7 +1092,7 @@ impl SettingsDialog {
             }
         }
         if c.is_settings_navigation() {
-            return (c != WorkspacePage || self.custom_supported)
+            return (!matches!(c, WorkspacePage | TemplatesPage) || self.custom_supported)
                 && (!self.local_preferences_only || c == PreferencesPage)
                 && c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
         }
@@ -1102,6 +1123,9 @@ impl SettingsDialog {
         if self.is_custom_page() {
             return self.custom_enabled(c);
         }
+        if self.is_templates_page() {
+            return self.template_enabled(c);
+        }
         if self.is_pane_widgets_page() {
             self.pane_widget_enabled(c)
         } else {
@@ -1128,6 +1152,7 @@ impl SettingsDialog {
             Page::Assignments => self.assignment_field(),
             Page::PaneWidgets => self.pane_widget_field(),
             Page::CustomWidgets => self.custom_field(),
+            Page::Templates => None,
             Page::Diagnostics | Page::Status => self.diagnostic_field(self.focus),
         }
     }
@@ -1261,6 +1286,7 @@ impl SettingsDialog {
         if previous != (self.assignments.selected, self.assignments.len())
             || previous_dialog_page != self.page
             || self.is_custom_page()
+            || self.is_templates_page()
             || matches!(
                 control,
                 AddArgument
@@ -1296,6 +1322,7 @@ impl SettingsDialog {
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
+            TemplatesPage => self.page = Page::Templates,
             AgentDispatch => return SettingsAction::OpenAgents,
             DiagnosticsPage => {
                 self.page = Page::Diagnostics;
@@ -1336,6 +1363,7 @@ impl SettingsDialog {
                     Page::Assignments => self.apply_assignment_control(c),
                     Page::PaneWidgets => self.apply_pane_widget_control(c),
                     Page::CustomWidgets => self.apply_custom_control(c),
+                    Page::Templates => self.apply_template_control(c),
                     Page::Diagnostics | Page::Status => self.diagnostic_command(c),
                 };
             }
@@ -1353,6 +1381,7 @@ impl SettingsDialog {
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
             Page::CustomWidgets => CustomWidgetsPage,
+            Page::Templates => TemplatesPage,
             Page::Diagnostics | Page::Status => DiagnosticsPage,
         }
     }
@@ -1361,6 +1390,7 @@ impl SettingsDialog {
         self.page_control() == control
             || matches!(control, SelectAssignment(index) if self.assignments.selected == index)
             || matches!(control, SelectWidget(index) if self.custom.selected_index() == Some(index))
+            || matches!(control, SelectTemplate(index) if self.template_selected(index))
             || self.appearance_choice_selected(control)
     }
 

@@ -16,6 +16,7 @@ fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
         Control::AssignmentsPage => WorkbenchIcon::Launch,
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
+        Control::TemplatesPage => WorkbenchIcon::Copy,
         Control::DiagnosticsPage => WorkbenchIcon::Activity,
         Control::AgentDispatch => WorkbenchIcon::Board,
         Control::CustomEditorDefinition => WorkbenchIcon::Output,
@@ -796,6 +797,7 @@ impl TextRenderer {
                 }
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
                 Control::CustomEdit => Some(WorkbenchIcon::Edit),
+                Control::UseTemplate => Some(WorkbenchIcon::Add),
                 Control::CustomInspect => Some(WorkbenchIcon::Output),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomPin => Some(WorkbenchIcon::Pin),
@@ -860,7 +862,7 @@ impl TextRenderer {
                 },
                 color,
                 false,
-                !read_only && !matches!(c, Control::SelectWidget(_)),
+                !read_only && !matches!(c, Control::SelectWidget(_) | Control::SelectTemplate(_)),
             );
         }
         let refresh_feedback = dialog.widget_report_refresh_feedback();
