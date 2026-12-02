@@ -312,8 +312,7 @@ function createWidgetSurfaces({
       ), gap));
       const shortcut = widgetStripDetails(name, openDetails);
       fillWidgetChip(shortcut, {
-        name, icon: display.icon, result,
-        presentation: elements.some(({ kind }) => kind === "status") ? presentation : null,
+        name, icon: display.icon, result, presentation,
       });
       shortcut.classList.add("widget-strip-compact");
       shortcut.hidden = true;

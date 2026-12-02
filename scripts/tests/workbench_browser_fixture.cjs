@@ -4330,54 +4330,56 @@ test("pinned widget chips give their action labels room before status text", asy
   assert(await pinned.evaluate((node) => node.scrollWidth <= node.clientWidth));
 });
 
-test("composed widgets keep status and Details focus when the footer resizes", async (t) => {
-  const name = "Pipeline";
-  let status = "Needs review";
-  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
-    await page.emulateMedia({ colorScheme: "dark" });
-    state.settings.document.widgets = [{
-      id: "pipeline", name, pinned: true,
-      definition: {
-        actions: [{ id: "run", label: "Run checks", kind: "diff" }],
-        display: {
-          icon: "✓", appearance: { width: 140 },
-          elements: [
-            { kind: "label", text: "Build and test ".repeat(8) },
-            { kind: "status" }, { kind: "button", action: "run" },
-          ],
+for (const explicit of [true, false]) {
+  test(`composed widgets keep ${explicit ? "explicit" : "implicit"} status and Details focus when the footer resizes`, async (t) => {
+    const name = "Pipeline";
+    let status = "Needs review";
+    const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+      await page.emulateMedia({ colorScheme: "dark" });
+      state.settings.document.widgets = [{
+        id: "pipeline", name, pinned: true,
+        definition: {
+          actions: [{ id: "run", label: "Run checks", kind: "diff" }],
+          display: {
+            icon: "✓", appearance: { width: 140 },
+            elements: [
+              { kind: "label", text: "Build and test ".repeat(8) },
+              ...(explicit ? [{ kind: "status" }] : []), { kind: "button", action: "run" },
+            ],
+          },
         },
-      },
-    }];
-    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
-      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "pipeline", result: {
-        label: status, level: "error", details: [],
-      } }]),
-    } }));
+      }];
+      await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+        cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "pipeline", result: {
+          label: status, level: "error", details: [],
+        } }]),
+      } }));
+    });
+    const pinned = page.getByRole("region", { name: "Pinned widgets" });
+    const details = pinned.getByRole("button", { name: "Details for " + name });
+    await page.setViewportSize({ width: 2000, height: 800 });
+    await details.waitFor();
+    await details.focus();
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-compact"));
+    await details.getByText("Error", { exact: true }).waitFor();
+    assert.equal(await details.locator(".widget-indicator[aria-hidden=true]").count(), 1);
+    assert(await details.getByText("✓ Pipeline", { exact: true }).isVisible());
+    assert.equal(await details.evaluate((node) =>
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Needs review");
+    status = "Review failed";
+    await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+    assert.equal(await details.evaluate((node) =>
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Review failed");
+    assert(await details.evaluate((node) => node === document.activeElement));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && explicit) await pinned.screenshot({ path: join(capture, "browser-compact-footer-widgets.png") });
+    await page.setViewportSize({ width: 2000, height: 800 });
+    await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-detail:not(.widget-strip-compact)"));
+    assert.equal(await details.evaluate((node) => node === document.activeElement), true);
+    assert(!calls.some(({ request }) => request.action === "widget.activate"));
   });
-  const pinned = page.getByRole("region", { name: "Pinned widgets" });
-  const details = pinned.getByRole("button", { name: "Details for " + name });
-  await page.setViewportSize({ width: 2000, height: 800 });
-  await details.waitFor();
-  await details.focus();
-  await page.setViewportSize({ width: 900, height: 800 });
-  await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-compact"));
-  await details.getByText("Error", { exact: true }).waitFor();
-  assert.equal(await details.locator(".widget-indicator[aria-hidden=true]").count(), 1);
-  assert(await details.getByText("✓ Pipeline", { exact: true }).isVisible());
-  assert.equal(await details.evaluate((node) =>
-    document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Needs review");
-  status = "Review failed";
-  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
-  assert.equal(await details.evaluate((node) =>
-    document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Review failed");
-  assert(await details.evaluate((node) => node === document.activeElement));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await pinned.screenshot({ path: join(capture, "browser-compact-footer-widgets.png") });
-  await page.setViewportSize({ width: 2000, height: 800 });
-  await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-detail:not(.widget-strip-compact)"));
-  assert.equal(await details.evaluate((node) => node === document.activeElement), true);
-  assert(!calls.some(({ request }) => request.action === "widget.activate"));
-});
+}
 
 test("pinned widget overflow keeps a compact desktop row and returns keyboard focus", async (t) => {
   const widgets = Array.from({ length: 7 }, (_, index) => {
@@ -4827,9 +4829,10 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
   const pin = page.locator("#widget-pinned-label");
-  for (const width of [900, 320]) {
+  const fields = ["#widget-name", "#widget-executable", "#widget-command-output"].map((id) => page.locator(id));
+  for (const width of [900, 744, 320]) {
     await page.setViewportSize({ width, height: 720 });
-    for (const control of [...buttons, pin]) {
+    for (const control of [...buttons, pin, ...fields]) {
       await control.scrollIntoViewIfNeeded();
       const bounds = await control.boundingBox();
       assert(bounds.height >= 44 && bounds.width >= 44, `Touch target measured ${bounds.width} × ${bounds.height} at ${width}px`);
@@ -4839,6 +4842,68 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
       }));
     }
   }
+});
+
+test("long live widget previews preserve the editor form and Save action", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.route("**/api/v2/actions/widget.preview", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor, result: rpc("WidgetResult", {
+      label: "Preview ready", level: "ok",
+      details: Array.from({ length: 40 }, (_, i) => ["Reading " + (i + 1), "Value " + (i + 1)]),
+    }),
+  } }));
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name", { exact: true }).fill("Release checks");
+  await editor.getByLabel("Executable", { exact: true }).fill("cargo");
+  await editor.getByRole("button", { name: "Preview widget", exact: true }).click();
+  const result = editor.locator("#widget-preview-result");
+  await result.locator("summary").click();
+  const finalReading = result.getByText("Value 40", { exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
+  for (const [width, height] of [[1100, 720], [744, 480], [568, 320]]) {
+    await page.setViewportSize({ width, height });
+    await finalReading.scrollIntoViewIfNeeded();
+    assert(await result.evaluate((node) => node.scrollTop > 0),
+      `Preview details should scroll inside the result at ${width} × ${height}`);
+    assert((await editor.locator("#widget-editor-content").boundingBox()).height > 0);
+    assert(await save.evaluate((node) => {
+      const area = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(area.x + area.width / 2, area.y + area.height / 2));
+    }), `Save should remain usable at ${width} × ${height}`);
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && width === 1100) {
+      await editor.screenshot({ path: join(capture, "browser-widget-long-preview.png") });
+    }
+  }
+});
+
+test("Settings and Sharing keep full-size fields and actions on wide touch screens", async (t) => {
+  const { page } = await start(t);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  await page.setViewportSize({ width: 900, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const targets = async (selectors) => {
+    for (const selector of selectors) {
+      const area = await settings.locator(selector).boundingBox();
+      assert(area && area.height >= 44 && area.width >= 44, `Small touch target ${selector}`);
+    }
+  };
+  await targets(["#settings-workspace-name", "#settings-split-width"]);
+  await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+  await targets(["#preference-theme", "#preference-agent"]);
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await targets(["#open-settings-sharing"]);
+  await settings.getByRole("button", { name: "Import / export", exact: true }).click();
+  await targets(["#sharing-target", "#sharing-file", "#sharing-preview", "#export-workspace", "#sharing-back"]);
 });
 
 test("the widget Definition form aligns captions on wide screens and groups template controls", async (t) => {
