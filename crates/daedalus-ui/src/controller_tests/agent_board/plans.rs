@@ -528,15 +528,16 @@ fn narrow_plan_pages_keep_task_labels_and_navigation_visible() {
         assert!(
             page.items
                 .iter()
-                .all(|item| item.rect.bottom() <= bounds.bottom())
+                .all(|item| item.visible_rect().bottom() <= bounds.bottom())
         );
         assert!(page.items.iter().any(|item| item.label == "Back"));
         seen.extend(page.items.iter().map(|item| item.label.clone()));
-        if page.first >= page.max_first {
+        let scroll = page.list_scroll.as_ref().unwrap();
+        if scroll.offset >= scroll.max_offset {
             break;
         }
-        assert!(page.list_scroll.as_ref().unwrap().scrollbar.is_some());
-        w.app.state.agent_board.first = page.first + 1;
+        assert!(scroll.scrollbar.is_some());
+        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
     }
     assert!(seen.iter().any(|label| label == "Approve revision 2"));
     assert!(
@@ -1020,14 +1021,15 @@ fn attention_focus_returns_to_the_available_tasks_control() {
             review
                 .items
                 .iter()
-                .all(|item| item.rect.bottom() <= bounds.bottom())
+                .all(|item| item.visible_rect().bottom() <= bounds.bottom())
         );
         labels.extend(review.items.into_iter().map(|item| item.label));
-        if review.first >= review.max_first {
+        let scroll = review.list_scroll.as_ref().unwrap();
+        if scroll.offset >= scroll.max_offset {
             break back;
         }
-        assert!(review.list_scroll.as_ref().unwrap().scrollbar.is_some());
-        w.app.state.agent_board.first = review.first + 1;
+        assert!(scroll.scrollbar.is_some());
+        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
     };
     assert!(
         !labels
@@ -1612,6 +1614,23 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     );
 
     let wide = Rect::new(0., 0., 1000., 460.);
+
+    w.app.state.agent_board.editor.as_mut().unwrap().error = Some("Enter a goal".into());
+    let board = layout(&w.app.state, wide, 1.);
+    let draft = board.inspector_scroll.as_ref().unwrap();
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::Inspector,
+        draft,
+        draft.offset + 6.,
+    );
+    let moved = layout(&w.app.state, wide, 1.);
+    assert_eq!(moved.inspector_scroll.unwrap().offset, draft.offset + 6.);
+    assert_eq!(w.app.state.agent_board.focused, Some(goal.clone()));
+    w.app.agent_board_text(" today");
+    let editor = w.app.state.agent_board.editor.as_mut().unwrap();
+    assert_eq!(editor.value(Field::Goal), "Review the platform build today");
+    editor.set_value(Field::Goal, "Review the platform build".into());
+
     let board = layout(&w.app.state, wide, 1.);
     let list = board.list_scroll.as_ref().expect("task list");
     let draft = board.inspector_scroll.as_ref().expect("goal inspector");
@@ -1619,7 +1638,7 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     assert!(draft.actions.contains(&goal));
     assert!(!list.actions.contains(&goal));
     assert!(list.viewport.right() < draft.viewport.x);
-    assert!(list.max_first > 0 && draft.max_first > 0);
+    assert!(list.max_offset > 0. && draft.max_offset > 0.);
     let footer = board.editor_footer.expect("fixed goal footer");
     assert!(board.items.iter().any(|item| {
         item.action == Some(Action::Submit) && footer.contains(item.rect.x, item.rect.y)
@@ -1628,23 +1647,26 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     w.app.scroll_agent_board(
         crate::agent_coordination::BoardScrollRegion::List,
         list,
-        list.max_first,
+        list.max_offset,
     );
     let board = layout(&w.app.state, wide, 1.);
     let draft = board.inspector_scroll.as_ref().unwrap();
-    assert_eq!(board.list_scroll.as_ref().unwrap().first, list.max_first);
-    assert_eq!(draft.first, 0);
+    assert_eq!(board.list_scroll.as_ref().unwrap().offset, list.max_offset);
+    assert_eq!(draft.offset, 0.);
     assert_eq!(w.app.state.agent_board.focused, Some(goal.clone()));
     w.app.scroll_agent_board(
         crate::agent_coordination::BoardScrollRegion::Inspector,
         draft,
-        draft.max_first,
+        draft.max_offset,
     );
     let scrolled = layout(&w.app.state, wide, 1.);
-    assert_eq!(scrolled.list_scroll.as_ref().unwrap().first, list.max_first);
     assert_eq!(
-        scrolled.inspector_scroll.as_ref().unwrap().first,
-        draft.max_first
+        scrolled.list_scroll.as_ref().unwrap().offset,
+        list.max_offset
+    );
+    assert_eq!(
+        scrolled.inspector_scroll.as_ref().unwrap().offset,
+        draft.max_offset
     );
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CancelEdit));
 
@@ -1676,11 +1698,14 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     w.app
         .activate_agent_board(Action::SetField(Field::Goal, session, String::new()));
     w.app.state.agent_board.focused = Some(Action::Submit);
-    w.app.state.agent_board.details_first = draft.max_first;
+    w.app.state.agent_board.inspector_offset = draft.max_offset;
     w.app.activate_agent_board(Action::Submit);
     let feedback = layout(&w.app.state, wide, 1.);
-    assert_eq!(feedback.inspector_scroll.as_ref().unwrap().first, 0);
-    assert_eq!(feedback.list_scroll.as_ref().unwrap().first, list.max_first);
+    assert_eq!(feedback.inspector_scroll.as_ref().unwrap().offset, 0.);
+    assert_eq!(
+        feedback.list_scroll.as_ref().unwrap().offset,
+        list.max_offset
+    );
     assert!(
         w.app
             .state
@@ -1696,7 +1721,7 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     w.app.scroll_agent_board(
         crate::agent_coordination::BoardScrollRegion::List,
         list,
-        list.max_first,
+        list.max_offset,
     );
     assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
 

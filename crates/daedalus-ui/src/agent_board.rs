@@ -155,9 +155,9 @@ pub struct AgentBoard {
     pub workspace: Option<WorkspaceId>,
     pub visible: Option<bool>,
     pub return_to: Option<PaneId>,
-    pub workspace_picker_return: Option<usize>,
+    pub workspace_picker_return: Option<f32>,
     pub tab: Tab,
-    pub first: usize,
+    pub list_offset: f32,
     pub focused: Option<Action>,
     pub hovered_approval: Option<Action>,
     pub attention_return: Option<AttentionTarget>,
@@ -190,7 +190,7 @@ pub struct AgentBoard {
     pub refresh_queued: bool,
     pub activity_refresh_pending: bool,
     pub details: Option<Details>,
-    pub details_first: usize,
+    pub inspector_offset: f32,
     pub filter: Option<String>,
     pub task_filter_open: bool,
 }
@@ -271,7 +271,7 @@ impl AgentBoard {
 
     pub fn dismiss_details(&mut self, restore_entry: bool) {
         let details = self.details.take();
-        self.first = 0;
+        self.list_offset = 0.;
         if restore_entry && self.restore_attention_focus() {
             return;
         }
@@ -337,8 +337,8 @@ impl AgentBoard {
         }
         self.focused = Some(Action::Field(Field::Goal, goal.session));
         self.editor = self.suspended_goal.take();
-        self.first = 0;
-        self.details_first = 0;
+        self.list_offset = 0.;
+        self.inspector_offset = 0.;
         true
     }
 }
@@ -393,6 +393,7 @@ pub enum Appearance {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub rect: Rect,
+    pub clip: Option<Rect>,
     pub label: String,
     pub description: Option<String>,
     pub appearance: Appearance,
@@ -400,6 +401,14 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn visible_rect(&self) -> Rect {
+        self.clip.map_or(self.rect, |clip| {
+            self.rect
+                .intersection(clip)
+                .unwrap_or(Rect::new(0., 0., 0., 0.))
+        })
+    }
+
     pub(crate) fn checkbox_bounds(&self, scale: f32) -> Rect {
         let inset = BOARD_TEXT_INSET * scale;
         let size = (14. * scale)
@@ -430,18 +439,40 @@ pub struct BoardLayout {
     pub editor_footer: Option<Rect>,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
-    pub first: usize,
-    pub max_first: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoardScroll {
     pub viewport: Rect,
-    pub first: usize,
-    pub max_first: usize,
-    pub visible_rows: usize,
+    pub offset: f32,
+    pub max_offset: f32,
+    scale: f32,
+    focused: Option<(Action, std::ops::Range<f32>)>,
     pub actions: Vec<Action>,
     pub scrollbar: Option<(Rect, Rect)>,
+}
+
+impl BoardScroll {
+    pub fn page_step(&self) -> f32 {
+        let height = self.viewport.height / self.scale;
+        height - (height / 2.).min(24.)
+    }
+
+    pub fn keeps_focus(&self, action: &Action, offset: f32) -> bool {
+        self.focused.as_ref().is_some_and(|(focused, extent)| {
+            focused == action
+                && offset >= extent.end - self.viewport.height / self.scale
+                && offset <= extent.start
+        })
+    }
+}
+
+impl BoardLayout {
+    pub fn action_at(&self, x: f32, y: f32) -> Option<&Item> {
+        self.items
+            .iter()
+            .find(|item| item.action.is_some() && item.visible_rect().contains(x, y))
+    }
 }
 
 pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
@@ -1693,52 +1724,72 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
     }
 }
 
-fn scroll_range(
+fn focused_extent<'a>(
+    panel: &'a AgentBoard,
+    rows: &Rows,
     offsets: &[f32],
     height: f32,
-    requested_first: usize,
-    focused: Option<usize>,
-) -> (std::ops::Range<usize>, usize) {
-    let len = offsets.len() - 1;
-    let total = offsets[len];
-    let paging = total > height;
-    if !paging {
-        return (0..len, 0);
-    }
-
-    let budget = height;
-    let epsilon = 0.001;
-    let start_for_end = |end: usize| {
-        let minimum = offsets[end] - budget - epsilon;
-        offsets.partition_point(|offset| *offset < minimum)
-    };
-    let max_first = start_for_end(len).min(len - 1);
-    let mut first = requested_first.min(max_first);
-    if let Some(row) = focused {
-        first = first
-            .clamp(start_for_end(row + 1).min(row), row)
-            .min(max_first);
-    }
-    let limit = offsets[first] + budget + epsilon;
-    let end = (offsets.partition_point(|offset| *offset <= limit) - 1).max(first + 1);
-    (first..end, max_first)
+) -> Option<(&'a Action, std::ops::Range<f32>)> {
+    let action = panel.focused.as_ref()?;
+    let row = rows
+        .iter()
+        .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))?;
+    let show_option = panel.editor.as_ref().is_some_and(|editor| match action {
+        Action::Plan(PlanAction::GoalLeadPicker(_)) => editor.plan_lead_open,
+        Action::ParticipantPicker(field, _) => editor.open_participant_picker == Some(*field),
+        _ => false,
+    });
+    let start = offsets[row];
+    let end = offsets
+        .get(row + 2)
+        .copied()
+        .filter(|end| show_option && end - start <= height)
+        .unwrap_or(offsets[row + 1]);
+    Some((action, start..end))
 }
 
-fn board_scrollbar(
+fn scroll_window(
+    offsets: &[f32],
+    height: f32,
+    requested: f32,
+    focused: Option<&std::ops::Range<f32>>,
+) -> (std::ops::Range<usize>, f32) {
+    let count = offsets.len() - 1;
+    let maximum = (offsets[count] - height).max(0.);
+    let mut offset = requested.clamp(0., maximum);
+    if let Some(extent) = focused {
+        offset = offset
+            .clamp((extent.end - height).min(extent.start), extent.start)
+            .clamp(0., maximum);
+    }
+    let first = offsets
+        .partition_point(|edge| *edge <= offset)
+        .saturating_sub(1);
+    let end = offsets.partition_point(|edge| *edge < offset + height);
+    (first.min(count)..end.min(count), offset)
+}
+
+fn board_scroll(
     viewport: Rect,
     scale: f32,
-    offsets: &[f32],
-    first: usize,
-    max_first: usize,
-) -> Option<(Rect, Rect)> {
-    (max_first > 0).then(|| {
-        crate::layout::vertical_scrollbar(
-            viewport,
-            scale,
-            *offsets.last().unwrap(),
-            offsets[first] / offsets[max_first],
-        )
-    })
+    content_height: f32,
+    offset: f32,
+    actions: Vec<Action>,
+    focused: Option<(&Action, std::ops::Range<f32>)>,
+) -> BoardScroll {
+    let maximum = (content_height - viewport.height).max(0.);
+    BoardScroll {
+        viewport,
+        offset: offset / scale,
+        max_offset: maximum / scale,
+        scale,
+        focused: focused
+            .map(|(action, extent)| (action.clone(), extent.start / scale..extent.end / scale)),
+        actions,
+        scrollbar: (maximum > 0. && viewport.height > 0.).then(|| {
+            crate::layout::vertical_scrollbar(viewport, scale, content_height, offset / maximum)
+        }),
+    }
 }
 
 fn layout_inspector(
@@ -1748,9 +1799,16 @@ fn layout_inspector(
     bounds: Rect,
     header_height: f32,
     scale: f32,
-    push: &mut impl FnMut(Vec<Cell>, f32, f32, f32, f32),
+    push: &mut impl FnMut(Vec<Cell>, f32, f32, f32, f32, Option<Rect>),
 ) -> BoardScroll {
-    push(header, bounds.y, header_height, bounds.x, bounds.width);
+    push(
+        header,
+        bounds.y,
+        header_height,
+        bounds.x,
+        bounds.width,
+        None,
+    );
     let inset = 4. * scale;
     let viewport = Rect::new(
         bounds.x,
@@ -1763,14 +1821,7 @@ fn layout_inspector(
         .flat_map(|line| line.iter().filter_map(|cell| cell.2.clone()))
         .collect();
     if viewport.height <= 0. {
-        return BoardScroll {
-            viewport,
-            first: 0,
-            max_first: 0,
-            visible_rows: 0,
-            actions,
-            scrollbar: None,
-        };
+        return board_scroll(viewport, scale, 0., 0., actions, None);
     }
     let span = (viewport.width - 10. * scale).max(0.);
     let mut offsets = Vec::with_capacity(rows.len() + 1);
@@ -1779,46 +1830,36 @@ fn layout_inspector(
         let height = board_body_row_height(line, header_height, scale, span).min(viewport.height);
         offsets.push(offsets.last().unwrap() + height);
     }
-    let focused = panel.focused.as_ref().and_then(|action| {
-        rows.iter()
-            .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))
-    });
-    let (mut page, max_first) =
-        scroll_range(&offsets, viewport.height, panel.details_first, focused);
-    if let Some(row) = focused
-        && matches!(
-            panel.focused,
-            Some(Action::Plan(PlanAction::GoalLeadPicker(_)))
-        )
-        && panel
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.plan_lead_open)
-        && row + 1 == page.end
-        && row + 1 < rows.len()
-        && offsets[row + 2] - offsets[row] <= viewport.height
+    let focused = focused_extent(panel, &rows, &offsets, viewport.height);
+    let (visible, offset) = scroll_window(
+        &offsets,
+        viewport.height,
+        panel.inspector_offset * scale,
+        focused.as_ref().map(|(_, extent)| extent),
+    );
+    for (index, line) in rows
+        .into_iter()
+        .enumerate()
+        .skip(visible.start)
+        .take(visible.len())
     {
-        (page, _) = scroll_range(&offsets, viewport.height, page.start, Some(row + 1));
-    }
-    let first = page.start;
-    for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
         push(
             line,
-            viewport.y + offsets[index] - offsets[first],
+            viewport.y + offsets[index] - offset,
             offsets[index + 1] - offsets[index],
             viewport.x,
             span,
+            Some(viewport),
         );
     }
-    let scrollbar = board_scrollbar(viewport, scale, &offsets, first, max_first);
-    BoardScroll {
+    board_scroll(
         viewport,
-        first,
-        max_first,
-        visible_rows: page.len(),
+        scale,
+        *offsets.last().unwrap(),
+        offset,
         actions,
-        scrollbar,
-    }
+        focused,
+    )
 }
 
 pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
@@ -1895,7 +1936,21 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
     let mut items = Vec::new();
     let row_y = |row: usize| bounds.y + pad + row as f32 * row_height;
-    let mut push = |line: Vec<Cell>, y: f32, height: f32, left: f32, span: f32| {
+    let mut push = |line: Vec<Cell>,
+                    y: f32,
+                    height: f32,
+                    left: f32,
+                    span: f32,
+                    viewport: Option<Rect>| {
+        let clip_for =
+            |rect: Rect| viewport.filter(|view| rect.y < view.y || rect.bottom() > view.bottom());
+        let shows = |rect: Rect| {
+            rect.width > 0.
+                && rect.height > 0.
+                && viewport.map_or(rect.bottom() <= bounds.bottom(), |view| {
+                    rect.intersection(view).is_some()
+                })
+        };
         if let [
             (title, Appearance::AttentionTitle, None),
             (reason, Appearance::AttentionReason, None),
@@ -1904,10 +1959,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         {
             let width = (span - BOARD_ITEM_GAP * scale).max(0.);
             let height = (height - 3. * scale).max(0.);
-            if width <= 0. || height <= 0. || y + height > bounds.bottom() {
+            let card = Rect::new(left, y, width, height);
+            if !shows(card) {
                 return;
             }
-            let card = Rect::new(left, y, width, height);
             let inset = (5. * scale).min(height * 0.15);
             let button_width = attention_button_width(button, width, scale);
             let button_height = (height - 2. * inset).min(30. * scale);
@@ -1917,41 +1972,57 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 attention_title_height(title, text_width - 2. * BOARD_TEXT_INSET * scale, scale)
                     .min((height - 2. * inset - BOARD_EXPLANATION_LINE_HEIGHT * scale).max(0.));
             let reason_y = y + inset + title_height;
-            items.extend([
-                Item {
-                    rect: card,
-                    label: String::new(),
-                    description: None,
-                    appearance: Appearance::AttentionSurface,
-                    action: None,
-                },
-                Item {
-                    rect: Rect::new(left, y + inset, text_width, title_height),
-                    label: title.clone(),
-                    description: None,
-                    appearance: Appearance::AttentionTitle,
-                    action: None,
-                },
-                Item {
-                    rect: Rect::new(left, reason_y, text_width, card.bottom() - inset - reason_y),
-                    label: reason.clone(),
-                    description: None,
-                    appearance: Appearance::AttentionReason,
-                    action: None,
-                },
-                Item {
-                    rect: Rect::new(
-                        button_left,
-                        y + (height - button_height) / 2.,
-                        button_width,
-                        button_height,
-                    ),
-                    label: button.clone(),
-                    description: Some(format!("{title}. {reason}")),
-                    appearance: *appearance,
-                    action: action.clone(),
-                },
-            ]);
+            items.extend(
+                [
+                    Item {
+                        clip: None,
+                        rect: card,
+                        label: String::new(),
+                        description: None,
+                        appearance: Appearance::AttentionSurface,
+                        action: None,
+                    },
+                    Item {
+                        clip: None,
+                        rect: Rect::new(left, y + inset, text_width, title_height),
+                        label: title.clone(),
+                        description: None,
+                        appearance: Appearance::AttentionTitle,
+                        action: None,
+                    },
+                    Item {
+                        clip: None,
+                        rect: Rect::new(
+                            left,
+                            reason_y,
+                            text_width,
+                            card.bottom() - inset - reason_y,
+                        ),
+                        label: reason.clone(),
+                        description: None,
+                        appearance: Appearance::AttentionReason,
+                        action: None,
+                    },
+                    Item {
+                        clip: None,
+                        rect: Rect::new(
+                            button_left,
+                            y + (height - button_height) / 2.,
+                            button_width,
+                            button_height,
+                        ),
+                        label: button.clone(),
+                        description: Some(format!("{title}. {reason}")),
+                        appearance: *appearance,
+                        action: action.clone(),
+                    },
+                ]
+                .into_iter()
+                .filter_map(|mut item| {
+                    item.clip = clip_for(item.rect);
+                    shows(item.rect).then_some(item)
+                }),
+            );
             return;
         }
         let navigation = matches!(line.as_slice(), [(_, _, Some(Action::Tab(Tab::Tasks))), ..]);
@@ -2006,9 +2077,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 },
             );
             offset += width;
-            if !label.is_empty() && rect.bottom() <= bounds.bottom() && rect.width > 0. {
+            if !label.is_empty() && shows(rect) {
                 items.push(Item {
                     rect,
+                    clip: clip_for(rect),
                     label,
                     description: None,
                     appearance,
@@ -2051,6 +2123,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         row_height,
         x + w - back_span,
         back_span,
+        None,
     );
     push(
         vec![label("Agent Board", Appearance::Title)],
@@ -2058,6 +2131,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         row_height,
         x,
         title_space - picker_span,
+        None,
     );
     let (picker_row, picker_left, picker_width) = if stacked_picker {
         let start = if stacked_refresh {
@@ -2080,6 +2154,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             row_height,
             picker_left,
             picker_width,
+            None,
         );
     }
     if header_refresh {
@@ -2094,6 +2169,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             row_height,
             left,
             span,
+            None,
         );
     }
     let mut rows = Vec::new();
@@ -2110,7 +2186,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let height = board_body_row_height(&row, row_height, scale, w);
         let count = (height / row_height).ceil() as usize;
         if top + count + 4 <= capacity {
-            push(row, row_y(top), count as f32 * row_height, x, w);
+            push(row, row_y(top), count as f32 * row_height, x, w, None);
             top += count;
         } else {
             rows.push(row);
@@ -2153,7 +2229,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         );
     } else if let Some((header, plan_rows)) = plan_page {
         if capacity >= 4 {
-            push(header, row_y(top), row_height, x, w);
+            push(header, row_y(top), row_height, x, w, None);
             top += 1;
         } else {
             rows.push(header);
@@ -2255,8 +2331,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             let height = required.clamp(row_height, limit);
             let policy = status.pop().unwrap();
             status[0].1 = Appearance::Context;
-            push(status, row_y(top), height, x, lead_span);
-            push(vec![policy], row_y(top), height, x + lead_span, policy_span);
+            push(status, row_y(top), height, x, lead_span, None);
+            push(
+                vec![policy],
+                row_y(top),
+                height,
+                x + lead_span,
+                policy_span,
+                None,
+            );
             context_extra = height - row_height;
             if stacked_actions {
                 top += 1;
@@ -2266,6 +2349,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     row_height,
                     x,
                     actions_span.min(w),
+                    None,
                 );
             } else {
                 push(
@@ -2274,6 +2358,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     row_height,
                     x + status_span,
                     actions_span,
+                    None,
                 );
             }
             top += 1;
@@ -2288,11 +2373,19 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         height,
                         x,
                         span,
+                        None,
                     );
                     top += needed;
                 }
             }
-            push(navigation, row_y(top) + context_extra, row_height, x, w);
+            push(
+                navigation,
+                row_y(top) + context_extra,
+                row_height,
+                x,
+                w,
+                None,
+            );
             top += 1;
         } else if board_editor.is_none() && panel.details.is_none() {
             rows.push(navigation);
@@ -2307,7 +2400,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         if let Some(editor) = board_editor {
             let (mut body, actions) = editor_rows(editor, state, snapshot, width, w, scale);
             if capacity >= 4 {
-                push(body.remove(0), row_y(top) + context_extra, row_height, x, w);
+                push(
+                    body.remove(0),
+                    row_y(top) + context_extra,
+                    row_height,
+                    x,
+                    w,
+                    None,
+                );
                 top += 1;
                 editor_actions = Some(actions);
             } else {
@@ -2462,8 +2562,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     } else {
         (x, if split { list_span } else { w })
     };
+    let editor_footer_y = row_y(capacity - 1) - 1.5 * scale;
     let list_bottom = if editor_actions.is_some() {
-        row_y(capacity - 1)
+        editor_footer_y
     } else {
         bounds.bottom() - pad
     };
@@ -2491,42 +2592,38 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             .iter()
             .flat_map(|line| line.iter().filter_map(|cell| cell.2.clone()))
             .collect();
-        let focused = panel.focused.as_ref().and_then(|action| {
-            rows.iter()
-                .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))
-        });
-        let (mut visible, mut max_first) =
-            scroll_range(&offsets, list_view.height, panel.first, focused);
-        if let Some(row) = focused
-            && matches!(panel.focused, Some(Action::ParticipantPicker(field, _))
-                if panel.editor.as_ref().and_then(|editor| editor.open_participant_picker) == Some(field))
-            && row + 1 == visible.end
-            && row + 1 < rows.len()
-            && offsets[row + 2] - offsets[row] <= list_view.height
+        let focused = focused_extent(panel, &rows, &offsets, list_view.height);
+        let (visible, offset) = scroll_window(
+            &offsets,
+            list_view.height,
+            panel.list_offset * scale,
+            focused.as_ref().map(|(_, extent)| extent),
+        );
+        for (index, line) in rows
+            .into_iter()
+            .enumerate()
+            .skip(visible.start)
+            .take(visible.len())
         {
-            (visible, max_first) =
-                scroll_range(&offsets, list_view.height, visible.start, Some(row + 1));
-        }
-        let first = visible.start;
-        for (index, line) in rows.into_iter().enumerate().skip(first).take(visible.len()) {
             let height = offsets[index + 1] - offsets[index];
             let line_span = body_span(&line, span);
             push(
                 line,
-                list_y + offsets[index] - offsets[first],
+                list_y + offsets[index] - offset,
                 height,
                 list_x,
                 line_span,
+                Some(list_view),
             );
         }
-        Some(BoardScroll {
-            viewport: list_view,
-            first,
-            max_first,
-            visible_rows: visible.len(),
+        Some(board_scroll(
+            list_view,
+            scale,
+            *offsets.last().unwrap(),
+            offset,
             actions,
-            scrollbar: board_scrollbar(list_view, scale, &offsets, first, max_first),
-        })
+            focused,
+        ))
     };
     let mut goal_footer = None;
     let inspector_scroll =
@@ -2551,7 +2648,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     layout_inspector(panel, header, rows, content, row_height, scale, &mut push);
                 if let Some((submit, footer)) = footer {
                     let span = (112. * scale).min(footer.width);
-                    push(submit, footer.y, row_height, footer.right() - span, span);
+                    push(
+                        submit,
+                        footer.y,
+                        row_height,
+                        footer.right() - span,
+                        span,
+                        None,
+                    );
                     goal_footer = Some(footer);
                 }
                 scroll
@@ -2570,15 +2674,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 } else {
                     back_width
                 } * fit;
-                push(vec![cell], row_y(row), row_height, left, span);
+                push(vec![cell], row_y(row), row_height, left, span, None);
                 left += span;
             }
-            let y = row_y(row) - 1.5 * scale;
             Rect::new(
                 x,
-                y,
+                editor_footer_y,
                 (w - 4. * scale).max(0.),
-                (bounds.bottom() - pad - y).max(0.),
+                (bounds.bottom() - pad - editor_footer_y).max(0.),
             )
         })
     });
@@ -2588,8 +2691,6 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         inspector_scroll,
         editor_footer,
         items,
-        first: list_scroll.as_ref().map_or(0, |scroll| scroll.first),
-        max_first: list_scroll.as_ref().map_or(0, |scroll| scroll.max_first),
         list_scroll,
         editor_session: panel.editor.as_ref().map(|editor| editor.session),
     }

@@ -460,7 +460,7 @@ impl DaedalusApp {
                     self.state.agent_board.focused = Some(daedalus_ui::agent_board::Action::Tab(
                         daedalus_ui::agent_board::Tab::Tasks,
                     ));
-                    self.state.agent_board.first = 0;
+                    self.state.agent_board.list_offset = 0.;
                 }
                 self.schedule_resize_flush();
             }

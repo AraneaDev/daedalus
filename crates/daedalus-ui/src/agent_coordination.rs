@@ -37,7 +37,7 @@ impl DaedalusApp {
         panel.visible = Some(true);
         panel.workspace_picker_return = None;
         panel.focused = Some(Action::Toggle);
-        panel.first = 0;
+        panel.list_offset = 0.;
         panel.refresh_at = None;
         self.request_redraw();
     }
@@ -48,7 +48,7 @@ impl DaedalusApp {
         if self.state.workspaces.len() < 2
             && let Some(first) = panel.workspace_picker_return.take()
         {
-            panel.first = first;
+            panel.list_offset = first;
             if matches!(
                 panel.focused,
                 Some(Action::WorkspacePicker | Action::ChooseWorkspace(_))
@@ -286,8 +286,8 @@ impl DaedalusApp {
                     && panel.write_view == Some((panel.tab, panel.details))
                 {
                     panel.details = Some(Details::Task(task.id));
-                    panel.details_first = 0;
-                    panel.first = 0;
+                    panel.inspector_offset = 0.;
+                    panel.list_offset = 0.;
                     panel.focused = Some(Action::CloseDetails);
                 }
             }
@@ -377,7 +377,7 @@ impl DaedalusApp {
                 if board.participants.is_empty() {
                     if matches!(panel.focused, Some(Action::TaskFilter | Action::Filter(_))) {
                         panel.focused = Some(Action::Tab(Tab::Tasks));
-                        panel.first = 0;
+                        panel.list_offset = 0.;
                     }
                     panel.task_filter_open = false;
                 } else if let Some(Action::Filter(Some(name))) = &panel.focused
@@ -396,7 +396,7 @@ impl DaedalusApp {
                     } else {
                         Action::TaskFilter
                     });
-                    panel.first = 0;
+                    panel.list_offset = 0.;
                 }
                 let latest = board.recent.last().map_or(0, |event| event.sequence);
                 let more_history = match &active {
@@ -430,7 +430,7 @@ impl DaedalusApp {
                         }
                         _ => Action::Tab(panel.tab),
                     });
-                    panel.first = 0;
+                    panel.list_offset = 0.;
                 }
                 panel.sync_attention_focus();
                 if checked {
@@ -508,7 +508,7 @@ impl DaedalusApp {
                         Action::Tab(panel.tab)
                     });
                 }
-                panel.first = 0;
+                panel.list_offset = 0.;
             }
             if same_selection
                 && matches!(
@@ -531,7 +531,7 @@ impl DaedalusApp {
                 let editor = Editor::follow_up(board, Some(&task), None);
                 panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
                 panel.editor = Some(editor);
-                panel.first = 0;
+                panel.list_offset = 0.;
             }
         }
         let queued_refresh = visible && panel.refresh_queued;
@@ -610,9 +610,9 @@ impl DaedalusApp {
         match action {
             Action::WorkspacePicker => {
                 if let Some(first) = panel.workspace_picker_return.take() {
-                    panel.first = first;
+                    panel.list_offset = first;
                 } else {
-                    panel.workspace_picker_return = Some(std::mem::take(&mut panel.first));
+                    panel.workspace_picker_return = Some(std::mem::take(&mut panel.list_offset));
                 }
                 panel.focused = Some(Action::WorkspacePicker);
             }
@@ -680,7 +680,7 @@ impl DaedalusApp {
                 };
                 panel.attention_return = None;
                 panel.tab = tab;
-                panel.first = 0;
+                panel.list_offset = 0.;
                 panel.details = None;
                 panel.plans.view = None;
                 panel.editor = None;
@@ -715,7 +715,7 @@ impl DaedalusApp {
                 panel.attention_return = None;
                 panel.tab = Tab::Inbox;
                 panel.focused = Some(Action::Tab(Tab::Inbox));
-                panel.first = 0;
+                panel.list_offset = 0.;
                 panel.details = None;
                 panel.plans.view = None;
                 panel.inbox_member = Some(name.clone());
@@ -815,7 +815,7 @@ impl DaedalusApp {
                             .map(|field| Action::Field(*field, editor.session)),
                     };
                     panel.editor = Some(editor);
-                    panel.first = 0;
+                    panel.list_offset = 0.;
                     if !panel.needs_review {
                         panel.error = None;
                     }
@@ -860,7 +860,7 @@ impl DaedalusApp {
                 let goal_editor =
                     closed_editor.is_some_and(|editor| editor.kind == EditorKind::NewGoal);
                 if !goal_editor {
-                    panel.first = 0;
+                    panel.list_offset = 0.;
                 }
                 if plan_editor && panel.plans.view.is_some() {
                     panel.focused = Some(back_action(panel));
@@ -919,7 +919,7 @@ impl DaedalusApp {
                             let panel = &mut self.state.agent_board;
                             if panel.editor_submitting() {
                                 panel.focused = Some(Action::CancelEdit);
-                                panel.first = 0;
+                                panel.list_offset = 0.;
                             }
                         }
                         Err(error) => {
@@ -931,7 +931,7 @@ impl DaedalusApp {
                                 // Picker focus would scroll back past the error.
                                 panel.focused = Some(Action::Submit);
                             }
-                            panel.first = usize::MAX;
+                            panel.list_offset = f32::MAX;
                         }
                     }
                 }
@@ -960,7 +960,7 @@ impl DaedalusApp {
                 panel.attention_return = None;
                 panel.filter = name;
                 panel.details = None;
-                panel.first = 0;
+                panel.list_offset = 0.;
             }
             Action::TaskDetails(task) => self.open_task_details(task),
             Action::ResultDetails(sequence) => self.open_result_details(sequence),
@@ -1089,12 +1089,11 @@ impl DaedalusApp {
                 (BoardScrollRegion::List, board.list_scroll.as_ref())
             };
             if let Some(scroll) = scroll {
-                let step = (scroll.visible_rows.saturating_sub(1).max(1)) as isize;
                 let next = match direction {
-                    NamedKey::Home => 0,
-                    NamedKey::End => scroll.max_first,
-                    NamedKey::PageUp => scroll.first.saturating_add_signed(-step),
-                    _ => scroll.first.saturating_add_signed(step),
+                    NamedKey::Home => 0.,
+                    NamedKey::End => scroll.max_offset,
+                    NamedKey::PageUp => scroll.offset - scroll.page_step(),
+                    _ => scroll.offset + scroll.page_step(),
                 };
                 self.scroll_agent_board(region, scroll, next);
                 return true;
@@ -1341,7 +1340,8 @@ impl DaedalusApp {
         let mut choices = Vec::new();
         let mut list = board.list_scroll.as_ref();
         for item in &board.items {
-            let position = (item.rect.x, item.rect.y);
+            let visible = item.visible_rect();
+            let position = (visible.x, visible.y);
             let inspector_back =
                 matches!(item.action, Some(Action::CloseDetails | Action::CancelEdit))
                     && board
@@ -1397,25 +1397,26 @@ impl DaedalusApp {
             (index + 1) % choices.len()
         };
         if let Some(scroll) = &board.inspector_scroll {
-            self.state.agent_board.details_first = scroll.first;
+            self.state.agent_board.inspector_offset = scroll.offset;
         }
-        self.focus_agent_board_with_anchor(choices[next].clone(), Some(board.first));
+        let anchor = board.list_scroll.as_ref().map(|scroll| scroll.offset);
+        self.focus_agent_board_with_anchor(choices[next].clone(), anchor);
     }
 
     pub(super) fn scroll_agent_board(
         &mut self,
         region: BoardScrollRegion,
         scroll: &agent_board::BoardScroll,
-        first: usize,
+        requested: f32,
     ) {
-        let first = first.min(scroll.max_first);
-        if first == scroll.first {
+        let offset = requested.clamp(0., scroll.max_offset);
+        if offset == scroll.offset {
             return;
         }
         let panel = &mut self.state.agent_board;
         let fallback = match region {
             BoardScrollRegion::Inspector => {
-                panel.details_first = first;
+                panel.inspector_offset = offset;
                 if panel
                     .editor
                     .as_ref()
@@ -1427,7 +1428,7 @@ impl DaedalusApp {
                 }
             }
             BoardScrollRegion::List => {
-                panel.first = first;
+                panel.list_offset = offset;
                 if panel.workspace_picker_return.is_some() {
                     Action::WorkspacePicker
                 } else if panel.editor.as_ref().is_some_and(|editor| {
@@ -1441,11 +1442,9 @@ impl DaedalusApp {
                 }
             }
         };
-        if panel
-            .focused
-            .as_ref()
-            .is_some_and(|action| scroll.actions.contains(action))
-        {
+        if panel.focused.as_ref().is_some_and(|action| {
+            scroll.actions.contains(action) && !scroll.keeps_focus(action, offset)
+        }) {
             panel.focused = Some(if scroll.actions.contains(&fallback) {
                 Action::Toggle
             } else {
@@ -1463,24 +1462,24 @@ impl DaedalusApp {
             .as_ref()
             .and_then(|board| board.inspector_scroll.as_ref())
         {
-            self.state.agent_board.details_first = scroll.first;
+            self.state.agent_board.inspector_offset = scroll.offset;
         }
         let anchor = board
             .as_ref()
             .and_then(|board| board.list_scroll.as_ref())
-            .map(|scroll| scroll.first);
+            .map(|scroll| scroll.offset);
         self.focus_agent_board_with_anchor(action, anchor);
     }
 
-    fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<usize>) {
+    fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<f32>) {
         close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
         if let Some(first) = anchor {
-            self.state.agent_board.first = first;
+            self.state.agent_board.list_offset = first;
         }
         if !matches!(action, Action::TaskFilter | Action::Filter(_))
             && std::mem::take(&mut self.state.agent_board.task_filter_open)
         {
-            self.state.agent_board.first = 0;
+            self.state.agent_board.list_offset = 0.;
         }
         if matches!(action, Action::Field(..)) {
             self.activate_agent_board(action);
@@ -1542,15 +1541,11 @@ impl DaedalusApp {
         {
             return None;
         }
-        let button = painted
-            .1
-            .items
-            .iter()
-            .find(|item| item.action.is_some() && item.rect.contains(x, y))?;
-        if !board
-            .items
-            .iter()
-            .any(|item| item.rect == button.rect && item.action == button.action)
+        let button = painted.1.action_at(x, y)?;
+        let current = board.action_at(x, y)?;
+        if current.rect != button.rect
+            || current.visible_rect() != button.visible_rect()
+            || current.action != button.action
         {
             return None;
         }

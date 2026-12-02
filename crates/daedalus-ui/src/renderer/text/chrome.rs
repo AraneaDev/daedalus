@@ -522,10 +522,10 @@ impl TextRenderer {
             }
 
             let clip = super::rect_to_bounds(list.viewport);
-            self.sidebar_glyph_clip = Some((first_glyph..self.toolbar_glyphs.len(), clip));
+            self.toolbar_glyph_clips
+                .push((first_glyph..self.toolbar_glyphs.len(), clip));
             for item in &mut self.chrome_items[first_text..] {
-                item.bounds.top = item.bounds.top.max(clip.top);
-                item.bounds.bottom = item.bounds.bottom.min(clip.bottom).max(item.bounds.top);
+                item.clip_to(clip);
             }
 
             let new_btn = cards.list.new_workspace;

@@ -72,8 +72,29 @@ impl TextRenderer {
     ) {
         self.build_workspace_toolbar(state, layout, theme);
         if let Some(board) = &layout.agent_board {
-            for item in &board.items {
-                self.board_label(item, state, theme, board.bounds.width);
+            for batch in board.items.chunk_by(|a, b| a.clip == b.clip) {
+                let first_text = self.chrome_items.len();
+                let first_glyph = self.toolbar_glyphs.len();
+                let first_icon = self.board_icon_quads.len();
+                for item in batch {
+                    self.board_label(item, state, theme, board.bounds.width);
+                }
+                if let Some(viewport) = batch[0].clip {
+                    let clip = super::rect_to_bounds(viewport);
+                    for item in &mut self.chrome_items[first_text..] {
+                        item.clip_to(clip);
+                    }
+                    if first_glyph < self.toolbar_glyphs.len() {
+                        self.toolbar_glyph_clips
+                            .push((first_glyph..self.toolbar_glyphs.len(), clip));
+                    }
+                    for quad in &mut self.board_icon_quads[first_icon..] {
+                        let [x, y, width, height] = quad.rect;
+                        quad.rect = crate::layout::Rect::new(x, y, width, height)
+                            .intersection(viewport)
+                            .map_or([0.; 4], |rect| [rect.x, rect.y, rect.width, rect.height]);
+                    }
+                }
             }
         }
     }
@@ -810,6 +831,7 @@ mod tests {
             {
                 renderer.board_label(
                     &Item {
+                        clip: None,
                         rect: Rect::new(8., index as f32 * 32., width, 29.),
                         label: label.into(),
                         description: None,
@@ -876,6 +898,7 @@ mod tests {
         let mut label = |width, text: &str, action, appearance| {
             renderer.board_label(
                 &Item {
+                    clip: None,
                     rect: Rect::new(8., 0., width, 29.),
                     label: text.into(),
                     description: None,
@@ -932,6 +955,7 @@ mod tests {
         let theme = Theme::dark();
         let state = AppState::new();
         let context = Item {
+            clip: None,
             rect: Rect::new(0., 0., 172., 88.),
             label: "Orchestrator · release-coordination-lead · Online".into(),
             description: None,
@@ -969,6 +993,7 @@ mod tests {
         let theme = Theme::dark();
         let state = AppState::new();
         let explanation = Item {
+            clip: None,
             rect: Rect::new(0., 0., 300., 40.),
             label: "Finish or cancel this participant’s assignments before removing them.".into(),
             description: None,
@@ -1002,6 +1027,7 @@ mod tests {
         let theme = Theme::dark();
         let state = AppState::new();
         let mut tab = Item {
+            clip: None,
             rect: Rect::new(0., 0., 200., 29.),
             label: "Participants".into(),
             description: None,

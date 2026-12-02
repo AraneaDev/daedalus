@@ -49,8 +49,6 @@ const FALLBACK_PANE_ROWS: u16 = 36;
 enum ScrollTarget {
     Presets,
     Settings,
-    AgentBoard,
-    AgentBoardInspector,
     Recipients,
     LocalApproval,
     Actions,
@@ -1284,28 +1282,18 @@ impl DaedalusApp {
                     bounds.contains(self.pointer.position.0, self.pointer.position.1)
                 })
             });
-            let (region, scroll, target) = if let Some(scroll) = inspector {
-                (
-                    BoardScrollRegion::Inspector,
-                    Some(scroll),
-                    ScrollTarget::AgentBoardInspector,
-                )
+            let (region, scroll) = if let Some(scroll) = inspector {
+                (BoardScrollRegion::Inspector, Some(scroll))
             } else {
-                (
-                    BoardScrollRegion::List,
-                    board.list_scroll.as_ref(),
-                    ScrollTarget::AgentBoard,
-                )
+                (BoardScrollRegion::List, board.list_scroll.as_ref())
             };
-            let steps = self.wheel_scroll.steps(target, delta, 24. * scale_factor);
-            if steps != 0
-                && let Some(scroll) = scroll
-            {
-                self.scroll_agent_board(
-                    region,
-                    scroll,
-                    scroll.first.saturating_add_signed(steps.saturating_neg()),
-                );
+            self.wheel_scroll = WheelScroll::default();
+            if let Some(scroll) = scroll {
+                let distance = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 24.,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
+                };
+                self.scroll_agent_board(region, scroll, scroll.offset - distance);
             }
             return;
         }

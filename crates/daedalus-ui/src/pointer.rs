@@ -525,12 +525,7 @@ impl DaedalusApp {
             .agent_board
             .as_ref()
             .filter(|_| viewport_available)
-            .and_then(|board| {
-                board
-                    .items
-                    .iter()
-                    .find(|item| item.action.is_some() && item.rect.contains(x, y))
-            });
+            .and_then(|board| board.action_at(x, y));
         let approval = board_action
             .filter(|item| item.appearance == Appearance::Approval)
             .and_then(|item| item.action.clone());
@@ -809,11 +804,7 @@ impl DaedalusApp {
         let travel = track.height - thumb.height;
         if travel > 0. {
             let fraction = ((y - track.y - grab) / travel).clamp(0., 1.);
-            self.scroll_agent_board(
-                region,
-                scroll,
-                (fraction * scroll.max_first as f32).round() as usize,
-            );
+            self.scroll_agent_board(region, scroll, fraction * scroll.max_offset);
         }
         true
     }

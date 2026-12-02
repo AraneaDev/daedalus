@@ -597,6 +597,12 @@ printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..3
 xdotool windowsize --sync "$window" 1560 1020
 settings_control "Refresh board" activate
 settings_control "Review the full release log" activate
+settings_control "Task details"
+xdotool windowsize --sync "$window" 564 720
+settings_control "Back" focus
+xdotool key Home
+xdotool mousemove --window "$window" 282 410 click 5
+capture agent-board-inspector-partial 564x720+0+0
 xdotool windowsize --sync "$window" 562 720
 xdotool key End
 settings_control "Approve"

@@ -71,7 +71,7 @@ pub(super) fn append(
             .iter()
             .find(|item| matches!(item.appearance, Appearance::BoardFeedback { .. }))
         {
-            feedback.set_bounds(bounds(item.rect));
+            feedback.set_bounds(bounds(item.visible_rect()));
         }
         node.push_child(BOARD_FEEDBACK);
         nodes.push((BOARD_FEEDBACK, feedback));
@@ -120,7 +120,7 @@ pub(super) fn append(
                     let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
                     editable_field(field.label(), value, run, selection, nodes)
                 };
-                child.set_bounds(bounds(item.rect));
+                child.set_bounds(bounds(item.visible_rect()));
                 child.add_action(AccessAction::Focus);
                 if item.action == state.agent_board.focused {
                     focus = Some(id);
@@ -169,7 +169,7 @@ pub(super) fn append(
                 },
                 item.label.clone(),
             );
-            child.set_bounds(bounds(item.rect));
+            child.set_bounds(bounds(item.visible_rect()));
             if matches!(item.appearance, Appearance::ActivityStatus { .. }) {
                 child.set_live(Live::Polite);
             }

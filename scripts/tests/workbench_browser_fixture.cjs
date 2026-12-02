@@ -10100,15 +10100,20 @@ test("Agent Board scrolls the task list independently of its inspector", async (
 });
 
 test("Agent Board keeps Back visible while reading a long task brief", async (t) => {
-  const { page, state } = await start(t);
+  const { page, state } = await start(t, userWorkspace, undefined,
+    { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.emulateMedia({ colorScheme: "dark" });
   const task = {
     id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
-    goal: "Review the deployment notes", done_when: "Check each deployment note in the release log. ".repeat(110),
+    goal: "Review the full release log", done_when: "Check each deployment note in the release log. ".repeat(35),
     artifacts: ["tests/report.txt"], claimed: false,
   };
+  state.board.participants = ["lead", "reviewer"].map((name, i) => ({
+    name, pane: i ? secondPane : fixture.pane, online: true,
+  }));
+  state.board.orchestrator = "lead";
   state.board.proposals = [task];
-  await page.setViewportSize({ width: 375, height: 480 });
+  await page.setViewportSize({ width: 376, height: 480 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const opener = board.getByRole("button", { name: task.goal, exact: true });
@@ -10117,6 +10122,15 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
   const approve = details.getByRole("button", { name: "Approve task", exact: true });
   assert((await approve.boundingBox()).y > 480);
+  const backTop = (await back.boundingBox()).y;
+  const inlineBounds = await details.boundingBox();
+  await page.mouse.move(inlineBounds.x + inlineBounds.width / 2, inlineBounds.y + 110);
+  await page.mouse.wheel(0, 24);
+  await page.waitForFunction(() => document.getElementById("board-detail").scrollTop > 0);
+  assert.equal(await details.evaluate((node) => node.scrollTop), 24);
+  assert.equal((await back.boundingBox()).y, backTop);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-partial.png") });
   await approve.scrollIntoViewIfNeeded();
   assert(await details.evaluate((node) => node.scrollTop > 0));
   const bounds = await back.boundingBox();
@@ -10125,7 +10139,6 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
     const rect = node.getBoundingClientRect();
     return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   }));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-back.png") });
   await back.click();
   await details.waitFor({ state: "hidden" });

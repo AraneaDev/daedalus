@@ -29,8 +29,8 @@ impl DaedalusApp {
             panel.attention_return = None;
         }
         panel.details = Some(Details::Task(task));
-        panel.details_first = 0;
-        panel.first = 0;
+        panel.inspector_offset = 0.;
+        panel.list_offset = 0.;
         panel.focused = Some(Action::CloseDetails);
     }
 
@@ -38,8 +38,8 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         panel.attention_return = None;
         panel.details = Some(Details::Result(sequence));
-        panel.details_first = 0;
-        panel.first = 0;
+        panel.inspector_offset = 0.;
+        panel.list_offset = 0.;
         panel.focused = Some(Action::CloseDetails);
     }
 
@@ -47,8 +47,8 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         if let Some(Details::Cancel { task, .. }) = panel.details {
             panel.details = Some(Details::Task(task));
-            panel.details_first = 0;
-            panel.first = 0;
+            panel.inspector_offset = 0.;
+            panel.list_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         } else {
             panel.dismiss_details(true);
@@ -67,8 +67,8 @@ impl DaedalusApp {
                 redispatch,
                 stage,
             });
-            panel.details_first = 0;
-            panel.first = 0;
+            panel.inspector_offset = 0.;
+            panel.list_offset = 0.;
             panel.focused = Some(Action::CloseDetails);
         }
     }
@@ -110,7 +110,7 @@ impl DaedalusApp {
             );
             panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
             panel.editor = Some(editor);
-            panel.first = 0;
+            panel.list_offset = 0.;
         }
     }
 }

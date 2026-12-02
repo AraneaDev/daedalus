@@ -635,7 +635,7 @@ impl GpuRenderer {
         let frame_quads::PreparedQuads {
             mut quads,
             mut base_quad_count,
-            sidebar_clip,
+            clips,
         } = collect_prepared_quads(
             state,
             layout,
@@ -710,10 +710,10 @@ impl GpuRenderer {
                 multiview_mask: None,
             });
 
-            // Keep card outlines and icons intact as they pass behind the rail header.
-            if let Some((range, clip)) = sidebar_clip {
+            let mut first = 0;
+            for (range, clip) in clips {
                 self.quad_pipeline
-                    .render_range(&mut render_pass, 0..range.start);
+                    .render_range(&mut render_pass, first..range.start);
                 if let Some(bounds) = clip.intersection(Rect::new(0., 0., screen_w, screen_h)) {
                     let x = bounds.x.floor() as u32;
                     let y = bounds.y.floor() as u32;
@@ -727,12 +727,10 @@ impl GpuRenderer {
                         .render_range(&mut render_pass, range.clone());
                     render_pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
                 }
-                self.quad_pipeline
-                    .render_range(&mut render_pass, range.end..base_quad_count);
-            } else {
-                self.quad_pipeline
-                    .render_range(&mut render_pass, 0..base_quad_count);
+                first = range.end;
             }
+            self.quad_pipeline
+                .render_range(&mut render_pass, first..base_quad_count);
 
             // Pass 2: base text (terminal rows + UI chrome)
             self.text_renderer.render_base(&mut render_pass);

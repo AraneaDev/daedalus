@@ -60,7 +60,7 @@ pub fn collect_quads(
 pub(super) struct PreparedQuads {
     pub quads: Vec<QuadInstance>,
     pub base_quad_count: u32,
-    pub sidebar_clip: Option<(std::ops::Range<u32>, Rect)>,
+    pub clips: Vec<(std::ops::Range<u32>, Rect)>,
 }
 
 pub(super) fn collect_prepared_quads(
@@ -75,7 +75,8 @@ pub(super) fn collect_prepared_quads(
     let border_w = s.round().max(1.0);
     let mut quads = Vec::with_capacity(256);
 
-    let sidebar_clip = layout.sidebar.zip(cards).and_then(|(sidebar, cards)| {
+    let mut clips = Vec::new();
+    if let Some(clip) = layout.sidebar.zip(cards).and_then(|(sidebar, cards)| {
         let rows = collect_sidebar_quads(&mut quads, state, sidebar, theme, s, border_w, cards);
         let viewport = cards.list.viewport;
         let partial = cards
@@ -89,7 +90,9 @@ pub(super) fn collect_prepared_quads(
                 .last()
                 .is_some_and(|rect| rect.bottom() > viewport.bottom());
         (!rows.is_empty() && partial).then_some((rows, viewport))
-    });
+    }) {
+        clips.push(clip);
+    }
 
     if let Some(toggle) = layout.sidebar_toggle {
         quads.push(QuadInstance::new(toggle, theme.bg_sidebar));
@@ -397,8 +400,16 @@ pub(super) fn collect_prepared_quads(
                 theme.border_unfocused,
             ));
         }
-        for item in &board.items {
-            paint_board_item(&mut quads, item);
+        for batch in board.items.chunk_by(|a, b| a.clip == b.clip) {
+            let start = quads.len() as u32;
+            for item in batch {
+                paint_board_item(&mut quads, item);
+            }
+            if let Some(clip) = batch[0].clip
+                && (quads.len() as u32) > start
+            {
+                clips.push((start..quads.len() as u32, clip));
+            }
         }
         for (track, thumb) in [board.list_scroll.as_ref(), board.inspector_scroll.as_ref()]
             .into_iter()
@@ -463,7 +474,7 @@ pub(super) fn collect_prepared_quads(
     PreparedQuads {
         quads,
         base_quad_count,
-        sidebar_clip,
+        clips,
     }
 }
 

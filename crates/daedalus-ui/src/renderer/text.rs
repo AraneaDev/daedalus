@@ -224,6 +224,13 @@ struct ChromeTextItem {
     default_color: GlyphonColor,
 }
 
+impl ChromeTextItem {
+    fn clip_to(&mut self, clip: TextBounds) {
+        self.bounds.top = self.bounds.top.max(clip.top);
+        self.bounds.bottom = self.bounds.bottom.min(clip.bottom).max(self.bounds.top);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ChromeLineSpec<'a> {
     text: &'a str,
@@ -263,7 +270,7 @@ pub struct TextRenderer {
     chrome_items: Vec<ChromeTextItem>,
     pub(super) board_icon_quads: Vec<super::QuadInstance>,
     toolbar_glyphs: Vec<glyphon::CustomGlyph>,
-    sidebar_glyph_clip: Option<(std::ops::Range<usize>, TextBounds)>,
+    toolbar_glyph_clips: Vec<(std::ops::Range<usize>, TextBounds)>,
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
@@ -332,7 +339,7 @@ impl TextRenderer {
             chrome_items: Vec::new(),
             board_icon_quads: Vec::new(),
             toolbar_glyphs: Vec::new(),
-            sidebar_glyph_clip: None,
+            toolbar_glyph_clips: Vec::new(),
             toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
             modal_glyphs: Vec::new(),
@@ -449,7 +456,7 @@ impl TextRenderer {
         self.chrome_items.clear();
         self.board_icon_quads.clear();
         self.toolbar_glyphs.clear();
-        self.sidebar_glyph_clip = None;
+        self.toolbar_glyph_clips.clear();
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);
@@ -601,23 +608,33 @@ impl TextRenderer {
             right: i32::MAX,
             bottom: i32::MAX,
         };
-        let (sidebar, clip) = self.sidebar_glyph_clip.clone().unwrap_or((0..0, unbounded));
-        for (glyphs, bounds) in [
-            (&self.toolbar_glyphs[..sidebar.start], unbounded),
-            (&self.toolbar_glyphs[sidebar.clone()], clip),
-            (&self.toolbar_glyphs[sidebar.end..], unbounded),
-        ] {
-            if !glyphs.is_empty() {
-                base_areas.push(TextArea {
-                    buffer: &self.toolbar_glyph_buffer,
-                    left: 0.,
-                    top: 0.,
-                    scale: 1.,
-                    bounds,
-                    default_color: default_fg,
-                    custom_glyphs: glyphs,
-                });
+        let mut first = 0;
+        for (range, bounds) in self
+            .toolbar_glyph_clips
+            .iter()
+            .cloned()
+            .chain(std::iter::once((
+                self.toolbar_glyphs.len()..self.toolbar_glyphs.len(),
+                unbounded,
+            )))
+        {
+            for (glyphs, bounds) in [
+                (&self.toolbar_glyphs[first..range.start], unbounded),
+                (&self.toolbar_glyphs[range.clone()], bounds),
+            ] {
+                if !glyphs.is_empty() {
+                    base_areas.push(TextArea {
+                        buffer: &self.toolbar_glyph_buffer,
+                        left: 0.,
+                        top: 0.,
+                        scale: 1.,
+                        bounds,
+                        default_color: default_fg,
+                        custom_glyphs: glyphs,
+                    });
+                }
             }
+            first = range.end;
         }
 
         if let Err(err) = self.base_renderer.prepare_with_custom(

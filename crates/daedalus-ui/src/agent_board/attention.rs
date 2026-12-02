@@ -96,7 +96,7 @@ impl AgentBoard {
             && target.current_action(self).is_none()
         {
             self.focused = Some(Action::Tab(Tab::Tasks));
-            self.first = 0;
+            self.list_offset = 0.;
         }
     }
 
@@ -105,7 +105,7 @@ impl AgentBoard {
             return false;
         };
         self.focused = Some(Action::Attention(target));
-        self.first = 0;
+        self.list_offset = 0.;
         self.sync_attention_focus();
         true
     }

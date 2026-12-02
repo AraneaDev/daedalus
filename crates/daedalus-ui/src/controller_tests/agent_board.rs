@@ -860,11 +860,12 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert!(
         page.items
             .iter()
-            .all(|item| item.rect.bottom() <= track.bottom())
+            .all(|item| item.visible_rect().bottom() <= track.bottom())
     );
-    w.app.state.agent_board.first = page.max_first;
+    let max_offset = page.list_scroll.unwrap().max_offset;
+    w.app.state.agent_board.list_offset = max_offset;
     let end = short(&w);
-    assert_eq!(end.first, page.max_first);
+    assert_eq!(end.list_scroll.as_ref().unwrap().offset, max_offset);
     let (end_track, end_thumb) = end.list_scroll.as_ref().unwrap().scrollbar.unwrap();
     assert_eq!(track, end_track);
     assert!(end_thumb.y > thumb.y);
@@ -876,7 +877,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             .iter()
             .any(|item| item.action == w.app.state.agent_board.focused)
     );
-    w.app.state.agent_board.first = 0;
+    w.app.state.agent_board.list_offset = 0.;
     click(&mut w.app, "Refresh inbox");
     assert!(matches!(
         w.command(),
@@ -2826,8 +2827,8 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
                 .rect
         };
         let scroll = top.inspector_scroll.as_ref().unwrap();
-        assert!(scroll.max_first > 0 && scroll.scrollbar.is_some());
-        assert_eq!(scroll.first, 0);
+        assert!(scroll.max_offset > 0. && scroll.scrollbar.is_some());
+        assert_eq!(scroll.offset, 0.);
         let prose = top
             .items
             .iter()
@@ -2863,13 +2864,31 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
             );
         }
         w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
+        w.app.scroll_at(
+            Some(metrics),
+            MouseScrollDelta::PixelDelta((0., -6.).into()),
+        );
+        let partially_scrolled = w.app.layout_for(metrics).agent_board.unwrap();
+        assert_eq!(
+            partially_scrolled.inspector_scroll.as_ref().unwrap().offset,
+            6.
+        );
+        assert_eq!(
+            partially_scrolled
+                .list_scroll
+                .as_ref()
+                .map(|scroll| scroll.offset),
+            top.list_scroll.as_ref().map(|scroll| scroll.offset),
+        );
+        assert_eq!(back(&partially_scrolled), back(&top));
         w.app
             .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1000.));
         let bottom = w.app.layout_for(metrics).agent_board.unwrap();
         let scrolled = bottom.inspector_scroll.as_ref().unwrap();
-        assert_eq!(scrolled.first, scrolled.max_first);
+        assert_eq!(scrolled.offset, scrolled.max_offset);
         assert_eq!(
-            bottom.first, top.first,
+            bottom.list_scroll.as_ref().map(|scroll| scroll.offset),
+            top.list_scroll.as_ref().map(|scroll| scroll.offset),
             "scrolling the inspector leaves the task list in place"
         );
         assert_eq!(back(&top), back(&bottom));
@@ -2887,7 +2906,7 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
         w.app.move_pointer(x, track.y + 1., Some(metrics));
         w.app.handle_left_mouse_up();
         let dragged = w.app.layout_for(metrics).agent_board.unwrap();
-        assert_eq!(dragged.inspector_scroll.unwrap().first, 0);
+        assert_eq!(dragged.inspector_scroll.unwrap().offset, 0.);
         w.app.focus_agent_board(Action::Approve(proposal.id));
         let focused = w.app.layout_for(metrics).agent_board.unwrap();
         assert!(
@@ -3504,26 +3523,30 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     assert!(footer.bottom() >= submit.bottom() && footer.bottom() <= bounds.bottom());
     let mut reached = Vec::new();
     w.app.focus_agent_board(Action::CancelEdit);
-    for page in 0..=first.max_first {
-        w.app.state.agent_board.first = page;
+    loop {
         let current = layout(&w.app.state, bounds, 2.);
+        let scroll = current.list_scroll.as_ref().unwrap();
         assert_eq!(action_bounds(&current, Action::Submit), submit);
         assert_eq!(action_bounds(&current, Action::CancelEdit), cancel);
         assert_eq!(current.editor_footer, Some(footer));
         for item in current.items {
             if !matches!(item.action, Some(Action::Submit | Action::CancelEdit)) {
-                assert!(item.rect.bottom() <= footer.y);
+                assert!(item.visible_rect().bottom() <= footer.y);
             }
-            assert!(item.rect.bottom() <= bounds.bottom());
+            assert!(item.visible_rect().bottom() <= bounds.bottom());
             reached.extend(item.action);
         }
+        if scroll.offset >= scroll.max_offset {
+            break;
+        }
+        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
     }
     assert!(reached.contains(&Action::Field(Field::Result, session)));
     assert!(reached.contains(&Action::SetOutcome(
         daedalus_proto::agent_bus::Outcome::Blocked
     )));
     assert!(reached.contains(&Action::Submit));
-    w.app.state.agent_board.first = 0;
+    w.app.state.agent_board.list_offset = 0.;
     w.app.activate_agent_board(Action::Submit);
     let invalid = layout(&w.app.state, bounds, 2.);
     assert!(
@@ -3567,8 +3590,8 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         cell: (16., 36.),
     };
     let first = w.app.layout_for(metrics).agent_board.unwrap();
-    assert!(first.max_first > 1);
     let scroll = first.list_scroll.as_ref().unwrap();
+    assert!(scroll.max_offset > 32.);
     let last = scroll
         .actions
         .iter()
@@ -3590,16 +3613,16 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
             .iter()
             .any(|item| item.action.as_ref() == Some(&last))
     );
-    assert!(focused.first > first.first);
+    assert!(focused.list_scroll.as_ref().unwrap().offset > scroll.offset);
 
     use winit::event::MouseScrollDelta;
     w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
-    for (delta, expected) in [(1000., 0), (-1000., first.max_first)] {
+    for (delta, expected) in [(1000., 0.), (-1000., scroll.max_offset)] {
         w.app
             .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., delta));
         let landed = w.app.layout_for(metrics).agent_board.unwrap();
         assert!(is_visible(&w.app.state));
-        assert_eq!(landed.first, expected);
+        assert_eq!(landed.list_scroll.as_ref().unwrap().offset, expected);
         assert!(landed.list_scroll.as_ref().unwrap().scrollbar.is_some());
         assert!(
             !landed
@@ -3609,6 +3632,95 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
         );
         assert!(landed.items.iter().any(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused));
     }
+}
+
+#[test]
+fn agent_board_list_moves_on_a_subrow_trackpad_delta() {
+    use winit::event::MouseScrollDelta;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board trackpad scrolling");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let proposals = (0..20)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: format!("Review change {index}"),
+            done_when: "Checks pass".into(),
+            artifacts: vec![],
+            claimed: false,
+        })
+        .collect();
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals,
+            ..Default::default()
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (1200, 500).into(),
+        scale_factor: 1.5,
+        cell: (12., 24.),
+    };
+    let start = w.app.layout_for(metrics).agent_board.unwrap();
+    let scroll = start.list_scroll.as_ref().unwrap();
+    assert!(scroll.scrollbar.is_some());
+    let action = start
+        .items
+        .iter()
+        .filter(|item| item.rect.y >= scroll.viewport.y + 6.)
+        .filter_map(|item| item.action.as_ref())
+        .find(|action| scroll.actions.contains(action))
+        .unwrap()
+        .clone();
+    let action_top = |board: &daedalus_ui::agent_board::BoardLayout| {
+        board
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+            .unwrap()
+            .rect
+            .y
+    };
+    w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
+    w.app.scroll_at(
+        Some(metrics),
+        MouseScrollDelta::PixelDelta((0., -6.).into()),
+    );
+    let moved = w.app.layout_for(metrics).agent_board.unwrap();
+    assert_eq!(action_top(&moved), action_top(&start) - 6.);
+
+    let distance = action_top(&start) - scroll.viewport.y;
+    w.app.scroll_at(
+        Some(metrics),
+        MouseScrollDelta::PixelDelta((0., -f64::from(distance)).into()),
+    );
+    let clipped = w.app.layout_for(metrics).agent_board.unwrap();
+    let item = clipped
+        .items
+        .iter()
+        .find(|item| item.action.as_ref() == Some(&action))
+        .unwrap();
+    let visible = item.visible_rect();
+    let x = visible.x + visible.width / 2.;
+    assert_eq!(item.rect.y, scroll.viewport.y - 6.);
+    assert_eq!(visible.y, scroll.viewport.y);
+    assert_ne!(
+        clipped
+            .action_at(x, visible.y - 3.)
+            .and_then(|item| item.action.as_ref()),
+        Some(&action)
+    );
+    assert_eq!(
+        clipped
+            .action_at(x, visible.y + 3.)
+            .and_then(|item| item.action.as_ref()),
+        Some(&action)
+    );
 }
 
 #[test]
