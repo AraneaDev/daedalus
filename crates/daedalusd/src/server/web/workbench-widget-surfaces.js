@@ -19,6 +19,7 @@ function createWidgetSurfaces({
   let settingsOutputOwner;
   const progressMessage = "Running widget action…";
   const compact = matchMedia("(min-width: 781px) and (not (pointer: coarse))");
+  const forcedColors = matchMedia("(forced-colors: active)");
   const more = button("More widgets", () => openPinnedWidgetSettings(null, more));
   more.className = "widget-strip-more";
   more.setAttribute("aria-haspopup", "dialog");
@@ -30,6 +31,7 @@ function createWidgetSurfaces({
     notices.style.setProperty("--workbench-footer-height", footer.offsetHeight + "px");
   }).observe(footer);
   compact.addEventListener("change", layoutPinnedWidgets);
+  forcedColors.addEventListener("change", layoutPinnedWidgets);
   document.addEventListener("workbench:workspace", syncWidgetActionProgress);
   document.addEventListener("workbench:pane", syncWidgetActionProgress);
   byId("settings").addEventListener("close", syncWidgetActionProgress);
@@ -151,7 +153,7 @@ function createWidgetSurfaces({
       visible = overflow ? capacity - 1 : cards.length;
       const slots = cards.slice(0, visible).map((card) => ({
         card, width: minimum, preferred: Number(card.dataset.preferredWidth) || 0,
-        full: Number(card.dataset.composedWidth) || 0,
+        full: Number(forcedColors.matches ? card.dataset.forcedComposedWidth : card.dataset.composedWidth) || 0,
       }));
       if (overflow) slots.push({ card: more, width: minimum, preferred: 0, full: 0 });
       let spare = Math.max(0, room - slots.length * minimum - (slots.length - 1) * gap);
@@ -264,7 +266,7 @@ function createWidgetSurfaces({
     let statusShown = !elements.some(({ kind }) => kind === "status");
     if (statusShown) {
       const status = renderWidgetResult(result, presentation, !openDetails);
-      if (elements.length && openDetails) sizeWidgetCell(status, presentation === "light" ? "" : "0".repeat(18), 24);
+      if (openDetails) sizeWidgetStatusCell(status, presentation);
       card.append(status);
     }
     const handled = new Set();
@@ -292,8 +294,7 @@ function createWidgetSurfaces({
         }
         case "status": {
           const status = renderWidgetResult(result, presentation, !openDetails && !statusShown);
-          const statusAllowance = presentation === "light" ? "" : "0".repeat(18);
-          sizeWidgetCell(status, statusAllowance, 24);
+          sizeWidgetStatusCell(status, presentation);
           card.append(status);
           statusShown = true;
           break;
@@ -312,10 +313,14 @@ function createWidgetSurfaces({
       const inset = { compact: 4, spacious: 9 }[card.dataset.density] ?? 6;
       const gap = { compact: 2, spacious: 5 }[card.dataset.density] ?? 3;
       const cells = [...card.children].filter((child) => child.classList.contains("widget-strip-cell"));
-      card.dataset.composedWidth = String(cells.reduce((width, child) => width + gap + Math.max(
-        parseFloat(child.style.getPropertyValue("--widget-cell-min")),
-        parseFloat(child.style.getPropertyValue("--widget-cell-ink-width")) + 2 * inset,
-      ), gap));
+      const composedWidth = (withForcedColors) => cells.reduce((width, cell) => {
+        const minimum = parseFloat(cell.style.getPropertyValue("--widget-cell-min"));
+        const ink = (withForcedColors && cell.style.getPropertyValue("--widget-cell-forced-ink-width"))
+          || cell.style.getPropertyValue("--widget-cell-ink-width");
+        return width + gap + Math.max(minimum, parseFloat(ink) + 2 * inset);
+      }, gap);
+      card.dataset.composedWidth = String(composedWidth(false));
+      card.dataset.forcedComposedWidth = String(composedWidth(true));
       const shortcut = widgetStripDetails(name, openDetails);
       fillWidgetChip(shortcut, {
         name, icon: display.icon, result, presentation,
@@ -387,6 +392,14 @@ function createWidgetSurfaces({
     node.classList.add("widget-strip-cell");
     node.style.setProperty("--widget-cell-ink-width", Array.from(text).length * 9 + "px");
     node.style.setProperty("--widget-cell-min", minimum + "px");
+  }
+
+  function sizeWidgetStatusCell(node, presentation) {
+    const statusAllowance = "0".repeat(18);
+    sizeWidgetCell(node, presentation === "light" ? "" : statusAllowance, 24);
+    if (presentation === "light") {
+      node.style.setProperty("--widget-cell-forced-ink-width", statusAllowance.length * 9 + "px");
+    }
   }
 
   function prependWidgetIcon(label, icon) {

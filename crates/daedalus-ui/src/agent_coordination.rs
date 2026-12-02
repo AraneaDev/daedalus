@@ -714,7 +714,7 @@ impl DaedalusApp {
                 }
                 panel.attention_return = None;
                 panel.tab = Tab::Inbox;
-                panel.focused = Some(Action::Tab(Tab::Inbox));
+                panel.focused = Some(Action::RefreshInbox(name.clone()));
                 panel.list_offset = 0.;
                 panel.details = None;
                 panel.plans.view = None;

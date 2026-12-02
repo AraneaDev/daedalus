@@ -4197,6 +4197,54 @@ test("write recovery does not replay when its workspace state read fails", async
   } finally { await page.unrouteAll({ behavior: "wait" }); }
 });
 
+test("light-only composed widgets keep their status and Details icon readable in forced colors", async (t) => {
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = ["explicit", "implicit"].map((id) => ({
+      id, name: id + " checks", pinned: true,
+      definition: {
+        sources: [], rules: [], actions: [],
+        display: {
+          appearance: { status: "light" },
+          elements: [
+            { kind: "label", text: id + " checks" },
+            ...(id === "explicit" ? [{ kind: "status" }] : []),
+          ],
+        },
+      },
+    }));
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor,
+      result: rpc("WidgetResults", ["explicit", "implicit"].map((id) => ({
+        id, result: { label: "Needs review", level: "error", details: [] },
+      }))),
+    } }));
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const strip = page.getByRole("region", { name: "Pinned widgets" });
+  const cards = strip.locator("article");
+  await cards.last().waitFor();
+  for (const colorScheme of ["dark", "light"]) {
+    await page.emulateMedia({ colorScheme, forcedColors: "active" });
+    await page.waitForFunction(() => [...document.querySelectorAll("#pinned-widgets > article")].every((card) =>
+      card.querySelector(".widget-result:not([hidden])")?.clientWidth > 100));
+    assert.equal(await strip.evaluate((node) => node.offsetHeight), 34);
+    for (const card of await cards.all()) {
+      const detail = card.locator(".widget-strip-detail-icon");
+      assert(await detail.evaluate((node) => {
+        const icon = getComputedStyle(node, "::before");
+        return icon.forcedColorAdjust === "none" && icon.backgroundColor === getComputedStyle(node).color;
+      }));
+      const status = card.locator(".widget-result").getByText("Error · Needs review", { exact: true });
+      assert(await status.evaluate((node) => node.clientWidth >= node.scrollWidth && node.clientWidth > 0));
+    }
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) await strip.screenshot({ path: join(capture, "browser-widget-forced-colors-" + colorScheme + ".png") });
+  }
+  await page.emulateMedia({ forcedColors: "none" });
+  await page.waitForFunction(() => [...document.querySelectorAll("#pinned-widgets > article")].every((card) =>
+    card.querySelector(".widget-result:not([hidden])")?.clientWidth === 24));
+});
+
 test("custom widget strip and preview honor appearance and keep configured actions", async (t) => {
   const definition = (display, label = "Run tests") => ({
     sources: [], rules: [], actions: [{ id: "run", label, kind: "diff" }], display,
@@ -5024,10 +5072,10 @@ test("long live widget previews preserve the editor form and Save action", async
 
 test("Settings and Sharing keep full-size fields and actions on wide touch screens", async (t) => {
   const { page } = await start(t);
+  await page.setViewportSize({ width: 900, height: 720 });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
-  await page.setViewportSize({ width: 900, height: 720 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const targets = async (selectors) => {
@@ -10821,6 +10869,39 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-activity-retry.png") });
 });
 
+test("Agent Board opening an Inbox reveals the thread below a long roster", async (t) => {
+  const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  state.board.orchestrator = "member-1";
+  state.board.participants = Array.from({ length: 25 }, (_, index) => ({
+    name: "member-" + (index + 1), pane: fixture.pane, online: true,
+  }));
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  const choice = inbox.getByRole("button", { name: "Open inbox · member-2", exact: true });
+  await choice.press("Enter");
+  const heading = inbox.getByRole("heading", { name: "Inbox for member-2", exact: true });
+  const status = inbox.getByRole("status");
+  await status.getByText("No messages or tasks in this inbox.").waitFor();
+  assert(await heading.evaluate((node) => {
+    const scrollport = node.closest("#board-destinations").getBoundingClientRect();
+    const { top, bottom } = node.parentElement.getBoundingClientRect();
+    return node === document.activeElement && top >= scrollport.top - 1 && bottom <= scrollport.bottom;
+  }));
+  assert.equal(await choice.getAttribute("aria-current"), "true");
+  assert(await status.evaluate((node) => node.getBoundingClientRect().bottom <=
+    node.closest("#board-destinations").getBoundingClientRect().bottom));
+  assert(await board.getByRole("heading", { name: "Agent Board", exact: true })
+    .evaluate((node) => node.getBoundingClientRect().top >= 0));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inbox-reveal.png") });
+  await page.keyboard.press("Tab");
+  assert(await inbox.getByRole("button", { name: "Refresh inbox", exact: true })
+    .evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {
   const { page, state, calls } = await start(t);
   const preference = "daedalus.browser.inbox." + fixture.workspace;
@@ -10902,7 +10983,9 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   releaseInbox();
   await leadResponse;
   assert.equal(await recipient.getAttribute("aria-current"), "true");
-  assert(await recipient.evaluate((node) => node === document.activeElement));
+  // Opening the inbox moves keyboard focus to the thread heading.
+  assert(await board.getByRole("heading", { name: "Inbox for worker", exact: true })
+    .evaluate((node) => node === document.activeElement));
   assert.equal(await board.getByText(/Lead only/).count(), 0);
 
   await board.getByRole("button", { name: "Propose task", exact: true }).click();

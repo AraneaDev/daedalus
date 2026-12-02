@@ -1213,7 +1213,8 @@ function openInbox(view, name, fromParticipants) {
   if (fromParticipants) selectBoardSection(view, "inbox", false);
   renderInboxChooser(view);
   void readInbox(view);
-  if (fromParticipants) byId("inbox-thread-heading").focus();
+  byId("inbox-thread-heading").focus({ preventScroll: true });
+  byId("inbox-status").scrollIntoView({ block: "nearest" });
 }
 
 function renderInboxChooser(view) {

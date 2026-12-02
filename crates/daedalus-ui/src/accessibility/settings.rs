@@ -308,16 +308,10 @@ pub(super) fn fields(
                         Toggled::False
                     });
                 }
-                if control.is_widget_editor_navigation()
+                if (control.is_settings_navigation() && control != Control::AgentDispatch)
                     || matches!(
                         control,
-                        Control::DiagnosticsPage
-                            | Control::WorkspacePage
-                            | Control::PreferencesPage
-                            | Control::AssignmentsPage
-                            | Control::WidgetsPage
-                            | Control::CustomWidgetsPage
-                            | Control::SelectAssignment(_)
+                        Control::SelectAssignment(_)
                             | Control::SelectWidget(_)
                             | Control::SelectTemplate(_)
                     )
@@ -713,6 +707,33 @@ mod tests {
             tree.focus,
             control_id(&state.settings, Control::SelectAssignment(0))
         );
+    }
+
+    #[test]
+    fn templates_navigation_exposes_its_selected_state() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.custom_supported = true;
+        for selected in [Control::WorkspacePage, Control::TemplatesPage] {
+            click(&mut state, selected);
+            let tree = crate::accessibility::tree(&state, 1024., 760., 1.);
+            for control in [Control::WorkspacePage, Control::TemplatesPage] {
+                let id = control_id(&state.settings, control);
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(node_id, _)| *node_id == id)
+                    .unwrap();
+                assert_eq!(
+                    node.toggled(),
+                    Some(if control == selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                );
+            }
+        }
     }
 
     #[test]

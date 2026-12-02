@@ -1942,6 +1942,46 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
 }
 
 #[test]
+fn opening_a_member_inbox_reveals_its_thread_below_a_long_roster() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::{agent_board::layout, layout::Rect};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Long Inbox roster");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: (1..=25)
+                .map(|index| Participant {
+                    name: format!("member-{index}"),
+                    pane,
+                    online: true,
+                })
+                .collect(),
+            ..Board::default()
+        },
+    );
+    let member = "member-2".to_owned();
+    w.app.activate_agent_board(Action::Inbox(member.clone()));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::RefreshInbox(member.clone()))
+    );
+    let board = layout(&w.app.state, Rect::new(0., 0., 320., 720.), 1.);
+    let scroll = board.list_scroll.as_ref().unwrap();
+    assert!(scroll.offset > 0.);
+    assert!(scroll.actions.contains(&Action::Inbox(member)));
+    for label in ["Inbox for member-2", "Refresh inbox", "Loading inbox…"] {
+        let item = board.items.iter().find(|item| item.label == label).unwrap();
+        assert_eq!(item.rect, item.visible_rect(), "{label} is clipped");
+    }
+}
+
+#[test]
 fn failed_inbox_stops_loading_and_can_be_retried() {
     use daedalus_proto::agent_bus::Participant;
 

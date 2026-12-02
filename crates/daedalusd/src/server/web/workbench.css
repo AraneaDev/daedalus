@@ -1856,11 +1856,14 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .widget-strip-item[data-density="spacious"] { --widget-cell-inset: 9px; --widget-cell-gap: 5px; }
 .widget-strip-item > * { min-inline-size: 0; max-inline-size: 100%; }
 .widget-strip-item:not([data-preferred-width]) > .widget-strip-cell {
-  inline-size: max(var(--widget-cell-min), calc(var(--widget-cell-ink-width) + 2 * var(--widget-cell-inset)));
+  inline-size: var(--widget-cell-width);
 }
 .widget-strip-item .widget-result { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--widget-cell-gap); }
 .widget-strip-item summary { min-block-size: 24px; padding: 4px var(--widget-cell-inset); }
-.widget-strip-cell { padding-inline: var(--widget-cell-inset); }
+.widget-strip-cell {
+  --widget-cell-width: max(var(--widget-cell-min), calc(var(--widget-cell-ink-width) + 2 * var(--widget-cell-inset)));
+  padding-inline: var(--widget-cell-inset);
+}
 .widget-strip-label { margin: 0; font: inherit; color: var(--text); }
 .widget-strip-icon { color: color-mix(in srgb, var(--widget-action-color) 55%, var(--text)); }
 .widget-strip-action {
@@ -1938,10 +1941,18 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .widget-strip-item .widget-status-line[data-presentation="text"] { color: var(--widget-status-color, var(--text)); }
 .widget-strip-item .widget-indicator { flex-basis: 6px; block-size: 6px; }
 @media (forced-colors: active) {
+  .widget-strip-detail-icon::before { forced-color-adjust: none; background: ButtonText; }
+  .widget-strip-cell {
+    --widget-cell-width: max(var(--widget-cell-min),
+      calc(var(--widget-cell-forced-ink-width, var(--widget-cell-ink-width)) + 2 * var(--widget-cell-inset)));
+  }
   .widget-indicator { border: 1px solid CanvasText; }
   .widget-strip-chip .widget-status-line[data-presentation="light"] { flex-grow: 1; }
   .widget-status-line > .sr-only {
     position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal;
+  }
+  #pinned-widgets .widget-status-line > .sr-only {
+    min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .widget-strip-progress progress { appearance: auto; }
 }
@@ -1950,7 +1961,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   #pinned-widgets .widget-strip-item { flex-wrap: nowrap; inline-size: var(--widget-slot-width, var(--widget-width, 190px)); }
   #pinned-widgets .widget-strip-cell {
     flex: none;
-    inline-size: max(var(--widget-cell-min), calc(var(--widget-cell-ink-width) + 2 * var(--widget-cell-inset)));
+    inline-size: var(--widget-cell-width);
   }
   #pinned-widgets .widget-strip-item .widget-result { flex-wrap: nowrap; }
   #pinned-widgets .widget-status-line { min-inline-size: 0; }
