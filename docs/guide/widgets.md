@@ -72,7 +72,8 @@ The appearance editor shows a local sample as you edit. **Preview widget** evalu
 and shows the current status and readings before you save the widget. Preview again after editing
 the draft to check the new definition.
 A preferred width is measured in logical pixels and can shrink with the bottom bar. **Automatic**
-uses a soft fill, **Flat** leaves the background clear, and **Outline** draws an accent border.
+leaves the background clear except for a subtle tint on standalone button widgets. **Flat**
+also leaves standalone buttons clear. **Outline** draws an accent border.
 Status presentation applies to standalone widgets and Status elements. Standalone widgets
 keep the widget name or primary action visible as status changes. Status lights use the theme's
 status colors and keep their text available to assistive technology in light-only mode. In narrow

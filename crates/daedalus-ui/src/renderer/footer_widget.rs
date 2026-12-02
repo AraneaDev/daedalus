@@ -162,19 +162,16 @@ impl<'a> FooterWidget<'a> {
                 });
         let accent = custom_accent.unwrap_or(theme.border_focused);
         let radius = 5. * scale;
-        let (fill, edge) = match surface {
-            WidgetSurface::Flat => (None, None),
-            WidgetSurface::Outline => (None, Some(accent)),
-            WidgetSurface::Automatic if self.style() == WidgetStyle::Button => {
-                (Some(accent.with_alpha(0.035)), None)
+        match surface {
+            WidgetSurface::Outline => {
+                quads.push(QuadInstance::new(bounds, accent).rounded(radius, scale, 0.));
             }
-            WidgetSurface::Automatic => (Some(theme.text_primary.with_alpha(0.012)), None),
-        };
-        if let Some(fill) = fill {
-            quads.push(QuadInstance::new(bounds, fill).rounded(radius, 0., 0.));
-        }
-        if let Some(edge) = edge {
-            quads.push(QuadInstance::new(bounds, edge).rounded(radius, scale, 0.));
+            WidgetSurface::Automatic if self.style() == WidgetStyle::Button => {
+                quads.push(
+                    QuadInstance::new(bounds, accent.with_alpha(0.035)).rounded(radius, 0., 0.),
+                );
+            }
+            WidgetSurface::Flat | WidgetSurface::Automatic => {}
         }
         for row in rows {
             paint_cells(quads, row, theme, accent, scale);
@@ -210,23 +207,22 @@ fn paint_cells(
     let inset = row.text_inset * scale;
     for cell in &row.cells {
         let bounds = cell.bounds;
-        let control = Rect::new(
-            bounds.x,
-            bounds.y + 2. * scale,
-            bounds.width,
-            bounds.height - 4. * scale,
-        );
         match cell.kind {
-            WidgetFooterCellKind::Button => quads.push(
-                QuadInstance::new(control, accent.with_alpha(0.035)).rounded(4. * scale, 0., 0.),
-            ),
-            WidgetFooterCellKind::Counter => quads.push(
-                QuadInstance::new(control, theme.text_primary.with_alpha(0.012)).rounded(
-                    4. * scale,
-                    0.,
-                    0.,
-                ),
-            ),
+            WidgetFooterCellKind::Button => {
+                let control = Rect::new(
+                    bounds.x,
+                    bounds.y + 2. * scale,
+                    bounds.width,
+                    bounds.height - 4. * scale,
+                );
+                quads.push(
+                    QuadInstance::new(control, accent.with_alpha(0.035)).rounded(
+                        4. * scale,
+                        0.,
+                        0.,
+                    ),
+                );
+            }
             WidgetFooterCellKind::Progress { value, max } => {
                 let track = Rect::new(
                     bounds.x + inset,

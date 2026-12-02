@@ -2061,15 +2061,13 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         == [action.x, action.y + 2., action.width, action.height - 4.]
         && quad.style[1] > 0.));
     let counter = row.cells[2].bounds;
-    assert!(quads.iter().any(|quad| quad.rect
+    assert!(!quads.iter().any(|quad| quad.rect
         == [
             counter.x,
             counter.y + 2.,
             counter.width,
             counter.height - 4.
-        ]
-        && quad.color == theme.text_primary.with_alpha(0.012).to_array()
-        && quad.style[0] > 0.));
+        ]));
     let progress = row.cells[3].bounds;
     assert!(quads.iter().any(|quad| {
         let [x, y, width, _] = quad.rect;
@@ -2435,10 +2433,11 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
             && quad.color == Rgba(accent).with_alpha(0.62).to_array()
             && quad.style[0] > 0.
     }));
-    assert!(quads.iter().any(|quad| quad.rect
-        == [endpoint.x, endpoint.y, endpoint.width, endpoint.height]
-        && quad.color == theme.text_primary.with_alpha(0.012).to_array()
-        && quad.style[1] == 0.));
+    assert!(
+        !quads
+            .iter()
+            .any(|quad| quad.rect == [endpoint.x, endpoint.y, endpoint.width, endpoint.height])
+    );
     assert!(
         !quads
             .iter()

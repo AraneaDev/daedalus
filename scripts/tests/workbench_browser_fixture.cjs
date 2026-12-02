@@ -4041,7 +4041,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const pending = { ...progress, field: "pending", label: "Pending" };
   const status = { kind: "status" };
   const checks = definition({
-    icon: "✓", appearance: { accent: "#B6A3F7", surface: "outline", density: "compact", width: 364, status: "light_and_text" },
+    icon: "✓", appearance: { accent: "#B6A3F7", surface: "automatic", density: "compact", width: 364, status: "light_and_text" },
     elements: [{ kind: "label", text: "Checks" }, status, counter, button],
   });
   const values = { build: { passed: "3", verified: "7.5", pending: "0x10" } };
@@ -4088,9 +4088,14 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await checksCard.evaluate((node) => node.offsetHeight), 24);
   assert.equal(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetHeight), 24);
   await checksCard.getByText("Passed: 3").waitFor();
+  assert.equal(await checksCard.locator(".widget-strip-counter").evaluate((node) =>
+    getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
   assert(await checksCard.evaluate((node) => node.offsetWidth >= 364));
   assert(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) => node.offsetWidth >= 46));
-  assert.equal(await checksCard.evaluate((node) => getComputedStyle(node).outlineWidth), "1px");
+  assert.deepEqual(await checksCard.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.outlineStyle];
+  }), ["rgba(0, 0, 0, 0)", "none"]);
   assert.equal(await checksCard.getByRole("button", { name: "Run tests" }).evaluate((node) =>
     getComputedStyle(node, "::before").borderTopWidth), "0px");
   assert.equal(await checksCard.evaluate((node) => node.style.getPropertyValue("--widget-accent")), "#B6A3F7");
@@ -4102,6 +4107,10 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await led.locator(".widget-indicator").getAttribute("aria-hidden"), "true");
   assert.equal(await led.locator(".widget-indicator").evaluate((dot) => dot.getBoundingClientRect().width), 6);
   assert.equal(await led.locator(":scope > .widget-strip-label").count(), 0);
+  assert.deepEqual(await led.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.outlineStyle];
+  }), ["rgba(0, 0, 0, 0)", "none"]);
   const health = led.getByRole("button", { name: "Health API", exact: true });
   assert(await health.getByText("Status · Ready").count());
   assert.equal(await health.getAttribute("aria-describedby"), await health.locator(".widget-status-line").getAttribute("id"));
@@ -4181,7 +4190,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   await editor.getByRole("button", { name: "Preview widget" }).click();
   const preview = editor.locator("#widget-preview-result article");
   await preview.getByText("Passed: 3").waitFor();
-  assert.equal(await preview.getAttribute("data-surface"), "outline");
+  assert.equal(await preview.getAttribute("data-surface"), "automatic");
+  assert.equal(await preview.evaluate((node) => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
   assert.equal(await preview.getByRole("button", { name: "Run tests" }).isDisabled(), true);
   await editor.getByRole("button", { name: "Back to Settings" }).click();
   await settings.getByRole("group", { name: "Choose widget" })
@@ -4865,6 +4875,7 @@ test("widget Definition edits common sources and Appearance previews locally", a
   const sample = editor.getByRole("region", { name: "Appearance preview" });
   await sample.getByText("Project checks", { exact: true }).waitFor();
   assert.equal(await sample.locator("article").getAttribute("data-surface"), "outline");
+  assert.equal(await sample.locator("article").evaluate((node) => getComputedStyle(node).outlineWidth), "1px");
   assert(!calls.some(({ request }) => request.action === "widget.preview"));
   await editor.getByRole("button", { name: "Elements", exact: true }).click();
   const add = editor.getByRole("button", { name: "Add label" });
