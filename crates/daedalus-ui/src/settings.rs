@@ -1190,9 +1190,10 @@ impl SettingsDialog {
         self.first_row = layout.first_row;
         layout
             .controls
-            .into_iter()
+            .iter()
+            .chain(&layout.assignment_captions)
             .find(|(_, r)| r.contains(x, y))
-            .map(|(control, _)| control)
+            .map(|(control, _)| *control)
             .or_else(|| self.picker_trigger())
             .map_or(SettingsAction::None, |control| self.activate(control))
     }
@@ -1505,6 +1506,48 @@ mod tests {
         dialog.activate(CustomApplyDefinition);
         assert!(dialog.page_selected(CustomEditorDefinition));
         assert_eq!(dialog.value(CustomIcon), Some("二"));
+    }
+
+    #[test]
+    fn short_launch_preset_pickers_keep_options_open_when_scrolled() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.activate(Claude);
+        let (width, height, dpi) = (320., 435., 1.);
+        let modal = dialog.modal_rect(width, height, dpi);
+        for trigger in [Role, ExecutablePreset] {
+            dialog.set_focus(trigger);
+            let layout = dialog.layout(modal, dpi);
+            let (_, rect) = layout
+                .controls
+                .iter()
+                .find(|(control, _)| *control == trigger)
+                .unwrap();
+            dialog.click(
+                rect.x + rect.width * 0.5,
+                rect.y + rect.height * 0.5,
+                width,
+                height,
+                dpi,
+            );
+            assert_eq!(dialog.picker_expanded(trigger), Some(true));
+            dialog.scroll_at(-1, width, height, dpi);
+            let layout = dialog.layout(modal, dpi);
+            let (_, option) = layout
+                .controls
+                .iter()
+                .find(|(control, _)| *control != trigger && control.picker() == Some(trigger))
+                .unwrap_or_else(|| panic!("scroll closed {trigger:?}"));
+            dialog.click(
+                option.x + option.width * 0.5,
+                option.y + option.height * 0.5,
+                width,
+                height,
+                dpi,
+            );
+            assert_eq!(dialog.picker_expanded(trigger), Some(false));
+        }
     }
 
     #[test]

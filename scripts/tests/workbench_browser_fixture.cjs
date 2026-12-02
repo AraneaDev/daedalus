@@ -6849,6 +6849,17 @@ test("Launch presets align their wide field values and actions", async (t) => {
   assert.equal(actions.length, 3);
   assert(actions.every(({ height, width }) => height === 36 && Math.abs(width - actions[0].width) <= 1));
 
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert((await add.boundingBox()).height >= 44);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+
+  await page.setViewportSize({ width: 500, height: 640 });
+  const medium = await Promise.all(fields.map((field) => field.boundingBox()));
+  assert(medium.every(({ x }) => Math.abs(x - medium[0].x) <= 1));
+  assert(await fields[0].evaluate((input) =>
+    input.labels[0].getBoundingClientRect().right <= input.getBoundingClientRect().left));
   await page.setViewportSize({ width: 320, height: 640 });
   assert(await fields[0].evaluate((input) => {
     const label = input.labels[0];

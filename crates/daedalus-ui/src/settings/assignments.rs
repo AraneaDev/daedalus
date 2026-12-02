@@ -131,6 +131,11 @@ impl From<Assignment> for Draft {
 impl SettingsDialog {
     pub(super) fn assignment_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages, vec![Add, Agy, Claude, Codex]];
+        if self.assignments.is_empty() {
+            self.preset_launch_rows(&mut rows);
+            rows.push(vec![Cancel, Save, Launch]);
+            return rows;
+        }
         let start = self.assignments.selected / 4 * 4;
         let choices: Vec<_> = (start..(start + 4).min(self.assignments.len()))
             .map(SelectAssignment)
@@ -142,10 +147,8 @@ impl SettingsDialog {
         rows.extend([vec![Name], vec![Role]]);
         self.append_picker_options(&mut rows, Role);
         rows.push(vec![Executable]);
-        if !self.assignments.is_empty() {
-            rows.push(vec![ExecutablePreset]);
-            self.append_picker_options(&mut rows, ExecutablePreset);
-        }
+        rows.push(vec![ExecutablePreset]);
+        self.append_picker_options(&mut rows, ExecutablePreset);
         let count = self
             .assignments
             .drafts
@@ -160,9 +163,7 @@ impl SettingsDialog {
             buttons.extend([PreviousArguments, NextArguments]);
         }
         rows.push(buttons);
-        if !self.assignments.is_empty() {
-            rows.push(vec![LaunchAfterSaving, Remove]);
-        }
+        rows.push(vec![LaunchAfterSaving, Remove]);
         self.preset_launch_rows(&mut rows);
         rows.push(vec![Cancel, Save, Launch]);
         rows

@@ -27,7 +27,7 @@ impl TextRenderer {
         let dialog = &state.settings;
         let layout = dialog.layout(modal, dpi);
         let scale = layout.unit;
-        let wide_assignment = dialog.is_assignments_page() && layout.section.width >= 360. * scale;
+        let assignments = dialog.is_assignments_page();
         let assignment_caption_width = 136. * scale;
         let status_caption_width = (124. * scale).min(layout.section.width * 0.44);
         let widget_editor = dialog.widget_editor_page().is_some();
@@ -247,6 +247,10 @@ impl TextRenderer {
         let mut compact_navigation_labels = Vec::new();
         let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
+            let stacked_caption = layout
+                .assignment_captions
+                .iter()
+                .find_map(|&(control, rect)| (c == control).then_some(rect));
             let pane_widget_caption_width = (120. * scale).min(r.width * 0.60);
             if c == Control::CloseSettings {
                 output_actions.push((c, r, WorkbenchIcon::Close));
@@ -438,7 +442,9 @@ impl TextRenderer {
                     }
                     continue;
                 }
-                let caption_width = if wide_assignment {
+                let caption_width = if stacked_caption.is_some() {
+                    0.
+                } else if assignments {
                     assignment_caption_width
                 } else if dialog.is_pane_widgets_page() {
                     pane_widget_caption_width
@@ -462,12 +468,12 @@ impl TextRenderer {
                 if matches!(c, Control::Argument(_)) {
                     line(
                         &caption,
-                        Rect::new(
+                        stacked_caption.unwrap_or(Rect::new(
                             r.x,
                             r.y,
                             caption_width,
                             crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
-                        ),
+                        )),
                         CHROME_SUB_FONT_SIZE_LOGICAL,
                         theme.text_muted,
                         false,
@@ -505,7 +511,7 @@ impl TextRenderer {
                 };
                 line(
                     visible_caption,
-                    Rect::new(r.x, r.y, caption_width, r.height),
+                    stacked_caption.unwrap_or(Rect::new(r.x, r.y, caption_width, r.height)),
                     CHROME_SUB_FONT_SIZE_LOGICAL,
                     theme.text_muted,
                     false,
@@ -584,7 +590,7 @@ impl TextRenderer {
                 _ => None,
             };
             let aligned_assignment =
-                wide_assignment && matches!(c, Control::Role | Control::ExecutablePreset);
+                assignments && matches!(c, Control::Role | Control::ExecutablePreset);
             let aligned_status = matches!(
                 c,
                 Control::StatusLevelChoice | Control::StatusAgentPane | Control::AgentStateChoice
@@ -593,7 +599,9 @@ impl TextRenderer {
             if (pane_caption.is_some() || aligned_assignment || aligned_status)
                 && let Some((caption, value)) = label.split_once(" · ")
             {
-                let caption_width = if aligned_assignment {
+                let caption_width = if stacked_caption.is_some() {
+                    0.
+                } else if aligned_assignment {
                     assignment_caption_width
                 } else if aligned_status {
                     status_caption_width
@@ -611,10 +619,10 @@ impl TextRenderer {
                 };
                 line(
                     pane_caption.unwrap_or(caption),
-                    Rect {
+                    stacked_caption.unwrap_or(Rect {
                         width: caption_width,
                         ..r
-                    },
+                    }),
                     CHROME_SUB_FONT_SIZE_LOGICAL,
                     theme.text_muted,
                     false,

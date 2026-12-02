@@ -17,6 +17,7 @@ const HEADER: f32 = 54.;
 const SECTION_TITLE: f32 = 34.;
 const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
+const ASSIGNMENT_CAPTION_HEIGHT: f32 = 20.;
 const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
@@ -38,6 +39,7 @@ pub struct SettingsLayout {
     pub preview: Option<Rect>,
     pub scrollbar: Option<(Rect, Rect)>,
     pub controls: Vec<(Control, Rect)>,
+    pub(crate) assignment_captions: Vec<(Control, Rect)>,
     pub pane_widget_groups: Vec<PaneWidgetGroupLayout>,
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
@@ -84,6 +86,13 @@ impl SettingsDialog {
         let has_navigation = !self.is_standalone_output();
         let wide = has_navigation && modal.width >= WIDE_WIDTH * dpi;
         let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
+        let content_inset = if wide {
+            NAV_WIDTH + if widget_editor { 31. } else { 2. * MARGIN }
+        } else {
+            MARGIN
+        };
+        let stacked_assignment_fields =
+            self.is_assignments_page() && modal.width / dpi - MARGIN - content_inset < 360.;
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let nav_gap = 7.;
@@ -111,6 +120,8 @@ impl SettingsDialog {
             ROW + DEFINITION_CAPTION_HEIGHT
         } else if self.is_pane_widgets_page() {
             ROW + PANE_WIDGET_HEADING_HEIGHT
+        } else if stacked_assignment_fields {
+            ROW + ASSIGNMENT_CAPTION_HEIGHT
         } else {
             ROW
         };
@@ -137,12 +148,7 @@ impl SettingsDialog {
             modal.width - 2. * MARGIN * unit,
             header * unit,
         );
-        let content_left = modal.x
-            + if wide {
-                (NAV_WIDTH + if widget_editor { 31. } else { 2. * MARGIN }) * unit
-            } else {
-                MARGIN * unit
-            };
+        let content_left = modal.x + content_inset * unit;
         let width = modal.right() - MARGIN * unit - content_left;
         let section = Rect::new(
             content_left,
@@ -184,19 +190,40 @@ impl SettingsDialog {
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
         let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;
+        let assignment_caption_height = |row: &[Control]| {
+            if stacked_assignment_fields
+                && matches!(
+                    row.first(),
+                    Some(
+                        Control::Name
+                            | Control::Role
+                            | Control::Executable
+                            | Control::ExecutablePreset
+                            | Control::Argument(_)
+                    )
+                )
+            {
+                ASSIGNMENT_CAPTION_HEIGHT
+            } else {
+                0.
+            }
+        };
         let mut offsets = vec![0.];
         for row in content {
+            let caption_height = assignment_caption_height(row);
             let extent = match row.as_slice() {
                 [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
-                    self.argument_height(*argument, available - argument_gap) + argument_gap
+                    self.argument_height(*argument, available - argument_gap - caption_height)
+                        + argument_gap
                 }
                 _ => ROW,
             };
             offsets.push(
                 offsets.last().copied().unwrap_or_default()
                     + pane_widget_heading_height(row)
+                    + caption_height
                     + extent,
             );
         }
@@ -293,6 +320,7 @@ impl SettingsDialog {
             }
         }
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
+        let mut assignment_captions = Vec::new();
         for (index, row) in content.iter().enumerate().take(end_row).skip(first_row) {
             let row_width = if max_first_row > 0 {
                 width - 10. * unit
@@ -301,7 +329,14 @@ impl SettingsDialog {
             };
             let row_top = top + (offsets[index] - offsets[first_row]) * unit;
             let heading_height = pane_widget_heading_height(row) * unit;
-            let y = row_top + heading_height;
+            let caption_height = assignment_caption_height(row) * unit;
+            let y = row_top + heading_height + caption_height;
+            if caption_height > 0. {
+                assignment_captions.push((
+                    row[0],
+                    Rect::new(content_left, row_top, row_width, caption_height),
+                ));
+            }
             if let Some(group) = row.first().and_then(|control| control.pane_widget_group()) {
                 let bottom =
                     (top + (offsets[index + 1] - offsets[first_row]) * unit).min(footer_top);
@@ -325,7 +360,8 @@ impl SettingsDialog {
             ] = row.as_slice()
             {
                 let size = ARGUMENT_FIELD_HEIGHT * unit;
-                let height = (offsets[index + 1] - offsets[index] - argument_gap) * unit;
+                let height =
+                    (offsets[index + 1] - offsets[index] - argument_gap) * unit - caption_height;
                 controls.push((
                     *argument,
                     Rect::new(content_left, y, row_width - size - 7. * unit, height),
@@ -419,6 +455,7 @@ impl SettingsDialog {
             preview,
             scrollbar,
             controls,
+            assignment_captions,
             pane_widget_groups,
             first_row,
             max_first_row,
@@ -543,6 +580,7 @@ impl SettingsDialog {
             preview: None,
             scrollbar,
             controls,
+            assignment_captions: Vec::new(),
             pane_widget_groups: Vec::new(),
             first_row,
             max_first_row,
@@ -604,14 +642,21 @@ impl SettingsDialog {
         } else {
             self.page_control()
         };
-        if self
-            .layout(layout.modal, dpi)
-            .controls
+        let visible = self.layout(layout.modal, dpi).controls;
+        if visible
             .iter()
             .any(|(control, _)| *control == previous_focus)
         {
             self.focus = previous_focus;
         } else {
+            if let Some(trigger @ (Control::Role | Control::ExecutablePreset)) =
+                self.picker_trigger()
+                && let Some((control, _)) = visible
+                    .iter()
+                    .find(|(control, _)| control.picker() == Some(trigger))
+            {
+                self.focus = *control;
+            }
             self.dismiss_picker_outside(self.focus);
             // Keep keyboard activation on a visible, non-destructive control
             // after the user scrolls the previously focused field off screen.

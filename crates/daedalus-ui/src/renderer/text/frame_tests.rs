@@ -718,6 +718,75 @@ fn launch_preset_shortcuts_keep_their_full_labels_and_icons_on_narrow_windows() 
 }
 
 #[test]
+fn compact_launch_preset_labels_stay_above_the_focused_fields() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    let empty = frame.labels(320., 460.);
+    assert!(
+        !empty
+            .iter()
+            .any(|label| label == "Name" || label == "Add argument")
+    );
+    frame.state.settings.activate(Control::Claude);
+    frame.state.settings.activate(Control::AddArgument);
+    frame.state.settings.insert_text("first\n  second");
+    for (control, caption) in [
+        (Control::Name, "Name"),
+        (Control::Role, "Role"),
+        (Control::Executable, "Executable"),
+        (Control::ExecutablePreset, "Executable preset"),
+        (Control::Argument(0), "Argument 1"),
+    ] {
+        frame.state.settings.set_focus(control);
+        frame.labels(320., 460.);
+        let dialog = &frame.state.settings;
+        let layout = dialog.layout(dialog.modal_rect(320., 460., 1.), 1.);
+        let (_, edit) = layout
+            .controls
+            .iter()
+            .find(|(item, _)| *item == control)
+            .unwrap();
+        assert!(
+            edit.bottom() <= layout.hint.y,
+            "{caption} reaches the footer"
+        );
+        assert!(
+            frame.renderer.modal_items.iter().any(|item| {
+                item.buffer.lines[0].text() == caption
+                    && item.bounds.bottom as f32 <= edit.y + 1.
+                    && item.bounds.bottom as f32 >= edit.y - 2.
+            }),
+            "{caption} is not above its field"
+        );
+        if control == Control::Argument(0) {
+            let (_, remove) = layout
+                .controls
+                .iter()
+                .find(|(item, _)| *item == Control::DropArgument(0))
+                .unwrap();
+            assert_eq!(edit.y, remove.y);
+            assert!(edit.right() < remove.x);
+        }
+    }
+    let dialog = &mut frame.state.settings;
+    dialog.set_focus(Control::Add);
+    let layout = dialog.layout(dialog.modal_rect(640., 1200., 2.), 2.);
+    let (_, caption) = layout
+        .assignment_captions
+        .iter()
+        .find(|(control, _)| *control == Control::Name)
+        .unwrap();
+    dialog.click(
+        caption.x + caption.width * 0.5,
+        caption.y + caption.height * 0.5,
+        640.,
+        1200.,
+        2.,
+    );
+    assert_eq!(dialog.focus, Control::Name);
+}
+
+#[test]
 fn wide_launch_preset_values_use_the_same_column() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
@@ -900,7 +969,7 @@ fn settings_frame_shows_selected_command_and_validation_feedback() {
             .iter()
             .filter(|glyph| glyph.id == WorkbenchIcon::Add as u16)
             .count(),
-        5 // Four preset shortcuts plus Add argument.
+        4 // The empty editor shows only the four preset shortcuts.
     );
     let width = add.buffer.layout_runs().next().unwrap().line_w;
     let left_gap = icon.left - add.bounds.left as f32;
