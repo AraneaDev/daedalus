@@ -142,6 +142,7 @@ pub struct AgentBoard {
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
     pub inbox_member: Option<String>,
+    pub inbox_load_pending: bool,
     pub inbox_selections: HashMap<WorkspaceId, String>,
     pub inboxes: HashMap<String, Inbox>,
     pub timeline: Vec<Event>,
@@ -160,6 +161,39 @@ pub struct AgentBoard {
 }
 
 impl AgentBoard {
+    pub fn select_default_inbox(&mut self) -> bool {
+        if self.tab != Tab::Inbox || self.inbox_member.is_some() {
+            return false;
+        }
+        self.inbox_member = self
+            .snapshot
+            .as_ref()
+            .and_then(|board| board.participants.first())
+            .map(|member| member.name.clone());
+        self.inbox_member.is_some()
+    }
+
+    pub fn inbox_request(&self) -> Option<Request> {
+        let name = self.inbox_member.as_ref()?;
+        Some(Request::Inbox {
+            name: name.clone(),
+            after: self.inboxes.get(name).map_or(0, |inbox| inbox.cursor),
+        })
+    }
+
+    pub fn schedule_inbox_read(&mut self) -> Option<Request> {
+        let request = self.inbox_request()?;
+        self.inbox_load_pending = true;
+        self.pending.is_none().then_some(request)
+    }
+
+    pub fn focus_anchors_page(&self) -> bool {
+        matches!(
+            self.focused,
+            Some(Action::Attention(_) | Action::Inbox(_) | Action::RefreshInbox(_))
+        )
+    }
+
     pub fn editor_submitting(&self) -> bool {
         self.pending.is_some()
             && self
@@ -696,6 +730,12 @@ fn event_rows(
 }
 
 fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
+    if board.participants.is_empty() {
+        return vec![vec![label(
+            "No participants are registered.",
+            Appearance::Muted,
+        )]];
+    }
     let mut rows = Vec::new();
     if board.participants.iter().any(|member| member.online) {
         rows.push(vec![button(
@@ -1319,14 +1359,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let manual_picker_field_focused = matches!(
         panel.focused, Some(Action::Field(field, _)) if Some(field) == expanded_picker
     );
-    if (manual_picker_field_focused
+    if (panel.focus_anchors_page()
+        || manual_picker_field_focused
         || matches!(
             panel.focused,
-            Some(
-                Action::Attention(_)
-                    | Action::ParticipantPicker(..)
-                    | Action::SelectParticipant(..)
-            )
+            Some(Action::ParticipantPicker(..) | Action::SelectParticipant(..))
         ))
         && let Some(row) = rows.iter().position(|line| {
             line.iter()

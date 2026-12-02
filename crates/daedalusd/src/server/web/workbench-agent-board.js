@@ -658,12 +658,25 @@ function renderMembers(view) {
   renderJoinPicker(view);
   byId("send-agent-message").disabled = !onlineMembers(view).length;
   const previousInbox = view.inboxSelection;
+  const chooser = byId("inbox-chooser");
+  const focusedChoice = chooser.contains(document.activeElement);
+  const focusedThread = byId("inbox-thread").contains(document.activeElement);
   if (!member(view, previousInbox)) {
+    const preference = "inbox." + view.workspace;
+    if (previousInbox && readBrowserPreference(preference, "") === previousInbox) {
+      writeBrowserPreference(preference, "");
+    }
+    view.inbox.delete(previousInbox);
     view.inboxSelection = participants[0]?.name ?? "";
     view.inboxRequest = null;
   }
   renderInboxChooser(view);
-  if (view.section === "inbox" && previousInbox !== view.inboxSelection) renderInbox(view);
+  if (view.section === "inbox") {
+    if (previousInbox !== view.inboxSelection) void readInbox(view);
+    if ((focusedChoice && document.activeElement === chooser) || (focusedThread && !view.inboxSelection)) {
+      (chooser.querySelector('[aria-current="true"]') ?? boardDestination(view)).focus();
+    }
+  }
 }
 function hasAssignments(view, name) {
   return [...view.state.proposals, ...view.state.tasks].some(({ to }) => to === name);
@@ -1051,16 +1064,22 @@ function renderInbox(view) {
   byId("inbox-list").replaceChildren(...(inbox?.page.events ?? []).slice().reverse().map((event) => element("li", describeAgentEvent(event))));
   byId("inbox-tasks").replaceChildren(...(inbox?.tasks ?? []).map(({ goal, claimed }) =>
     element("li", goal + " · " + (claimed ? "In progress" : "Queued"))));
-  byId("inbox-status").textContent = !view.inboxSelection ? "Select a registered participant to open an inbox." :
+  const status = byId("inbox-status");
+  const message = !view.inboxSelection ? "No participants are registered." :
     view.inboxRequest?.name === view.inboxSelection ? "Loading " + view.inboxSelection + "’s inbox…" :
       inbox?.error ? inbox.error :
         inbox?.page.gap ? "Earlier messages are no longer available. Showing retained messages." :
           !inbox?.page.events.length ? "This inbox has no messages." :
             inbox.page.events.length + (inbox.page.events.length === 1 ? " message" : " messages");
+  if (status.textContent !== message) status.textContent = message;
 }
 async function readInbox(view) {
   const name = view.inboxSelection;
-  if (!name || !isCurrentBoard(view) || view.inboxRequest?.name === name) return;
+  if (!isCurrentBoard(view) || view.inboxRequest?.name === name) return;
+  if (!member(view, name)) {
+    if (view.state) renderInbox(view);
+    return;
+  }
   const request = view.inboxRequest = { name };
   const current = () => isCurrentBoard(view) && view.inboxRequest === request && view.inboxSelection === name;
   const existing = view.inbox.get(name);

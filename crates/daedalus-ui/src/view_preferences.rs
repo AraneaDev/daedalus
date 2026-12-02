@@ -29,6 +29,7 @@ pub struct WorkspaceViewPreferences {
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
     pub board_tab: Tab,
+    pub board_inbox: Option<String>,
     pub search_case: bool,
 }
 
@@ -99,6 +100,7 @@ mod tests {
             sidebar: Some(false),
             board: Some(true),
             board_tab: Tab::Inbox,
+            board_inbox: Some("reviewer".into()),
             search_case: true,
         };
         a.save_workspace(id, &view).unwrap();

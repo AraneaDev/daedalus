@@ -8895,6 +8895,50 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   assert(!calls.some(({ request }) => request.action === "agent.cancel"));
 });
 
+test("Agent Board Inbox follows roster changes at phone width", async (t) => {
+  const { page, state, calls } = await start(t);
+  const preference = "daedalus.browser.inbox." + fixture.workspace;
+  await page.evaluate((key) => localStorage.setItem(key, "former"), preference);
+  let releaseBoard;
+  const pendingBoard = new Promise((resolve) => { releaseBoard = resolve; });
+  t.after(releaseBoard);
+  state.agentBeforeRequest = (request) => request.action === "agent.board" ? pendingBoard : undefined;
+  const lead = { name: "lead", pane: fixture.pane, online: true };
+  const worker = { name: "worker", pane: secondPane, online: false };
+  const other = { name: "other", pane: replacementPane, online: false };
+  state.board.participants = [lead, worker, other];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const tab = board.getByRole("button", { name: "Inbox", exact: true });
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  await tab.press("Enter");
+  releaseBoard();
+  await board.getByRole("heading", { name: "Inbox for lead" }).waitFor();
+  await poll(() => calls.some(({ request }) => request.action === "agent.inbox" && request.name === "lead"));
+  assert(!calls.some(({ request }) => request.action === "agent.inbox" && request.name === "former"));
+  assert.equal(await page.evaluate((key) => localStorage.getItem(key), preference), "");
+  assert(await tab.evaluate((node) => node === document.activeElement));
+  const leadChoice = board.getByRole("button", { name: "Open inbox · lead", exact: true });
+  await board.getByRole("button", { name: "Open inbox · other", exact: true }).focus();
+  state.board.participants = [lead, worker];
+  await refreshAttentionFixture(page);
+  await board.getByRole("button", { name: "Open inbox · other", exact: true }).waitFor({ state: "detached" });
+  assert(await leadChoice.evaluate((node) => node === document.activeElement));
+  state.board.participants = [worker];
+  await refreshAttentionFixture(page);
+  await board.getByRole("heading", { name: "Inbox for worker" }).waitFor();
+  await poll(() => calls.some(({ request }) => request.action === "agent.inbox" && request.name === "worker"));
+  const fallback = board.getByRole("button", { name: "Open inbox · worker", exact: true });
+  assert.equal(await fallback.getAttribute("aria-current"), "true");
+  assert(await fallback.evaluate((node) => node === document.activeElement));
+  await board.getByRole("button", { name: "Refresh inbox", exact: true }).focus();
+  state.board.participants = [];
+  await refreshAttentionFixture(page);
+  await inbox.getByText("No participants are registered.", { exact: true }).waitFor();
+  assert.equal(await board.getByRole("heading", { name: "Inbox for worker" }).count(), 0);
+  assert(await tab.evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board scopes late Inbox and mutation replies across participants and workspaces", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);

@@ -38,8 +38,9 @@ Use **Recipient** in the task draft to choose an online participant. On desktop,
 In **Send a message**, **From** offers online participants and starts with the orchestrator
 when online. If the sender goes offline while you write, choose another sender to send the
 same draft. **Recipient** includes all registered participants, including offline participants,
-and starts with the open inbox when one is selected. On desktop, expand either picker to
-type a name in **From** or **To**.
+and starts with the open inbox. **Inbox** remembers which participant you opened for each
+workspace and uses the first registered participant if that choice is unavailable.
+On desktop, expand either picker to type a name in **From** or **To**.
 
 On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifact list,
 message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show

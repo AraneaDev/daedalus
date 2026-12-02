@@ -714,7 +714,6 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
 
     click(&mut w.app, "Inbox");
-    click(&mut w.app, "Open inbox");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
@@ -722,7 +721,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         ..
     } = w.command()
     else {
-        panic!("opening the participant inbox did not request its messages");
+        panic!("opening the Inbox tab did not request the first participant’s messages");
     };
     assert_eq!((workspace_id, name.as_str(), after), (id, "builder", 0));
     w.app.receive_agent_detail(
@@ -759,6 +758,108 @@ fn board_request(w: &Workbench, id: WorkspaceId, expected: Request) -> uuid::Uui
     assert_eq!(workspace_id, id);
     assert_eq!(request, expected);
     ticket
+}
+
+#[test]
+fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Tab;
+    use daedalus_ui::view_preferences::WorkspaceViewPreferences;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Inbox preferences");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .preferences
+        .save_workspace(
+            id,
+            &WorkspaceViewPreferences {
+                board_tab: Tab::Inbox,
+                board_inbox: Some("reviewer".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut snapshot = Board {
+        participants: [("builder", false), ("reviewer", true)]
+            .into_iter()
+            .map(|(name, online)| Participant {
+                name: name.into(),
+                pane: PaneId::new(),
+                online,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    show_board(&mut w, id, snapshot.clone());
+    let inbox = |name: &str| Request::Inbox {
+        name: name.into(),
+        after: 0,
+    };
+    let reviewer = board_request(&w, id, inbox("reviewer"));
+    w.app.state.agent_board.focused = Some(Action::RefreshInbox("reviewer".into()));
+    snapshot.participants.pop();
+    board_reply(
+        &mut w,
+        id,
+        reviewer,
+        Err("Participant is not registered.".into()),
+    );
+    w.app.poll_agent_board(Instant::now());
+    let refresh = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, refresh, Ok(snapshot.clone()));
+    assert_eq!(
+        w.app.state.agent_board.inbox_member.as_deref(),
+        Some("builder")
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::RefreshInbox("builder".into()))
+    );
+    assert_eq!(w.app.preferences.workspace(id).board_inbox, None);
+    let builder = board_request(&w, id, inbox("builder"));
+    board_reply(&mut w, id, builder, Ok(snapshot));
+    assert!(
+        w.idle(),
+        "an unchanged roster must not trigger another read"
+    );
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let refresh = board_request(&w, id, inbox("builder"));
+    w.app.activate_agent_board(Action::RefreshActivity);
+    w.app.activate_agent_board(Action::Tab(Tab::Inbox));
+    board_reply(
+        &mut w,
+        id,
+        refresh,
+        Ok(Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane: PaneId::new(),
+                online: false,
+            }],
+            ..Default::default()
+        }),
+    );
+    let activity = board_request(&w, id, Request::Timeline { after: 0 });
+    let snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
+    board_reply(&mut w, id, activity, Ok(snapshot));
+    let refresh = board_request(&w, id, inbox("builder"));
+    w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
+    board_reply(&mut w, id, refresh, Ok(Board::default()));
+    assert_eq!(w.app.state.agent_board.inbox_member, None);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Inbox))
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "No participants are registered.")
+    );
+    assert!(w.idle());
 }
 
 fn board_reply(
