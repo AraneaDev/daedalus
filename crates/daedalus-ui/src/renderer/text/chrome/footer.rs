@@ -99,14 +99,17 @@ impl TextRenderer {
                 | WidgetFooterCellKind::Progress { .. } => theme.text_muted,
                 _ => theme.text_primary,
             };
-            let placeholder;
-            let text = if matches!(
+            let formatted;
+            let text = if let Some(icon) = &cell.icon {
+                formatted = format!("{icon} {}", cell.text);
+                &formatted
+            } else if matches!(
                 cell.kind,
                 WidgetFooterCellKind::Counter | WidgetFooterCellKind::Progress { value: None, .. }
             ) && let Some(label) = cell.text.strip_suffix(": Unavailable")
             {
-                placeholder = format!("{label}: —");
-                &placeholder
+                formatted = format!("{label}: —");
+                &formatted
             } else {
                 &cell.text
             };

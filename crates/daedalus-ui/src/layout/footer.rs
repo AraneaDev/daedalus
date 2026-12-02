@@ -48,6 +48,7 @@ impl WidgetFooterCellKind {
 pub struct WidgetFooterCell {
     pub bounds: Rect,
     pub text: String,
+    pub(crate) icon: Option<String>,
     pub kind: WidgetFooterCellKind,
 }
 
@@ -80,7 +81,11 @@ struct RowContent {
 }
 
 impl RowContent {
-    fn build(definition: &WidgetDefinition, result: Option<&WidgetResult>) -> Option<Self> {
+    fn build(
+        name: &str,
+        definition: &WidgetDefinition,
+        result: Option<&WidgetResult>,
+    ) -> Option<Self> {
         let display = &definition.display;
         if display.elements.is_empty() {
             return None;
@@ -93,12 +98,29 @@ impl RowContent {
             WidgetDensity::Standard => 3.,
             WidgetDensity::Spacious => 5.,
         };
+        let title = display
+            .elements
+            .iter()
+            .position(|element| matches!(element, WidgetElement::Label { text } if text == name));
         let cells = display
             .elements
             .iter()
             .enumerate()
             .map(|(index, element)| {
-                CellContent::build(definition, result, index, element, text_inset, status)
+                let mut cell =
+                    CellContent::build(definition, result, index, element, text_inset, status);
+                if title == Some(index)
+                    && let Some(icon) = &display.icon
+                {
+                    cell.min_logical_width = cell.min_logical_width.max(
+                        text_width(icon)
+                            + text_width(" ")
+                            + text_width(&cell.text)
+                            + 2. * text_inset,
+                    );
+                    cell.icon = Some(icon.clone());
+                }
+                cell
             })
             .collect();
         Some(Self {
@@ -145,6 +167,7 @@ impl RowContent {
                 WidgetFooterCell {
                     bounds,
                     text: cell.text,
+                    icon: cell.icon,
                     kind: cell.kind,
                 }
             })
@@ -160,6 +183,7 @@ impl RowContent {
 
 struct CellContent {
     text: String,
+    icon: Option<String>,
     kind: WidgetFooterCellKind,
     min_logical_width: f32,
 }
@@ -231,6 +255,7 @@ impl CellContent {
         };
         Self {
             text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+            icon: None,
             kind,
             min_logical_width: (reserved_text_width
                 + kind.leading_text_inset(text_inset, status)
@@ -282,7 +307,7 @@ fn allocate_footer_slots(
                 .iter()
                 .find(|report| report.id == widget.id)
                 .map(|report| &report.result);
-            if let Some(row) = RowContent::build(definition, result) {
+            if let Some(row) = RowContent::build(&widget.name, definition, result) {
                 let width = row.width(scale).max(minimum);
                 let extra = width - minimum;
                 if extra <= spare {

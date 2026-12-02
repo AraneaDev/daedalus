@@ -367,26 +367,33 @@ function createWidgetSurfaces({
     const label = entry.label ?? entry.field;
     const metric = element("div");
     metric.className = "widget-strip-metric";
+    const isProgress = entry.kind === "progress";
     const maximum = Number(entry.max);
-    const showProgress = entry.kind === "progress" && value != null && Number.isFinite(Number(value)) && maximum > 0;
+    const showProgress = isProgress && value != null && Number.isFinite(Number(value)) && maximum > 0;
+    const unavailable = value == null || (isProgress && !showProgress);
     const text = element("p", label + ": ");
-    const reading = element("span", showProgress ? value + "/" + entry.max : value ?? "Unavailable");
+    const reading = element("span", unavailable ? "—" : showProgress ? value + "/" + entry.max : value);
     reading.className = "widget-strip-value";
     text.append(reading);
+    if (unavailable) {
+      reading.setAttribute("aria-hidden", "true");
+      const description = element("span", "Unavailable");
+      description.className = "sr-only";
+      text.append(description);
+    }
     metric.append(text);
-    if (entry.kind === "progress") {
+    if (isProgress) {
       sizeWidgetCell(metric, label + ": " + entry.max + "/" + entry.max, 66);
       metric.classList.add("widget-strip-progress");
+      const progress = element("progress");
+      progress.max = maximum > 0 ? maximum : 1;
+      progress.value = showProgress ? Math.max(0, Math.min(maximum, Number(value))) : 0;
+      if (showProgress) progress.setAttribute("aria-label", label);
+      else progress.setAttribute("aria-hidden", "true");
+      metric.append(progress);
     } else {
       sizeWidgetCell(metric, label + ": 00000", 24);
       metric.classList.add("widget-strip-counter");
-    }
-    if (showProgress) {
-      const progress = element("progress");
-      progress.max = maximum;
-      progress.value = Math.max(0, Math.min(maximum, Number(value)));
-      progress.setAttribute("aria-label", label);
-      metric.append(progress);
     }
     return metric;
   }

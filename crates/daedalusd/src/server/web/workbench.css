@@ -1790,6 +1790,7 @@ button.widget-chip-details::before {
 .widget-chip-details[open] { flex-basis: 100%; }
 #widget-preview-result :is(.widget-strip-action, .widget-strip-chip):disabled { opacity: 1; }
 .widget-strip-metric { color: var(--muted); }
+#widget-preview-result .widget-strip-metric > p { margin: 0; }
 .widget-strip-value { color: var(--text); font-variant-numeric: tabular-nums; }
 .widget-strip-counter {
   border-radius: 4px; padding-block: 2px; background: color-mix(in srgb, var(--text) 1.2%, transparent);
@@ -1814,6 +1815,9 @@ button.widget-chip-details::before {
   flex: 0 0 8px; block-size: 8px; border-radius: 50%;
   background: var(--widget-status-color, var(--muted));
 }
+.widget-strip-item .widget-status-line { color: var(--muted); }
+.widget-strip-item .widget-status-line[data-presentation="text"] { color: var(--widget-status-color, var(--text)); }
+.widget-strip-item .widget-indicator { flex-basis: 6px; block-size: 6px; }
 @media (forced-colors: active) {
   .widget-indicator { border: 1px solid CanvasText; }
   .widget-status-line > .sr-only {

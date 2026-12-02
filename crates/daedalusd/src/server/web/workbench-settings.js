@@ -761,6 +761,7 @@ function renderWidgetStatus(label, level, presentation = "light_and_text") {
   const status = element("span");
   status.className = "widget-status-line";
   status.dataset.level = level;
+  status.dataset.presentation = presentation;
   if (presentation !== "text") {
     const light = element("span");
     light.className = "widget-indicator";

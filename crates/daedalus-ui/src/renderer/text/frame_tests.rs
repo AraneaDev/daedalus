@@ -1918,6 +1918,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
         template: None,
         definition: Some(WidgetDefinition {
             display: WidgetDisplay {
+                icon: Some("✓".into()),
                 elements: vec![
                     WidgetElement::Label {
                         text: "Build pipeline".into(),
@@ -1985,7 +1986,7 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
     assert_eq!(
         footer,
         [
-            "Build pipeline",
+            "✓ Build pipeline",
             "Warning · Checks pending",
             "Failures: 3",
             "Passed: 5/20",

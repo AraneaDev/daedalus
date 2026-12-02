@@ -185,6 +185,8 @@ level = "warn"
 id = "checks"
 name = "Checks"
 pinned = true
+[widgets.definition.display]
+icon = "✓"
 [widgets.definition.display.appearance]
 accent = "#B6A3F7"
 surface = "outline"
@@ -257,6 +259,12 @@ kind = "progress"
 source = "checklist"
 field = "json.verified"
 label = "Verified"
+max = 10
+[[widgets.definition.display.elements]]
+kind = "progress"
+source = "checklist"
+field = "json.pending"
+label = "Pending"
 max = 10
 
 [[widgets]]
@@ -392,6 +400,7 @@ capture_settings() {
 # Capture the full workbench before opening the Agent Board.
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
+capture footer-widgets "${width}x60+0+$((height - 60))"
 settings_control "Workspace details" activate
 settings_control "Recent actions" activate
 capture workspace-sidebar 880x780+0+0

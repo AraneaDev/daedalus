@@ -4038,6 +4038,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const button = { kind: "button", action: "run" };
   const counter = { kind: "counter", source: "build", field: "passed", label: "Passed" };
   const progress = { kind: "progress", source: "build", field: "verified", label: "Verified", max: 10 };
+  const pending = { ...progress, field: "pending", label: "Pending" };
   const status = { kind: "status" };
   const checks = definition({
     icon: "✓", appearance: { accent: "#B6A3F7", surface: "outline", density: "compact", width: 364, status: "light_and_text" },
@@ -4054,7 +4055,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const widgets = [
     { id: "checks", name: "Checks", definition: checks },
     { id: "service", name: "Health API", definition: definition({ style: "led", primary_action: "run", appearance: { accent: "#67D0AC", width: 164, status: "light" } }, "Health API") },
-    { id: "release", name: "Release checklist", definition: definition({ appearance: { accent: "#F4C27C", surface: "flat", density: "spacious", status: "text" }, elements: [status, progress] }) },
+    { id: "release", name: "Release checklist", definition: definition({ appearance: { accent: "#F4C27C", surface: "flat", density: "spacious", status: "text" }, elements: [status, progress, pending] }) },
     { id: "validate", name: "Validate config", definition: definition({ icon: "↻", style: "button", primary_action: "run", appearance: { accent: "#70C9E3", status: "text" } }, "Validate config") },
     { id: "logs", name: "Open logs", definition: definition({ style: "button", primary_action: "run", appearance: { width: 174, status: "light_and_text" } }, "Open logs") },
   ].map((widget) => ({ ...widget, pinned: true }));
@@ -4068,7 +4069,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
       cursor: fixture.cursor, result: rpc("WidgetResult", results[0].result),
     } }));
   });
-  await page.setViewportSize({ width: 1600, height: 800 });
+  await page.setViewportSize({ width: 1920, height: 800 });
   const strip = page.getByRole("region", { name: "Pinned widgets" });
   const checksCard = strip.locator("article").filter({ hasText: "Tests passing" });
   await checksCard.waitFor();
@@ -4089,6 +4090,7 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const led = strip.locator("article").filter({ hasText: "Status · Ready" });
   assert.equal(await led.getByText("Status · Ready").getAttribute("class"), "sr-only");
   assert.equal(await led.locator(".widget-indicator").getAttribute("aria-hidden"), "true");
+  assert.equal(await led.locator(".widget-indicator").evaluate((dot) => dot.getBoundingClientRect().width), 6);
   assert.equal(await led.locator(":scope > .widget-strip-label").count(), 0);
   const health = led.getByRole("button", { name: "Health API", exact: true });
   assert(await health.getByText("Status · Ready").count());
@@ -4109,6 +4111,17 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await release.evaluate((node) => getComputedStyle(node).borderTopWidth), "0px");
   await release.getByText("Verified: 7/10").waitFor();
   assert.equal(await release.getByRole("progressbar", { name: "Verified" }).evaluate((node) => node.value / node.max), .7);
+  const pendingMetric = release.locator(".widget-strip-progress").filter({ hasText: "Pending:" });
+  assert(await pendingMetric.getByText("—", { exact: true }).isVisible());
+  assert.equal(await pendingMetric.getByText("—", { exact: true }).getAttribute("aria-hidden"), "true");
+  assert.equal(await pendingMetric.getByText("Unavailable", { exact: true }).getAttribute("class"), "sr-only");
+  const pendingTrack = pendingMetric.locator("progress");
+  assert.equal(await pendingTrack.getAttribute("aria-hidden"), "true");
+  assert.equal(await pendingTrack.evaluate((track) => track.offsetHeight), 2);
+  assert.equal(await checksCard.locator(".widget-status-line").evaluate((node) => getComputedStyle(node).color), "rgb(165, 179, 188)");
+  assert.equal(await release.locator(".widget-status-line").evaluate((node) => getComputedStyle(node).color), "rgb(234, 189, 118)");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await strip.screenshot({ path: join(capture, "browser-footer-widgets.png") });
   const primary = strip.getByRole("button", { name: "Validate config", exact: true });
   assert.equal(await primary.evaluate((node) => node.parentElement.dataset.layout), "standalone");
   const statusId = await primary.getAttribute("aria-describedby");
