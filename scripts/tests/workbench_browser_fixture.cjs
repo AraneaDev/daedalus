@@ -1955,21 +1955,39 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
   const library = settings.getByRole("region", { name: "Widget template library" });
-  const cards = library.getByRole("article");
-  await cards.last().waitFor();
-  assert.deepEqual(await cards.getByRole("heading").allTextContents(), builtins.map(([, name]) => name));
-  const first = cards.first();
-  for (const [label, icon] of [
+  const newTemplate = await library.getByRole("button", { name: "New template", exact: true }).boundingBox();
+  const review = await library.getByRole("button", { name: "Review template file", exact: true }).boundingBox();
+  assert(newTemplate.x < review.x && newTemplate.y === review.y && newTemplate.height === review.height);
+  const choices = library.getByRole("group", { name: "Choose template" });
+  await choices.getByRole("button", { name: "Custom Status" }).waitFor();
+  assert.deepEqual(await choices.getByRole("button").allTextContents(), builtins.map(([, name]) => name));
+  const cargo = choices.getByRole("button", { name: "Cargo Test", exact: true });
+  await cargo.press("Enter");
+  assert.equal(await cargo.getAttribute("aria-current"), "true");
+  assert(await cargo.evaluate((choice) => choice === document.activeElement));
+  const actions = library.getByRole("group", { name: "Manage template" });
+  const expected = [
     ["Use template", "add"], ["Edit template", "edit"], ["Export template TOML", "sharing"], ["Remove template", "close"],
-  ]) {
-    const control = first.getByRole("button", { name: label, exact: true });
+  ];
+  assert.deepEqual(await actions.getByRole("button").allTextContents(), expected.map(([label]) => label));
+  const boxes = [];
+  for (const [label, icon] of expected) {
+    const control = actions.getByRole("button", { name: label, exact: true });
     assert.equal(await control.getAttribute("data-icon"), icon);
+    boxes.push(await control.boundingBox());
   }
+  assert(boxes[0].x < boxes[1].x && boxes[0].y === boxes[1].y);
+  assert(boxes[2].x < boxes[3].x && boxes[2].y === boxes[3].y && boxes[2].y > boxes[0].y);
+  const editor = page.getByRole("dialog", { name: "Edit template", exact: true });
+  await actions.getByRole("button", { name: "Edit template", exact: true }).press("Enter");
+  assert.equal(await editor.getByLabel("Widget name").inputValue(), "Cargo Test");
+  await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+  assert(await cargo.evaluate((choice) => choice === document.activeElement));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
   if (capture) {
     await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
-    await first.getByRole("button", { name: "Edit template", exact: true }).click();
-    const editor = page.getByRole("dialog", { name: "Edit template", exact: true });
+    await actions.getByRole("button", { name: "Edit template", exact: true }).click();
     await editor.getByRole("button", { name: "Save template", exact: true }).waitFor();
     await editor.screenshot({ path: join(capture, "browser-template-editor.png") });
   }
@@ -5585,6 +5603,9 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await sharing.getByLabel("Workspace TOML file").setInputFiles({
     name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + contents),
   });
+  await sharing.getByText("shared.toml", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await sharing.screenshot({ path: join(capture, "browser-sharing-file.png") });
   await sharing.getByRole("button", { name: "Preview import" }).click();
   await sharing.getByText("A choice is required for each conflict.").waitFor();
   const summary = sharing.getByRole("region", { name: "Proposed setup" });
@@ -5616,6 +5637,10 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   assert.equal(await sharing.getByLabel("Workspace name").inputValue(), "Unsaved workspace draft");
   await sharing.getByRole("button", { name: "Load current settings" }).click();
   assert.equal(await sharing.getByLabel("Workspace name").inputValue(), "Imported project");
+  await rail.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await internalEntry.click();
+  await panel.getByText("Select TOML file", { exact: true }).waitFor();
+  assert.equal(await sharing.getByLabel("Workspace TOML file").inputValue(), "");
 });
 
 test("a delayed Sharing preview cannot publish after leaving its settings section", async (t) => {
@@ -5702,7 +5727,35 @@ for (const template of [false, true]) {
     await page.getByRole("button", { name: template ? "Workspace settings" : "Sharing", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Workspace settings" });
     if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
-    await dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file").setInputFiles(file);
+    const input = dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file");
+    const field = dialog.locator(".file-field:visible");
+    const filename = field.locator("[data-file-name]");
+    const chrome = () => field.evaluate((control) => {
+      const row = control.closest(".workspace-composer-field");
+      const style = getComputedStyle(row ?? control);
+      return row ? style.borderColor : style.outlineStyle;
+    });
+    const unfocused = await chrome();
+    await input.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await filename.textContent(), "Select TOML file");
+    assert(await input.evaluate((control) => control.matches(":focus-visible")));
+    assert.notEqual(await chrome(), unfocused);
+    assert.equal(await input.evaluate((control) => getComputedStyle(control).opacity), "0");
+    const [picker] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 10000 }),
+      input.press("Enter"),
+    ]);
+    await picker.setFiles(file);
+    assert.equal(await filename.textContent(), "bad.toml");
+    await input.setInputFiles([]);
+    assert.equal(await filename.textContent(), "Select TOML file");
+    const [pointerPicker] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 10000 }),
+      input.click(),
+    ]);
+    await pointerPicker.setFiles(file);
     await dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" }).click();
     await dialog.getByText("The selected file is not UTF-8.", { exact: true }).waitFor();
     assert(!calls.some(({ request }) => request.action === (template ? "widget.template.decode" : "sharing.preview_import")));
@@ -11830,7 +11883,7 @@ test("Templates adopts a lower revision after daemon reconnect while an older li
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const templates = settings.getByRole("button", { name: "Templates", exact: true });
   await templates.click();
-  await settings.getByRole("heading", { name: old.name }).waitFor();
+  await settings.getByRole("button", { name: old.name, exact: true }).waitFor();
   let pending = false;
   await page.route("**/api/v2/actions/widget.template.list", async (route) => {
     const response = await route.fetch();
@@ -11845,12 +11898,12 @@ test("Templates adopts a lower revision after daemon reconnect while an older li
   state.library = { revision: 1, templates: [replacement] };
   await page.evaluate(() => refreshAll());
   await templates.click();
-  await settings.getByRole("heading", { name: replacement.name }).waitFor();
+  await settings.getByRole("button", { name: replacement.name, exact: true }).waitFor();
   const delayed = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
   release();
   await afterBrowserReply(page, await delayed);
-  assert.equal(await settings.getByRole("heading", { name: replacement.name }).count(), 1);
-  assert.equal(await settings.getByRole("heading", { name: old.name }).count(), 0);
+  assert.equal(await settings.getByRole("button", { name: replacement.name, exact: true }).count(), 1);
+  assert.equal(await settings.getByRole("button", { name: old.name, exact: true }).count(), 0);
 });
 
 for (const inFlight of [false, true]) {
@@ -11892,7 +11945,7 @@ for (const inFlight of [false, true]) {
     assert.equal(writes, inFlight ? 1 : 0);
     assert.equal(await draft.inputValue(), "Unsaved draft");
     await editor.getByRole("button", { name: "Back to Settings" }).click();
-    await settings.getByRole("heading", { name: "Current daemon template" }).waitFor();
+    await settings.getByRole("button", { name: "Current daemon template", exact: true }).waitFor();
   });
 }
 
@@ -11919,17 +11972,19 @@ for (const trigger of ["library refresh", "baseline adoption"]) {
     const settings = page.getByRole("dialog", { name: "Workspace settings" });
     const tab = settings.getByRole("button", { name: "Templates", exact: true });
     await tab.click();
-    const card = settings.locator("#template-settings-list article").filter({ hasText: second.name });
-    const remove = card.getByRole("button", { name: "Remove template" });
+    const choice = settings.getByRole("button", { name: second.name, exact: true });
+    await choice.click();
+    const remove = settings.getByRole("button", { name: "Remove template" });
     await remove.focus();
     if (trigger === "baseline adoption") {
       release();
       await settings.getByText("Loading workspace settings…").waitFor({ state: "hidden" });
     } else {
-      state.library = { revision: 3, templates: [first, second] };
+      state.library = { revision: 3, templates: [second, first] };
       await page.evaluate(() => refreshLibrary());
     }
     assert(await remove.evaluate((node) => node === document.activeElement));
+    assert.equal(await choice.getAttribute("aria-current"), "true");
     state.library = { revision: 4, templates: [first] };
     await page.evaluate(() => refreshLibrary());
     assert(await tab.evaluate((node) => node === document.activeElement));
@@ -11953,12 +12008,12 @@ test("template library reads and writes still accept replies without an epoch", 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
-  await settings.getByRole("heading", { name: "Legacy template" }).waitFor();
+  await settings.getByRole("button", { name: "Legacy template", exact: true }).waitFor();
   await settings.getByRole("button", { name: "Edit template" }).click();
   const editor = page.getByRole("dialog", { name: "Edit template" });
   await editor.getByLabel("Widget name").fill("Updated legacy template");
   await editor.getByRole("button", { name: "Save template" }).click();
-  await settings.getByRole("heading", { name: "Updated legacy template" }).waitFor();
+  await settings.getByRole("button", { name: "Updated legacy template", exact: true }).waitFor();
 });
 
 test("workbench preserves exact signed and unsigned settings integers in unrelated and widget editor saves", async (t) => {
@@ -12274,7 +12329,7 @@ test("template controls decode a local file, commit the reviewed definition and 
   await editor.getByLabel("Widget name").fill("Reviewed health");
   await editor.getByRole("button", { name: "Save template" }).click();
   await settings.getByText("Template saved.").waitFor();
-  await settings.getByRole("heading", { name: "Reviewed health" }).waitFor();
+  await settings.getByRole("button", { name: "Reviewed health", exact: true }).waitFor();
   const pending = page.waitForEvent("download");
   await settings.getByRole("button", { name: "Export template TOML" }).click();
   const download = await pending;

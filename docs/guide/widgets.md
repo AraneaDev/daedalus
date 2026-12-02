@@ -50,9 +50,9 @@ When an agent asks for input, its workspace is highlighted in amber with a **Nee
 
 Open **Workspace settings → Templates** and choose **Use template** to add a library template
 as an unpinned widget. You can edit or pin it under **Custom widgets**. Use **New template** or
-**Edit template** to change the library. **Review template file** opens a TOML file in the
-editor, where you can review it before choosing **Save template**. **Export template TOML**
-saves a copy of the selected definition.
+**Edit template** to change the library. In the browser, use **Select TOML file** to pick an
+import file. **Review template file** opens the definition in the editor for review before you
+choose **Save template**. **Export template TOML** saves a copy of the selected definition.
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo

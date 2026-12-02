@@ -1970,6 +1970,25 @@ function swapDialog(from, to) {
   dialog.close();
   showDialog(to, origin);
 }
+for (const field of document.querySelectorAll(".file-field")) {
+  const input = field.querySelector('input[type="file"]');
+  const filename = field.querySelector("[data-file-name]");
+  const placeholder = filename.textContent;
+  const syncFilename = () => {
+    const name = input.files[0]?.name;
+    filename.textContent = name ?? placeholder;
+    field.title = name ?? "";
+  };
+  input.addEventListener("change", syncFilename);
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (!event.repeat) input.click();
+  });
+  input.form?.addEventListener("reset", () => requestAnimationFrame(syncFilename));
+  syncFilename();
+}
+
 for (const dialog of dialogs) {
   dialog.addEventListener("cancel", (event) => {
     if (dialog.dataset.busy) event.preventDefault();

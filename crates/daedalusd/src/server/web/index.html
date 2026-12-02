@@ -688,7 +688,10 @@
             </div>
             <div id="sharing-file-field" class="workspace-composer-field">
               <label for="sharing-file">Workspace TOML file</label>
-              <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain">
+              <div class="file-field">
+                <span class="dialog-icon" data-icon="folder" aria-hidden="true"><span data-file-name>Select TOML file</span></span>
+                <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain">
+              </div>
             </div>
             <label class="checkbox" id="sharing-linked-label" hidden><input id="sharing-linked" type="checkbox"> Link to repository for updates</label>
           </fieldset>
@@ -777,15 +780,19 @@
       </section>
       <section id="settings-templates" aria-label="Widget template library" hidden>
         <h3 class="dialog-icon" data-icon="copy">Widget templates</h3>
-        <div class="controls">
-          <button id="new-template" type="button" data-agent-action="widget.template.update" class="dialog-icon" data-icon="add">New template</button>
-        </div>
         <form id="template-import-form" data-agent-action="widget.template.decode">
-          <label for="template-file">Template TOML file</label>
-          <input id="template-file" type="file" accept=".toml,application/toml,text/plain" required>
-          <button type="submit" class="dialog-icon" data-icon="folder">Review template file</button>
+          <label for="template-file" class="sr-only">Template TOML file</label>
+          <div class="file-field">
+            <span class="dialog-icon" data-icon="folder" aria-hidden="true"><span data-file-name>Select TOML file</span></span>
+            <input id="template-file" type="file" accept=".toml,application/toml,text/plain" required>
+          </div>
+          <div class="template-management">
+            <button id="new-template" type="button" data-agent-action="widget.template.update" class="dialog-icon" data-icon="add">New template</button>
+            <button type="submit" class="dialog-icon" data-icon="folder">Review template file</button>
+          </div>
         </form>
-        <div id="template-settings-list" class="product-list"></div>
+        <div id="template-settings-picker" role="group" aria-label="Choose template" hidden></div>
+        <div id="template-settings-list"></div>
       </section>
     </div>
     <footer id="settings-actions" class="dialog-actions" hidden>

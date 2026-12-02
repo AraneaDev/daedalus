@@ -229,7 +229,7 @@ async function showSettings(section, opener) {
   if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
   Object.assign(browserSettings, {
     workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null, showAllAssignments: false,
-    widgetReportToReveal: null,
+    widgetReportToReveal: null, templateSelection: null,
   });
   byId("settings-save").disabled = true;
   syncSettingsLaunchControls();
@@ -1722,6 +1722,7 @@ function returnToSettings() {
   if (browserSettings.section === "widgets") renderWidgetSettings();
   if (browserSettings.section === "templates") {
     renderLibrary();
+    byId("template-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
     if (!currentLibraryConnection().library) void refreshLibrary();
   }
 }
@@ -1807,6 +1808,8 @@ on("widget-form", "submit", (event) => {
       byId("widget-editor-status").textContent = message + " Your newer edits are still in this draft.";
       return;
     }
+    const fromTemplateLibrary = previous.kind === "template" && browserSettings.section === "templates";
+    if (fromTemplateLibrary) browserSettings.templateSelection = item.id;
     returnToSettings();
     if (previous.kind === "widget" && browserSettings.section === "widgets") {
       byId("widget-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
@@ -1917,17 +1920,41 @@ function templateAction(key, label, run, action, icon) {
 
 function renderLibrary() {
   const parent = byId("template-settings-list");
+  const picker = byId("template-settings-picker");
   const templatesTab = byId("settings-sections").querySelector('[data-settings-section="templates"]');
   const connection = currentLibraryConnection();
   const templates = connection.library?.templates ?? [];
+  const template = templates.find(({ id }) => id === browserSettings.templateSelection) ?? templates[0];
+  const choices = templates.map(({ id, name }) => [id, name]);
+  picker.hidden = !template;
+  stableList(picker, stringifyWorkbenchJson(choices), () => choices.map(([id, name]) => {
+    const choice = button(name, () => {
+      browserSettings.templateSelection = id;
+      renderLibrary();
+    });
+    choice.dataset.focusKey = id;
+    choice.setAttribute("aria-controls", parent.id);
+    choice.title = id;
+    return choice;
+  }), "button", templatesTab);
+  for (const choice of picker.children) {
+    if (choice.dataset.focusKey === template?.id) choice.setAttribute("aria-current", "true");
+    else choice.removeAttribute("aria-current");
+  }
+  if (!template) {
+    const message = connection.library ? "No widget templates are available." : "Loading widget templates…";
+    stableList(parent, message, () => [element("p", message)], "button", templatesTab);
+    return;
+  }
+  browserSettings.templateSelection = template.id;
   const canInstantiate = Boolean(browserSettings.workspace && browserSettings.baseline);
-  const signature = stringifyWorkbenchJson([connection.epoch, connection.library?.revision, templates, browserSettings.workspace, canInstantiate]);
-  stableList(parent, signature, () => templates.length ? templates.map((template) => {
-    const card = element("article");
-    card.dataset.focusGroup = template.id;
-    card.append(element("h3", template.name), element("p", template.id));
+  const signature = stringifyWorkbenchJson([connection.epoch, connection.library.revision, template, browserSettings.workspace, canInstantiate]);
+  stableList(parent, signature, () => {
     const controls = element("div");
-    controls.className = "controls";
+    controls.className = "template-management";
+    controls.setAttribute("role", "group");
+    controls.setAttribute("aria-label", "Manage template");
+    controls.dataset.focusGroup = template.id;
     const instantiate = templateAction("use", "Use template", (event) => widgetOperation("widget.create", {
       widget: { id: crypto.randomUUID(), name: template.name, pinned: false, template: template.id },
     }, event.currentTarget, "Template added to the workspace."), "widget.create", "add");
@@ -1948,9 +1975,8 @@ function renderLibrary() {
         settingsStatus(conflict ? "The library changed. Review current templates before removing one." : "Template removed.");
       }), "widget.template.update", "close"),
     );
-    card.append(controls);
-    return card;
-  }) : [element("p", "No widget templates are available.")], "button", templatesTab);
+    return [controls];
+  }, "button", templatesTab);
 }
 on("new-template", "click", () => {
   void inDialog("settings", "settings-status", null, () => openWidgetEditor("template"));
