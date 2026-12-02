@@ -1,7 +1,7 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
-    Action, Appearance, BOARD_TEXT_INSET, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT,
-    INBOX_META_SIZE, Item, Tab,
+    Action, Appearance, BOARD_TEXT_INSET, COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field,
+    INBOX_META_LINE_HEIGHT, INBOX_META_SIZE, Item, Tab,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
@@ -67,15 +67,17 @@ impl TextRenderer {
         self.build_workspace_toolbar(state, layout, theme);
         if let Some(board) = &layout.agent_board {
             for item in &board.items {
-                self.board_label(item, state, theme);
+                self.board_label(item, state, theme, board.bounds.width);
             }
         }
     }
 
-    fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme) {
+    fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme, board_width: f32) {
         let s = self.scale_factor;
         let approval = approval_style(item, state, s);
         let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
+        let is_navigation = matches!(item.action, Some(Action::Tab(_)));
+        let compact_navigation = is_navigation && board_width <= COMPACT_NAVIGATION_WIDTH * s;
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
@@ -85,6 +87,8 @@ impl TextRenderer {
                 (13., theme.text_muted, false)
             }
             Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
+            Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
+            Appearance::Button if compact_navigation => (12., theme.text_primary, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
                 (13., theme.border_focused, false)
             }
@@ -98,7 +102,13 @@ impl TextRenderer {
             Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
             _ => font * 1.35,
         };
-        let padding = BOARD_TEXT_INSET * s;
+        let padding = if compact_navigation {
+            2.
+        } else if is_navigation {
+            4.
+        } else {
+            BOARD_TEXT_INSET
+        } * s;
         let spec = ChromeLineSpec {
             text: &item.label,
             left: rect.x + padding,
@@ -137,6 +147,7 @@ impl TextRenderer {
             }
         }
         match item.action {
+            Some(Action::Tab(_)) if board_width <= 460. * s => self.push_chrome_button(spec),
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
             Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
@@ -483,6 +494,7 @@ mod tests {
                     },
                     &state,
                     &theme,
+                    500.,
                 );
             }
             let text = |value| {
@@ -547,6 +559,7 @@ mod tests {
                 },
                 &state,
                 &theme,
+                500.,
             );
         };
         label(160., "Report result", None, Appearance::EditorTitle);
@@ -600,7 +613,7 @@ mod tests {
             action: Some(Action::Tab(Tab::Participants)),
         };
 
-        renderer.board_label(&tab, &state, &theme);
+        renderer.board_label(&tab, &state, &theme, 500.);
         let label = &renderer.chrome_items[0];
         let width = label.buffer.layout_runs().next().unwrap().line_w;
         assert_eq!(label.default_color, theme.border_focused.to_glyphon_color());
@@ -614,10 +627,18 @@ mod tests {
         assert!(((icon_left + label.left + width) / 2. - tab.rect.width / 2.).abs() <= 1.);
 
         renderer.board_icon_quads.clear();
-        tab.rect.width = (width + 20.).ceil();
-        renderer.board_label(&tab, &state, &theme);
+        tab.rect.width = (width + 12.).ceil();
+        renderer.board_label(&tab, &state, &theme, 500.);
         let label = &renderer.chrome_items[1];
         assert!((label.left - (tab.rect.width - width) / 2.).abs() <= 1.);
+        assert!(renderer.board_icon_quads.is_empty());
+
+        tab.rect.width = 87.;
+        renderer.board_label(&tab, &state, &theme, 320.);
+        let compact = &renderer.chrome_items[2];
+        let line = compact.buffer.layout_runs().next().unwrap();
+        assert_eq!(line.glyphs.last().unwrap().end, tab.label.len());
+        assert!(line.line_w <= tab.rect.width - 4.);
         assert!(renderer.board_icon_quads.is_empty());
     }
 }

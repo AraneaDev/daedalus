@@ -2758,6 +2758,23 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
         },
     );
     w.app.state.agent_board.tab = Tab::Participants;
+    let narrow = layout(&w.app.state, Rect::new(0., 0., 480., 1140.), 1.5);
+    let tab_rects = [Tab::Tasks, Tab::Participants, Tab::Inbox, Tab::Activity].map(|tab| {
+        narrow
+            .items
+            .iter()
+            .find(|item| item.action == Some(Action::Tab(tab)))
+            .unwrap()
+            .rect
+    });
+    let participants = tab_rects[1];
+    assert!(
+        participants.width / 1.5 >= 86.,
+        "Participants width: {}",
+        participants.width / 1.5
+    );
+    assert!(tab_rects.iter().all(|rect| rect.y == participants.y));
+    assert!(tab_rects.windows(2).all(|pair| pair[0].right() < pair[1].x));
     let actions = [
         Action::Inbox("builder".into()),
         Action::ParticipantTasks("builder".into()),

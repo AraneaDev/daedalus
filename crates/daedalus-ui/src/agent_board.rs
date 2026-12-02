@@ -1375,6 +1375,8 @@ fn inbox_page(
     (first..end, max_first, paging)
 }
 
+pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
+
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
@@ -1402,6 +1404,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut items = Vec::new();
     let row_y = |row: usize| bounds.y + pad + row as f32 * row_height;
     let mut push = |line: Vec<Cell>, y: f32, height: f32, left: f32, span: f32| {
+        let navigation = matches!(line.as_slice(), [(_, _, Some(Action::Tab(Tab::Tasks))), ..]);
+        let span = if navigation {
+            span.min(504. * scale)
+        } else {
+            span
+        };
+        let more_participants_space =
+            navigation && bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
+        let extra = if more_participants_space { 0.3 } else { 0. };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
@@ -1410,13 +1421,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .map(|width| width.min(span / 2.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
-            _ => span / line.len().max(1) as f32,
+            _ => span / (line.len().max(1) as f32 + extra),
         };
+        let mut offset = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
-            let (offset, width) = match trailing_width {
-                Some(trailing) if index == 0 => (0., span - trailing),
-                Some(trailing) => (span - trailing, trailing),
-                None => (index as f32 * cell_width, cell_width),
+            let width = match trailing_width {
+                Some(trailing) if index == 0 => span - trailing,
+                Some(trailing) => trailing,
+                None if action == Some(Action::Tab(Tab::Participants)) => cell_width * (1. + extra),
+                None => cell_width,
             };
             let rect = Rect::new(
                 left + offset,
@@ -1428,6 +1441,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     height - 3. * scale
                 },
             );
+            offset += width;
             if !label.is_empty() && rect.bottom() <= bounds.bottom() && rect.width > 0. {
                 items.push(Item {
                     rect,
@@ -1591,7 +1605,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 );
             }
             top += 1;
-            push(navigation, row_y(top), row_height, x, w.min(504. * scale));
+            push(navigation, row_y(top), row_height, x, w);
             top += 1;
         } else if panel.editor.is_none() && panel.details.is_none() {
             rows.push(navigation);

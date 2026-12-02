@@ -9284,6 +9284,21 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert(await inspect.isHidden());
   await page.keyboard.press("Escape");
   assert(await inspect.evaluate((node) => node === document.activeElement));
+  const tabs = board.locator("#board-sections button");
+  for (const width of [320, 375, 420]) {
+    await page.setViewportSize({ width, height: 720 });
+    const buttons = await tabs.evaluateAll((nodes) => nodes.map((node) => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return { bounds: node.getBoundingClientRect().toJSON(), text: text.getClientRects().length };
+    }));
+    assert.equal(buttons.length, 4);
+    for (const { bounds, text } of buttons) {
+      assert.equal(bounds.y, buttons[0].bounds.y);
+      assert.equal(text, 1);
+    }
+    if (width <= 400) assert(buttons[1].bounds.width > buttons[0].bounds.width);
+  }
   await page.keyboard.press("Escape");
   assert(await terminal.evaluate((node) => node === document.activeElement));
   assert(await page.locator(".topbar").isVisible());

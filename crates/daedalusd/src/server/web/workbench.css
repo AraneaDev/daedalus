@@ -2471,7 +2471,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-header-actions .primary { min-width: 0; }
   #board-sections button[data-board-section]::before { display: none; }
 }
-@media (max-width: 360px) {
+@media (max-width: 400px) {
   #board-sections { grid-template-columns: 1fr 1.3fr 1fr 1fr; }
   #board-sections button[data-board-section] { padding-inline: 1px; font-size: 12px; }
 }
