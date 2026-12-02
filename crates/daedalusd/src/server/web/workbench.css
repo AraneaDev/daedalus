@@ -1346,6 +1346,19 @@ dialog > header { padding-inline: var(--space-3); }
   #widget-editor .widget-definition-grid { grid-template-columns: minmax(0, 1fr); }
 }
 #widget-preview-result { max-height: 20dvh; overflow: auto; overscroll-behavior: contain; }
+#widget-editor-footer { container: widget-editor-footer / inline-size; }
+.widget-editor-action-full, .widget-editor-action-short { pointer-events: none; }
+.widget-editor-action-short { display: none; }
+@container widget-editor-footer (width <= 389px) {
+  #widget-editor-footer > .dialog-actions {
+    display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.07fr) minmax(0, .93fr);
+    gap: 7px;
+  }
+  #widget-editor-footer > .dialog-actions button { min-width: 0; padding-inline: var(--space-1); }
+  #widget-editor-reload { grid-column: 1 / -1; }
+  .widget-editor-action-full { display: none; }
+  .widget-editor-action-short { display: inline; }
+}
 @media (max-width: 743px) and (min-height: 520px) {
   :is(#settings, #widget-editor)[open] {
     display: flex; flex-direction: column; height: var(--settings-shell-height);

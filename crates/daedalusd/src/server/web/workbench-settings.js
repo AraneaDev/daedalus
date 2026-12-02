@@ -1121,8 +1121,9 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   byId("widget-pinned-label").hidden = kind === "template";
   byId("widget-template-field").hidden = kind !== "widget";
   byId("save-template-from-widget").hidden = kind !== "widget";
-  byId("preview-widget-editor").disabled = !editorState.workspace;
-  byId("preview-widget-editor").title = editorState.workspace ? "" : "Open a workspace to preview a widget.";
+  const preview = byId("preview-widget-editor");
+  preview.disabled = !editorState.workspace;
+  preview.title = preview.disabled ? "Open a workspace to preview a widget." : preview.getAttribute("aria-label");
   populateEditor(item, definition);
   showWidgetEditorPage("definition");
   byId("widget-editor-reload").hidden = true;
@@ -1190,14 +1191,18 @@ on("load-widget-template", "click", () => {
 function updateEditorMode() {
   const { kind, existing } = editorState;
   byId("widget-editor-heading").textContent = (existing ? "Edit " : "New ") + kind;
-  byId("save-widget-editor").textContent = "Save " + kind;
-  byId("save-widget-editor").dataset.agentAction = kind === "template" ? "widget.template.update" : existing ? "widget.update" : "widget.create";
+  const save = byId("save-widget-editor");
+  const saveLabel = "Save " + kind;
+  save.querySelector(".widget-editor-action-full").textContent = saveLabel;
+  save.setAttribute("aria-label", saveLabel);
+  save.title = saveLabel;
+  save.dataset.agentAction = kind === "template" ? "widget.template.update" : existing ? "widget.update" : "widget.create";
   byId("widget-id").readOnly = existing;
 }
 function populateEditor(item, defined) {
   setValue("widget-id", item?.id ?? (editorState.kind === "template" ? "template-" : "widget-") + crypto.randomUUID());
   setValue("widget-name", item?.name ?? "");
-  byId("widget-pinned").checked = Boolean(item?.pinned);
+  byId("widget-pinned").checked = Boolean(item?.pinned ?? (!item && editorState.kind === "widget"));
   setFullWidgetDefinition(null);
   populateWidgetDefinition(defined ?? emptyDefinition());
 }

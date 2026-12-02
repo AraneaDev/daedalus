@@ -355,7 +355,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");
-  await widget.getByLabel("Pin to workspace").check();
+  assert(await widget.getByLabel("Pin to workspace").isChecked());
   if (capture) await widget.screenshot({ path: join(capture, "browser-widget-editor.png") });
   await widget.getByRole("button", { name: "Elements", exact: true }).click();
   await widget.getByRole("button", { name: "Add label", exact: true }).click();
@@ -364,6 +364,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await settings.getByRole("heading", { name: "Browser widget" }).waitFor({ timeout: 10000 });
   const saved = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(saved.revision, before.revision + 1);
+  assert.equal(saved.document.widgets[0].pinned, true);
   assert.equal(saved.document.widgets[0].definition.display.elements[0].text, "Browser marker");
   if (capture) {
     await settings.getByRole("button", { name: "Duplicate", exact: true }).click();

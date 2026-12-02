@@ -933,10 +933,16 @@
         <p id="widget-editor-status" role="status" tabindex="-1"></p>
         <div id="widget-preview-result"></div>
         <div class="dialog-actions">
-          <button id="back-widget-editor" type="button" class="dialog-icon" data-icon="chevron-left">Back to Settings</button>
-          <button id="preview-widget-editor" type="button" data-agent-action="widget.preview" class="dialog-icon" data-icon="search">Preview widget</button>
           <button id="widget-editor-reload" type="button" hidden class="dialog-icon" data-icon="history">Load current definition</button>
-          <button id="save-widget-editor" class="dialog-icon primary" type="submit" data-icon="save">Save widget</button>
+          <button id="back-widget-editor" type="button" class="dialog-icon" data-icon="chevron-left" aria-label="Back to Settings" title="Back to Settings">
+            <span class="widget-editor-action-full">Back to Settings</span><span class="widget-editor-action-short" aria-hidden="true">Back</span>
+          </button>
+          <button id="preview-widget-editor" type="button" data-agent-action="widget.preview" class="dialog-icon" data-icon="search" aria-label="Preview widget" title="Preview widget">
+            <span class="widget-editor-action-full">Preview widget</span><span class="widget-editor-action-short" aria-hidden="true">Preview</span>
+          </button>
+          <button id="save-widget-editor" class="dialog-icon primary" type="submit" data-icon="save" aria-label="Save widget" title="Save widget">
+            <span class="widget-editor-action-full">Save widget</span><span class="widget-editor-action-short" aria-hidden="true">Save</span>
+          </button>
         </div>
       </footer>
     </form>

@@ -5217,8 +5217,9 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const footer = page.locator("#widget-editor-footer");
-  const buttons = ["Back to Settings", "Preview widget", "Save widget"]
+  const actions = ["Back to Settings", "Preview widget", "Save widget"]
     .map((name) => footer.getByRole("button", { name, exact: true }));
+  const buttons = [...actions];
   for (const id of ["#load-widget-template", "#save-template-from-widget"]) buttons.push(page.locator(id));
   for (const button of buttons) {
     assert.equal((await button.boundingBox()).height, 29);
@@ -5232,6 +5233,17 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
     await page.emulateMedia({ colorScheme: "dark" });
     await page.screenshot({ path: join(capture, "browser-widget-shared-buttons.png") });
   }
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const compact = await Promise.all(actions.map((button) => button.boundingBox()));
+  assert(compact.every((row) => row.y === compact[0].y && row.height === 29));
+  assert(compact[0].x + compact[0].width < compact[1].x && compact[1].x + compact[1].width < compact[2].x);
+  assert.deepEqual(await Promise.all(actions.map((button) => button.innerText())), ["Back", "Preview", "Save"]);
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-widget-footer-compact.png") });
+  }
+  await page.setViewportSize({ width: 900, height: 720 });
 
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -5362,11 +5374,10 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.setViewportSize({ width: 920, height: 568 });
-    await pin.getByRole("checkbox").check();
     await picker.focus();
     await editor.screenshot({ path: join(capture, "browser-widget-template-choice.png") });
-    await pin.getByRole("checkbox").uncheck();
   }
+  await pin.getByRole("checkbox").uncheck();
   await page.setViewportSize({ width: 744, height: 720 });
   assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
@@ -12948,9 +12959,13 @@ for (const kind of ["new widget", "widget", "template"]) {
     const name = editor.getByLabel("Widget name");
     const save = editor.getByRole("button", { name: "Save " + noun });
     const writes = () => calls.filter(({ request }) => [firstAction, "widget.update"].includes(request.action)).map(({ request }) => request);
+    if (!template) {
+      assert.equal(await editor.getByRole("checkbox", { name: "Pin to workspace" }).isChecked(), !existing);
+    }
     await name.fill("Submitted name");
     await save.click();
     await poll(() => writes().length === 1);
+    if (!template) assert.equal(writes()[0].widget.pinned, !existing);
     await editor.getByRole("status").getByText("Saving " + noun + "…", { exact: true }).waitFor();
     assert(!await save.isEnabled());
     await name.fill("Later edit");
@@ -12985,6 +13000,11 @@ test("widget conflict reloads the newest saved definition and focuses the name",
   await editor.getByRole("button", { name: "Save widget", exact: true }).click();
   const reload = editor.getByRole("button", { name: "Load current definition", exact: true });
   await reload.waitFor();
+  await page.setViewportSize({ width: 320, height: 640 });
+  const recovery = await reload.boundingBox();
+  const back = await editor.getByRole("button", { name: "Back to Settings", exact: true }).boundingBox();
+  const save = await editor.getByRole("button", { name: "Save widget", exact: true }).boundingBox();
+  assert(recovery.y + recovery.height < back.y && back.y === save.y);
   state.settings = snapshot(5, "Latest external edit");
   await page.evaluate((snapshot) => recordSettings(workspaceId, snapshot), state.settings);
   assert.equal(await name.inputValue(), "Local draft");
@@ -13164,6 +13184,10 @@ test("template controls decode a local file, commit the reviewed definition and 
   }
   await settings.getByRole("button", { name: "Review template file" }).click();
   const editor = page.getByRole("dialog", { name: "New template" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const save = editor.getByRole("button", { name: "Save template", exact: true });
+  assert.equal(await save.innerText(), "Save");
+  assert.equal(await save.getAttribute("title"), "Save template");
   assert.equal(await editor.getByLabel("Widget ID").inputValue(), "review-health");
   assert.equal(await editor.getByLabel("Widget name").inputValue(), "Imported health");
   assert(!calls.some(({ request }) => request.action === "widget.template.update"));
