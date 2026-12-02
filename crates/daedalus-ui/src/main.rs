@@ -820,6 +820,20 @@ impl DaedalusApp {
                 ActiveOverlay::SetupReview | ActiveOverlay::WorkspaceForm | ActiveOverlay::Settings
             )
         ) {
+            if overlay == Some(ActiveOverlay::Settings)
+                && self.modifiers.is_empty()
+                && let Some(viewport) = self.viewport_metrics()
+                && self.state.settings.scroll_output_key(
+                    logical_key,
+                    viewport.size.width as f32,
+                    viewport.size.height as f32,
+                    viewport.scale_factor,
+                )
+            {
+                self.key_repeats.suppress(physical_key);
+                self.request_redraw();
+                return;
+            }
             if self
                 .key_repeats
                 .form_press(physical_key, logical_key, repeat)
@@ -828,16 +842,6 @@ impl DaedalusApp {
                     self.setup_key(logical_key);
                 } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
                     self.workspace_form_key(logical_key);
-                } else if self.state.settings.is_standalone_output()
-                    && let Some(viewport) = self.viewport_metrics()
-                    && self.state.settings.scroll_output_key(
-                        logical_key,
-                        viewport.size.width as f32,
-                        viewport.size.height as f32,
-                        viewport.scale_factor,
-                    )
-                {
-                    self.request_redraw();
                 } else {
                     self.settings_key(logical_key);
                 }

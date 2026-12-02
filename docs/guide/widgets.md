@@ -59,6 +59,8 @@ an action directly from the bottom bar. When a button widget has a report, use i
 **Details** icon beside the primary action to read it. **View widget details** in
 Custom widgets also shows status and other actions. The Cargo Test and Cargo Check
 templates start a runner terminal when clicked.
+Use **Page Up** and **Page Down** to scroll a widget report. On desktop, **Home**
+and **End** jump to the first and last readings across report pages.
 An action on the bottom bar shows a short status notice or opens **Widget output** for a
 detailed result, such as a Git patch. Scroll or page through longer output. In **Custom widgets**,
 action results appear in the widget details.

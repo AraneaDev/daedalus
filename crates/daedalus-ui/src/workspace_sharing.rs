@@ -506,8 +506,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn show_widget_details(&mut self, index: usize) {
-        if self.state.settings.custom.open_details(index) {
-            self.state.settings.focus = daedalus_ui::settings::Control::CustomRefresh;
+        if self.state.settings.open_widget_report(index) {
             self.state.settings.custom.preview =
                 self.state.settings.custom.selected().and_then(|widget| {
                     self.state

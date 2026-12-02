@@ -1187,7 +1187,7 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
     w.commands.try_iter().for_each(drop);
     let settings = &w.app.state.settings;
     assert_eq!(settings.heading(), "Widget 1");
-    assert_eq!(settings.focus, Control::CustomRefresh);
+    assert_eq!(settings.focus, Control::CloseSettings);
     assert_eq!(settings.label(Control::CustomDetail(0)), "Passed · 12");
 
     let mut controls = accessibility::TerminalControls::default();
@@ -1198,7 +1198,7 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
             .find(|(_, node)| node.label() == Some(name))
             .unwrap()
     };
-    assert_eq!(node("Refresh widget").0, tree.focus);
+    assert_eq!(node("Close").0, tree.focus);
     let reading = tree
         .nodes
         .iter()

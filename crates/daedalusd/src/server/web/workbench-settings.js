@@ -270,6 +270,29 @@ function openWidgetSettings(widgetId, origin) {
   return opening;
 }
 
+on("settings", "keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      !event.target.matches("button, summary") || !currentWidgetSettingsView() ||
+      !byId("widget-settings-list").querySelector(".widget-result details[open]")) return;
+  const content = byId("settings-content");
+  const area = getComputedStyle(content).overflowY === "auto" ? content : event.currentTarget;
+  const maximum = area.scrollHeight - area.clientHeight;
+  if (maximum <= 0) return;
+  const page = Math.max(1, area.clientHeight - 24);
+  let top = area.scrollTop;
+  switch (event.key) {
+    case "ArrowUp": top -= 24; break;
+    case "ArrowDown": top += 24; break;
+    case "PageUp": top -= page; break;
+    case "PageDown": top += page; break;
+    case "Home": top = 0; break;
+    case "End": top = maximum; break;
+    default: return;
+  }
+  event.preventDefault();
+  area.scrollTop = top;
+});
+
 function replaceSettingsDraft(state) {
   browserSettings.baseline = state;
   browserSettings.conflict = null;

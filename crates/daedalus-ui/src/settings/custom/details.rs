@@ -11,8 +11,16 @@ const ACTION_PAGE_SIZE: usize = 8;
 impl SettingsDialog {
     pub(super) fn detail_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages];
+        let mut footer = Vec::new();
         if self.inline_widget_output().is_none() {
             self.append_detail_rows(&mut rows);
+            if self.is_widget_report()
+                && rows
+                    .last()
+                    .is_some_and(|row| row.contains(&CustomDetailNext))
+            {
+                footer = rows.pop().unwrap();
+            }
         }
         let actions = self.detail_actions();
         let columns = if self
@@ -39,7 +47,8 @@ impl SettingsDialog {
         if self.inline_widget_output().is_some() {
             self.append_detail_rows(&mut rows);
         }
-        rows.push(vec![CustomBack, Cancel]);
+        footer.extend([CustomBack, Cancel]);
+        rows.push(footer);
         rows
     }
 
@@ -75,8 +84,18 @@ impl SettingsDialog {
     ) -> Result<Option<ClientMessage>, String> {
         let editor = &mut self.custom;
         match control {
-            CustomDetailPrev => editor.detail_page = editor.detail_page.saturating_sub(1),
-            CustomDetailNext => editor.detail_page += 1,
+            CustomDetailPrev | CustomDetailNext => {
+                let page = if control == CustomDetailPrev {
+                    editor.detail_page.saturating_sub(1)
+                } else {
+                    editor.detail_page + 1
+                };
+                if self.is_widget_report() {
+                    self.set_report_page(page);
+                } else {
+                    self.custom.detail_page = page;
+                }
+            }
             CustomActionPrev => {
                 editor.detail_action_page = editor.detail_action_page.saturating_sub(1)
             }
@@ -259,7 +278,7 @@ impl SettingsDialog {
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {
         self.custom.preview = Some(result);
         if self.custom.detail_page > 0 {
-            let last_page = self.detail_line_count().saturating_sub(1) / self.detail_page_size();
+            let last_page = self.last_detail_page();
             self.custom.detail_page = self.custom.detail_page.min(last_page);
         }
     }
@@ -282,6 +301,23 @@ impl SettingsDialog {
         } else {
             8
         }
+    }
+
+    pub(in crate::settings) fn last_detail_page(&self) -> usize {
+        self.detail_line_count().saturating_sub(1) / self.detail_page_size()
+    }
+
+    pub(in crate::settings) fn set_report_page(&mut self, page: usize) {
+        self.custom.detail_page = page;
+        self.first_row = 0;
+        self.focus = if matches!(self.focus, CustomDetailPrev | CustomDetailNext)
+            && self.enabled(self.focus)
+        {
+            self.focus
+        } else {
+            CloseSettings
+        };
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub(in crate::settings) fn append_detail_rows(&self, rows: &mut Vec<Vec<Control>>) {

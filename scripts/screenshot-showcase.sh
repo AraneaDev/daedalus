@@ -279,7 +279,7 @@ status = "text"
 [[widgets.definition.sources]]
 id = "config"
 kind = "command"
-command = { argv = ["printf", '{"label":"Configuration needs review","level":"error","details":[["Check","Config paths"]]}'] }
+command = { argv = ["printf", '{"label":"Configuration needs review","level":"error","details":[["Check","Config paths"],["Reading 01","Value 01"],["Reading 02","Value 02"],["Reading 03","Value 03"],["Reading 04","Value 04"],["Reading 05","Value 05"],["Reading 06","Value 06"],["Reading 07","Value 07"],["Reading 08","Value 08"],["Reading 09","Value 09"],["Reading 10","Value 10"],["Reading 11","Value 11"],["Reading 12","Value 12"],["Reading 13","Value 13"],["Reading 14","Value 14"],["Reading 15","Value 15"]]}'] }
 output = { kind = "widget_result" }
 [[widgets.definition.actions]]
 id = "validate"
@@ -422,6 +422,11 @@ xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Details for Validate config" activate
 settings_control "Refresh widget"
 capture_settings footer-widget-details 740
+xdotool windowsize --sync "$window" 600 480
+settings_control "Close" focused
+capture footer-widget-keyboard-home 600x480+0+0
+xdotool key End
+capture footer-widget-keyboard-end 600x480+0+0
 xdotool key Escape
 xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Details for Release checklist" activate

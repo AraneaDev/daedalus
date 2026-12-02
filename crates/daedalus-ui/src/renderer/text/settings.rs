@@ -279,6 +279,22 @@ impl TextRenderer {
                 );
                 continue;
             }
+            if dialog.is_widget_report()
+                && matches!(c, Control::CustomDetailPrev | Control::CustomDetailNext)
+            {
+                let icon = if c == Control::CustomDetailPrev {
+                    WorkbenchIcon::ChevronLeft
+                } else {
+                    WorkbenchIcon::ChevronRight
+                };
+                let color = if dialog.enabled(c) {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                };
+                navigation_icons.push((icon, r, color));
+                continue;
+            }
             if output {
                 let icon = match c {
                     Control::Cancel => Some(WorkbenchIcon::Close),

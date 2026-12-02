@@ -4480,6 +4480,44 @@ test("pinned widget readout opens its result and restores a refreshed shortcut",
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
 });
 
+test("short widget reports respond to paging keys from the settings header", async (t) => {
+  const name = "Service readings";
+  const { page } = await start(t, userWorkspace, async (page, state) => {
+    state.settings.document.widgets = [{ id: "service", name, pinned: true, definition: { sources: [] } }];
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "service", result: {
+        label: "Ready", level: "ok", details: Array.from({ length: 18 }, (_, i) => ["Reading " + (i + 1), "Value " + (i + 1)]),
+      } }]),
+    } }));
+  });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  for (const [width, height, scrollerId] of [[768, 480, "settings-content"], [390, 480, "settings"]]) {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name, exact: true }).click();
+    await settings.getByText("Reading 1", { exact: true }).waitFor();
+    const close = settings.getByRole("button", { name: "Close", exact: true });
+    const scroller = page.locator("#" + scrollerId);
+    await close.focus();
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction((id) => document.getElementById(id).scrollTop > 0, scrollerId, { timeout: 5000 });
+    await page.keyboard.press("End");
+    await page.waitForFunction((id) => {
+      const area = document.getElementById(id);
+      return Math.abs(area.scrollTop + area.clientHeight - area.scrollHeight) < 2;
+    }, scrollerId, { timeout: 5000 });
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && scrollerId === "settings-content") {
+      await settings.screenshot({ path: join(capture, "browser-widget-report-keyboard-end.png") });
+    }
+    await page.keyboard.press("Home");
+    assert.equal(await scroller.evaluate((node) => node.scrollTop), 0);
+    assert(await close.evaluate((node) => node === document.activeElement));
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+  }
+});
+
 test("widget refresh keeps focus on the same action when other widgets share its label", async (t) => {
   const widgets = ["Unit checks", "Service checks"].map((name, index) => ({
     id: `checks-${index}`, name, pinned: true,

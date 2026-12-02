@@ -566,7 +566,17 @@ impl SettingsDialog {
         self.is_custom_page() && self.custom.sharing && matches!(control, CustomDetail(_))
     }
 
-    fn is_widget_report(&self) -> bool {
+    pub fn open_widget_report(&mut self, index: usize) -> bool {
+        if !self.custom.open_details(index) {
+            return false;
+        }
+        self.first_row = 0;
+        self.set_focus(CloseSettings);
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    pub(crate) fn is_widget_report(&self) -> bool {
         self.is_custom_page()
             && self.custom.showing_details
             && !self.custom.sharing
@@ -1243,12 +1253,14 @@ impl SettingsDialog {
         let previous_page = self.assignments.argument_page;
         let previous_dialog_page = self.page;
         let previous_editor_page = self.widget_editor_page();
+        let was_widget_report = self.is_widget_report();
         let action = self.apply_control(control);
         if previous_dialog_page == Page::Status && self.page != Page::Status {
             self.detach_status_feedback();
         }
         if previous_dialog_page != self.page
             || previous_editor_page != self.widget_editor_page()
+            || was_widget_report != self.is_widget_report()
             || (self.is_standalone_output()
                 && matches!(control, CustomDetailPrev | CustomDetailNext))
         {
@@ -1901,6 +1913,79 @@ mod tests {
             dialog.click(forward.x + 1., forward.y + 1., width, height, dpi),
             SettingsAction::ForwardRunnerFailure(_, _)
         ));
+    }
+
+    #[test]
+    fn compact_widget_report_scrolls_to_the_first_and_last_reading() {
+        use daedalus_proto::workbench::{
+            WidgetInstance, WidgetResult, WorkbenchState, WorkspaceDocument,
+        };
+        let (width, height, dpi) = (600., 480., 1.5);
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.open_custom_page();
+        let mut document = WorkspaceDocument::new("Build".into());
+        document.widgets.push(WidgetInstance {
+            id: "checks".into(),
+            name: "Checks".into(),
+            pinned: true,
+            template: None,
+            definition: Some(Default::default()),
+        });
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        });
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        assert!(dialog.open_widget_report(0));
+        dialog.custom.preview = Some(WidgetResult {
+            label: "Ready".into(),
+            level: StatusLevel::Ok,
+            details: (1..=15)
+                .map(|row| (format!("Reading {row}"), "Value".into()))
+                .collect(),
+            element_values: Default::default(),
+        });
+        let modal = dialog.modal_rect(width, height, dpi);
+        let visible = |dialog: &SettingsDialog, control| {
+            dialog
+                .layout(modal, dpi)
+                .controls
+                .iter()
+                .any(|(candidate, _)| *candidate == control)
+        };
+        let key = |dialog: &mut SettingsDialog, key| {
+            assert!(dialog.scroll_output_key(&Key::Named(key), width, height, dpi));
+        };
+        assert!(visible(&dialog, CustomDetail(0)));
+        assert!(visible(&dialog, CustomDetailNext));
+        assert!(!visible(&dialog, CustomDetail(14)));
+        key(&mut dialog, NamedKey::PageDown);
+        assert!(dialog.layout(modal, dpi).first_row > 0);
+        key(&mut dialog, NamedKey::End);
+        assert!(visible(&dialog, CustomDetail(14)));
+        assert_eq!(dialog.focus, CloseSettings);
+        key(&mut dialog, NamedKey::Home);
+        assert!(visible(&dialog, CustomDetail(0)));
+        assert!(!visible(&dialog, CustomDetail(14)));
+        assert_eq!(dialog.focus, CloseSettings);
+
+        // The fixed page controls still work and the next page opens at its first reading.
+        dialog.set_focus(CustomDetailNext);
+        dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+        assert!(visible(&dialog, CustomDetail(8)));
+        assert!(visible(&dialog, CustomDetailPrev));
+        key(&mut dialog, NamedKey::Home);
+        for _ in 0..15 {
+            if dialog.custom.detail_page > 0 {
+                break;
+            }
+            key(&mut dialog, NamedKey::PageDown);
+        }
+        assert_eq!(dialog.custom.detail_page, 1);
+        assert!(visible(&dialog, CustomDetail(8)));
     }
 
     #[test]

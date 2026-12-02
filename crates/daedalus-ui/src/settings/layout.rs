@@ -90,6 +90,8 @@ pub struct SettingsLayout {
     pub pane_widget_groups: Vec<PaneWidgetGroupLayout>,
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
+    end_row: usize,
+    last_report_row: Option<usize>,
 }
 
 pub struct PaneWidgetGroupLayout {
@@ -613,6 +615,11 @@ impl SettingsDialog {
             pane_widget_groups,
             first_row,
             max_first_row,
+            end_row,
+            last_report_row: content.iter().rposition(|row| {
+                row.first()
+                    .is_some_and(|&control| self.is_widget_report_text(control))
+            }),
         }
     }
 
@@ -739,6 +746,8 @@ impl SettingsDialog {
             pane_widget_groups: Vec::new(),
             first_row,
             max_first_row,
+            end_row: (first_row + visible).min(rows.len()),
+            last_report_row: None,
         }
     }
 
@@ -760,25 +769,50 @@ impl SettingsDialog {
     }
 
     pub fn scroll_output_key(&mut self, key: &Key, w: f32, h: f32, dpi: f32) -> bool {
-        if !self.is_standalone_output() {
+        use NamedKey::{ArrowDown, ArrowUp, End, Home, PageDown, PageUp};
+        let Key::Named(key @ (ArrowUp | ArrowDown | PageUp | PageDown | Home | End)) = key else {
+            return false;
+        };
+        let report = self.is_widget_report();
+        if !self.is_standalone_output() && !report {
             return false;
         }
-        let layout = self.layout(self.modal_rect(w, h, dpi), dpi);
-        let page = layout
-            .controls
-            .iter()
-            .filter(|(control, _)| matches!(control, Control::CustomDetail(_)))
-            .count()
-            .saturating_sub(1)
-            .max(1);
+        let modal = self.modal_rect(w, h, dpi);
+        let mut layout = self.layout(modal, dpi);
+        if report {
+            let current = self.custom.detail_page;
+            let last = self.last_detail_page();
+            let page = match key {
+                Home => 0,
+                End => last,
+                PageDown | ArrowDown if layout.first_row == layout.max_first_row => {
+                    (current + 1).min(last)
+                }
+                PageUp | ArrowUp if layout.first_row == 0 => current.saturating_sub(1),
+                _ => current,
+            };
+            if page != current {
+                self.set_report_page(page);
+                layout = self.layout(modal, dpi);
+                let at_end = *key == End || (page < current && matches!(key, ArrowUp | PageUp));
+                let first_row = if at_end {
+                    layout.last_report_row.unwrap_or(layout.max_first_row)
+                } else {
+                    0
+                };
+                self.scroll_to(first_row, &layout, dpi);
+                return true;
+            }
+        }
+        let page = (layout.end_row - layout.first_row).saturating_sub(1).max(1);
         let first_row = match key {
-            Key::Named(NamedKey::ArrowUp) => layout.first_row.saturating_sub(1),
-            Key::Named(NamedKey::ArrowDown) => layout.first_row + 1,
-            Key::Named(NamedKey::PageUp) => layout.first_row.saturating_sub(page),
-            Key::Named(NamedKey::PageDown) => layout.first_row + page,
-            Key::Named(NamedKey::Home) => 0,
-            Key::Named(NamedKey::End) => layout.max_first_row,
-            _ => return false,
+            ArrowUp => layout.first_row.saturating_sub(1),
+            ArrowDown => layout.first_row + 1,
+            PageUp => layout.first_row.saturating_sub(page),
+            PageDown => layout.first_row + page,
+            Home => 0,
+            End => layout.last_report_row.unwrap_or(layout.max_first_row),
+            _ => unreachable!("only scroll keys reach this branch"),
         };
         self.scroll_to(first_row, &layout, dpi);
         true
@@ -794,13 +828,16 @@ impl SettingsDialog {
         let previous_focus = self.focus;
         self.focus = if self.is_standalone_output() {
             Control::Cancel
+        } else if self.is_widget_report() {
+            Control::CloseSettings
         } else {
             self.page_control()
         };
         let visible = self.layout(layout.modal, dpi).controls;
-        if visible
-            .iter()
-            .any(|(control, _)| *control == previous_focus)
+        if self.enabled(previous_focus)
+            && visible
+                .iter()
+                .any(|(control, _)| *control == previous_focus)
         {
             self.focus = previous_focus;
         } else {
