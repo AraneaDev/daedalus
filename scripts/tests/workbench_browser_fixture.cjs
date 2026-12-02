@@ -9717,6 +9717,11 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   assert.equal(await taskList.evaluate((node) => node.scrollTop), taskScroll);
   const footer = await draft.getByRole("button", { name: "Create goal", exact: true }).boundingBox();
   assert(footer.y + footer.height <= 220);
+
+  await page.setViewportSize({ width: 320, height: 240 });
+  await draft.getByRole("checkbox", { name: "reviewer", exact: true }).scrollIntoViewIfNeeded();
+  const mobileBack = await draft.getByRole("button", { name: "Back", exact: true }).boundingBox();
+  assert(mobileBack.height >= 44 && mobileBack.y >= 0 && mobileBack.y + mobileBack.height <= 240);
 });
 
 test("Agent Board scrolls the task list independently of its inspector", async (t) => {
