@@ -1655,6 +1655,118 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
+fn compact_accessible_dispatch_shows_its_validation_error() {
+    use accesskit::{Action as AccessAction, ActionRequest, Live, Role, TreeId};
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::EditorKind;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Compact dispatch");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("lead".into()),
+            participants: ["lead", "builder"]
+                .into_iter()
+                .map(|name| Participant {
+                    name: name.into(),
+                    pane: PaneId::new(),
+                    online: true,
+                })
+                .collect(),
+            ..Default::default()
+        },
+    );
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    assert!(matches!(
+        w.app.state.agent_board.focused,
+        Some(Action::RecipientPicker(_))
+    ));
+
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(820, 300),
+        scale_factor: 2.,
+        cell: (16., 36.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        820.,
+        300.,
+        2.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (submit, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.label() == Some("Propose task") && node.supports_action(AccessAction::Click)
+        })
+        .unwrap();
+    let request = ActionRequest {
+        action: AccessAction::Click,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: *submit,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    assert!(w.idle(), "invalid drafts stay local");
+    let layout = w.app.layout_for(metrics);
+    assert!(
+        layout
+            .agent_board
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.label == "Enter goal."),
+        "the validation error is visible even when Recipient previously held focus"
+    );
+    let updated = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        820.,
+        300.,
+        2.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    assert_eq!(updated.focus, *submit);
+    let feedback: Vec<_> = updated
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| (node.label() == Some("Enter goal.")).then_some(node))
+        .collect();
+    assert_eq!(feedback.len(), 1);
+    assert_eq!(feedback[0].role(), Role::Alert);
+    assert_eq!(feedback[0].live(), Some(Live::Assertive));
+
+    let footer = layout.agent_board.as_ref().unwrap().editor_footer.unwrap();
+    let theme = daedalus_ui::theme::Theme::dark();
+    let (quads, _) = daedalus_ui::renderer::collect_quads(
+        &w.app.state,
+        &layout,
+        &theme,
+        820.,
+        300.,
+        2.,
+        metrics.cell,
+    );
+    assert!(quads.iter().any(|quad| {
+        quad.rect == [footer.x, footer.y, footer.width, 2.]
+            && quad.color == theme.border_unfocused.to_array()
+    }));
+}
+
+#[test]
 fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     use daedalus_ui::agent_board::{EditorKind, Field, layout};
     use daedalus_ui::layout::Rect;
@@ -1703,15 +1815,19 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     };
     let submit = action_bounds(&first, Action::Submit);
     let cancel = action_bounds(&first, Action::CancelEdit);
+    let footer = first.editor_footer.unwrap();
+    assert!(footer.y <= submit.y && footer.y <= cancel.y);
+    assert!(footer.bottom() >= submit.bottom() && footer.bottom() <= bounds.bottom());
     let mut reached = Vec::new();
     for page in 0..=first.max_first {
         w.app.state.agent_board.first = page;
         let current = layout(&w.app.state, bounds, 2.);
         assert_eq!(action_bounds(&current, Action::Submit), submit);
         assert_eq!(action_bounds(&current, Action::CancelEdit), cancel);
+        assert_eq!(current.editor_footer, Some(footer));
         for item in current.items {
             if !matches!(item.action, Some(Action::Submit | Action::CancelEdit)) {
-                assert!(item.rect.bottom() <= submit.y);
+                assert!(item.rect.bottom() <= footer.y);
             }
             assert!(item.rect.bottom() <= bounds.bottom());
             reached.extend(item.action);

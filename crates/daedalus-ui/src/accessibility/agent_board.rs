@@ -1,5 +1,7 @@
 use super::{bounds, editable_field, editable_multiline_field, named};
-use accesskit::{Action as AccessAction, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
+use accesskit::{
+    Action as AccessAction, ActionData, ActionRequest, Live, Node, NodeId, Role, TreeId,
+};
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
     agent_board::{self, Action, Appearance, EditorKind, Item, PlanAction},
@@ -10,6 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 const BOARD: NodeId = NodeId(28);
 const TOGGLE: NodeId = NodeId(29);
+const EDITOR_FEEDBACK: NodeId = NodeId(32);
 
 fn item_id(
     workspace: WorkspaceId,
@@ -55,6 +58,9 @@ pub(super) fn append(
         node.set_bounds(bounds(board.bounds));
         let mut next_editor_run = 1u64 << 63;
         for (index, item) in board.items.iter().enumerate() {
+            if item.appearance == Appearance::EditorFeedback {
+                continue;
+            }
             let id = item_id(workspace, board.editor_session, index, item);
             if let Some(Action::Field(field, session)) = &item.action
                 && let Some(editor) = state
@@ -152,6 +158,19 @@ pub(super) fn append(
             }
             node.push_child(id);
             nodes.push((id, child));
+        }
+        if state.agent_board.workspace == Some(workspace)
+            && board.editor_session.is_some()
+            && let Some((message, failed)) = state.agent_board.editor_feedback()
+        {
+            let mut feedback = named(if failed { Role::Alert } else { Role::Status }, message);
+            feedback.set_live(if failed {
+                Live::Assertive
+            } else {
+                Live::Polite
+            });
+            node.push_child(EDITOR_FEEDBACK);
+            nodes.push((EDITOR_FEEDBACK, feedback));
         }
         root.push_child(BOARD);
         nodes.push((BOARD, node));

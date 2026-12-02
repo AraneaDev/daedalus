@@ -626,6 +626,13 @@ impl DaedalusApp {
                         }
                         Err(error) => {
                             editor.error = Some(error);
+                            if matches!(
+                                panel.focused,
+                                Some(Action::RecipientPicker(_) | Action::SelectRecipient(..))
+                            ) {
+                                // The recipient focus would scroll back past the error.
+                                panel.focused = Some(Action::Submit);
+                            }
                             panel.first = usize::MAX;
                         }
                     }

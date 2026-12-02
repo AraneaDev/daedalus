@@ -168,6 +168,18 @@ impl AgentBoard {
                 .is_some_and(|editor| self.submitted_editor == Some(editor.session))
     }
 
+    pub fn editor_feedback(&self) -> Option<(&str, bool)> {
+        let editor = self
+            .editor
+            .as_ref()
+            .filter(|editor| !editor.kind.is_plan())?;
+        if self.editor_submitting() {
+            Some(("Submitting changes…", false))
+        } else {
+            editor.error.as_deref().map(|message| (message, true))
+        }
+    }
+
     pub fn restore_goal_draft(&mut self, workspace: Option<WorkspaceId>) -> bool {
         if self.workspace != workspace || !self.scope.is_current() || !self.plans_supported {
             return false;
@@ -192,6 +204,7 @@ impl AgentBoard {
 pub enum Appearance {
     Title,
     Muted,
+    EditorFeedback,
     Section,
     Card,
     Task { selected: bool },
@@ -214,6 +227,7 @@ pub struct Item {
 pub struct BoardLayout {
     pub bounds: Rect,
     pub inspector: Option<Rect>,
+    pub editor_footer: Option<Rect>,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
     pub first: usize,
@@ -318,12 +332,16 @@ fn submit_label(mode: ApprovalMode) -> &'static str {
 }
 
 fn append_wrapped(rows: &mut Rows, text: &str, width: usize) {
+    append_wrapped_as(rows, text, width, Appearance::Muted);
+}
+
+fn append_wrapped_as(rows: &mut Rows, text: &str, width: usize, appearance: Appearance) {
     let mut line = String::new();
     let mut columns = 0;
     for part in text.graphemes(true) {
         let part_width = part.width();
         if part.contains('\n') || columns + part_width > width && !line.is_empty() {
-            rows.push(vec![label(std::mem::take(&mut line), Appearance::Muted)]);
+            rows.push(vec![label(std::mem::take(&mut line), appearance)]);
             columns = 0;
         }
         if !part.contains('\n') {
@@ -332,7 +350,7 @@ fn append_wrapped(rows: &mut Rows, text: &str, width: usize) {
         }
     }
     if !line.is_empty() {
-        rows.push(vec![label(line, Appearance::Muted)]);
+        rows.push(vec![label(line, appearance)]);
     }
 }
 
@@ -894,8 +912,9 @@ fn editor_rows(
     } else {
         "Cancel"
     };
-    if state.agent_board.editor_submitting() {
-        rows.push(vec![label("Submitting changes…", Appearance::Muted)]);
+    let feedback = state.agent_board.editor_feedback();
+    if let Some((message, false)) = feedback {
+        rows.push(vec![label(message, Appearance::EditorFeedback)]);
         return (rows, vec![button(cancel_label, Action::CancelEdit)]);
     }
     if let Some(task) = &editor.brief {
@@ -1013,8 +1032,8 @@ fn editor_rows(
         };
         actions.push(control(label, Action::Submit, Appearance::Primary));
     }
-    if let Some(error) = &editor.error {
-        append_wrapped(&mut rows, error, width);
+    if let Some((message, true)) = feedback {
+        append_wrapped_as(&mut rows, message, width, Appearance::EditorFeedback);
     }
     (rows, actions)
 }
@@ -1312,13 +1331,22 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         };
         push(vec![previous, next], top + visible, x, w.min(280. * scale));
     }
-    if let Some(actions) = editor_actions {
+    let editor_footer = editor_actions.map(|actions| {
         let span = (160. * scale * actions.len() as f32).min(w);
-        push(actions, capacity - 1, x + w - span, span);
-    }
+        let row = capacity - 1;
+        push(actions, row, x + w - span, span);
+        let y = bounds.y + pad + row as f32 * row_height - 1.5 * scale;
+        Rect::new(
+            x,
+            y,
+            (w - 4. * scale).max(0.),
+            (bounds.bottom() - pad - y).max(0.),
+        )
+    });
     BoardLayout {
         bounds,
         inspector,
+        editor_footer,
         items,
         first,
         max_first,

@@ -64,7 +64,7 @@ impl TextRenderer {
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
-            Appearance::Muted => (12., theme.text_muted, false),
+            Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
                 (13., theme.border_focused, false)
             }

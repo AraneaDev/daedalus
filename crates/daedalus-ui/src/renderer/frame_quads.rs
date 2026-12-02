@@ -305,6 +305,16 @@ pub(super) fn collect_prepared_quads(
                 theme.border_unfocused,
             ));
         }
+        if let Some(footer) = board.editor_footer {
+            quads.push(QuadInstance::new(footer, theme.bg_sidebar));
+            quads.push(QuadInstance::from_xywh(
+                footer.x,
+                footer.y,
+                footer.width,
+                border_w.min(footer.height),
+                theme.border_unfocused,
+            ));
+        }
         for item in &board.items {
             paint_board_item(&mut quads, item);
         }
