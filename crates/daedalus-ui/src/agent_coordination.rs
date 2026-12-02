@@ -362,12 +362,16 @@ impl DaedalusApp {
                 }) {
                     panel.filter = None;
                 }
-                if panel.focused == Some(Action::GoToParticipants)
-                    && board
-                        .orchestrator
-                        .as_deref()
-                        .is_some_and(|name| agent_board::online(&board, name))
-                {
+                let orchestrator_online = board
+                    .orchestrator
+                    .as_deref()
+                    .is_some_and(|name| agent_board::online(&board, name));
+                let missing_action = match panel.focused {
+                    Some(Action::GoToParticipants) => orchestrator_online,
+                    Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
+                    _ => false,
+                };
+                if missing_action {
                     panel.focused = Some(Action::Tab(panel.tab));
                 }
                 if board.participants.is_empty() {

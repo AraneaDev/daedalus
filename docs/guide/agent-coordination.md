@@ -6,7 +6,8 @@ orchestrator, choose **Go to Participants** to register an available Agent termi
 online orchestrator. In **Tasks**, review
 proposals, queued work, and active claims. In Participants, select a participant’s **Tasks** count
 to see their proposals and assignments. Choose **All participants** to clear the filter.
-Direct dispatch queues work for the recipient to claim.
+Task creation appears while the orchestrator is online. Direct dispatch queues work for the
+recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** records who canceled a task
 and who it was assigned to. It also shows results and lets you

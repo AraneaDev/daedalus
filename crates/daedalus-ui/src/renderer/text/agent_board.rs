@@ -268,8 +268,11 @@ impl TextRenderer {
             Some(Action::CheckBoard) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
-            Some(Action::Edit(EditorKind::Message)) => {
+            Some(Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Forward, true);
+            }
+            Some(Action::Plan(PlanAction::NewGoal)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Add, true);
             }
             Some(Action::Inbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);

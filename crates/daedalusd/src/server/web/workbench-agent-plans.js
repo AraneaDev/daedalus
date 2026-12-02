@@ -461,7 +461,13 @@ function openPlanOperation(view, title, label, build, command, message) {
 function renderGoalEntry(view) {
   const { plans, planError } = view;
   const available = planOnlineMembers(view).length || availableAgentPanes(view).length;
-  byId("board-new-goal").disabled = !plans || Boolean(planError || plans.active || view.operation?.goalDraft) || !available;
+  const entry = byId("board-new-goal");
+  const hadFocus = document.activeElement === entry;
+  const drafting = Boolean(view.operation?.goalDraft);
+  const unavailable = !plans || Boolean(planError || plans.active) || !available;
+  entry.hidden = view.section !== "tasks" || (!drafting && unavailable);
+  entry.disabled = entry.hidden || drafting;
+  if (hadFocus && entry.hidden) boardDestination(view)?.focus({ preventScroll: true });
   byId("board-new-goal-status").textContent = planError ? "Goal plans are unavailable." : !plans ? "" : plans.active
     ? "This workspace already has an active goal." : available ? "" : "Open an Agent terminal to start a goal.";
 }

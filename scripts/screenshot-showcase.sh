@@ -715,7 +715,7 @@ settings_control "Back to Settings" activate
 settings_control "Close" activate
 mkdir -p "$scratch/staging" "$scratch/release"
 "$bin/daedalus-ctl" workspace create --dir "$scratch/staging" "Staging workspace" >/dev/null
-"$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace" >/dev/null
+release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
 xdotool windowsize --sync "$window" 1440 900
 xdotool key ctrl+shift+g
 settings_control "Switch workspace" activate
@@ -723,7 +723,15 @@ settings_control "Release workspace" activate
 settings_control "Switch workspace" focused
 settings_control "No orchestrator selected"
 settings_control "Go to Participants"
+settings_control "Propose task" hidden
 capture agent-board-workspace 1440x900+0+0
+release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
+"$bin/daedalus-ctl" agent join lead "$release_agent" --workspace "$release_workspace"
+"$bin/daedalus-ctl" agent orchestrator lead --workspace "$release_workspace"
+settings_control "Refresh board" activate
+settings_control "Orchestrator · lead · Online"
+settings_control "Propose task"
+capture agent-board-orchestrator 1440x900+0+0
 
 install -m644 "$scratch/"*.png "$out/"
 printf 'Captured the workbench and feature screenshots in %s\n' "$out"

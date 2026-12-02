@@ -73,7 +73,8 @@ function showAgentBoard(focus = true) {
   byId("board-lead").textContent = "";
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
-  for (const id of ["dispatch-task", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
+  renderDispatchEntry(view);
+  for (const id of ["join-agent", "send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
   byId("reload-board").removeAttribute("aria-disabled");
   for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
@@ -131,7 +132,6 @@ function selectBoardSection(view, section, load = true) {
     byId("board-destinations").scrollTop = 0;
   }
   view.section = section;
-  byId("board-new-goal").hidden = section !== "tasks";
   writeBrowserPreference("board-section." + view.workspace, section);
   for (const name of boardTabs) byId("board-" + name).hidden = name !== section;
   for (const control of boardDestinations) {
@@ -139,6 +139,7 @@ function selectBoardSection(view, section, load = true) {
     else control.removeAttribute("aria-current");
   }
   renderBoardSetup(view);
+  renderGoalEntry(view);
   if (!load) return;
   if (section === "participants") {
     if (view.state) renderMembers(view);
@@ -364,13 +365,20 @@ function renderBoardSetup(view) {
     : "Open an Agent terminal, then register it in Participants.";
 }
 
+function renderDispatchEntry(view) {
+  const entry = byId("dispatch-task");
+  const hadFocus = document.activeElement === entry;
+  const drafting = view.operation?.action === "agent.dispatch";
+  entry.textContent = dispatchLabel(view.state?.mode);
+  entry.hidden = drafting || !orchestrator(view)?.online;
+  entry.disabled = entry.hidden;
+  if (hadFocus && entry.hidden && !drafting) boardDestination(view)?.focus({ preventScroll: true });
+}
+
 function renderBoard(view) {
   const state = view.state;
   const lead = orchestrator(view);
-  const primary = byId("dispatch-task");
-  primary.textContent = dispatchLabel(state.mode);
-  primary.hidden = Boolean(view.operation?.action === "agent.dispatch");
-  primary.disabled = !lead?.online;
+  renderDispatchEntry(view);
   byId("board-lead").textContent = state.orchestrator
     ? "Orchestrator · " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
     : "No orchestrator selected";
@@ -927,7 +935,7 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   updateBoardPanel();
   renderGoalEntry(view);
   updateBoardOperationOptions(view);
-  byId("dispatch-task").hidden = action === "agent.dispatch";
+  renderDispatchEntry(view);
   byId("board-operation-heading").focus();
 }
 function closeBoardOperation(view, focus = true) {
@@ -935,7 +943,7 @@ function closeBoardOperation(view, focus = true) {
   if (!operation) return;
   view.operation = null;
   byId("board-operation").hidden = true;
-  byId("dispatch-task").hidden = false;
+  renderDispatchEntry(view);
   renderGoalEntry(view);
   if (view.state) renderTaskDetails(view);
   renderResultDetails(view);

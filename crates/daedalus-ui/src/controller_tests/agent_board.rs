@@ -1352,7 +1352,7 @@ fn empty_agent_board_guides_the_operator_to_participants() {
     w.app.focus_agent_board(Action::GoToParticipants);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&mut w, id, Request::Board);
+    let ticket = board_request(&w, id, Request::Board);
     board_reply(
         &mut w,
         id,
@@ -1366,6 +1366,51 @@ fn empty_agent_board_guides_the_operator_to_participants() {
             }],
             ..Default::default()
         }),
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
+    );
+}
+
+#[test]
+fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Tab};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Orchestrator status");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut snapshot = Board {
+        participants: vec![Participant {
+            name: "lead".into(),
+            pane,
+            online: true,
+        }],
+        orchestrator: Some("lead".into()),
+        ..Default::default()
+    };
+    let dispatch = Action::Edit(EditorKind::Dispatch);
+    show_board(&mut w, id, snapshot.clone());
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&dispatch))
+    );
+    w.app.focus_agent_board(dispatch.clone());
+    snapshot.participants[0].online = false;
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, ticket, Ok(snapshot));
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .all(|item| item.action.as_ref() != Some(&dispatch))
     );
     assert_eq!(
         w.app.state.agent_board.focused,
@@ -1401,7 +1446,7 @@ fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
     w.app.state.agent_board.supported = true;
     w.app.open_agent_board();
     w.app.poll_agent_board(Instant::now());
-    let stale = board_request(&mut w, source, Request::Board);
+    let stale = board_request(&w, source, Request::Board);
 
     w.app.switch_workspace_by(1);
     assert_eq!(w.app.state.active_workspace_id, Some(destination));
@@ -1412,7 +1457,7 @@ fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
         Some(Action::WorkspacePicker)
     );
     w.app.poll_agent_board(Instant::now());
-    let current = board_request(&mut w, destination, Request::Board);
+    let current = board_request(&w, destination, Request::Board);
     board_reply(&mut w, source, stale, Ok(Board::default()));
     assert!(w.app.state.agent_board.snapshot.is_none());
     board_reply(&mut w, destination, current, Ok(Board::default()));

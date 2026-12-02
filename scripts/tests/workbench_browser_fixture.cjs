@@ -6432,7 +6432,7 @@ test("Agent Board keeps standalone coordination available when the daemon lacks 
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByText(/Goal plans unavailable/).waitFor();
-  assert.equal(await board.getByRole("button", { name: "New goal" }).isDisabled(), true);
+  assert.equal(await board.getByRole("button", { name: "New goal", exact: true }).isVisible(), false);
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
   const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
   await dispatch.getByLabel("Recipient").selectOption("lead");
@@ -8457,7 +8457,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert(!calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   await board.getByRole("button", { name: "Save approval mode" }).click();
   await board.getByText("Approval mode updated.").waitFor();
-  assert.equal(await direct.getAttribute("aria-current"), "true");
+  await direct.and(approval.locator('[aria-current="true"]')).waitFor();
   const goal = "Review the build\n  Verify the logs\n" + "W".repeat(96);
   state.board.tasks.push({
     id: "c2fd7049-a70d-4509-b7e7-cecc82d301a2", from: "custom-lead", to: "reviewer",
@@ -10451,6 +10451,45 @@ test("Agent Board guides an empty workspace to Participants", async (t) => {
   assert(await board.getByRole("button", { name: "Tasks", exact: true }).evaluate((node) => node === document.activeElement));
 });
 
+test("Agent Board task creation follows orchestrator availability without losing a draft", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const entry = board.getByRole("button", { name: "Propose task", exact: true });
+  const tasks = board.getByRole("button", { name: "Tasks", exact: true });
+  await board.getByText("No orchestrator selected", { exact: true }).waitFor();
+  assert.equal(await entry.isVisible(), false);
+
+  const member = { name: "lead", pane: fixture.pane, online: true };
+  state.board.orchestrator = member.name;
+  state.board.participants = [member, { name: "builder", pane: secondPane, online: true }];
+  const refresh = () => page.evaluate(() => refreshBoard(boardView, true));
+  await refresh();
+  await entry.focus();
+  member.online = false;
+  await refresh();
+  assert.equal(await entry.isVisible(), false);
+  assert(await tasks.evaluate((node) => node === document.activeElement));
+  member.online = true;
+  await refresh();
+  await entry.press("Enter");
+  const draft = board.getByRole("region", { name: "Propose task", exact: true });
+  await draft.getByLabel("Recipient").selectOption("builder");
+  const goal = draft.getByLabel("Goal", { exact: true });
+  await goal.fill("Keep this proposal");
+  await draft.getByLabel("Done when").fill("Capture the result");
+  member.online = false;
+  await refresh();
+  await draft.getByRole("button", { name: "Propose task", exact: true }).click();
+  await draft.getByText("Select an online orchestrator before submitting.", { exact: true }).waitFor();
+  assert.equal(await goal.inputValue(), "Keep this proposal");
+  assert(!calls.some(({ request }) => request.action.startsWith("agent.dispatch")));
+  await draft.getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await entry.isVisible(), false);
+  assert(await tasks.evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board can switch again while a workspace is still loading", async (t) => {
   const source = { ...userWorkspace, name: "Orbit" };
   const { page, calls, state } = await start(t, source, undefined, { deviceScaleFactor: 1.5 });
@@ -10500,8 +10539,18 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
   await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
   await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
+  const proposal = board.getByRole("button", { name: "Propose task", exact: true });
+  assert.equal(await proposal.isVisible(), false);
   const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-workspace.png") });
+  state.agentBoards.set(next.id, {
+    ...emptyAgentBoard(), orchestrator: "lead", participants: [{ name: "lead", pane: installerPane, online: true }],
+  });
+  await board.getByRole("button", { name: "Refresh board", exact: true }).evaluate((button) => button.click());
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  await board.getByText("Orchestrator · lead · Online", { exact: true }).waitFor();
+  await proposal.waitFor();
+  if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-orchestrator.png") });
   await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
   await page.getByRole("heading", { name: next.name, exact: true }).waitFor();
   const runnerTab = page.getByTestId("terminal-" + runner.id);

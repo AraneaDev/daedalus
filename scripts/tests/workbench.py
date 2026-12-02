@@ -793,10 +793,9 @@ def exercise_agent_board(ui, cli):
     ui.key("Tab")
     ui.wait_focus("New goal")
     ui.key("Tab")
-    ui.wait_focus("Tasks")
-    ui.key("Tab")
-    ui.wait_focus("Participants")
+    ui.wait_focus("Go to Participants")
     ui.key("Return")
+    ui.wait_focus("Participants")
 
     def edit(label, value):
         ui.click_control(label, button=False)
