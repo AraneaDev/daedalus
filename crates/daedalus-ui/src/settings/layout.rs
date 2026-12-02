@@ -125,7 +125,23 @@ pub struct SettingsLayout {
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
     end_row: usize,
+    scroll_offsets: Option<Vec<f32>>,
     last_report_row: Option<usize>,
+}
+
+impl SettingsLayout {
+    pub fn scrollbar_hit(&self, x: f32, y: f32) -> bool {
+        self.scrollbar.is_some_and(|(track, _)| {
+            let width = 9. * self.unit;
+            Rect::new(track.right() - width, track.y, width, track.height).contains(x, y)
+        })
+    }
+}
+
+fn scrollbar_thumb(track: Rect, unit: f32, visible: f32, fraction: f32) -> Rect {
+    let height = (track.height * visible).clamp((18. * unit).min(track.height), track.height);
+    let y = track.y + (track.height - height) * fraction;
+    Rect::new(track.x, y, track.width, height)
 }
 
 pub struct PaneWidgetGroupLayout {
@@ -669,10 +685,12 @@ impl SettingsDialog {
                 3. * unit,
                 footer_top - top,
             );
-            let thumb_height = track.height * (available / total).clamp(0., 1.);
-            let thumb_offset =
-                (track.height - thumb_height) * (offsets[first_row] / offsets[max_first_row]);
-            let thumb = Rect::new(track.x, track.y + thumb_offset, track.width, thumb_height);
+            let thumb = scrollbar_thumb(
+                track,
+                unit,
+                available / total,
+                offsets[first_row] / offsets[max_first_row],
+            );
             (track, thumb)
         });
 
@@ -702,6 +720,7 @@ impl SettingsDialog {
             first_row,
             max_first_row,
             end_row,
+            scroll_offsets: scrollbar.map(|_| offsets),
             last_report_row: body_rows.iter().rposition(|row| row.reading.is_some()),
         }
     }
@@ -787,12 +806,13 @@ impl SettingsDialog {
         }
         let scrollbar = (max_first_row > 0).then(|| {
             let track = Rect::new(x + width - 3. * unit, top, 3. * unit, footer_top - top);
-            let thumb_height = track.height * visible as f32 / rows.len() as f32;
-            let offset = (track.height - thumb_height) * first_row as f32 / max_first_row as f32;
-            (
+            let thumb = scrollbar_thumb(
                 track,
-                Rect::new(track.x, track.y + offset, track.width, thumb_height),
-            )
+                unit,
+                visible as f32 / rows.len() as f32,
+                first_row as f32 / max_first_row as f32,
+            );
+            (track, thumb)
         });
         SettingsLayout {
             modal,
@@ -813,6 +833,7 @@ impl SettingsDialog {
             first_row,
             max_first_row,
             end_row: (first_row + visible).min(rows.len()),
+            scroll_offsets: None,
             last_report_row: None,
         }
     }
@@ -867,6 +888,24 @@ impl SettingsDialog {
         };
         self.scroll_to(first_row, &layout, dpi);
         true
+    }
+
+    pub fn scroll_to_fraction(&mut self, fraction: f32, layout: &SettingsLayout, dpi: f32) {
+        let max = layout.max_first_row;
+        let fraction = fraction.clamp(0., 1.);
+        let first = if let Some(offsets) = &layout.scroll_offsets {
+            let target = offsets[max] * fraction;
+            let upper = offsets[..=max].partition_point(|&offset| offset < target);
+            let lower = upper.saturating_sub(1);
+            if target - offsets[lower] < offsets[upper] - target {
+                lower
+            } else {
+                upper
+            }
+        } else {
+            (max as f32 * fraction).round() as usize
+        };
+        self.scroll_to(first, layout, dpi);
     }
 
     fn scroll_to(&mut self, first_row: usize, layout: &SettingsLayout, dpi: f32) {

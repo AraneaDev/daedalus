@@ -3981,3 +3981,67 @@ fn saving_a_template_preserves_the_loaded_revision_zero_library() {
     assert_eq!(templates[0], built_in);
     assert_eq!(templates[1].name, "Timer");
 }
+
+#[test]
+fn settings_scrollbar_drags_to_the_end_and_clicks_back_to_the_start() {
+    use daedalus_ui::settings::DiagnosticSection;
+
+    let metrics = ViewportMetrics {
+        size: (900, 420).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    for runner in [false, true] {
+        let workspace = workspace("Scrollable settings");
+        let workspace_id = workspace.id;
+        let mut w = modern_client(workspace);
+        let lines: Vec<_> = (0..100).map(|row| format!("Reading {row}")).collect();
+        let settings = &mut w.app.state.settings;
+        if runner {
+            settings.open_runner_failure(
+                workspace_id,
+                daedalus_proto::FailureTrace {
+                    pane_id: PaneId::new(),
+                    command: None,
+                    exit_code: 9,
+                    cwd: None,
+                    output: lines.join("\n"),
+                    captured_at_ms: 0,
+                    git_branch: None,
+                    git_diff_stat: None,
+                },
+            );
+        } else {
+            settings.activate(Control::DiagnosticsPage);
+            settings.set_diagnostics([(DiagnosticSection::Workspace, lines)]);
+        }
+        let scroll = |app: &DaedalusApp| {
+            let settings = &app.state.settings;
+            settings
+                .layout(settings.modal_rect(900., 420., 1.), 1.)
+                .scrollbar
+                .unwrap()
+        };
+        let (track, thumb) = scroll(&w.app);
+        let x = track.x + track.width / 2.;
+        w.app.pointer.position = (x, thumb.y + thumb.height / 2.);
+        w.app.click_at(metrics);
+        assert_eq!(scroll(&w.app).1, thumb);
+
+        w.app
+            .move_pointer(x - 100., track.bottom() + 10., Some(metrics));
+        assert!((scroll(&w.app).1.bottom() - track.bottom()).abs() < 0.01);
+        w.app.handle_left_mouse_up();
+        w.app.move_pointer(x, track.y + 1., Some(metrics));
+        assert!((scroll(&w.app).1.bottom() - track.bottom()).abs() < 0.01);
+
+        w.app.click_at(metrics);
+        assert_eq!(scroll(&w.app).1, thumb);
+        w.app.state.settings.scroll_at(-3, 900., 420., 1.);
+        let after_wheel = scroll(&w.app).1;
+        assert_ne!(after_wheel, thumb);
+        w.app.move_pointer(x, track.bottom(), Some(metrics));
+        assert_eq!(scroll(&w.app).1, after_wheel);
+        w.app.handle_left_mouse_up();
+    }
+}

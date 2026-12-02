@@ -34,6 +34,7 @@ pub(super) struct PointerState {
     pub(super) hovered_url: Option<String>,
     divider_drag: Option<DividerDrag>,
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
+    settings_scroll_drag: Option<(u64, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
@@ -79,6 +80,7 @@ impl PointerState {
     pub(super) fn end_drag(&mut self) {
         self.divider_drag = None;
         self.drag_anchor = None;
+        self.settings_scroll_drag = None;
     }
 
     pub(super) fn cancel_gestures(&mut self) {
@@ -204,7 +206,7 @@ impl DaedalusApp {
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
         self.pointer.retire_selection_gestures(&self.state);
-        if self.dispatch_overlay_click(metrics) {
+        if self.drag_settings_scrollbar(metrics, None) || self.dispatch_overlay_click(metrics) {
             return;
         }
         if self.state.focused_output_opener.take().is_some() {
@@ -619,6 +621,13 @@ impl DaedalusApp {
     pub(super) fn move_pointer(&mut self, x: f32, y: f32, metrics: Option<ViewportMetrics>) {
         self.pointer.position = (x, y);
         self.pointer.inside_window = true;
+        if let Some(drag) = self.pointer.settings_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_settings_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.settings_scroll_drag = None;
         if let Some(grab) = self.pointer.board_scroll_drag
             && let Some(metrics) = metrics
             && self.drag_board_scrollbar(metrics, Some(grab))
@@ -645,6 +654,47 @@ impl DaedalusApp {
         {
             self.drag_selection(metrics);
         }
+    }
+
+    fn drag_settings_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(u64, f32)>,
+    ) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::Settings)
+            || drag.is_some_and(|(revision, _)| revision != self.state.settings.revision())
+        {
+            return false;
+        }
+        let settings = &mut self.state.settings;
+        let dpi = metrics.scale_factor;
+        let modal = settings.modal_rect(metrics.size.width as f32, metrics.size.height as f32, dpi);
+        let layout = settings.layout(modal, dpi);
+        let (x, y) = self.pointer.position;
+        let Some((track, thumb)) = layout.scrollbar else {
+            return false;
+        };
+        if drag.is_none() && !layout.scrollbar_hit(x, y) {
+            return false;
+        }
+        let grab = drag.map_or_else(
+            || {
+                if y >= thumb.y && y <= thumb.bottom() {
+                    y - thumb.y
+                } else {
+                    thumb.height * 0.5
+                }
+            },
+            |(_, grab)| grab,
+        );
+        let travel = track.height - thumb.height;
+        if travel > 0. {
+            let fraction = (y - track.y - grab) / travel;
+            settings.scroll_to_fraction(fraction, &layout, dpi);
+        }
+        self.pointer.settings_scroll_drag = Some((settings.revision(), grab));
+        self.request_redraw();
+        true
     }
 
     fn drag_board_scrollbar(
