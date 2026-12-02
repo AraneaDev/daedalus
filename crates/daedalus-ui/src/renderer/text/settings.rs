@@ -27,6 +27,8 @@ impl TextRenderer {
         let dialog = &state.settings;
         let layout = dialog.layout(modal, dpi);
         let scale = layout.unit;
+        let wide_assignment = dialog.is_assignments_page() && layout.section.width >= 360. * scale;
+        let assignment_caption_width = 136. * scale;
         let widget_editor = dialog.widget_editor_page().is_some();
         let runner_output = dialog.is_runner_output();
         let output = dialog.is_standalone_output();
@@ -379,7 +381,9 @@ impl TextRenderer {
             }
 
             if let Some(caption) = c.field_label() {
-                let caption_width = if dialog.is_custom_page() {
+                let caption_width = if wide_assignment {
+                    assignment_caption_width
+                } else if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
                     // The standalone import path and JSON field carry longer descriptions.
                     let width = match c {
@@ -505,17 +509,47 @@ impl TextRenderer {
                     Rect::new(r.right() - 24. * scale, r.y, 14. * scale, r.height),
                     theme.text_muted,
                 ));
-                line(
-                    &label,
-                    Rect {
-                        width: r.width - 22. * scale,
-                        ..r
-                    },
-                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
-                    color,
-                    false,
-                    false,
-                );
+                if wide_assignment
+                    && matches!(c, Control::Role | Control::ExecutablePreset)
+                    && let Some((caption, value)) = label.split_once(" · ")
+                {
+                    line(
+                        caption,
+                        Rect {
+                            width: assignment_caption_width,
+                            ..r
+                        },
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        false,
+                    );
+                    line(
+                        value,
+                        Rect::new(
+                            r.x + assignment_caption_width,
+                            r.y,
+                            r.width - assignment_caption_width - 22. * scale,
+                            r.height,
+                        ),
+                        CHROME_FONT_SIZE_LOGICAL,
+                        color,
+                        false,
+                        false,
+                    );
+                } else {
+                    line(
+                        &label,
+                        Rect {
+                            width: r.width - 22. * scale,
+                            ..r
+                        },
+                        super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                        color,
+                        false,
+                        false,
+                    );
+                }
                 continue;
             }
             if let Some(selected) = dialog.picker_option_selected(c) {

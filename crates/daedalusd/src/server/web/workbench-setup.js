@@ -144,6 +144,13 @@ function assignmentFieldValue(input, saved = "", edited = (value) => value) {
   };
 }
 
+function presetEditorField(parent, label, id, input) {
+  const field = element("div");
+  field.className = "assignment-field";
+  parent.append(field);
+  return labeledInput(field, label, id, input);
+}
+
 function assignmentArguments(parent, id, label, values = [], { onChange, compact = false } = {}) {
   const list = element("div");
   list.className = "assignment-arguments";
@@ -168,7 +175,8 @@ function assignmentArguments(parent, id, label, values = [], { onChange, compact
     input.rows = 1;
     const { read } = assignmentFieldValue(input, value);
     if (onChange) input.addEventListener("input", onChange);
-    const [rowLabel] = labeledInput(row, "", id + "-argument-" + ++sequence, input);
+    const field = compact ? presetEditorField : labeledInput;
+    const [rowLabel] = field(row, "", id + "-argument-" + ++sequence, input);
     const remove = button(compact ? "" : "Remove", () => {
       const index = rows.findIndex((entry) => entry.input === input);
       rows.splice(index, 1);

@@ -605,6 +605,40 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
 }
 
 #[test]
+fn wide_launch_preset_values_use_the_same_column() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.activate(Control::Claude);
+    frame
+        .state
+        .settings
+        .set_value(Control::Name, "Example preset");
+    frame.state.settings.activate(Control::Role);
+    frame
+        .state
+        .settings
+        .activate(Control::ChooseRole(daedalus_proto::PaneRole::Runner));
+    frame.state.settings.set_value(Control::Executable, "cargo");
+    frame.state.settings.activate(Control::AddArgument);
+    frame.state.settings.insert_text("first");
+    frame.state.settings.set_focus(Control::Cancel);
+    frame.labels(1200., 800.);
+    let value_left = |value| {
+        frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == value)
+            .unwrap()
+            .left
+    };
+    let expected = value_left("Example preset");
+    for value in ["Runner", "cargo", "Cargo", "first"] {
+        assert_eq!(value_left(value), expected);
+    }
+}
+
+#[test]
 fn settings_frame_draws_each_visible_argument_line() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);

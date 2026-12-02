@@ -6183,6 +6183,40 @@ test("Launch presets create editable Agent and command drafts with the same phon
   ]);
 });
 
+test("Launch presets align their wide field values and actions", async (t) => {
+  const { page } = await start(t);
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  await settings.getByRole("button", { name: "Add Claude", exact: true }).click();
+  const add = settings.getByRole("button", { name: "Add argument", exact: true });
+  await add.click();
+  const fields = [
+    settings.getByRole("textbox", { name: "Assignment name", exact: true }),
+    settings.getByRole("combobox", { name: "Role", exact: true }),
+    settings.getByRole("textbox", { name: "Executable", exact: true }),
+    settings.getByRole("combobox", { name: "Executable preset", exact: true }),
+    settings.getByRole("textbox", { name: "Argument 1", exact: true }),
+  ];
+  const values = await Promise.all(fields.map((field) => field.boundingBox()));
+  assert(values.every(({ x }) => Math.abs(x - values[0].x) <= 1));
+  assert.equal(await add.evaluate((node) => getComputedStyle(node).justifyContent), "center");
+  const mark = await settings.getByRole("checkbox", { name: "Launch after saving", exact: true }).boundingBox();
+  const remove = await settings.getByRole("button", { name: "Remove assignment", exact: true }).boundingBox();
+  const addBounds = await add.boundingBox();
+  assert(Math.abs(mark.y + mark.height / 2 - remove.y - remove.height / 2) <= 2);
+  assert(Math.abs(remove.x + remove.width - addBounds.x - addBounds.width) <= 1);
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert(await fields[0].evaluate((input) => {
+    const label = input.labels[0];
+    const style = getComputedStyle(label);
+    return style.display === "block" && parseFloat(style.marginBlockStart) > 0 &&
+      label.getBoundingClientRect().bottom <= input.getBoundingClientRect().top;
+  }));
+});
+
 test("Launch presets change the executable without changing its arguments", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 320, height: 640 });

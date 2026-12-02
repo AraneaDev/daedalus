@@ -287,13 +287,15 @@ function addSettingsAssignment(assignment = {}) {
   field.dataset.id = assignment.id ?? crypto.randomUUID();
   field.hidden = true;
   const heading = element("legend", assignment.name ?? "Launch assignment");
+  heading.className = "sr-only";
   field.append(heading);
   const name = textInput();
   name.required = true;
   name.value = assignment.name ?? "";
-  labeledInput(field, "Assignment name", identity + "-name", name);
+  name.setAttribute("aria-label", "Assignment name");
+  presetEditorField(field, "Name", identity + "-name", name);
   const role = selectOptions(Object.entries(roleLabels), assignment.role ?? "agent");
-  labeledInput(field, "Role", identity + "-role", role);
+  presetEditorField(field, "Role", identity + "-role", role);
   const picker = button("", () => selectSettingsAssignment(field));
   picker.setAttribute("aria-controls", identity);
   field.id = identity;
@@ -308,7 +310,7 @@ function addSettingsAssignment(assignment = {}) {
   const executable = textInput();
   executable.required = true;
   const executableValue = assignmentFieldValue(executable, assignment.argv?.[0], (value) => value.trim());
-  labeledInput(field, "Executable", identity + "-executable", executable);
+  presetEditorField(field, "Executable", identity + "-executable", executable);
   const preset = selectOptions([["", "Custom executable"], ["codex", "Codex"], ["claude", "Claude"], ["agy", "Antigravity"], ["cargo", "Cargo"]], "");
   const reflectExecutablePreset = () => {
     preset.value = executableValue.read();
@@ -325,7 +327,7 @@ function addSettingsAssignment(assignment = {}) {
       reflectExecutablePreset();
     }
   });
-  labeledInput(field, "Executable preset", identity + "-preset", preset);
+  presetEditorField(field, "Executable preset", identity + "-preset", preset);
   const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1), { compact: true });
   const launch = element("input");
   launch.type = "checkbox";
