@@ -6057,8 +6057,9 @@ test("Agent Board makes approval explicit and lets the selected participant clai
       node.after(probe);
       const focusInk = getComputedStyle(probe).color;
       probe.remove();
+      const style = getComputedStyle(node);
       return document.activeElement === node && node.matches(":focus-visible") &&
-        getComputedStyle(node).borderTopColor === focusInk &&
+        style.outlineStyle === "none" && style.boxShadow === focusInk + " 0px -2px 0px 0px inset" &&
         node.getBoundingClientRect().height >= 44;
     }), "the compact Recipient select has visible keyboard focus and a 44px target");
     await recipient.selectOption("worker");
@@ -6146,7 +6147,7 @@ test("Agent Board makes approval explicit and lets the selected participant clai
     const rect = input.parentElement.getBoundingClientRect();
     const earlier = input.parentElement.previousElementSibling.getBoundingClientRect();
     const style = getComputedStyle(input.nextElementSibling);
-    return document.activeElement === input && style.outlineStyle === "solid" &&
+    return document.activeElement === input && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px") &&
       rect.y === earlier.y && rect.height >= 44 && earlier.height >= 44;
   }));
   await page.keyboard.press("ArrowLeft");
@@ -10888,18 +10889,22 @@ test("Agent Board opening an Inbox reveals the thread below a long roster", asyn
   assert(await heading.evaluate((node) => {
     const scrollport = node.closest("#board-destinations").getBoundingClientRect();
     const { top, bottom } = node.parentElement.getBoundingClientRect();
-    return node === document.activeElement && top >= scrollport.top - 1 && bottom <= scrollport.bottom;
+    return node === document.activeElement && getComputedStyle(node).outlineStyle === "none" &&
+      top >= scrollport.top - 1 && bottom <= scrollport.bottom;
   }));
   assert.equal(await choice.getAttribute("aria-current"), "true");
   assert(await status.evaluate((node) => node.getBoundingClientRect().bottom <=
     node.closest("#board-destinations").getBoundingClientRect().bottom));
   assert(await board.getByRole("heading", { name: "Agent Board", exact: true })
     .evaluate((node) => node.getBoundingClientRect().top >= 0));
-  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inbox-reveal.png") });
   await page.keyboard.press("Tab");
   assert(await inbox.getByRole("button", { name: "Refresh inbox", exact: true })
-    .evaluate((node) => node === document.activeElement));
+    .evaluate((node) => {
+      const style = getComputedStyle(node);
+      return node === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+    }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inbox-reveal.png") });
 });
 
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {

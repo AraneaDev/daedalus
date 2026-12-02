@@ -1,7 +1,8 @@
 use super::footer_widget::FooterWidget;
 use super::{
     approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
-    push_chrome_badge, push_control, quads::QuadInstance, sidebar, sidebar::SidebarCards,
+    push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
+    sidebar::SidebarCards,
 };
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout};
@@ -244,15 +245,7 @@ pub(super) fn collect_prepared_quads(
     let paint_board_item = |quads: &mut Vec<QuadInstance>, item: &crate::agent_board::Item| {
         if let Some(style) = approval_style(item, state, s) {
             if style.focused {
-                let inset = (8. * s).min(style.rect.width * 0.25);
-                let thickness = s.max(1.).min(style.rect.height);
-                quads.push(QuadInstance::from_xywh(
-                    style.rect.x + inset,
-                    style.rect.bottom() - thickness,
-                    style.rect.width - 2. * inset,
-                    thickness,
-                    theme.text_muted,
-                ));
+                push_focus_underline(quads, style.rect, s, theme.text_muted);
             }
             return;
         }
@@ -276,14 +269,7 @@ pub(super) fn collect_prepared_quads(
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
         if let Appearance::Checkbox { checked } = item.appearance {
             if focused {
-                push_control(
-                    quads,
-                    item.rect,
-                    theme.bg_header,
-                    theme.text_muted,
-                    border_w,
-                    6. * s,
-                );
+                push_focus_underline(quads, item.rect, s, theme.text_muted);
             }
             push_control(
                 quads,
@@ -312,15 +298,11 @@ pub(super) fn collect_prepared_quads(
                 } else {
                     theme.bg_header
                 },
-                theme.text_muted.with_alpha(if focused { 1.0 } else { 0.0 }),
+                theme.text_muted.with_alpha(0.0),
             ),
             Appearance::Primary | Appearance::Selected => (
                 theme.border_focused.with_alpha(0.10),
-                if focused {
-                    theme.text_muted
-                } else {
-                    theme.border_focused.with_alpha(0.45)
-                },
+                theme.border_focused.with_alpha(0.45),
             ),
             Appearance::DisabledRemove(_)
             | Appearance::DisabledAttention
@@ -328,17 +310,13 @@ pub(super) fn collect_prepared_quads(
                 theme.bg_header.with_alpha(0.64),
                 theme.border_unfocused.with_alpha(0.64),
             ),
-            Appearance::Button | Appearance::Input => (
-                theme.bg_header,
-                if focused {
-                    theme.text_muted
-                } else {
-                    theme.border_unfocused
-                },
-            ),
+            Appearance::Button | Appearance::Input => (theme.bg_header, theme.border_unfocused),
             _ => return,
         };
         push_control(quads, item.rect, fill, stroke, border_w, 6. * s);
+        if focused {
+            push_focus_underline(quads, item.rect, s, theme.text_muted);
+        }
     };
     if let Some(header) = layout.workspace_header {
         quads.push(QuadInstance::new(header, theme.bg_header));

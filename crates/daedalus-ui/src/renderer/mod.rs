@@ -293,6 +293,18 @@ fn push_inner_focus(quads: &mut Vec<QuadInstance>, rect: Rect, stroke: f32, colo
     quads.push(QuadInstance::new(ring, color).rounded(4.0 * stroke, stroke, 0.0));
 }
 
+fn push_focus_underline(quads: &mut Vec<QuadInstance>, rect: Rect, scale: f32, color: Rgba) {
+    let inset = (8. * scale).min(rect.width * 0.25);
+    let thickness = scale.max(1.).min(rect.height);
+    quads.push(QuadInstance::from_xywh(
+        rect.x + inset,
+        rect.bottom() - thickness,
+        rect.width - 2. * inset,
+        thickness,
+        color,
+    ));
+}
+
 fn chrome_tooltip(
     state: &AppState,
     layout: &WorkspaceLayout,
@@ -1647,6 +1659,47 @@ pub(crate) mod tests {
         assert!(underline_is_visible(&state));
         state.settings.click(x, y, width, height, 1.);
         assert!(!underline_is_visible(&state));
+    }
+
+    #[test]
+    fn agent_board_focus_keeps_the_button_border_and_adds_an_underline() {
+        use crate::agent_board::Action;
+
+        let (mut state, mut layout) = make_state_with_agent_row();
+        let theme = Theme::dark();
+        let (width, height) = (1200., 800.);
+        state.agent_board.workspace = state.active_workspace_id;
+        state.agent_board.supported = true;
+        state.agent_board.snapshot = Some(Default::default());
+        state.agent_board.focused = Some(Action::CheckBoard);
+        let board = crate::agent_board::layout(&state, Rect::new(0., 0., width, height), 1.);
+        let refresh = board
+            .items
+            .iter()
+            .find(|item| item.action == Some(Action::CheckBoard))
+            .unwrap()
+            .rect;
+        layout.agent_board = Some(board);
+        let (quads, _) = collect_quads(&state, &layout, &theme, width, height, 1., (8., 19.));
+        let edges: Vec<_> = quads
+            .iter()
+            .filter(|quad| {
+                quad.rect == [refresh.x, refresh.y, refresh.width, refresh.height]
+                    && quad.style[1] > 0.
+            })
+            .map(|quad| quad.color)
+            .collect();
+        assert_eq!(edges, [theme.border_unfocused.to_array()]);
+        assert!(quads.iter().any(|quad| {
+            quad.rect
+                == [
+                    refresh.x + 8.,
+                    refresh.bottom() - 1.,
+                    refresh.width - 16.,
+                    1.,
+                ]
+                && quad.color == theme.text_muted.to_array()
+        }));
     }
 
     #[test]
