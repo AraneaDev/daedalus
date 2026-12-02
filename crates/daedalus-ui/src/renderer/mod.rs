@@ -282,17 +282,6 @@ fn approval_style(
     })
 }
 
-fn push_inner_focus(quads: &mut Vec<QuadInstance>, rect: Rect, stroke: f32, color: Rgba) {
-    let inset = 2.0 * stroke;
-    let ring = Rect::new(
-        rect.x + inset,
-        rect.y + inset,
-        (rect.width - 2.0 * inset).max(0.0),
-        (rect.height - 2.0 * inset).max(0.0),
-    );
-    quads.push(QuadInstance::new(ring, color).rounded(4.0 * stroke, stroke, 0.0));
-}
-
 fn push_focus_underline(quads: &mut Vec<QuadInstance>, rect: Rect, scale: f32, color: Rgba) {
     let inset = (8. * scale).min(rect.width * 0.25);
     let thickness = scale.max(1.).min(rect.height);
@@ -1242,6 +1231,10 @@ pub(crate) mod tests {
                 })
         );
 
+        let overlay = &quads_with_modal[base_count_modal as usize..];
+        assert_control_frame(overlay, input, theme.border_unfocused);
+        assert!(has_focus_underline(overlay, input, &theme));
+
         // Verify port & docker formatting helpers
         let ws = state.active_workspace().unwrap();
         let cards = SidebarCards::new(&state, sidebar, 1., &theme, None);
@@ -1335,6 +1328,12 @@ pub(crate) mod tests {
                 && (q.rect[0] - bar.x).abs() < 1e-3
                 && (q.rect[1] - bar.y).abs() < 1e-3
         }));
+        let query = crate::layout::overlays::search_query_rect(bar);
+        assert!(has_focus_underline(
+            &quads[base_count as usize..],
+            query,
+            &theme
+        ));
     }
 
     #[test]
@@ -1703,23 +1702,43 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn terminal_close_focus_has_one_neutral_button_edge() {
+    fn terminal_close_focus_keeps_button_edges_and_moves_the_underline() {
         let (mut state, layout) = make_state_with_agent_row();
         state
             .terminal_close_modal
             .open(state.focused_pane_id().unwrap());
         let theme = Theme::dark();
-        let (_, [cancel, _]) = crate::layout::overlays::confirmation_rects(1200., 800., 1.);
-        let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
-        let focused: Vec<_> = quads[base as usize..]
+        let (_, buttons) = crate::layout::overlays::confirmation_rects(1200., 800., 1.);
+        for confirm in [false, true] {
+            state.terminal_close_modal.confirm_focused = confirm;
+            let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+            for (index, rect) in buttons.into_iter().enumerate() {
+                assert_control_frame(&quads[base as usize..], rect, theme.border_unfocused);
+                assert_eq!(
+                    has_focus_underline(&quads[base as usize..], rect, &theme),
+                    index == usize::from(confirm)
+                );
+            }
+        }
+    }
+
+    fn assert_control_frame(quads: &[QuadInstance], rect: Rect, color: Rgba) {
+        let edges: Vec<_> = quads
             .iter()
-            .filter(|quad| quad.color == theme.text_muted.to_array() && quad.style[1] > 0.)
+            .filter(|quad| {
+                quad.rect == [rect.x, rect.y, rect.width, rect.height] && quad.style[1] > 0.
+            })
+            .map(|quad| quad.color)
             .collect();
-        assert_eq!(focused.len(), 1);
-        assert_eq!(
-            focused[0].rect,
-            [cancel.x, cancel.y, cancel.width, cancel.height]
-        );
+        assert_eq!(edges, [color.to_array()], "control frame at {rect:?}");
+    }
+
+    fn has_focus_underline(quads: &[QuadInstance], rect: Rect, theme: &Theme) -> bool {
+        quads.iter().any(|quad| {
+            quad.rect == [rect.x + 8., rect.bottom() - 1., rect.width - 16., 1.]
+                && quad.style[1] == 0.
+                && quad.color == theme.text_muted.to_array()
+        })
     }
 
     #[test]
@@ -1760,7 +1779,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn setup_forms_outline_the_control_with_keyboard_focus() {
+    fn setup_forms_keep_control_frames_and_underline_keyboard_focus() {
         let (mut state, layout) = make_state_with_agent_row();
         let (w, h) = (1200., 800.);
         let theme = Theme::dark();
@@ -1768,16 +1787,15 @@ pub(crate) mod tests {
             let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
             assert!(controls.iter().any(|(focused, ..)| *focused));
             for (focused, rect, idle) in controls {
-                let expected = if focused { theme.text_muted } else { idle };
-                let outline = [
+                let rect = Rect::new(
                     rect.x + inset,
                     rect.y + inset,
                     rect.width - 2. * inset,
                     rect.height - 2. * inset,
-                ];
-                assert!(quads[base as usize..].iter().any(|q| q.rect == outline
-                    && q.style[1] == 1.0
-                    && q.color == expected.to_array()));
+                );
+                let overlay = &quads[base as usize..];
+                assert_control_frame(overlay, rect, idle);
+                assert_eq!(has_focus_underline(overlay, rect, &theme), focused);
             }
         };
         state.workspace_form.begin(std::path::Path::new("/repo"));
@@ -1867,38 +1885,27 @@ pub(crate) mod tests {
             .find(|(control, _)| *control == LaunchAfterSaving)
             .unwrap();
         let square = crate::layout::overlays::modal_choice_box(launch, 1.);
-        assert_focus(
-            &state,
-            vec![
-                (
-                    true,
-                    state
-                        .settings
-                        .controls(settings_rect)
-                        .find(|(control, _)| *control == state.settings.focus)
-                        .unwrap()
-                        .1,
-                    theme.border_unfocused,
-                ),
-                (false, square, theme.border_unfocused),
-            ],
-            0.,
-        );
-        state.settings.activate(LaunchAfterSaving);
-        let ring = Rect::new(
-            square.x - 2.,
-            square.y - 2.,
-            square.width + 4.,
-            square.height + 4.,
-        );
-        assert_focus(
-            &state,
-            vec![
-                (true, ring, theme.border_unfocused),
-                (false, square, theme.border_focused),
-            ],
-            0.,
-        );
+        for checked in [false, true] {
+            if checked {
+                state.settings.activate(LaunchAfterSaving);
+            }
+            let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
+            let overlay = &quads[base as usize..];
+            let edge = if checked {
+                theme.border_focused
+            } else {
+                theme.border_unfocused
+            };
+            assert_control_frame(overlay, square, edge);
+            assert_eq!(has_focus_underline(overlay, launch, &theme), checked);
+            let ring = [
+                square.x - 2.,
+                square.y - 2.,
+                square.width + 4.,
+                square.height + 4.,
+            ];
+            assert!(!overlay.iter().any(|q| q.rect == ring && q.style[1] > 0.));
+        }
         let (_, close) = state
             .settings
             .controls(settings_rect)

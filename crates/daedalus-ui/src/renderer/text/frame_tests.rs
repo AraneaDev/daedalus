@@ -668,10 +668,11 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         .unwrap()
         .1;
     assert!((8. ..=14.).contains(&(layout.hint.y - diff.bottom())));
+    let theme = Theme::dark();
     let (quads, base) = crate::renderer::collect_quads(
         &frame.state,
         &frame.layout,
-        &Theme::dark(),
+        &theme,
         1200.,
         800.,
         1.,
@@ -685,27 +686,38 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         .1;
     assert!(close.width <= 44.);
     assert_eq!(settings.label(Control::Cancel), "Close");
-    let close_paint: Vec<_> = quads[base as usize..]
-        .iter()
-        .filter(|quad| quad.rect == [close.x, close.y, close.width, close.height])
-        .collect();
-    assert_eq!(close_paint.len(), 1);
-    assert_eq!(close_paint[0].style, [4., 1., 0.]);
+    assert_eq!(settings.focus, Control::Cancel);
+    let overlay = &quads[base as usize..];
+    assert!(
+        !overlay
+            .iter()
+            .any(|quad| quad.rect == [close.x, close.y, close.width, close.height])
+    );
+    assert!(overlay.iter().any(|quad| {
+        let [x, y, width, height] = quad.rect;
+        x > close.x
+            && x + width < close.right()
+            && y + height == close.bottom()
+            && width > height
+            && height == 1.
+            && quad.style[1] == 0.
+            && quad.color == theme.text_muted.to_array()
+    }));
     for (control, rect) in &layout.controls {
         if matches!(control, Control::CustomDetail(0..=3)) {
-            assert!(!quads[base as usize..].iter().any(|quad| {
+            assert!(!overlay.iter().any(|quad| {
                 quad.rect[0] == rect.x + 11.
                     && quad.rect[1] + quad.rect[3] == rect.bottom()
-                    && quad.color == Theme::dark().border_unfocused.to_array()
+                    && quad.color == theme.border_unfocused.to_array()
             }));
         }
     }
-    assert!(quads[base as usize..].iter().any(|quad| {
+    assert!(overlay.iter().any(|quad| {
         quad.rect[0] == body.x
             && quad.rect[0] + quad.rect[2] == body.right()
             && quad.rect[1] == body.y - 2.
             && quad.rect[1] + quad.rect[3] >= body.bottom()
-            && quad.color == Theme::dark().bg_pane.to_array()
+            && quad.color == theme.bg_pane.to_array()
     }));
 }
 

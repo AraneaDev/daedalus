@@ -1,5 +1,5 @@
 use super::{
-    QuadInstance, Rect, Rgba, Theme, WorkspaceLayout, push_control, push_inner_focus,
+    QuadInstance, Rect, Rgba, Theme, WorkspaceLayout, push_control, push_focus_underline,
     push_rect_border, selection_background,
 };
 use crate::layout::overlays::{
@@ -8,8 +8,8 @@ use crate::layout::overlays::{
     close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
     command_palette_query_rect, modal_choice_box, picker_content_scale, picker_item_rect,
-    preset_picker_layout, search_controls, worktree_button_rects, worktree_content_scale,
-    worktree_input_rect, worktree_modal_rect,
+    preset_picker_layout, search_controls, search_query_rect, worktree_button_rects,
+    worktree_content_scale, worktree_input_rect, worktree_modal_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AppState, ConnectionState};
@@ -165,11 +165,6 @@ impl OverlayQuads<'_> {
             {
                 continue;
             }
-            let border = if state.setup_review.focus == control {
-                theme.text_muted
-            } else {
-                theme.border_unfocused
-            };
             let fill = if control == crate::setup_review::Control::Open
                 && state.setup_review.enabled(control)
             {
@@ -177,7 +172,10 @@ impl OverlayQuads<'_> {
             } else {
                 theme.bg_header
             };
-            push_control(quads, rect, fill, border, border_w, 4.0 * s);
+            push_control(quads, rect, fill, theme.border_unfocused, border_w, 4.0 * s);
+            if state.setup_review.focus == control {
+                push_focus_underline(quads, rect, scale, theme.text_muted);
+            }
         }
     }
 
@@ -210,12 +208,17 @@ impl OverlayQuads<'_> {
             } else {
                 theme.bg_header
             };
-            let border = if focused {
-                theme.text_muted
-            } else {
-                theme.border_unfocused
-            };
-            push_control(quads, field, fill, border, border_w, 4.0 * s);
+            push_control(
+                quads,
+                field,
+                fill,
+                theme.border_unfocused,
+                border_w,
+                4.0 * s,
+            );
+            if focused {
+                push_focus_underline(quads, field, s, theme.text_muted);
+            }
         }
     }
 
@@ -308,14 +311,15 @@ impl OverlayQuads<'_> {
                 continue;
             }
             if let Some(checked) = state.settings.checkbox_checked(control) {
-                let focused = state.settings.focus == control;
                 if control == Control::CustomPin {
-                    let border = if focused {
-                        theme.text_muted
-                    } else {
-                        theme.border_unfocused
-                    };
-                    push_control(quads, rect, theme.bg_header, border, border_w, 4. * unit);
+                    push_control(
+                        quads,
+                        rect,
+                        theme.bg_header,
+                        theme.border_unfocused,
+                        border_w,
+                        4. * unit,
+                    );
                 }
                 let mut square = modal_choice_box(rect, unit);
                 if control == Control::CustomPin {
@@ -332,18 +336,8 @@ impl OverlayQuads<'_> {
                     (theme.bg_pane, theme.border_unfocused)
                 };
                 push_control(quads, square, fill, edge, border_w, 3. * unit);
-                if focused && control != Control::CustomPin {
-                    let ring = Rect::new(
-                        square.x - 2. * unit,
-                        square.y - 2. * unit,
-                        square.width + 4. * unit,
-                        square.height + 4. * unit,
-                    );
-                    quads.push(QuadInstance::new(ring, theme.text_muted).rounded(
-                        4. * unit,
-                        border_w,
-                        0.,
-                    ));
+                if state.settings.focus == control {
+                    push_focus_underline(quads, rect, unit, theme.text_muted);
                 }
                 continue;
             }
@@ -392,13 +386,8 @@ impl OverlayQuads<'_> {
                 continue;
             }
             if control == Control::Cancel && state.settings.is_runner_output() {
-                let focused = state.settings.focus == control;
-                let radius = 4. * unit;
-                if focused {
-                    quads.push(
-                        QuadInstance::new(rect, theme.text_muted.with_alpha(0.75))
-                            .rounded(radius, border_w, 0.),
-                    );
+                if state.settings.focus == control {
+                    push_focus_underline(quads, rect, unit, theme.text_muted);
                 }
                 continue;
             }
@@ -428,15 +417,15 @@ impl OverlayQuads<'_> {
                 } else {
                     Rgba::new(0., 0., 0., 0.)
                 };
-                let border = if focused && widget_choice {
-                    theme.text_muted
-                } else if layout.rail.is_none() && !widget_choice {
+                let border = if layout.rail.is_none() && !widget_choice {
                     theme.border_unfocused
                 } else {
                     Rgba::new(0., 0., 0., 0.)
                 };
                 push_control(quads, rect, fill, border, border_w, 6. * unit);
-                if focused && control.is_settings_navigation() {
+                if focused && widget_choice {
+                    push_focus_underline(quads, rect, unit, theme.text_muted);
+                } else if focused {
                     quads.push(QuadInstance::from_xywh(
                         rect.x + 10. * unit,
                         rect.bottom() - 4. * unit,
@@ -476,15 +465,12 @@ impl OverlayQuads<'_> {
                 ));
                 continue;
             }
-            let field = Rect::new(rect.x, rect.y, rect.width, rect.height);
             let primary = control.primary()
                 && state.settings.enabled(control)
                 && !state.settings_widget_action_pending(control);
             let appearance_choice = control.widget_appearance_group().is_some();
             let selected = state.settings.page_selected(control);
-            let border = if state.settings.focus == control {
-                theme.text_muted
-            } else if appearance_choice && selected {
+            let border = if appearance_choice && selected {
                 theme.border_focused
             } else if primary {
                 theme.border_focused.with_alpha(0.42)
@@ -500,12 +486,15 @@ impl OverlayQuads<'_> {
             };
             push_control(
                 quads,
-                field,
+                rect,
                 fill,
                 border,
                 border_w,
                 if appearance_choice { 4. * unit } else { 6. * s },
             );
+            if state.settings.focus == control {
+                push_focus_underline(quads, rect, unit, theme.text_muted);
+            }
         }
     }
 
@@ -579,13 +568,14 @@ impl OverlayQuads<'_> {
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
         let modal = worktree_modal_rect(screen_w, screen_h, s);
+        let scale = worktree_content_scale(modal, s);
         push_modal_frame(
             quads,
             modal,
             screen,
             theme,
             border_w,
-            (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.0) * worktree_content_scale(modal, s),
+            (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.0) * scale,
         );
 
         // Branch input box
@@ -597,11 +587,12 @@ impl OverlayQuads<'_> {
             if state.worktree_modal.missing_branch() {
                 theme.status_err
             } else {
-                theme.text_muted
+                theme.border_unfocused
             },
             border_w,
             6.0 * s,
         );
+        push_focus_underline(quads, input_rect, scale, theme.text_muted);
         if state.worktree_discovery_supported {
             let worktree = &state.worktree_modal;
             let browse = worktree.worktrees.len() > 1;
@@ -681,7 +672,7 @@ impl OverlayQuads<'_> {
         } else {
             decline
         };
-        push_inner_focus(self.quads, focused, self.border_w, self.theme.text_muted);
+        push_focus_underline(self.quads, focused, header.scale, self.theme.text_muted);
     }
 
     fn close_workspace(&mut self) {
@@ -726,9 +717,7 @@ impl OverlayQuads<'_> {
             .and_then(|control| close_modal_control_rect(control, modal, &state.close_modal, s));
         let mut draw_checkbox = |row: Rect, checked: bool, accent: Rgba| {
             let square = modal_choice_box(row, metrics.scale);
-            let edge = if focused == Some(row) {
-                theme.text_muted
-            } else if checked {
+            let edge = if checked {
                 accent
             } else {
                 theme.border_unfocused
@@ -739,6 +728,9 @@ impl OverlayQuads<'_> {
                 theme.bg_pane
             };
             push_control(quads, square, fill, edge, border_w, 3. * metrics.scale);
+            if focused == Some(row) {
+                push_focus_underline(quads, row, metrics.scale, theme.text_muted);
+            }
         };
 
         let compose_rect = close_modal_compose_rect(modal, &state.close_modal, s);
@@ -774,14 +766,13 @@ impl OverlayQuads<'_> {
                 quads,
                 rect,
                 theme.bg_header,
-                if focused == Some(rect) {
-                    theme.text_muted
-                } else {
-                    theme.border_unfocused
-                },
+                theme.border_unfocused,
                 border_w,
                 4. * metrics.scale,
             );
+            if focused == Some(rect) {
+                push_focus_underline(quads, rect, metrics.scale, theme.text_muted);
+            }
         }
     }
 
@@ -807,14 +798,13 @@ impl OverlayQuads<'_> {
                 self.quads,
                 rect,
                 self.theme.bg_header,
-                if index == focused {
-                    self.theme.text_muted
-                } else {
-                    self.theme.border_unfocused
-                },
+                self.theme.border_unfocused,
                 self.border_w,
                 4. * metrics.scale,
             );
+            if index == focused {
+                push_focus_underline(self.quads, rect, metrics.scale, self.theme.text_muted);
+            }
         }
     }
 
@@ -840,7 +830,8 @@ impl OverlayQuads<'_> {
                 };
                 push_rect_border(quads, rect, border_w, border);
             }
-            push_rect_border(quads, bar, border_w, theme.text_muted);
+            push_rect_border(quads, bar, border_w, theme.border_unfocused);
+            push_focus_underline(quads, search_query_rect(bar), s, theme.text_muted);
         }
     }
 }

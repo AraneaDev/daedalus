@@ -160,7 +160,7 @@ pub(super) fn collect_prepared_quads(
         }
     }
     if let Some((_, rect)) = state.output_focus_target(layout) {
-        super::push_inner_focus(&mut quads, rect, border_w, theme.text_muted);
+        push_focus_underline(&mut quads, rect, s, theme.text_muted);
     }
 
     // 3. Semantic panes (background, header, pills, merged cell bgs, selection, decorations, cursor, border).

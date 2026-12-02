@@ -10,6 +10,7 @@
   --line: #33424b;
   --control-line: #596973;
   --focus: var(--muted);
+  --focus-underline: inset 0 -2px var(--focus);
   --accent: #3bff9e;
   --secondary: #a88bff;
   --tint: #152820;
@@ -111,13 +112,19 @@ button.primary { background: var(--tint); color: var(--accent); font-weight: 500
 button.primary:hover:not(:disabled) { text-decoration: underline; }
 button:disabled { cursor: default; opacity: .64; }
 a { color: var(--accent); }
-:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
-:where(input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
-  border-color: var(--focus); outline: none;
+:focus-visible { outline: none; }
+:where(button, input:not([type="checkbox"], [type="radio"]), select, textarea, summary, [tabindex="0"]):focus-visible {
+  box-shadow: var(--focus-underline);
 }
+a:focus-visible { text-decoration: underline 2px; text-underline-offset: .25em; }
+:where(.checkbox):has(:focus-visible) { text-decoration: underline; text-underline-offset: .25em; }
 @media (forced-colors: active) {
-  :where(input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
-    outline: 1px solid Highlight; outline-offset: -1px;
+  :where(button, input:not([type="checkbox"], [type="radio"]), select, textarea, summary, [tabindex="0"]):focus-visible {
+    border-block-end-color: Highlight; text-decoration: underline; text-underline-offset: .25em;
+  }
+  #terminals .terminal-tab-close:focus-visible, button.terminal-icon-button:focus-visible,
+  dialog > header > button:focus-visible {
+    border-block-end: 2px solid Highlight;
   }
 }
 .mono, pre, code, kbd { font-family: var(--mono); }
@@ -165,7 +172,6 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   background: var(--tint); background: color-mix(in srgb, var(--accent) 5.5%, transparent);
   color: var(--accent);
 }
-.topbar .utility-button:focus-visible { outline-offset: -2px; }
 .topbar .icon-control .utility-button { width: 32px; }
 .topbar #open-board { width: 120px; justify-content: flex-start; padding-inline-start: var(--space-2); }
 .utility-divider { position: relative; width: 0; height: 20px; }
@@ -210,7 +216,7 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 }
 @media (forced-colors: active) {
   .utility-button::before, .terminal-icon-button::before { forced-color-adjust: none; background-color: ButtonText; }
-  .topbar .utility-button:focus-visible { outline-color: Highlight; }
+  .topbar .utility-button:focus-visible { border-block-end: 2px solid Highlight; }
 }
 .layout {
   display: grid; flex: 1; min-height: 0; grid-template-columns: 240px minmax(0, 1fr);
@@ -230,7 +236,6 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   min-height: 24px; padding: 0 4px; border-color: transparent; background: transparent; font-size: 13px;
 }
 :is(.rail-header, .rail-actions) button:hover { background: var(--workspace-selection); color: var(--accent); }
-.rail-header button:focus-visible { outline-offset: -2px; }
 .rail-header #toggle-workspaces { gap: 4px; padding-inline: 1px 4px; }
 .rail-header #workspace-actions { color: var(--accent); }
 .rail-icon::before {
@@ -285,9 +290,6 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 .workspace-row-open:hover:not(:disabled) { background: var(--chrome-highlight); color: inherit; }
 .workspace-row-open[aria-current="true"], .workspace-row-open[aria-current="true"]:hover:not(:disabled) {
   background: transparent; color: inherit;
-}
-.workspace-row-open:focus-visible, .workspace-row-close:focus-visible, .workspace-row-result:focus-visible {
-  outline-offset: -2px;
 }
 .workspace-row-open:has(> .workspace-row-location) { min-height: 80px; grid-template-rows: 19px 16px 16px 19px; }
 .workspace-row-open:has(> .workspace-publisher-badges:not([hidden])) {
@@ -515,7 +517,6 @@ button[data-role="runner"] { --role-color: var(--runner); }
 }
 #terminals .terminal-tab button:hover:not(:disabled) { background: var(--chrome-highlight); color: var(--text); }
 #terminals .terminal-tab .terminal-tab-close:hover:not(:disabled) { color: var(--danger); }
-#terminals .terminal-tab button:focus-visible { outline-offset: -2px; }
 .terminal-bar { gap: var(--space-1); padding: 3px; }
 #terminal-history { flex: none; color: var(--muted); font: 11px/1.35 var(--mono); white-space: nowrap; padding-inline: 4px; }
 .terminal-agent-status {
@@ -550,7 +551,6 @@ button[data-role="runner"] { --role-color: var(--runner); }
 :is(.terminal-header, .split-pane header, .split-empty header) .terminal-add-agent:hover {
   background: var(--tint); color: var(--accent);
 }
-.terminal-add-agent:focus-visible { outline-offset: -2px; }
 @container terminal-slot (width < 420px) {
   .terminal-header:has(.terminal-add-agent:not([hidden])) { flex-wrap: wrap; }
   .terminal-header:has(.terminal-add-agent:not([hidden])) .terminal-tabs { min-width: 64px; }
@@ -611,10 +611,10 @@ button[data-role="runner"] { --role-color: var(--runner); }
     border: 1px solid var(--line); border-radius: 999px;
   }
   .terminal-add-agent:hover > span { background: var(--tint); }
-  .terminal-add-agent:focus-visible { outline: none; }
-  .terminal-add-agent:focus-visible > span { border-color: var(--focus); }
+  .terminal-add-agent:focus-visible { box-shadow: none; }
+  .terminal-add-agent:focus-visible > span { box-shadow: var(--focus-underline); }
   @media (forced-colors: active) {
-    .terminal-add-agent:focus-visible > span { border-color: Highlight; }
+    .terminal-add-agent:focus-visible > span { border-block-end-color: Highlight; }
   }
   #terminal-layout:not([data-split="true"]) .terminal-tabs { flex: 1 1 0; }
   #terminal-layout:not([data-split="true"]) .terminal-tabs:has(#terminal-history:not([hidden])),
@@ -694,7 +694,6 @@ button[data-role="runner"] { --role-color: var(--runner); }
 #search-result { grid-area: status; }
 #search-result:empty { display: none; }
 #search-position { display: none; }
-.terminal-icon-button:focus-visible { outline-offset: -2px; }
 @media (max-width: 780px), (pointer: coarse) {
   #search-form :is(#search, label.checkbox) { min-height: 44px; }
 }
@@ -713,9 +712,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
   }
   #search-form :is(button, #search, label.checkbox) { min-height: 0; padding: 1px 5px; font-size: 12px; }
   #search-form :is(button, #search) { border-color: transparent; background: transparent; }
-  #search-form #search:focus-visible { border-color: var(--focus); outline: none; }
   #search-form button:hover:not(:disabled) { background: var(--tint); }
-  #search-form :focus-visible { outline-offset: -2px; }
   #search-form label.checkbox input { width: 12px; height: 12px; }
   #search-result { margin-inline: 5px; align-self: center; overflow: auto; white-space: nowrap; font-size: 11px; scrollbar-width: none; }
   #search-result[data-compact] {
@@ -839,13 +836,15 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 :is(#settings, #widget-result-dialog) > header > button::before { flex-basis: 16px; height: 16px; }
 :is(#settings, #widget-result-dialog) > header > button:is(:hover, :focus-visible) {
-  color: var(--text); background: transparent; outline: none;
+  color: var(--text); background: transparent; box-shadow: none;
 }
 :is(#settings, #widget-result-dialog) > header > button:focus-visible::after {
   content: ""; position: absolute; inset: calc(50% + 9px) auto auto 50%;
   width: 10px; height: 1px; transform: translateX(-50%); background: currentColor;
 }
 @media (forced-colors: active) {
+  #commands > header > button:focus-visible { border-block-end: 2px solid Highlight; }
+  :is(#settings, #widget-result-dialog) > header > button:focus-visible { border: 0; }
   :is(#settings, #widget-result-dialog) > header > button:focus-visible::after { forced-color-adjust: none; background: ButtonText; }
 }
 .command-query-row { display: flex; align-items: center; gap: 6px; min-height: 24px; color: var(--muted); }
@@ -854,7 +853,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   color: var(--text); font-size: 12px;
 }
 .command-query-row #command-query:focus-visible {
-  outline: none; border-block-end-color: var(--focus); border-radius: 0;
+  border-block-end-color: var(--focus); border-radius: 0; box-shadow: none;
 }
 #commands #command-results {
   display: grid; align-content: start; gap: var(--space-1); min-height: 0;
@@ -869,7 +868,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #commands:has(#command-query:focus) #command-results button:first-child {
   background: var(--tint); color: var(--text); border-inline-start-color: var(--accent);
 }
-#commands #command-results button:focus-visible { outline: none; }
+#commands #command-results button:focus-visible { box-shadow: none; }
 @media (forced-colors: active) {
   #commands #command-results button:focus-visible,
   #commands:has(#command-query:focus) #command-results button:first-child { border-inline-start-color: Highlight; }
@@ -900,11 +899,11 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #terminal-menu .button-list button:not(:hover, :focus-visible, .danger) { color: var(--muted); }
 #terminal-menu .button-list button:hover:not(:disabled) { background: var(--tint); }
 #terminal-menu .button-list button:focus-visible {
-  outline: none; background: var(--tint); color: var(--text); box-shadow: inset 2px 0 var(--accent);
+  background: var(--tint); color: var(--text); box-shadow: inset 2px 0 var(--accent);
 }
 #terminal-menu .button-list button.danger:focus-visible { color: var(--danger); }
 @media (forced-colors: active) {
-  #terminal-menu .button-list button:focus-visible { outline: 1px solid Highlight; outline-offset: -2px; box-shadow: none; }
+  #terminal-menu .button-list button:focus-visible { border-inline-start-color: Highlight; }
 }
 #submit-close { justify-content: center; }
 #terminal-input-form { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
@@ -939,7 +938,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   min-width: 0; padding-inline: var(--space-2); border: 1px solid var(--control-line);
   border-radius: 5px; background: var(--header);
 }
-.workspace-composer-field:has(:focus-visible) { border-color: var(--focus); }
+.workspace-composer-field:has(:focus-visible) { box-shadow: var(--focus-underline); }
+.workspace-composer-field :focus-visible { box-shadow: none; }
 .workspace-composer-field :is(input, select) {
   min-width: 0; min-height: 34px; padding-block: 0; padding-inline-start: 0;
   border: 0; background-color: transparent; outline: none;
@@ -963,7 +963,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   background: var(--header); border-color: var(--line);
 }
 .workspace-composer .button-list button:hover { background: var(--tint); }
-.workspace-composer .button-list button:focus-visible { outline-offset: -2px; }
 #worktree-form .worktree-branch-intent {
   display: flex; flex-wrap: wrap; gap: 0 var(--space-3);
   margin: 0; padding: 0 var(--space-2); border: 0;
@@ -994,7 +993,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #diagnostics-status { margin-block: var(--space-2) 0; color: var(--muted); }
 #diagnostics-status:empty { margin: 0; }
 #diagnostic-results { overflow-wrap: anywhere; }
-#diagnostic-results:focus-visible { outline-offset: -1px; }
 #diagnostic-results section { padding-block-start: 10px; }
 #diagnostic-results h3 { margin: 0 0 var(--space-1); font-size: 13px; font-weight: 400; }
 #diagnostic-results ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
@@ -1065,7 +1063,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #settings-status-editor :is(input, select), #status-agent-display { min-height: 44px; }
 }
 @media (forced-colors: active) {
-  .workspace-composer-field:has(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
+  .workspace-composer-field:has(:focus-visible) { border-block-end-color: Highlight; }
   #status-agent-display { display: none; }
   #status-agent-pane { position: static; height: auto; opacity: 1; }
 }
@@ -1141,14 +1139,15 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
     border-radius: var(--radius); background: var(--well);
   }
   #pane-widget-fields fieldset > div:has(select) { background: var(--header); }
-  #pane-widget-fields fieldset > div:has(:focus-visible) { border-color: var(--focus); }
+  #pane-widget-fields fieldset > div:has(:focus-visible) { box-shadow: var(--focus-underline); }
+  #pane-widget-fields fieldset > div :focus-visible { box-shadow: none; }
   #pane-widget-fields label { margin: 0; }
   #pane-widget-fields :is(input, select) {
     border: 0; padding-inline-start: 0; margin: 0; background-color: transparent; outline: none;
   }
 }
 @media (min-width: 744px) and (forced-colors: active) {
-  #pane-widget-fields fieldset > div:has(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
+  #pane-widget-fields fieldset > div:has(:focus-visible) { border-block-end-color: Highlight; }
 }
 #settings-status:empty, #settings-notice:not(:has(#settings-status:not(:empty), button:not([hidden]))) { display: none; }
 #settings-notice { padding-block-end: var(--space-2); }
@@ -1158,7 +1157,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #settings-actions > #settings-notice > #load-settings-current { margin-block-start: var(--space-1); }
 #settings-actions button { flex: 0 1 auto; }
-#settings-actions:has(#settings-save-launch:not([hidden])) > button:focus-visible { outline-offset: -1px; }
 @media (min-width: 781px) and (pointer: fine) {
   #settings-actions:has(#settings-save-launch:not([hidden])) { column-gap: 7px; }
   #settings-actions:has(#settings-save-launch:not([hidden])) > button { min-height: 36px; }
@@ -1171,7 +1169,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings-assignment-picker:not(.expanded) > button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 #settings-assignment-picker button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 #settings-assignment-picker button[aria-current="true"] { border-color: var(--line); box-shadow: inset 2px 0 var(--accent); }
-#settings-assignment-picker button:focus-visible { outline-offset: -2px; }
+#settings-assignment-picker button[aria-current="true"]:focus-visible {
+  box-shadow: inset 2px 0 var(--accent), var(--focus-underline);
+}
 #settings-preset-navigation {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-1); margin-block-start: var(--space-1);
@@ -1179,7 +1179,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings-preset-navigation button {
   justify-content: center; min-width: 0; padding-inline: var(--space-1); gap: var(--space-1); white-space: normal;
 }
-#settings-preset-navigation button:focus-visible { outline-offset: -1px; }
 #saved-assignment-settings { container: launch-presets settings-fields / inline-size; }
 #settings-workspace-fields, #settings-preference-fields {
   container: settings-fields / inline-size;
@@ -1201,7 +1200,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings-preset-create button {
   justify-content: center; gap: var(--space-1); padding-inline: var(--space-1); white-space: nowrap;
 }
-#settings-preset-create button:focus-visible { outline-offset: -1px; }
 @container launch-presets (width < 428px) {
   #settings-preset-create { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1292,9 +1290,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   border: 1px solid var(--line); border-radius: 4px; background: var(--header); color: var(--text);
 }
 .widget-appearance-options input:checked + span { border-color: var(--accent); background: var(--tint); color: var(--accent); }
-.widget-appearance-options input:focus-visible + span { outline: 1px solid var(--focus); outline-offset: -2px; }
+.widget-appearance-options input:focus-visible + span { box-shadow: var(--focus-underline); }
 @media (forced-colors: active) {
   .widget-appearance-options input:checked + span { border-color: Highlight; }
+  .widget-appearance-options input:focus-visible + span { text-decoration: underline; text-underline-offset: .25em; }
 }
 @media (max-width: 520px) {
   #widget-editor .widget-definition-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1361,8 +1360,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #widget-editor-footer > .dialog-actions { margin-top: var(--space-2); }
   #widget-editor-footer > .dialog-actions button { min-height: 34px; padding-block: 3px; flex: 0 1 auto; }
 }
-.settings-rail button:focus-visible {
-  outline: none; text-decoration: underline; text-underline-offset: .25em;
+:where(.settings-rail) button:focus-visible {
+  box-shadow: none; text-decoration: underline; text-underline-offset: .25em;
 }
 @media (min-width: 781px) and (pointer: fine) {
   :is(#settings-content, #widget-form) :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]) { min-height: 36px; }
@@ -1417,7 +1416,8 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
     border-radius: var(--radius); background: var(--well);
   }
   :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(select) { background: var(--header); }
-  :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(:focus-visible) { border-color: var(--focus); }
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(:focus-visible) { box-shadow: var(--focus-underline); }
+  :is(#assignment-settings .assignment-field, #settings-content .settings-field) :focus-visible { box-shadow: none; }
   :is(#assignment-settings .assignment-field, #settings-content .settings-field) > label {
     grid-column: auto; margin: 0; padding-block-start: var(--space-2); color: var(--muted);
   }
@@ -1436,7 +1436,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 }
 @media (forced-colors: active) {
   :is(#assignment-settings .assignment-field, #settings-content .settings-field):has(:focus-visible) {
-    outline: 1px solid Highlight; outline-offset: -1px;
+    border-block-end-color: Highlight;
   }
 }
 @media (max-width: 780px), (pointer: coarse) {
@@ -1516,7 +1516,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 }
 .workspace-action-picker .button-list button.danger { color: var(--danger); }
 .workspace-action-picker .button-list button:is(:hover, :focus-visible) { background: var(--picker-selection); color: var(--text); }
-.workspace-action-picker .button-list button:focus-visible { border-inline-start-color: var(--accent); outline: none; }
+.workspace-action-picker .button-list button:focus-visible { border-inline-start-color: var(--accent); box-shadow: none; }
 @media (forced-colors: active) {
   .workspace-action-picker .button-list button:focus-visible { border-inline-start-color: Highlight; }
 }
@@ -1554,7 +1554,6 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   padding-inline: calc(var(--dialog-inset) + 10px) var(--dialog-inset);
 }
 .tool-output-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.tool-output-content:focus-visible { outline-offset: -2px; }
 :is(.tool-output-dialog, .tool-output-details) h3 { margin: 3px 10px 2px; font-size: 14px; font-weight: 400; }
 .tool-output-dialog [role="status"]:empty { display: none; }
 :is(.tool-output-dialog, .tool-output-details) pre {
@@ -1755,7 +1754,6 @@ dialog input[type="number"], #preference-font { width: auto; }
   border: 0; border-inline-start: 2px solid transparent; background: var(--well);
 }
 :is(#widget-settings-picker, #template-settings-picker) > button[aria-current="true"] { border-inline-start-color: var(--accent); background: var(--tint); }
-:is(#widget-settings-picker, #template-settings-picker) > button:focus-visible { outline-offset: -2px; }
 #template-settings-picker > button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 #template-import-form { display: grid; gap: var(--space-2); margin-block: var(--space-2); }
 #template-import-form button[type="submit"] { margin-block-start: 0; }
@@ -1832,7 +1830,6 @@ dialog input[type="number"], #preference-font { width: auto; }
   max-inline-size: 190px; border-radius: 4px;
 }
 .widget-strip-more:hover, .widget-strip-detail:hover { background: var(--tint); }
-.widget-strip-more:focus-visible, .widget-strip-detail:focus-visible { outline-offset: -2px; }
 body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #widget-preview-result:not(:empty) { margin-block-start: var(--space-2); }
 .widget-strip-item {
@@ -1888,7 +1885,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   justify-content: center;
 }
 .widget-strip-chip:has(+ .widget-chip-details) { flex-basis: 0; }
-.widget-strip-chip:focus-visible, .widget-strip-action:focus-visible { outline-offset: -2px; }
 .widget-strip-chip .widget-strip-label { flex: 0 1 auto; min-inline-size: 0; }
 .widget-strip-chip .widget-status-line { flex: 1 1 0; min-inline-size: 0; overflow: hidden; }
 .widget-strip-chip .widget-status-priority {
@@ -2003,11 +1999,9 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .file-field {
   min-width: 0; min-height: 36px; padding: 0 var(--space-2); text-align: start;
 }
-.file-field:focus-visible { outline-offset: -1px; }
 .workspace-composer-field > .file-field {
   min-height: 34px; padding-inline: var(--space-1); border: 0; background: transparent;
 }
-.workspace-composer-field > .file-field:focus-visible { outline: none; }
 .workspace-composer-field:has(> .file-field:hover) { background: var(--tint); }
 .file-field [data-file-name] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 780px), (pointer: coarse) {
@@ -2091,7 +2085,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 }
 .terminal-divider[aria-orientation="vertical"]::after { width: 2px; height: 24px; }
 .terminal-divider:hover::after { background: var(--accent); }
-.terminal-divider:focus-visible { outline: none; background: var(--chrome-highlight); }
+.terminal-divider:focus-visible { box-shadow: none; background: var(--chrome-highlight); }
 .terminal-divider:focus-visible::after { background: var(--focus); }
 @media (pointer: coarse) {
   .terminal-divider::before {
@@ -2147,7 +2141,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 :is(.terminal-tab-select, .split-pane-focus)[data-status="exited"] { --process-color: var(--muted); }
 .split-pane-status { flex: none; padding-inline-end: 5px; color: var(--muted); font-size: .82rem; }
 .split-pane header button:hover:not(:disabled) { background: var(--chrome-highlight); color: var(--text); }
-.split-pane header button:focus-visible { outline-offset: -2px; }
 .split-pane pre { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow: auto; background: var(--well); color: var(--terminal-text); font-family: var(--mono); line-height: 1.35; }
 .terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 13px); }
 #board-approval, #journal-list, #board-timeline-list { overflow-wrap: anywhere; }
@@ -2223,14 +2216,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   margin-block-start: var(--space-2); overflow-wrap: anywhere;
   max-block-size: min(36dvh, 12em); overflow: auto;
 }
-:is(#workspace-close-form, #confirm-close) > .dialog-actions > button:focus-visible {
-  border-color: var(--focus); outline: none; box-shadow: none;
-}
-@media (forced-colors: active) {
-  :is(#workspace-close-form, #confirm-close) > .dialog-actions > button:focus-visible {
-    forced-color-adjust: none; border-color: Highlight; color: ButtonText; background: ButtonFace;
-  }
-}
 @media (min-width: 781px) and (not (pointer: coarse)) {
   :is(#client-local-approval, #workspace-close-dialog, #confirm-close) button { min-height: 30px; padding-block: 0; font-size: 13px; }
   #workspace-close-options > .checkbox { min-height: 32px; }
@@ -2298,15 +2283,6 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board select { padding-inline-end: 28px; }
 #agent-board button:is(.primary, [aria-current="true"]) {
   border-color: var(--accent); background: var(--board-active); color: var(--accent);
-}
-#agent-board :focus-visible { outline: none; }
-#agent-board :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea, summary):focus-visible {
-  box-shadow: inset 0 -2px var(--focus);
-}
-@media (forced-colors: active) {
-  #agent-board :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea, summary):focus-visible {
-    border-block-end-color: Highlight; text-decoration: underline; text-underline-offset: .25em;
-  }
 }
 .board-header, #board-destinations > section { display: grid; gap: 4px; }
 .board-heading-row { display: flex; align-items: center; gap: 8px; min-height: 29px; }
@@ -2526,11 +2502,8 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   background: var(--tint); color: var(--accent);
 }
 button:is([data-agent-action="agent.approve"], .approve-action, #client-local-approve):focus-visible {
-  outline: none; color: var(--accent); text-decoration: underline 1px var(--focus);
+  box-shadow: none; color: var(--accent); text-decoration: underline 1px var(--focus);
   text-underline-offset: .26em;
-}
-#agent-board button:is(.approve-action, [data-agent-action="agent.approve"]):focus-visible {
-  box-shadow: none;
 }
 #agent-board button:is(.approve-action, [data-agent-action="agent.approve"]):hover:not(:disabled) {
   background: transparent; color: var(--accent);
@@ -2688,7 +2661,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   border: 1px solid var(--line); border-radius: 4px; background: var(--header);
 }
 .board-outcome input:checked + span { border-color: var(--accent); background: var(--board-active); color: var(--accent); }
-.board-outcome input:focus-visible + span { box-shadow: inset 0 -2px var(--focus); }
+.board-outcome input:focus-visible + span { box-shadow: var(--focus-underline); }
 @media (max-width: 780px), (pointer: coarse) {
   .board-outcome label > span { min-height: 44px; }
 }

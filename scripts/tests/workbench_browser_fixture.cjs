@@ -724,7 +724,18 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   await page.mouse.move(0, 0);
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
-  assert(await command.evaluate((node) => node === document.activeElement && node.matches(":focus-visible")));
+  assert(await command.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return node === document.activeElement && node.matches(":focus-visible") &&
+      style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+  }));
+  await page.emulateMedia({ forcedColors: "active" });
+  assert(await command.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return style.outlineStyle === "none" && style.borderBlockEndWidth === "2px" &&
+      style.borderBlockStartWidth === "0px";
+  }));
+  await page.emulateMedia({ forcedColors: "none" });
   await commandTooltip.waitFor();
   await page.keyboard.press("Enter");
   const palette = page.getByRole("dialog", { name: "Command palette" });
@@ -1834,32 +1845,46 @@ test("Enter in workspace composer reviews setup and explicit create-only still v
 for (const [colorScheme, focusInk] of [
   ["dark", "rgb(165, 179, 188)"], ["light", "rgb(73, 89, 93)"],
 ]) {
-  test(`focused form controls use a quiet border in the ${colorScheme} theme`, async (t) => {
-    const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme }));
+  test(`focused form controls use an underline in the ${colorScheme} theme`, async (t) => {
+    const { page } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme }),
+      { deviceScaleFactor: 1.5 });
     const create = page.getByRole("dialog", { name: "New workspace" });
     await page.getByRole("button", { name: "New workspace" }).press("Enter");
     const folder = create.getByLabel("Directory on daemon host");
     await folder.focus();
     const fieldStyle = (node) => {
       const field = node.closest(".workspace-composer-field") ?? node;
-      return [document.activeElement === node, getComputedStyle(field).borderColor,
+      return [document.activeElement === node, getComputedStyle(field).boxShadow,
         getComputedStyle(field).outlineStyle, getComputedStyle(node).outlineStyle];
     };
-    assert.deepEqual(await folder.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    const underline = focusInk + " 0px -2px 0px 0px inset";
+    assert.deepEqual(await folder.evaluate(fieldStyle), [true, underline, "none", "none"]);
     await create.getByText("Advanced workspace options", { exact: true }).press("Enter");
     const preset = create.getByLabel("Default agent");
     await preset.focus();
-    assert.deepEqual(await preset.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    assert.deepEqual(await preset.evaluate(fieldStyle), [true, underline, "none", "none"]);
     const cancel = create.getByRole("button", { name: "Cancel", exact: true });
     await cancel.focus();
     assert.deepEqual(await cancel.evaluate((node) => {
       const style = getComputedStyle(node);
-      return [node.matches(":focus-visible"), style.outlineColor, style.outlineWidth];
-    }), [true, focusInk, "1px"]);
+      return [node.matches(":focus-visible"), style.outlineStyle, style.boxShadow];
+    }), [true, "none", underline]);
+    await page.emulateMedia({ forcedColors: "active" });
+    assert(await preset.evaluate((node) => {
+      node.focus();
+      const style = getComputedStyle(node.closest(".workspace-composer-field") ?? node);
+      return style.outlineStyle === "none" && style.borderBlockEndColor !== style.borderBlockStartColor;
+    }));
+    await page.emulateMedia({ forcedColors: "none" });
     await cancel.press("Enter");
     await page.getByRole("button", { name: "New Git worktree" }).press("Enter");
     const branch = page.getByRole("dialog", { name: "New Git Worktree" }).getByLabel("Branch", { exact: true });
-    assert.deepEqual(await branch.evaluate(fieldStyle), [true, focusInk, "none", "none"]);
+    assert.deepEqual(await branch.evaluate(fieldStyle), [true, underline, "none", "none"]);
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture) {
+      await page.setViewportSize({ width: 816, height: 493 });
+      await page.screenshot({ path: join(capture, `browser-worktree-focus-${colorScheme}.png`) });
+    }
   });
 }
 
@@ -2823,7 +2848,7 @@ test("terminal search moves between history and live rows without sending input"
   assert(await query.evaluate((node) => {
     const style = getComputedStyle(node);
     return node === document.activeElement && style.outlineStyle === "none"
-      && style.borderBottomColor === getComputedStyle(node.form.querySelector("#search-result")).color;
+      && style.boxShadow === getComputedStyle(node.form.querySelector("#search-result")).color + " 0px -2px 0px 0px inset";
   }));
   for (const [name, icon] of [["Search terminal", "search"], ["Previous match", "chevron-up"], ["Next match", "chevron-down"]]) {
     const control = page.getByRole("button", { name, exact: true });
@@ -4846,7 +4871,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
     assert(await current.evaluate((button) => {
       const style = getComputedStyle(button);
       return button.getAttribute("aria-current") === "true" && style.boxShadow.startsWith("rgb") &&
-        style.boxShadow.endsWith("2px 0px 0px 0px inset") && style.outlineOffset === "-1px";
+        style.boxShadow.endsWith("2px 0px 0px 0px inset") && style.outlineStyle === "none";
     }));
   }
   await page.setViewportSize({ width: 320, height: 720 });
@@ -5386,7 +5411,12 @@ test("widget Definition edits common sources and Appearance previews locally", a
   }
   await style.getByRole("radio", { name: "Badge", exact: true }).focus();
   await page.keyboard.press("ArrowRight");
-  assert(await style.getByRole("radio", { name: "Button", exact: true }).isChecked());
+  const buttonStyle = style.getByRole("radio", { name: "Button", exact: true });
+  assert(await buttonStyle.isChecked());
+  assert(await buttonStyle.evaluate((input) => {
+    const style = getComputedStyle(input.nextElementSibling);
+    return input === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+  }));
   await page.keyboard.press("Tab");
   assert(await density.getByRole("radio", { name: "Standard", exact: true })
     .evaluate((radio) => document.activeElement === radio));
@@ -5961,7 +5991,7 @@ for (const template of [false, true]) {
     const chrome = () => field.evaluate((control) => {
       const row = control.closest(".workspace-composer-field");
       const style = getComputedStyle(row ?? control);
-      return row ? style.borderColor : style.outlineStyle;
+      return style.outlineStyle + " " + style.boxShadow;
     });
     const unfocused = await chrome();
     assert.equal(await input.isVisible(), false, "the native file input should not be rendered");
@@ -5972,7 +6002,9 @@ for (const template of [false, true]) {
     await page.keyboard.press("Shift+Tab");
     assert.equal(await filename.textContent(), "Select TOML file");
     assert(await field.evaluate((control) => control.matches(":focus-visible")));
-    assert.notEqual(await chrome(), unfocused);
+    const focused = await chrome();
+    assert.match(focused, /^none .* -2px .* inset$/);
+    assert.notEqual(focused, unfocused);
     const [picker] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 10000 }),
       field.press("Enter"),
@@ -7825,11 +7857,13 @@ test("Launch presets update the heading position and preserve focus as presets a
 });
 
 test("Launch presets can step through a long list or open it in full on a phone", async (t) => {
-  const { page, state } = await start(t);
-  state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
-    id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
-  }));
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
+      id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
+    }));
+  });
   await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("textbox", { name: "Interactive terminal" }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
@@ -7853,7 +7887,7 @@ test("Launch presets can step through a long list or open it in full on a phone"
   assert.equal(await position.textContent(), "5 of 10");
   assert(await next.evaluate((button) => {
     const style = getComputedStyle(button);
-    return button === document.activeElement && style.outlineStyle === "solid" && style.outlineOffset === "-1px";
+    return button === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
   }));
   assert.deepEqual(await choices.allTextContents(), ["Checks 4 · Runner", "Checks 5 · Runner", "Checks 6 · Runner", "Checks 7 · Runner"]);
   const showAll = settings.getByRole("button", { name: "Show all presets" });
@@ -11630,7 +11664,7 @@ test("terminal launch, actions, and close use compact picker and confirmation ch
   assert.deepEqual(await cancel.evaluate((node) => {
     const style = getComputedStyle(node);
     return [style.outlineStyle, style.boxShadow, style.borderTopColor];
-  }), ["none", "none", "rgb(73, 89, 93)"]);
+  }), ["none", "rgb(73, 89, 93) 0px -2px 0px 0px inset", "rgb(129, 143, 152)"]);
 
   await page.setViewportSize({ width: 320, height: 720 });
   assert((await confirm.boundingBox()).width <= 296);
