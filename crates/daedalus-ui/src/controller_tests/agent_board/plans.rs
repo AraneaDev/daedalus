@@ -1522,3 +1522,162 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     board_reply(&mut w, id, current, Ok(board));
     snapshot(&mut w, id, current_plan, agent_plan::Board::default());
 }
+
+#[test]
+fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
+    use daedalus_ui::agent_board::{Details, Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Goal beside tasks");
+    let lead = ws.panes[0].id;
+    let roster: Vec<_> = (0..20)
+        .map(|index| participant(&format!("agent-{index}"), PaneId::new(), true))
+        .collect();
+    start_managed_board(
+        &mut w,
+        ws,
+        agent_plan::Board {
+            participants: roster,
+            ..Default::default()
+        },
+    );
+    let tasks: Vec<_> = (0..24)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "reviewer".into(),
+            goal: format!("Inspect change {index}"),
+            done_when: "Checks pass".into(),
+            artifacts: Vec::new(),
+            claimed: false,
+        })
+        .collect();
+    let task = Action::TaskDetails(tasks[0].id);
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        goal: "Review pending change".into(),
+        ..tasks[0].clone()
+    };
+    let proposal_id = proposal.id;
+    let panel = &mut w.app.state.agent_board;
+    panel.supported = true;
+    panel.snapshot = Some(Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![participant("lead", lead, true)],
+        proposals: vec![proposal],
+        tasks,
+        ..Default::default()
+    });
+    w.app
+        .activate_agent_board(Action::Plan(PlanAction::NewGoal));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    let goal = Action::Field(Field::Goal, session);
+    w.app.commit_text("Review the platform build".into());
+    w.app.activate_agent_board(Action::Tab(Tab::Tasks));
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().session,
+        session
+    );
+
+    let wide = Rect::new(0., 0., 1000., 460.);
+    let board = layout(&w.app.state, wide, 1.);
+    let list = board.list_scroll.as_ref().expect("task list");
+    let draft = board.inspector_scroll.as_ref().expect("goal inspector");
+    assert!(list.actions.contains(&task));
+    assert!(draft.actions.contains(&goal));
+    assert!(!list.actions.contains(&goal));
+    assert!(list.viewport.right() < draft.viewport.x);
+    assert!(list.max_first > 0 && draft.max_first > 0);
+    let footer = board.editor_footer.expect("fixed goal footer");
+    assert!(board.items.iter().any(|item| {
+        item.action == Some(Action::Submit) && footer.contains(item.rect.x, item.rect.y)
+    }));
+
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::List,
+        list,
+        list.max_first,
+    );
+    let board = layout(&w.app.state, wide, 1.);
+    let draft = board.inspector_scroll.as_ref().unwrap();
+    assert_eq!(board.list_scroll.as_ref().unwrap().first, list.max_first);
+    assert_eq!(draft.first, 0);
+    assert_eq!(w.app.state.agent_board.focused, Some(goal.clone()));
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::Inspector,
+        draft,
+        draft.max_first,
+    );
+    let scrolled = layout(&w.app.state, wide, 1.);
+    assert_eq!(scrolled.list_scroll.as_ref().unwrap().first, list.max_first);
+    assert_eq!(
+        scrolled.inspector_scroll.as_ref().unwrap().first,
+        draft.max_first
+    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CancelEdit));
+
+    w.app.activate_agent_board(goal.clone());
+    let compact = layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.);
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.action == Some(goal.clone()))
+    );
+    assert!(
+        !compact
+            .items
+            .iter()
+            .any(|item| item.action == Some(task.clone()))
+    );
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Goal),
+        "Review the platform build"
+    );
+
+    w.app
+        .activate_agent_board(Action::SetField(Field::Goal, session, String::new()));
+    w.app.state.agent_board.focused = Some(Action::Submit);
+    w.app.state.agent_board.details_first = draft.max_first;
+    w.app.activate_agent_board(Action::Submit);
+    let feedback = layout(&w.app.state, wide, 1.);
+    assert_eq!(feedback.inspector_scroll.as_ref().unwrap().first, 0);
+    assert_eq!(feedback.list_scroll.as_ref().unwrap().first, list.max_first);
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .error
+            .is_some()
+    );
+
+    w.app.state.agent_board.focused = Some(task.clone());
+    w.app.scroll_agent_board(
+        crate::agent_coordination::BoardScrollRegion::List,
+        list,
+        list.max_first,
+    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
+
+    let attention = list
+        .actions
+        .iter()
+        .find(|action| matches!(action, Action::Attention(_)))
+        .unwrap();
+    w.app.activate_agent_board(attention.clone());
+    assert!(w.app.state.agent_board.editor.is_none());
+    assert_eq!(
+        w.app.state.agent_board.details,
+        Some(Details::Task(proposal_id))
+    );
+}

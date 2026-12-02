@@ -67,7 +67,10 @@ impl AttentionTarget {
         let panel = &state.agent_board;
         if !is_visible(state)
             || panel.tab != Tab::Tasks
-            || panel.editor.is_some()
+            || panel
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.kind != EditorKind::NewGoal)
             || panel.plans.view.is_some()
             || Some(self.workspace) != state.active_workspace_id
         {

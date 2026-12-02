@@ -333,6 +333,7 @@ impl AgentBoard {
         self.focused = Some(Action::Field(Field::Goal, goal.session));
         self.editor = self.suspended_goal.take();
         self.first = 0;
+        self.details_first = 0;
         true
     }
 }
@@ -1711,20 +1712,14 @@ fn board_scrollbar(
 
 fn layout_inspector(
     panel: &AgentBoard,
-    selection: Details,
+    header: Vec<Cell>,
     rows: Rows,
     bounds: Rect,
     header_height: f32,
     scale: f32,
     push: &mut impl FnMut(Vec<Cell>, f32, f32, f32, f32),
 ) -> BoardScroll {
-    push(
-        details_header(selection),
-        bounds.y,
-        header_height,
-        bounds.x,
-        bounds.width,
-    );
+    push(header, bounds.y, header_height, bounds.x, bounds.width);
     let inset = 4. * scale;
     let viewport = Rect::new(
         bounds.x,
@@ -1784,6 +1779,18 @@ pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
+    let current = panel.workspace == state.active_workspace_id;
+    let goal_editor = panel
+        .editor
+        .as_ref()
+        .filter(|editor| current && panel.plans_supported && editor.kind == EditorKind::NewGoal);
+    let split_goal = wide
+        && goal_editor.is_some()
+        && panel.supported
+        && panel.snapshot.is_some()
+        && panel.plans.view.is_none();
+    let board_editor = panel.editor.as_ref().filter(|_| goal_editor.is_none());
+
     let pad = 8. * scale;
     let w = (bounds.width - 2. * pad).clamp(0., 1120. * scale);
     let x = bounds.x + (bounds.width - w) / 2.;
@@ -1877,6 +1884,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let extra = if more_participants_space { 0.3 } else { 0. };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
+            [_, (_, _, Some(Action::CancelEdit))] if goal_editor.is_some() => Some(88. * scale),
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
             _ => None,
@@ -1916,13 +1924,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
         }
     };
-    let current = panel.workspace == state.active_workspace_id;
     let show_refresh = current && (panel.supported || panel.plans_supported);
     let context_refresh = show_refresh
         && capacity >= 7
         && panel.supported
         && panel.snapshot.is_some()
-        && panel.editor.is_none()
+        && (panel.editor.is_none() || split_goal)
         && panel.plans.view.is_none()
         && (panel.details.is_none() || wide);
     let header_refresh = show_refresh && !context_refresh;
@@ -1966,12 +1973,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         );
     }
     let mut rows = Vec::new();
-    let mut details = None;
+    let mut inspector = None;
+    let mut goal_submit = None;
     let mut editor_actions = None;
     let mut top = if stacked_refresh { 2 } else { 1 };
     let mut context_extra = 0.;
-    let plan_page = if current && panel.plans_supported {
-        if let Some(editor) = &panel.editor {
+    let plan_page = if current && panel.plans_supported && goal_editor.is_none() {
+        if let Some(editor) = board_editor {
             editor
                 .kind
                 .is_plan()
@@ -1997,7 +2005,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     } else if let Some(snapshot) = panel
         .snapshot
         .as_ref()
-        .filter(|_| panel.workspace == state.active_workspace_id)
+        .filter(|_| current && (goal_editor.is_none() || split_goal))
     {
         let lead_name = snapshot.orchestrator.as_deref();
         let lead_online = lead_name.is_some_and(|name| online(snapshot, name));
@@ -2024,7 +2032,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 Appearance::Primary,
             ));
         }
-        if panel.tab == Tab::Tasks && plans::can_create(state) {
+        if panel.tab == Tab::Tasks && goal_editor.is_none() && plans::can_create(state) {
             status.push(control(
                 "New goal",
                 Action::Plan(PlanAction::NewGoal),
@@ -2055,7 +2063,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let actions_span = 134. * scale * actions.len() as f32;
         let stacked_actions =
             !actions.is_empty() && (narrow_context || w < 380. * scale + actions_span);
-        if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
+        if board_editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
             let status_span = if stacked_actions { w } else { w - actions_span };
             let policy_span = if narrow_context {
                 (128. * scale).min(status_span / 2.)
@@ -2095,7 +2103,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             top += 1;
             push(navigation, row_y(top) + context_extra, row_height, x, w);
             top += 1;
-        } else if panel.editor.is_none() && panel.details.is_none() {
+        } else if board_editor.is_none() && panel.details.is_none() {
             rows.push(navigation);
             rows.push(status);
             if !actions.is_empty() {
@@ -2121,7 +2129,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         if panel.checking || panel.refresh_queued {
             rows.push(vec![label("Refreshing board…", Appearance::Muted)]);
         }
-        if let Some(editor) = &panel.editor {
+        if let Some(editor) = board_editor {
             let (mut body, actions) = editor_rows(editor, state, snapshot, width, w, scale);
             if capacity >= 4 {
                 push(body.remove(0), row_y(top) + context_extra, row_height, x, w);
@@ -2137,14 +2145,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     Tab::Tasks => {
                         let mut tasks = attention::attention_rows(state, snapshot);
                         if panel.plans_supported {
-                            let list_width = if wide && panel.details.is_some() {
+                            let list_width = if wide && (panel.details.is_some() || split_goal) {
                                 text_columns(list_span)
                             } else {
                                 width
                             };
                             tasks.extend(plans::compact_rows(panel, list_width));
                         }
-                        tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
+                        tasks.extend(task_rows(
+                            panel,
+                            snapshot,
+                            wide && panel.details.is_none() && !split_goal,
+                        ));
                         tasks
                     }
                     Tab::Participants => {
@@ -2193,14 +2205,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     scale,
                 );
                 if wide {
-                    details = Some((selection, detail_rows, header_y));
+                    inspector = Some((details_header(selection), detail_rows, header_y));
                 } else {
                     rows.extend(detail_rows);
-                    details = Some((selection, std::mem::take(&mut rows), header_y));
+                    inspector = Some((
+                        details_header(selection),
+                        std::mem::take(&mut rows),
+                        header_y,
+                    ));
                 }
             }
         }
-    } else {
+    } else if goal_editor.is_none() {
         rows.push(vec![label(
             panel.error.as_deref().unwrap_or(if panel.checking {
                 "Refreshing board…"
@@ -2212,14 +2228,27 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             Appearance::Muted,
         )]);
     }
+    if let Some(editor) = goal_editor {
+        let span = if split_goal { inspector_span } else { w };
+        let (header, mut draft) = plans::editor_rows(state, editor, text_columns(span));
+        if matches!(
+            draft.last().map(Vec::as_slice),
+            Some([(_, _, Some(Action::Submit))])
+        ) {
+            goal_submit = draft.pop();
+        }
+        let header_y = row_y(top) + context_extra;
+        top += 1;
+        inspector = Some((header, draft, header_y));
+    }
     let row_y = |row| row_y(row) + context_extra;
     let capacity = ((bounds.height - pad * 2. - context_extra) / row_height)
         .floor()
         .max(1.) as usize;
     let body_y = row_y(top);
-    let split = details.is_some() && wide;
+    let split = split_goal || (goal_editor.is_none() && inspector.is_some() && wide);
     let list_y = if split { body_y - row_height } else { body_y };
-    let inspector_bounds = details.as_ref().map(|(_, _, y)| {
+    let inspector_bounds = inspector.as_ref().map(|(_, _, y)| {
         let (left, span) = if split {
             (x + list_span + gap, inspector_span)
         } else {
@@ -2271,7 +2300,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         None
     } else {
         let span = (body_width - 10. * scale).max(0.);
-        let variable = panel.editor.is_none() && panel.plans.view.is_none();
+        let variable = board_editor.is_none() && panel.plans.view.is_none();
         let mut offsets = Vec::with_capacity(rows.len() + 1);
         offsets.push(0.);
         for line in &rows {
@@ -2323,34 +2352,59 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             scrollbar: board_scrollbar(list_view, scale, &offsets, first, max_first),
         })
     };
-    let inspector_scroll = details
-        .zip(inspector_bounds)
-        .map(|((selection, rows, _), bounds)| {
-            layout_inspector(panel, selection, rows, bounds, row_height, scale, &mut push)
-        });
-    let editor_footer = editor_actions.map(|actions| {
-        let back_width = 88.;
-        let submit_width = 176.;
-        let desired = back_width + if actions.len() > 1 { submit_width } else { 0. };
-        let fit = scale.min(w / desired);
-        let row = capacity - 1;
-        let mut left = x + w - desired * fit;
-        for cell in actions {
-            let span = if cell.2 == Some(Action::Submit) {
-                submit_width
-            } else {
-                back_width
-            } * fit;
-            push(vec![cell], row_y(row), row_height, left, span);
-            left += span;
-        }
-        let y = row_y(row) - 1.5 * scale;
-        Rect::new(
-            x,
-            y,
-            (w - 4. * scale).max(0.),
-            (bounds.bottom() - pad - y).max(0.),
-        )
+    let mut goal_footer = None;
+    let inspector_scroll =
+        inspector
+            .zip(inspector_bounds)
+            .map(|((header, mut rows, _), bounds)| {
+                let (content, footer) = if let Some(submit) = goal_submit {
+                    if bounds.height >= 2. * row_height + 8. * scale {
+                        let height = bounds.height - row_height;
+                        let content = Rect::new(bounds.x, bounds.y, bounds.width, height);
+                        let footer =
+                            Rect::new(bounds.x, content.bottom(), bounds.width, row_height);
+                        (content, Some((submit, footer)))
+                    } else {
+                        rows.push(submit);
+                        (bounds, None)
+                    }
+                } else {
+                    (bounds, None)
+                };
+                let scroll =
+                    layout_inspector(panel, header, rows, content, row_height, scale, &mut push);
+                if let Some((submit, footer)) = footer {
+                    let span = (176. * scale).min(footer.width);
+                    push(submit, footer.y, row_height, footer.right() - span, span);
+                    goal_footer = Some(footer);
+                }
+                scroll
+            });
+    let editor_footer = goal_footer.or_else(|| {
+        editor_actions.map(|actions| {
+            let back_width = 88.;
+            let submit_width = 176.;
+            let desired = back_width + if actions.len() > 1 { submit_width } else { 0. };
+            let fit = scale.min(w / desired);
+            let row = capacity - 1;
+            let mut left = x + w - desired * fit;
+            for cell in actions {
+                let span = if cell.2 == Some(Action::Submit) {
+                    submit_width
+                } else {
+                    back_width
+                } * fit;
+                push(vec![cell], row_y(row), row_height, left, span);
+                left += span;
+            }
+            let y = row_y(row) - 1.5 * scale;
+            Rect::new(
+                x,
+                y,
+                (w - 4. * scale).max(0.),
+                (bounds.bottom() - pad - y).max(0.),
+            )
+        })
     });
     BoardLayout {
         bounds,

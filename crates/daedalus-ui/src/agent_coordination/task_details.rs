@@ -1,11 +1,26 @@
 use super::DaedalusApp;
 use daedalus_proto::agent_bus::{EventKind, Request};
-use daedalus_ui::agent_board::{self, Action, Details, Editor, Field};
+use daedalus_ui::agent_board::{self, Action, Details, Editor, EditorKind, Field};
 use uuid::Uuid;
 
 impl DaedalusApp {
     pub(super) fn open_task_details(&mut self, task: Uuid) {
         let panel = &mut self.state.agent_board;
+        if panel
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
+        {
+            if panel
+                .snapshot
+                .as_ref()
+                .and_then(|board| agent_board::task(board, task))
+                .is_none()
+            {
+                return;
+            }
+            panel.editor = None;
+        }
         if panel
             .attention_return
             .as_ref()

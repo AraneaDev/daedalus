@@ -131,6 +131,7 @@ impl DaedalusApp {
                             panel.plans.write_error = false;
                             closed_editor = true;
                         } else if succeeded {
+                            panel.details_first = 0;
                             panel.plans.error =
                                 Some("The daemon did not confirm this goal.".into());
                             panel.plans.write_error = true;
@@ -166,7 +167,14 @@ impl DaedalusApp {
                 panel.plans.error = Some(error);
                 panel.plans.write_error = pending.write;
                 if pending.write {
-                    panel.first = 0;
+                    if panel.editor.as_ref().is_some_and(|editor| {
+                        editor.kind == EditorKind::NewGoal
+                            && pending.editor_session == Some(editor.session)
+                    }) {
+                        panel.details_first = 0;
+                    } else {
+                        panel.first = 0;
+                    }
                     panel.plans.refresh_at = Some(Instant::now());
                 }
             }
@@ -175,7 +183,16 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_plan_editor(&mut self, kind: EditorKind) {
-        if kind == EditorKind::NewGoal && !plans::can_create(&self.state) {
+        let new_goal = kind == EditorKind::NewGoal;
+        if new_goal
+            && (!plans::can_create(&self.state)
+                || self
+                    .state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind == kind))
+        {
             return;
         }
         let panel = &mut self.state.agent_board;
@@ -192,16 +209,17 @@ impl DaedalusApp {
         if !editor_matches(&kind, board) {
             return;
         }
-        if kind == EditorKind::NewGoal
-            && panel.plans.view.is_none()
-            && (!panel.supported || panel.snapshot.is_none())
+        if new_goal && panel.plans.view.is_none() && (!panel.supported || panel.snapshot.is_none())
         {
             panel.plans.view = Some(PlanView::Overview);
         }
         let editor = Editor::new_plan(kind, board);
         panel.write_view = None;
         panel.details = None;
-        panel.first = 0;
+        if !new_goal {
+            panel.first = 0;
+        }
+        panel.details_first = 0;
         panel.focused = Some(editor.fields().first().map_or(Action::CancelEdit, |field| {
             Action::Field(*field, editor.session)
         }));
@@ -250,7 +268,7 @@ impl DaedalusApp {
                     .as_ref()
                     .is_some_and(|board| board.active.is_some())
             {
-                panel.first = 0;
+                panel.details_first = 0;
                 return;
             }
             let result = editor.plan_request().and_then(|command| {
@@ -274,13 +292,18 @@ impl DaedalusApp {
                 Ok(command) => {
                     if editor.kind == EditorKind::NewGoal {
                         editor.error = None;
+                        panel.details_first = 0;
                     }
                     let session = editor.session;
                     panel.focused = Some(Action::CancelEdit);
                     self.request_agent_plan(Some(command), Some(session));
                 }
                 Err(error) => {
-                    panel.first = 0;
+                    if editor.kind == EditorKind::NewGoal {
+                        panel.details_first = 0;
+                    } else {
+                        panel.first = 0;
+                    }
                     editor.error = Some(error);
                 }
             }
@@ -297,6 +320,13 @@ impl DaedalusApp {
         }
         match action {
             PlanAction::Open(view) => {
+                if panel
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
+                {
+                    panel.editor = None;
+                }
                 panel.write_view = None;
                 panel.details = None;
                 panel.plans.view = Some(view);

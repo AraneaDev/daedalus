@@ -590,6 +590,12 @@ impl DaedalusApp {
                 self.schedule_resize_flush();
             }
             Action::Toggle => self.open_agent_board(),
+            Action::Tab(tab)
+                if tab == panel.tab
+                    && panel
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.kind == EditorKind::NewGoal) => {}
             Action::Tab(_) | Action::ParticipantTasks(_) => {
                 let (tab, focus) = match action {
                     Action::Tab(tab) => (tab, Action::Tab(tab)),
@@ -779,7 +785,9 @@ impl DaedalusApp {
                     .is_some_and(|editor| editor.kind.is_plan());
                 let goal_editor =
                     closed_editor.is_some_and(|editor| editor.kind == EditorKind::NewGoal);
-                panel.first = 0;
+                if !goal_editor {
+                    panel.first = 0;
+                }
                 if plan_editor && panel.plans.view.is_some() {
                     panel.focused = Some(back_action(panel));
                 } else if !panel.restore_attention_focus() {
@@ -990,7 +998,10 @@ impl DaedalusApp {
             ) = key
         {
             let inspector = board.inspector_scroll.as_ref().filter(|scroll| {
-                current == Action::CloseDetails || scroll.actions.contains(&current)
+                matches!(
+                    current,
+                    Action::CloseDetails | Action::CancelEdit | Action::Submit
+                ) || scroll.actions.contains(&current)
             });
             let (region, scroll) = if let Some(scroll) = inspector {
                 (BoardScrollRegion::Inspector, Some(scroll))
@@ -1204,9 +1215,14 @@ impl DaedalusApp {
         let mut list = board.list_scroll.as_ref();
         for item in &board.items {
             let position = (item.rect.x, item.rect.y);
+            let inspector_back =
+                matches!(item.action, Some(Action::CloseDetails | Action::CancelEdit))
+                    && board
+                        .inspector
+                        .is_some_and(|bounds| bounds.contains(position.0, position.1));
             if list.is_some_and(|scroll| {
                 scroll.viewport.contains(position.0, position.1)
-                    || item.action == Some(Action::CloseDetails)
+                    || inspector_back
                     || board
                         .editor_footer
                         .is_some_and(|footer| footer.contains(position.0, position.1))
@@ -1227,9 +1243,7 @@ impl DaedalusApp {
                 continue;
             }
             choices.push(action);
-            if *action == Action::CloseDetails
-                && let Some(scroll) = &board.inspector_scroll
-            {
+            if inspector_back && let Some(scroll) = &board.inspector_scroll {
                 choices.extend(scroll.actions.iter());
             }
         }
@@ -1268,15 +1282,21 @@ impl DaedalusApp {
         let fallback = match region {
             BoardScrollRegion::Inspector => {
                 panel.details_first = first;
-                Action::CloseDetails
-            }
-            BoardScrollRegion::List => {
-                panel.first = first;
                 if panel
                     .editor
                     .as_ref()
-                    .is_some_and(|editor| editor.kind.is_plan())
+                    .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
                 {
+                    Action::CancelEdit
+                } else {
+                    Action::CloseDetails
+                }
+            }
+            BoardScrollRegion::List => {
+                panel.first = first;
+                if panel.editor.as_ref().is_some_and(|editor| {
+                    editor.kind.is_plan() && editor.kind != EditorKind::NewGoal
+                }) {
                     Action::CancelEdit
                 } else if panel.plans.view.is_some() {
                     back_action(panel)

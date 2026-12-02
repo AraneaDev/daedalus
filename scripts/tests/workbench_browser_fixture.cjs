@@ -9663,7 +9663,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
     ];
   });
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 1224, height: 740 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "New goal", exact: true }).click();
