@@ -43,10 +43,10 @@ impl DaedalusApp {
     ) {
         match response {
             ResponsePayload::WidgetLibrary(library) if settings => {
-                self.state.settings.custom.accept_template_library(library);
+                self.state.settings.receive_template_library(library);
             }
             ResponsePayload::WidgetLibraryConflict(library) if settings => {
-                self.state.settings.custom.accept_template_library(library);
+                self.state.settings.receive_template_library(library);
                 self.state.settings.error = Some("The template library changed. Try again.".into());
             }
             ResponsePayload::WidgetResult(result)
@@ -80,6 +80,10 @@ impl DaedalusApp {
         token: uuid::Uuid,
         response: Result<ResponsePayload, String>,
     ) {
+        if matches!(operation, WorkbenchOperation::ReviewTemplateImport(_)) {
+            self.state.settings.finish_template_review(token, response);
+            return;
+        }
         let editor = &mut self.state.settings.custom;
         let error = match (operation, response) {
             (

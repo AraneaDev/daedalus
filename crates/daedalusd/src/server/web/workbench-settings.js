@@ -1909,8 +1909,8 @@ async function refreshLibrary() {
     if (isCurrent() && libraryConnectionIsCurrent(connection)) settingsStatus(error.message);
   }
 }
-function templateAction(key, label, run, action) {
-  const control = button(label, run, action);
+function templateAction(key, label, run, action, icon) {
+  const control = button(label, run, action, icon);
   control.dataset.focusKey = key;
   return control;
 }
@@ -1930,15 +1930,15 @@ function renderLibrary() {
     controls.className = "controls";
     const instantiate = templateAction("use", "Use template", (event) => widgetOperation("widget.create", {
       widget: { id: crypto.randomUUID(), name: template.name, pinned: false, template: template.id },
-    }, event.currentTarget, "Template added to the workspace."), "widget.create");
+    }, event.currentTarget, "Template added to the workspace."), "widget.create", "add");
     instantiate.disabled = !canInstantiate;
     controls.append(
       instantiate,
-      templateAction("edit", "Edit template", () => openWidgetEditor("template", template), "widget.template.update"),
+      templateAction("edit", "Edit template", () => openWidgetEditor("template", template), "widget.template.update", "edit"),
       templateAction("export", "Export template TOML", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const text = await actionRpc("widget.template.encode", { template }, "WorkbenchToml");
         downloadToml(text, "daedalus-widget-template.toml");
-      }), "widget.template.encode"),
+      }), "widget.template.encode", "sharing"),
       templateAction("remove", "Remove template", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const library = connection.library;
         const templates = library.templates.filter(({ id }) => id !== template.id);
@@ -1946,7 +1946,7 @@ function renderLibrary() {
           "The daemon reconnected. Review the current template library before removing a template.");
         renderLibrary();
         settingsStatus(conflict ? "The library changed. Review current templates before removing one." : "Template removed.");
-      }), "widget.template.update"),
+      }), "widget.template.update", "close"),
     );
     card.append(controls);
     return card;

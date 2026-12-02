@@ -322,6 +322,44 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::ReloadTemplateLibrary => {
+                if let Some(id) = self.state.settings.widget_workspace {
+                    self.request_workbench(id, ClientMessage::ListWidgetTemplates);
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::PickLibraryTemplate => {
+                if let Some(path) = self.toml_dialog("Widget-template TOML").pick_file() {
+                    match daedalus_ui::local_document::read_text(&path, Some(2 * 1024 * 1024)) {
+                        Ok(text) => {
+                            let action = self.state.settings.request_template_review(text);
+                            self.handle_settings_action(action);
+                        }
+                        Err(error) => self.state.settings.error = Some(error.to_string()),
+                    }
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::SaveLibraryTemplateFile(template) => {
+                if let Some(path) = self
+                    .toml_dialog("Widget-template TOML")
+                    .set_file_name("daedalus-widget-template.toml")
+                    .save_file()
+                    && let Some(id) = self.state.settings.widget_workspace
+                {
+                    self.request_workbench_as(
+                        id,
+                        WorkbenchOperation::Export(path),
+                        ClientMessage::EncodeWidgetTemplate {
+                            template: *template,
+                        },
+                    );
+                }
+                self.request_redraw();
+                return;
+            }
             SettingsAction::Workbench { operation, request } => {
                 if let ClientMessage::SetAgentState {
                     pane_id,

@@ -24,6 +24,13 @@ impl DaedalusApp {
                 self.refresh_diagnostics();
             }
         }
+        if previous == ConnectionState::Reconnecting
+            && self.state.settings.open
+            && self.state.settings.is_templates_page()
+            && let Some(id) = self.state.settings.widget_workspace
+        {
+            self.request_workbench(id, daedalus_proto::ClientMessage::ListWidgetTemplates);
+        }
         if self.state.workspace_list_loaded {
             self.refresh_inactive_layout_saves();
             self.ensure_active_workspace_panes();
@@ -96,6 +103,7 @@ impl DaedalusApp {
             self.state.settings.error =
                 Some("Connection lost. Check the template library before trying again.".into());
         }
+        self.state.settings.template_library_disconnected();
         if self.state.settings.custom.cancel_widget_save(None) && self.state.settings.open {
             self.state.settings.error =
                 Some("Connection lost before the widget save was confirmed.".into());

@@ -151,6 +151,255 @@ fn settings_templates_lists_the_daemon_library_and_applies_the_selected_template
 }
 
 #[test]
+fn template_editor_preserves_later_edits_and_requires_review_after_a_conflict() {
+    let mut w = Workbench::new();
+    daemon_capabilities(&mut w, true);
+    let ws = workspace("Template library");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    w.app.open_workspace_settings();
+    let _ = command(&w);
+    let (library, _) = command(&w);
+    reply(
+        &mut w,
+        id,
+        library,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 3,
+            templates: vec![WidgetTemplate {
+                id: "original".into(),
+                name: "Original template".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    let click = |w: &mut Workbench, label| {
+        let control = w
+            .app
+            .state
+            .settings
+            .control_order()
+            .find(|&control| w.app.state.settings.label(control) == label)
+            .unwrap_or_else(|| panic!("Missing settings control: {label}"));
+        activate(w, control);
+    };
+    click(&mut w, "Templates");
+    let settings = &w.app.state.settings;
+    assert!(
+        settings
+            .control_order()
+            .any(|control| settings.label(control) == "Review template file")
+    );
+    assert!(
+        settings
+            .control_order()
+            .any(|control| settings.label(control) == "Export template TOML")
+    );
+    click(&mut w, "New template");
+    assert_eq!(w.app.state.settings.dialog_title(), "New template");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Submitted template");
+    click(&mut w, "Save template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 3,
+        templates,
+    } = request
+    else {
+        panic!("Expected a template library update");
+    };
+    let created = templates.last().unwrap().clone();
+    assert_eq!(created.name, "Submitted template");
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Newer template draft");
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 4,
+            templates,
+        }),
+    );
+    assert_eq!(w.app.state.settings.dialog_title(), "Edit template");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Newer template draft")
+    );
+    assert!(
+        w.app
+            .state
+            .settings
+            .widget_save_feedback()
+            .unwrap()
+            .contains("Template saved")
+    );
+
+    click(&mut w, "Save template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 4,
+        mut templates,
+    } = request
+    else {
+        panic!("Expected to save at the acknowledged library revision");
+    };
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[1].id, created.id);
+    assert_eq!(templates[1].name, "Newer template draft");
+    templates[1].name = "Remote edit".into();
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibraryConflict(WidgetLibrary {
+            revision: 5,
+            templates,
+        }),
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Newer template draft")
+    );
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    click(&mut w, "Load current definition");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Remote edit")
+    );
+    click(&mut w, "Back to Settings");
+    assert_eq!(w.app.state.settings.heading(), "Widget templates");
+    click(&mut w, "Remove template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 5,
+        templates,
+    } = request
+    else {
+        panic!("Expected a reviewed library removal");
+    };
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0].id, "original");
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 6,
+            templates,
+        }),
+    );
+    assert_eq!(w.app.state.settings.custom.library.templates.len(), 1);
+    let export = w
+        .app
+        .state
+        .settings
+        .activate(Control::ExportLibraryTemplate);
+    let daedalus_ui::settings::SettingsAction::SaveLibraryTemplateFile(exported) = export else {
+        panic!("Expected to choose a destination for the selected template");
+    };
+    assert_eq!(exported.id, "original");
+
+    let text = "template TOML";
+    let import = w
+        .app
+        .state
+        .settings
+        .request_template_review(format!("\u{feff}{text}"));
+    w.app.handle_settings_action(import);
+    let (review, request) = command(&w);
+    assert!(
+        matches!(request, ClientMessage::DecodeWidgetTemplate { text: submitted } if submitted == text)
+    );
+    let imported = WidgetTemplate {
+        id: "imported".into(),
+        name: "Imported template".into(),
+        definition: WidgetDefinition::default(),
+    };
+    reply(
+        &mut w,
+        id,
+        review,
+        ResponsePayload::WidgetTemplate(imported.clone()),
+    );
+    assert_eq!(w.app.state.settings.dialog_title(), "New template");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Imported template")
+    );
+    assert!(
+        w.commands.try_recv().is_err(),
+        "review must not update the library"
+    );
+    click(&mut w, "Save template");
+    let (operation, request) = command(&w);
+    let ClientMessage::UpdateWidgetTemplates {
+        revision: 6,
+        templates,
+    } = request
+    else {
+        panic!("Expected to save the imported template");
+    };
+    assert_eq!(templates.last(), Some(&imported));
+    reply(
+        &mut w,
+        id,
+        operation,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 7,
+            templates,
+        }),
+    );
+    assert_eq!(w.app.state.settings.heading(), "Widget templates");
+    click(&mut w, "Original template");
+    click(&mut w, "Edit template");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Original template")
+    );
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Retained offline draft");
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let (refresh, request) = command(&w);
+    assert!(matches!(request, ClientMessage::ListWidgetTemplates));
+    reply(
+        &mut w,
+        id,
+        refresh,
+        ResponsePayload::WidgetLibrary(WidgetLibrary {
+            revision: 1,
+            templates: vec![WidgetTemplate {
+                id: "original".into(),
+                name: "Template from the current daemon".into(),
+                definition: WidgetDefinition::default(),
+            }],
+        }),
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Retained offline draft")
+    );
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    click(&mut w, "Load current definition");
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Template from the current daemon")
+    );
+    assert!(w.app.state.settings.enabled(Control::CustomSave));
+}
+
+#[test]
 fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
     use daedalus_proto::workbench::WidgetInstance;
     for existing in [false, true] {

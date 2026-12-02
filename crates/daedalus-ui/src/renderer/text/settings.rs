@@ -506,7 +506,7 @@ impl TextRenderer {
                     pane_widget_caption_width
                 } else if dialog.is_status_page() {
                     status_caption_width
-                } else if dialog.is_custom_page() {
+                } else if dialog.is_custom_page() || widget_editor {
                     // Line up the editor's values even when neighboring captions differ in length.
                     // The standalone import path carries a longer description.
                     let width = match c {
@@ -795,18 +795,22 @@ impl TextRenderer {
                     }
                     Some(WorkbenchIcon::Add)
                 }
-                Control::CustomSharing => Some(WorkbenchIcon::Sharing),
-                Control::CustomEdit => Some(WorkbenchIcon::Edit),
-                Control::UseTemplate => Some(WorkbenchIcon::Add),
+                Control::ReviewLibraryTemplate => Some(WorkbenchIcon::Folder),
+                Control::CustomSharing | Control::ExportLibraryTemplate => {
+                    Some(WorkbenchIcon::Sharing)
+                }
+                Control::CustomEdit | Control::EditLibraryTemplate => Some(WorkbenchIcon::Edit),
+                Control::UseTemplate | Control::NewLibraryTemplate => Some(WorkbenchIcon::Add),
                 Control::CustomInspect => Some(WorkbenchIcon::Output),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomPin => Some(WorkbenchIcon::Pin),
                 Control::CustomMove => Some(WorkbenchIcon::ChevronUp),
                 Control::CustomMoveLater => Some(WorkbenchIcon::ChevronDown),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
-                Control::Remove | Control::CustomRemove | Control::CustomDiscardDefinition => {
-                    Some(WorkbenchIcon::Close)
-                }
+                Control::Remove
+                | Control::CustomRemove
+                | Control::CustomDiscardDefinition
+                | Control::RemoveLibraryTemplate => Some(WorkbenchIcon::Close),
                 Control::ServiceWidget | Control::RunnerWidget => {
                     if let Some(text) = label.strip_prefix("+ ") {
                         label = text.to_owned();

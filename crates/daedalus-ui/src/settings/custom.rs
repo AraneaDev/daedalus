@@ -88,7 +88,9 @@ impl SettingsDialog {
                 self.append_detail_rows(&mut rows);
                 rows.push(actions);
             }
-            if self.custom.widget_draft_conflicted() {
+            if self.template_edit_conflicted()
+                || (self.template_edit.is_none() && self.custom.widget_draft_conflicted())
+            {
                 rows.last_mut()
                     .expect("widget editor actions")
                     .insert(0, CustomReloadDefinition);
@@ -163,6 +165,17 @@ impl SettingsDialog {
         }
         match control {
             CustomNew => self.custom.state.is_some(),
+            CustomSave if self.template_edit.is_some() => {
+                self.template_library_current()
+                    && !self.template_save_pending()
+                    && !self.template_edit_conflicted()
+            }
+            CustomReloadDefinition if self.template_edit.is_some() => {
+                self.template_library_current()
+                    && self.template_edit_conflicted()
+                    && !self.template_save_pending()
+            }
+            CustomBack if self.template_edit.is_some() => !self.template_save_pending(),
             CustomSave => !self.custom.is_saving_widget() && !self.custom.widget_draft_conflicted(),
             CustomReloadDefinition => self.custom.widget_draft_conflicted(),
             SelectWidget(index) => self
@@ -203,10 +216,21 @@ impl SettingsDialog {
                     .as_ref()
                     .is_some_and(|draft| draft.newer_edits_retained)
             })
-            .map(|_| "Widget saved. Your newer edits are still in this draft.")
+            .map(|_| {
+                if self.template_edit.is_some() {
+                    "Template saved. Your newer edits are still in this draft."
+                } else {
+                    "Widget saved. Your newer edits are still in this draft."
+                }
+            })
     }
 
     pub fn widget_recovery_hint(&self) -> Option<&'static str> {
+        if self.template_edit.is_some() {
+            return self.template_edit_conflicted().then_some(
+                "The template library changed. Review the current definition before saving.",
+            );
+        }
         if !self.is_custom_page() || !self.custom.widget_draft_conflicted() {
             return None;
         }
@@ -337,6 +361,14 @@ impl SettingsDialog {
                             return SettingsAction::None;
                         };
                         WorkbenchOperation::DecodeTemplateImport(token)
+                    }
+                    ClientMessage::UpdateWidgetTemplates { .. }
+                        if control == CustomSave && self.template_edit.is_some() =>
+                    {
+                        let Some(operation) = self.pending_template_save(&request) else {
+                            return SettingsAction::None;
+                        };
+                        operation
                     }
                     _ if matches!(
                         control,
@@ -518,6 +550,7 @@ impl SettingsDialog {
                 editor.sharing = true;
                 editor.clear_import_review();
             }
+            CustomBack if self.template_edit.is_some() => self.close_template_editor(),
             CustomBack => {
                 editor.sharing = false;
                 editor.close_details();

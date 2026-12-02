@@ -751,7 +751,9 @@ impl SettingsDialog {
                 push_row(&mut controls, row, content_left, y, row_width, unit);
             }
         }
-        let actions_width = if widget_editor {
+        let actions_width = if self.template_edit.is_some() {
+            width.min(468. * unit)
+        } else if widget_editor {
             width.min(424. * unit)
         } else if actions.contains(&Control::StatusBack) {
             width.min(256. * unit)
@@ -975,17 +977,19 @@ impl SettingsDialog {
         let Key::Named(key @ (ArrowUp | ArrowDown | PageUp | PageDown | Home | End)) = key else {
             return false;
         };
-        let custom_readings = self.is_custom_page()
+        let custom_readings = (self.is_custom_page() || self.template_edit.is_some())
             && (self.inline_widget_output().is_some()
                 || (self.custom.sharing && !self.custom.import_lines().is_empty())
                 || (!self.custom.advanced && self.custom.has_current_widget_test()));
-        if !self.is_standalone_output()
-            && !self.is_widget_report()
-            && !self.is_diagnostics_page()
-            && !self.is_assignments_page()
-            && !self.is_widget_chooser()
-            && !custom_readings
-        {
+        let template_list = self.is_templates_page() && self.template_edit.is_none();
+        let scrollable = self.is_standalone_output()
+            || self.is_widget_report()
+            || self.is_diagnostics_page()
+            || self.is_assignments_page()
+            || self.is_widget_chooser()
+            || template_list
+            || custom_readings;
+        if !scrollable {
             return false;
         }
         if self.focus.field_label().is_some() || self.picker_trigger().is_some() {
@@ -1110,7 +1114,7 @@ impl SettingsDialog {
     }
 
     fn show_appearance_preview(&self) -> bool {
-        self.is_custom_page()
+        (self.is_custom_page() || self.template_edit.is_some())
             && self
                 .custom
                 .draft

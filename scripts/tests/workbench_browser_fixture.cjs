@@ -1958,8 +1958,21 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   const cards = library.getByRole("article");
   await cards.last().waitFor();
   assert.deepEqual(await cards.getByRole("heading").allTextContents(), builtins.map(([, name]) => name));
+  const first = cards.first();
+  for (const [label, icon] of [
+    ["Use template", "add"], ["Edit template", "edit"], ["Export template TOML", "sharing"], ["Remove template", "close"],
+  ]) {
+    const control = first.getByRole("button", { name: label, exact: true });
+    assert.equal(await control.getAttribute("data-icon"), icon);
+  }
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
+  if (capture) {
+    await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
+    await first.getByRole("button", { name: "Edit template", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Edit template", exact: true });
+    await editor.getByRole("button", { name: "Save template", exact: true }).waitFor();
+    await editor.screenshot({ path: join(capture, "browser-template-editor.png") });
+  }
 });
 
 test("the terminal fills the desktop work area and fits the PTY it controls", async (t) => {

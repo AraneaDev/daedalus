@@ -46,6 +46,9 @@ pub enum SettingsAction {
     SaveWorkspace,
     ReloadWorkspace,
     InspectWidget(usize),
+    ReloadTemplateLibrary,
+    PickLibraryTemplate,
+    SaveLibraryTemplateFile(Box<daedalus_proto::workbench::WidgetTemplate>),
     OpenAgents,
     RefreshDiagnostics,
     CopyDiagnostics,
@@ -89,6 +92,11 @@ pub enum Control {
     TemplatesPage,
     SelectTemplate(usize),
     UseTemplate,
+    NewLibraryTemplate,
+    EditLibraryTemplate,
+    RemoveLibraryTemplate,
+    ReviewLibraryTemplate,
+    ExportLibraryTemplate,
     TemplateLibraryEmpty,
     AgentDispatch,
     DiagnosticsPage,
@@ -367,6 +375,10 @@ pub struct SettingsDialog {
     pub custom_supported: bool,
     pub custom: WidgetEditor,
     selected_template: Option<String>,
+    template_edit: Option<templates::TemplateEdit>,
+    template_write: Option<templates::TemplateWrite>,
+    template_library_needs_reload: bool,
+    template_notice: Option<&'static str>,
     pub diagnostics: diagnostics::Diagnostics,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
@@ -556,7 +568,7 @@ impl SettingsDialog {
         self.page == Page::Diagnostics
     }
 
-    pub(crate) fn is_templates_page(&self) -> bool {
+    pub fn is_templates_page(&self) -> bool {
         self.page == Page::Templates
     }
 
@@ -717,6 +729,7 @@ impl SettingsDialog {
                 self.widget_report_refresh_feedback()
                     .map(|(message, _)| message)
                     .or_else(|| self.widget_save_feedback())
+                    .or(self.template_notice)
                     .or_else(|| self.preset_launch_feedback().map(|(message, _)| message))
             };
         if let Some(message) = feedback {
@@ -764,7 +777,7 @@ impl SettingsDialog {
             message
         } else if let Some((message, _)) = self.widget_report_refresh_feedback() {
             message
-        } else if let Some(message) = self.widget_save_feedback() {
+        } else if let Some(message) = self.widget_save_feedback().or(self.template_notice) {
             message
         } else if self.is_custom_page() && self.custom.is_reviewing_import() {
             "Reviewing workspace configuration…"
@@ -832,9 +845,9 @@ impl SettingsDialog {
             "Diagnostics and activity".into()
         } else if self.page == Page::Status {
             "Publish workspace status".into()
-        } else if self.is_templates_page() {
+        } else if self.is_templates_page() && self.template_edit.is_none() {
             "Widget templates".into()
-        } else if self.is_custom_page() {
+        } else if self.is_custom_page() || self.template_edit.is_some() {
             if self.custom.sharing {
                 "Workspace sharing".into()
             } else if self.custom.showing_details {
@@ -869,15 +882,16 @@ impl SettingsDialog {
 
     pub fn dialog_title(&self) -> &'static str {
         if self.widget_editor_page().is_some() {
-            if self
+            let existing = self
                 .custom
                 .draft
                 .as_ref()
-                .is_some_and(|draft| draft.existing)
-            {
-                "Edit widget"
-            } else {
-                "New widget"
+                .is_some_and(|draft| draft.existing);
+            match (self.template_edit.is_some(), existing) {
+                (true, true) => "Edit template",
+                (true, false) => "New template",
+                (false, true) => "Edit widget",
+                (false, false) => "New widget",
             }
         } else {
             self.standalone_output.unwrap_or("Workspace settings")
@@ -885,7 +899,7 @@ impl SettingsDialog {
     }
 
     pub fn widget_editor_page(&self) -> Option<Control> {
-        if !self.is_custom_page()
+        if (!self.is_custom_page() && self.template_edit.is_none())
             || self.is_standalone_output()
             || self.custom.sharing
             || self.custom.showing_details
@@ -1120,7 +1134,7 @@ impl SettingsDialog {
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_enabled(c);
         }
-        if self.is_custom_page() {
+        if self.is_custom_page() || self.template_edit.is_some() {
             return self.custom_enabled(c);
         }
         if self.is_templates_page() {
@@ -1152,6 +1166,7 @@ impl SettingsDialog {
             Page::Assignments => self.assignment_field(),
             Page::PaneWidgets => self.pane_widget_field(),
             Page::CustomWidgets => self.custom_field(),
+            Page::Templates if self.template_edit.is_some() => self.custom_field(),
             Page::Templates => None,
             Page::Diagnostics | Page::Status => self.diagnostic_field(self.focus),
         }
@@ -1212,7 +1227,7 @@ impl SettingsDialog {
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_value(control);
         }
-        if self.is_custom_page() {
+        if self.is_custom_page() || self.template_edit.is_some() {
             return self.custom_value(control);
         }
         if self.is_pane_widgets_page() {
@@ -1271,6 +1286,9 @@ impl SettingsDialog {
         if was_widget_details && (!self.is_custom_page() || !self.custom.showing_details) {
             self.custom.clear_report_refresh();
         }
+        if previous_dialog_page == Page::Templates && self.page != Page::Templates {
+            self.custom.interrupt_template_import();
+        }
         if previous_dialog_page == Page::Status && self.page != Page::Status {
             self.detach_status_feedback();
         }
@@ -1312,6 +1330,7 @@ impl SettingsDialog {
         self.from_end = 0;
         self.select_all = false;
         self.error = None;
+        self.template_notice = None;
         self.invalid_field = None;
         if c.is_widget_editor_navigation() {
             return self.select_widget_editor_page(c);
@@ -1322,7 +1341,12 @@ impl SettingsDialog {
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
-            TemplatesPage => self.page = Page::Templates,
+            TemplatesPage => {
+                self.page = Page::Templates;
+                if self.template_library_needs_reload {
+                    return SettingsAction::ReloadTemplateLibrary;
+                }
+            }
             AgentDispatch => return SettingsAction::OpenAgents,
             DiagnosticsPage => {
                 self.page = Page::Diagnostics;
@@ -1363,6 +1387,7 @@ impl SettingsDialog {
                     Page::Assignments => self.apply_assignment_control(c),
                     Page::PaneWidgets => self.apply_pane_widget_control(c),
                     Page::CustomWidgets => self.apply_custom_control(c),
+                    Page::Templates if self.template_edit.is_some() => self.apply_custom_control(c),
                     Page::Templates => self.apply_template_control(c),
                     Page::Diagnostics | Page::Status => self.diagnostic_command(c),
                 };
@@ -1428,6 +1453,9 @@ impl SettingsDialog {
             Key::Named(NamedKey::Escape) => {
                 if let Some(trigger) = self.picker_trigger() {
                     return self.activate(trigger);
+                }
+                if self.template_edit.is_some() {
+                    return self.activate(CustomBack);
                 }
                 if self.guard_definition_exit() {
                     return SettingsAction::None;
@@ -1555,8 +1583,14 @@ impl SettingsDialog {
                     "s" => {
                         let save = match self.page {
                             Page::Preferences => ApplyPreferenceFont,
-                            Page::CustomWidgets if self.custom.advanced => CustomApplyDefinition,
-                            Page::CustomWidgets if self.custom.draft.is_some() => CustomSave,
+                            Page::CustomWidgets | Page::Templates if self.custom.advanced => {
+                                CustomApplyDefinition
+                            }
+                            Page::CustomWidgets | Page::Templates
+                                if self.widget_editor_page().is_some() =>
+                            {
+                                CustomSave
+                            }
                             Page::CustomWidgets => return SettingsAction::None,
                             _ => Save,
                         };

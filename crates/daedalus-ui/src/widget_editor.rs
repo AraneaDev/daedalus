@@ -1,5 +1,5 @@
 use daedalus_proto::workbench::{
-    WidgetDefinition, WidgetInstance, WidgetLibrary, WidgetResult, WorkbenchState,
+    WidgetDefinition, WidgetInstance, WidgetLibrary, WidgetResult, WidgetTemplate, WorkbenchState,
     WorkspaceDocument, WorkspaceImportPreview,
 };
 use daedalus_proto::{ClientMessage, WorkspaceId};
@@ -290,6 +290,26 @@ impl WidgetEditor {
         {
             self.selection = WidgetSelection::Selected(widget.id.clone());
         }
+    }
+
+    pub(crate) fn edit_library_template(&mut self, template: WidgetTemplate, existing: bool) {
+        self.close_details();
+        self.clear_preview();
+        self.advanced = false;
+        self.sharing = false;
+        let widget = WidgetInstance {
+            id: template.id,
+            name: template.name,
+            pinned: false,
+            template: None,
+            definition: None,
+        };
+        self.draft = Some(WidgetDraft::new(
+            self.library.revision,
+            widget,
+            template.definition,
+            existing,
+        ));
     }
 
     pub fn edit(&mut self) {

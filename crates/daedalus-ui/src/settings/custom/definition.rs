@@ -54,9 +54,11 @@ impl SettingsDialog {
                 vec![CustomBack, CustomPreview, CustomSave],
             ];
         }
-        let mut rows = vec![
-            pages,
-            vec![CustomTemplate, CustomPin],
+        let mut rows = vec![pages];
+        if self.template_edit.is_none() {
+            rows.push(vec![CustomTemplate, CustomPin]);
+        }
+        rows.extend([
             vec![CustomName],
             vec![CustomExecutable, CustomPublish],
             vec![CustomArguments],
@@ -64,7 +66,7 @@ impl SettingsDialog {
             vec![CustomSummary],
             vec![CustomDetails],
             vec![CustomUrl],
-        ];
+        ]);
         if self
             .custom
             .draft
@@ -73,10 +75,10 @@ impl SettingsDialog {
         {
             rows.push(vec![CustomPrimaryAction]);
         }
-        rows.extend([
-            vec![CustomSaveTemplate],
-            vec![CustomBack, CustomPreview, CustomSave],
-        ]);
+        if self.template_edit.is_none() {
+            rows.push(vec![CustomSaveTemplate]);
+        }
+        rows.push(vec![CustomBack, CustomPreview, CustomSave]);
         rows
     }
 
@@ -205,11 +207,25 @@ impl SettingsDialog {
             CustomAdvanced => "Advanced".into(),
             CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
+            CustomReloadDefinition if self.template_edit.is_some() => {
+                if self.saved_library_template().is_some() {
+                    "Load current definition".into()
+                } else {
+                    "Keep as new template".into()
+                }
+            }
             CustomReloadDefinition => {
                 if self.custom.saved_widget_for_draft().is_some() {
                     "Load current definition".into()
                 } else {
                     "Keep as new widget".into()
+                }
+            }
+            CustomSave if self.template_edit.is_some() => {
+                if self.template_save_pending() {
+                    "Saving template…".into()
+                } else {
+                    "Save template".into()
                 }
             }
             CustomSave if self.custom.is_saving_widget() => "Saving widget…".into(),
@@ -253,6 +269,12 @@ impl SettingsDialog {
             return Err(error.to_string());
         }
         match control {
+            CustomReloadDefinition if self.template_edit.is_some() => {
+                self.reload_library_template()
+            }
+            CustomSave if self.template_edit.is_some() => {
+                return self.template_save_request().map(Some);
+            }
             CustomTemplate => editor.choose_template(),
             StyleChoice(style) => {
                 if let Some(draft) = &mut editor.draft {

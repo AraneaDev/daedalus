@@ -49,6 +49,7 @@ impl DaedalusApp {
         };
         let template_import = operation.template_import_token();
         let widget_save = operation.widget_save_token();
+        let template_write = matches!(operation, WorkbenchOperation::TemplateWrite(_));
         let pending = widget_action.then(|| operation.clone());
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
@@ -78,6 +79,9 @@ impl DaedalusApp {
             }
             if let Some(token) = template_import {
                 self.state.settings.custom.finish_template_import(token);
+            }
+            if template_write {
+                self.state.settings.interrupt_template_write();
             }
             self.state.settings.error =
                 Some("Reconnect to the daemon to configure widgets.".into());
@@ -242,6 +246,10 @@ impl DaedalusApp {
         };
         if let Some(token) = operation.widget_save_token() {
             self.widget_save_response(id, settings, token, response);
+        } else if let WorkbenchOperation::TemplateWrite(token) = operation {
+            if settings {
+                self.state.settings.finish_template_write(token, response);
+            }
         } else if let Some(token) = operation.template_import_token() {
             self.widget_template_import_response(id, operation, token, response);
         } else if let WorkbenchOperation::Layout(token) = operation {

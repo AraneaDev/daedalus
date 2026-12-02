@@ -132,7 +132,9 @@ pub enum WorkbenchOperation {
     },
     ImportPreview(uuid::Uuid),
     DecodeTemplateImport(uuid::Uuid),
+    ReviewTemplateImport(uuid::Uuid),
     CommitTemplateImport(uuid::Uuid),
+    TemplateWrite(uuid::Uuid),
     Import,
     ImportCreation {
         token: uuid::Uuid,
@@ -152,7 +154,9 @@ impl WorkbenchOperation {
 
     pub fn template_import_token(&self) -> Option<uuid::Uuid> {
         match self {
-            Self::DecodeTemplateImport(token) | Self::CommitTemplateImport(token) => Some(*token),
+            Self::DecodeTemplateImport(token)
+            | Self::ReviewTemplateImport(token)
+            | Self::CommitTemplateImport(token) => Some(*token),
             _ => None,
         }
     }
