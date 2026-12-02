@@ -1362,13 +1362,12 @@ dialog > header > button.dialog-icon:focus-visible::after {
     column-gap: 18px; height: min(710px, calc(100dvh - 24px)); overflow: hidden;
   }
   #settings > header { grid-column: 1 / -1; }
-  #settings-sections { grid-row: 2 / span 3; }
+  #settings-sections { grid-row: 2 / span 3; margin: 0; }
   .settings-rail {
     display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
-    flex-wrap: nowrap; gap: var(--space-1); margin: 0; overflow: auto;
-    border: 1px solid var(--line); border-radius: 6px; background: var(--base); padding: var(--space-2);
+    flex-wrap: nowrap; gap: 6px; margin: 0; overflow: auto;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--well); padding: var(--space-2);
   }
-  #settings-sections { gap: 6px; border-radius: 8px; background: var(--well); }
   #settings-open-board { margin-block-start: var(--space-2); }
   #settings-notice { grid-area: 2 / 2; }
   #settings-content {
@@ -1412,9 +1411,14 @@ dialog > header > button.dialog-icon:focus-visible::after {
 @media (max-width: 780px), (pointer: coarse) {
   #cargo-shortcut-settings .checkbox, #assignment-settings .checkbox, #widget-pinned-label { min-height: 44px; }
 }
-@media (max-width: 583px) {
-  #settings-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #settings-sections button { white-space: normal; line-height: 1; padding: 0 var(--space-1); }
+@media (max-width: 743px) {
+  :is(#settings-sections, #widget-editor-pages) {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(40%, 122px), 1fr));
+    margin-block: 0 var(--space-2);
+  }
+  :is(#settings-sections, #widget-editor-pages) button {
+    white-space: normal; line-height: 1; padding: 0 var(--space-1); min-width: 0;
+  }
 }
 dialog form > label:not(.checkbox), dialog > label, #pane-custom > label, .assignment label:not(.checkbox), dialog details > label {
   display: block; margin-top: var(--space-2);

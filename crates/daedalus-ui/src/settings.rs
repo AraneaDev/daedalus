@@ -1940,6 +1940,33 @@ mod tests {
                 .find(|(control, _)| *control == CloseSettings)
                 .copied()
                 .unwrap();
+            let navigation = nav(&original);
+            let unit = original.unit;
+            let first = navigation[0].1;
+            if let Some(rail) = original.rail {
+                assert!((rail.x - original.modal.x - 13. * unit).abs() < 0.001);
+                assert!((rail.y - original.title.bottom() - 13. * unit).abs() < 0.001);
+                assert!((first.x - rail.x - 9. * unit).abs() < 0.001);
+                assert!((first.y - rail.y - 9. * unit).abs() < 0.001);
+                for (index, (control, rect)) in navigation.iter().enumerate() {
+                    let extra = if *control == AgentDispatch { 8. } else { 0. };
+                    let expected_y = first.y + (index as f32 * 35. + extra) * unit;
+                    assert!((rect.y - expected_y).abs() < 0.001);
+                }
+            } else {
+                let columns = match w / dpi {
+                    320. => 2,
+                    470. => 3,
+                    584. | 640. => 4,
+                    743. => 5,
+                    _ => unreachable!(),
+                };
+                for (index, (_, rect)) in navigation.iter().enumerate() {
+                    assert!(
+                        (rect.y - first.y - (index / columns) as f32 * 37. * unit).abs() < 0.001
+                    );
+                }
+            }
             for tab in [WidgetsPage, CustomWidgetsPage] {
                 let (_, bounds) = nav(&original)
                     .into_iter()

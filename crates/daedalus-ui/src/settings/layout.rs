@@ -1,3 +1,5 @@
+mod navigation;
+
 use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, OutputRow, PaneWidgetGroup,
     SettingsDialog, WidgetAppearanceGroup,
@@ -10,11 +12,7 @@ use winit::keyboard::{Key, NamedKey};
 
 const MAX_WIDTH: f32 = 940.;
 const MAX_HEIGHT: f32 = 710.;
-const WIDE_WIDTH: f32 = 720.;
-const COMPACT_NAV_WIDTH: f32 = 560.;
-const NAV_COLUMN_WIDTH: f32 = 140.;
 const MARGIN: f32 = 18.;
-const NAV_WIDTH: f32 = 186.;
 const HEADER: f32 = 54.;
 const SECTION_TITLE: f32 = 34.;
 const GUIDANCE: f32 = 36.;
@@ -260,14 +258,10 @@ impl SettingsDialog {
         }
         let widget_editor = self.widget_editor_page().is_some();
         let header = if widget_editor { 38. } else { HEADER };
-        let has_navigation = !self.is_standalone_output();
-        let wide = has_navigation && modal.width >= WIDE_WIDTH * dpi;
-        let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
-        let content_inset = if wide {
-            NAV_WIDTH + if widget_editor { 31. } else { 2. * MARGIN }
-        } else {
-            MARGIN
-        };
+        let rows = self.rows();
+        let (navigation, content) = rows.split_first().expect("settings navigation");
+        let navigation = navigation::SettingsNavigation::new(modal.width / dpi, header, navigation);
+        let content_inset = navigation.content_inset().unwrap_or(MARGIN);
         let min_inline_width = if self.is_preferences_page() {
             420.
         } else {
@@ -278,24 +272,7 @@ impl SettingsDialog {
                 && modal.width / dpi - MARGIN - content_inset < min_inline_width;
         let stacked_element_navigation =
             self.widget_editor_page() == Some(Control::CustomElements) && modal.width / dpi < 496.;
-        let rows = self.rows();
-        let (navigation, content) = rows.split_first().expect("settings navigation");
-        let nav_gap = 7.;
-        let nav_columns = if compact_nav {
-            ((modal.width / dpi - 2. * MARGIN + nav_gap) / (123. + nav_gap))
-                .floor()
-                .max(2.) as usize
-        } else {
-            ((modal.width / dpi - 2. * MARGIN + nav_gap) / (NAV_COLUMN_WIDTH + nav_gap))
-                .floor()
-                .max(1.) as usize
-        };
-        let section_y = header
-            + if wide || !has_navigation {
-                10.
-            } else {
-                navigation.len().div_ceil(nav_columns) as f32 * ROW + 12.
-            };
+        let section_y = navigation.section_top();
         let show_appearance_preview = self.show_appearance_preview();
         let preview_height = if show_appearance_preview { PREVIEW } else { 0. };
         let guidance_height = if self.is_workspace_page()
@@ -348,18 +325,6 @@ impl SettingsDialog {
                         | Control::CustomElementAction
                 )
             );
-        let min_rail_height = if wide {
-            header
-                + 2. * MARGIN
-                + navigation.len() as f32 * ROW
-                + if navigation.contains(&Control::AgentDispatch) {
-                    12.
-                } else {
-                    0.
-                }
-        } else {
-            0.
-        };
         let min_height = section_y
             + SECTION_TITLE
             + guidance_height
@@ -370,7 +335,7 @@ impl SettingsDialog {
             + row_height
             + if show_first_picker_option { ROW } else { 0. };
         let unit = dpi
-            .min(modal.height / min_height.max(min_rail_height))
+            .min(modal.height / min_height.max(navigation.min_height()))
             .min(modal.width / 320.);
         let title = Rect::new(
             modal.x + MARGIN * unit,
@@ -477,7 +442,8 @@ impl SettingsDialog {
             });
         let content = stacked_rows.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
-        let available = (footer_top - top) / unit;
+        // A row that fits exactly can be a few ulps taller after scaling the viewport.
+        let available = (footer_top - top) / unit + 0.001;
         let composed = self.composed_detail_count();
         let mut live_widget_preview = if content
             .iter()
@@ -685,52 +651,7 @@ impl SettingsDialog {
                 ),
             ));
         }
-        let rail_inset = if widget_editor { 13. } else { 9. };
-        let rail = wide.then(|| {
-            Rect::new(
-                modal.x + rail_inset * unit,
-                modal.y + (header + rail_inset) * unit,
-                NAV_WIDTH * unit,
-                modal.height - (header + 2. * rail_inset) * unit,
-            )
-        });
-        if wide {
-            let item_start = if widget_editor { 22. } else { MARGIN };
-            let item_stride = if widget_editor { 38. } else { ROW };
-            let item_height = if widget_editor { 34. } else { 36. };
-            let item_width = NAV_WIDTH - 2. * (item_start - rail_inset);
-            for (index, &control) in navigation.iter().enumerate() {
-                let separation = if control == Control::AgentDispatch {
-                    12.
-                } else {
-                    0.
-                };
-                controls.push((
-                    control,
-                    Rect::new(
-                        modal.x + item_start * unit,
-                        modal.y
-                            + (header + item_start + index as f32 * item_stride + separation)
-                                * unit,
-                        item_width * unit,
-                        item_height * unit,
-                    ),
-                ));
-            }
-        } else if has_navigation {
-            for (index, row) in navigation.chunks(nav_columns).enumerate() {
-                let gap = nav_gap * unit;
-                let width = (title.width + gap) * row.len() as f32 / nav_columns as f32 - gap;
-                push_row(
-                    &mut controls,
-                    row,
-                    title.x,
-                    modal.y + (header + 6. + index as f32 * ROW) * unit,
-                    width,
-                    unit,
-                );
-            }
-        }
+        let rail = navigation.append_controls(&mut controls, modal, unit);
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut widget_appearance_groups = Vec::new();
         let mut element_cards: Vec<(usize, Rect)> = Vec::new();
@@ -896,10 +817,8 @@ impl SettingsDialog {
             width.min(256. * unit)
         } else if actions == [Control::ApplyPreferenceFont] {
             width.min(158. * unit)
-        } else if has_navigation {
-            width
         } else {
-            width.min(160. * unit)
+            width
         };
         if let Some(recovery) = recovery {
             let recovery_width = width.min(216. * unit);

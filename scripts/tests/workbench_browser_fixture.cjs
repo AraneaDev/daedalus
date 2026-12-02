@@ -4947,6 +4947,28 @@ test("settings and widget editor navigation and headings keep shared icons and v
         && glyph.height === "14px" && node.scrollWidth <= node.clientWidth + 1;
     }, icon), `Missing or clipped icon for ${label}`);
   };
+  const checkWideRail = async (rail, boardShortcut = false) => {
+    const sizes = await rail.evaluate((node) => {
+      const rail = node.getBoundingClientRect();
+      const dialog = node.closest("dialog");
+      const modal = dialog.getBoundingClientRect();
+      const header = dialog.firstElementChild.getBoundingClientRect();
+      return {
+        inset: rail.left - modal.left,
+        gap: rail.top - header.bottom,
+        buttons: [...node.querySelectorAll("button")].map((button) => {
+          const rect = button.getBoundingClientRect();
+          return { x: rect.x - rail.x, y: rect.y - rail.y, height: rect.height };
+        }),
+      };
+    });
+    assert.equal(sizes.inset, 13);
+    assert.equal(sizes.gap, 12);
+    for (const [index, button] of sizes.buttons.entries()) {
+      const extra = boardShortcut && index === sizes.buttons.length - 1 ? 8 : 0;
+      assert.deepEqual(button, { x: 9, y: 9 + index * 35 + extra, height: 29 });
+    }
+  };
   const check = async (dialog, rail, icons, headings = {}) => {
     for (const [label, icon] of Object.entries(icons)) {
       const button = rail.getByRole("button", { name: label, exact: true });
@@ -4965,6 +4987,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
       const heading = document.getElementById(dialog.getAttribute("aria-labelledby"));
       return heading?.classList.contains("dialog-icon") && heading.dataset.icon ? [] : [dialog.id];
     })), []);
+  await checkWideRail(settingsRail, true);
   await check(settings, settingsRail, settingsIcons, settingsHeadings);
   for (const [id, icon] of [
     ["new-widget", "add"], ["open-settings-sharing", "sharing"],
@@ -4975,7 +4998,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
   }
   await page.setViewportSize({ width: 320, height: 720 });
   await check(settings, settingsRail, settingsIcons, settingsHeadings);
-  for (const width of [320, 584, 640, 743]) {
+  for (const [width, columns] of [[320, 2], [470, 3], [584, 4], [640, 4], [743, 5]]) {
     await page.setViewportSize({ width, height: 720 });
     const buttons = settingsRail.getByRole("button");
     const mismatched = await buttons.evaluateAll((items) => items.flatMap((button) => {
@@ -4984,6 +5007,9 @@ test("settings and widget editor navigation and headings keep shared icons and v
       return overflow > 1 || height !== 29 ? [{ label: button.textContent, height, overflow }] : [];
     }));
     assert.deepEqual(mismatched, [], `Settings navigation at ${width}px`);
+    const tops = await buttons.evaluateAll((items) => items.map((button) => button.getBoundingClientRect().top));
+    assert.deepEqual(tops.map((top) => Math.round(top - tops[0])),
+      tops.map((_, index) => Math.floor(index / columns) * 37), `Settings navigation rows at ${width}px`);
     const current = settingsRail.getByRole("button", { name: "Templates", exact: true });
     assert(await current.evaluate((button) => {
       const style = getComputedStyle(button);
@@ -5001,6 +5027,7 @@ test("settings and widget editor navigation and headings keep shared icons and v
     assert((await page.request.get(new URL("/workbench-icons/" + icon + ".svg", page.url()).href)).ok());
   }
   await page.setViewportSize({ width: 1100, height: 800 });
+  await checkWideRail(widgetRail);
   await check(editor, widgetRail, widgetIcons);
 });
 
@@ -5084,8 +5111,9 @@ test("Workspace settings stack labels on phones and align fields at wider widths
     assert(Math.abs(button.verticalOffset) <= 1, JSON.stringify(button));
     assert(button.usesCloseIcon && button.focusUnderlined, JSON.stringify(button));
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-    if (capture && !compact) {
-      await page.screenshot({ path: join(capture, "browser-workspace-settings-close.png") });
+    if (capture) {
+      const screenshot = compact ? "browser-settings-navigation-compact.png" : "browser-workspace-settings-close.png";
+      await page.screenshot({ path: join(capture, screenshot) });
     }
   }
   await close.press("Enter");

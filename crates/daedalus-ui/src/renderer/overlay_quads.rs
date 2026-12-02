@@ -396,15 +396,6 @@ impl OverlayQuads<'_> {
                 let selected = state.settings.page_selected(control);
                 let focused = state.settings.focus == control
                     && (widget_choice || state.settings.navigation_focus_visible);
-                if layout.rail.is_some() && control == crate::settings::Control::AgentDispatch {
-                    quads.push(QuadInstance::from_xywh(
-                        rect.x,
-                        rect.y - 9. * unit,
-                        rect.width,
-                        border_w,
-                        theme.border_unfocused,
-                    ));
-                }
                 let fill = if selected {
                     selection_background(theme)
                 } else if widget_choice {
