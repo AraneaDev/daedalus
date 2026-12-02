@@ -164,7 +164,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       return;
     }
     if (path === "/api/v2/events") {
-      send({ cursor: state.daemonCursor ?? fixture.cursor, gap: Boolean(state.eventGap), events: [] });
+      const initial = !new URL(request.url, "http://localhost").searchParams.has("after");
+      send({ cursor: state.daemonCursor ?? fixture.cursor, gap: Boolean(state.eventGap),
+        events: initial ? state.actionEvents ?? [] : [] });
       state.eventGap = false;
       return;
     }
@@ -1347,7 +1349,16 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
 });
 
 test("Workspace Diagnostics reaches recent activity through the Settings scrollbar", async (t) => {
-  const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.actionEvents = [
+      "workspace.create_manual", "terminal.spawn", "terminal.spawn", "settings.update",
+      "agent.join", "agent.join", "agent.dispatch", "widget.refresh", "agent.dispatch", "agent.approve",
+    ].map((action, index) => ({
+      action, workspace_id: fixture.workspace, origin: "human_authenticated",
+      cursor: { ...fixture.cursor, sequence: index + 1 },
+    }));
+    state.daemonCursor = state.actionEvents.at(-1).cursor;
+  }, { ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 900, height: 420 });
   const dialog = await openDiagnostics(page);
@@ -1355,10 +1366,17 @@ test("Workspace Diagnostics reaches recent activity through the Settings scrollb
   const activity = report.getByRole("heading", { name: "Recent workspace activity", exact: true });
   const content = dialog.locator("#settings-content");
   await activity.scrollIntoViewIfNeeded();
+  await report.getByText("Approved task · Human (authenticated)", { exact: true }).waitFor();
+  assert.notEqual(await page.getByTestId("workbench-status").getAttribute("data-error"), "true");
   assert(await content.evaluate((node) => node.scrollTop > 0));
   assert(await dialog.getByRole("button", { name: "Diagnostics", exact: true }).isVisible());
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-diagnostics-scroll.png") });
+  if (capture) {
+    await page.setViewportSize({ width: 1224, height: 740 });
+    await activity.scrollIntoViewIfNeeded();
+    assert(await content.evaluate((node) => node.scrollHeight > node.clientHeight));
+    await page.screenshot({ path: join(capture, "browser-diagnostics-scroll.png") });
+  }
 });
 
 test("Diagnostics refreshes in place and copies only the current structured report", async (t) => {
