@@ -144,7 +144,7 @@ function showSettingsSection(section) {
   byId("status-editor-feedback").hidden = section !== "status-editor";
   byId("sharing-footer").hidden = section !== "sharing";
   const railSection = section === "sharing" ? "widgets" : section === "status-editor" ? "diagnostics" : section;
-  for (const control of byId("settings-sections").querySelectorAll("button")) {
+  for (const control of settingsDestinations) {
     if (control.dataset.settingsSection === railSection) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
   }
@@ -159,9 +159,17 @@ function showSettingsSection(section) {
     void refreshLibrary();
   }
 }
-for (const control of byId("settings-sections").querySelectorAll("button")) {
+const settingsDestinations = byId("settings-sections").querySelectorAll("[data-settings-section]");
+for (const control of settingsDestinations) {
   control.addEventListener("click", () => showSettingsSection(control.dataset.settingsSection));
 }
+on("settings-open-board", "click", () => {
+  if (!canOpenBoardFromSettings()) return;
+  byId("settings").close();
+  showAgentBoard();
+});
+const settingsBusyObserver = new MutationObserver(syncSettingsBoardShortcut);
+settingsBusyObserver.observe(byId("settings"), { attributeFilter: ["data-busy"] });
 byId("shared-settings-form").addEventListener("invalid", (event) => {
   const panel = event.target.closest("[data-settings-draft]");
   const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
@@ -180,6 +188,16 @@ byId("shared-settings-form").addEventListener("invalid", (event) => {
 function isCurrentSettingsView(view) {
   return byId("settings").open && browserSettings.view === view &&
     view.workspace === workspaceId && view.generation === workspaceGeneration;
+}
+
+function canOpenBoardFromSettings() {
+  const { view } = browserSettings;
+  return Boolean(view?.workspace && activeWorkspace?.id === view.workspace &&
+    isCurrentSettingsView(view) && !byId("settings").dataset.busy);
+}
+
+function syncSettingsBoardShortcut() {
+  byId("settings-open-board").disabled = !canOpenBoardFromSettings();
 }
 
 function captureSettingsSection() {
@@ -224,6 +242,7 @@ async function showSettings(section, opener) {
     if (typeof opener === "string") swapDialog(opener, "settings");
     else showDialog("settings", opener);
   }
+  syncSettingsBoardShortcut();
   if (section === "diagnostics") void refreshDiagnostics();
   settingsStatus(workspace ? "Loading workspace settings…" : "");
   if (!workspace) return;
@@ -1937,6 +1956,7 @@ async function refreshWorkspaceSurface(workspace, force = false) {
 document.addEventListener("workbench:workspace", ({ detail }) => {
   renderPaneWidgetSummary();
   syncPaneWidgetActions();
+  syncSettingsBoardShortcut();
   void refreshWorkspaceSurface(detail?.id ?? null);
 });
 document.addEventListener("workbench:events", ({ detail }) => {

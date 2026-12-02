@@ -12,7 +12,7 @@ fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
         Control::DiagnosticsPage => WorkbenchIcon::Activity,
-        Control::AgentDispatch => WorkbenchIcon::Forward,
+        Control::AgentDispatch => WorkbenchIcon::Board,
         Control::CustomEditorDefinition => WorkbenchIcon::Output,
         Control::CustomAppearance => WorkbenchIcon::Sun,
         Control::CustomAdvanced => WorkbenchIcon::Settings,

@@ -580,7 +580,7 @@ impl SettingsDialog {
         match c {
             AssignmentsPage => "Launch presets".into(),
             WidgetsPage => "Pane widgets".into(),
-            AgentDispatch => "Agent dispatch".into(),
+            AgentDispatch => "Agent Board".into(),
             CloseSettings => "Close".into(),
             Cancel => "Cancel".into(),
             Save => "Save".into(),

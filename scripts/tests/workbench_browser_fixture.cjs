@@ -4434,6 +4434,57 @@ test("settings and widget editor navigation and headings keep shared icons and v
   await check(editor, widgetRail, widgetIcons);
 });
 
+test("settings opens the current workspace Agent Board with keyboard focus", async (t) => {
+  const { page, calls } = await start(t);
+  const terminal = page.getByRole("textbox", { name: "Interactive terminal" });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const rail = settings.getByRole("navigation", { name: "Settings sections" });
+  const shortcut = rail.getByRole("button", { name: "Agent Board", exact: true });
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const heading = board.getByRole("heading", { name: "Agent Board", exact: true });
+  for (const width of [1100, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
+    await shortcut.waitFor({ timeout: 1500 });
+    assert(await shortcut.evaluate((node) =>
+      getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/board.svg") &&
+      !node.hasAttribute("aria-current") && node.scrollWidth <= node.clientWidth + 1));
+    if (width === 320) assert((await shortcut.boundingBox()).height >= 44);
+    await shortcut.press("Enter");
+    await settings.waitFor({ state: "hidden" });
+    await heading.waitFor();
+    assert(await heading.evaluate((node) => node === document.activeElement));
+    assert.equal(await board.locator("#board-workspace").textContent(), userWorkspace.name);
+    await poll(() => calls.some(({ request }) =>
+      request.action === "agent.board" && request.workspace_id === userWorkspace.id));
+    await board.getByRole("button", { name: "Back to terminals", exact: true }).press("Enter");
+    assert(await terminal.evaluate((node) => node === document.activeElement));
+  }
+  assert(!calls.some(({ request }) => request.action === "agent.dispatch"));
+});
+
+test("settings disables the Agent Board shortcut until a pending save finishes", async (t) => {
+  const { page } = await start(t);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/settings.update", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const shortcut = settings.getByRole("button", { name: "Agent Board", exact: true });
+  assert(await shortcut.isEnabled());
+  await settings.getByRole("button", { name: "Save shared settings" }).click();
+  await page.waitForFunction(() => document.getElementById("settings").dataset.busy === "true");
+  assert(await shortcut.isDisabled());
+  release();
+  await settings.getByText("Shared settings saved.", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.getElementById("settings").dataset.busy);
+  assert(await shortcut.isEnabled());
+});
+
 test("widget editor keeps full touch targets at tablet and phone widths", async (t) => {
   const { page } = await start(t);
   await page.setViewportSize({ width: 900, height: 720 });

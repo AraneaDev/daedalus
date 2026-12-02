@@ -192,7 +192,7 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
             (Control::WidgetsPage, WorkbenchIcon::Split),
             (Control::CustomWidgetsPage, WorkbenchIcon::Board),
             (Control::DiagnosticsPage, WorkbenchIcon::Activity),
-            (Control::AgentDispatch, WorkbenchIcon::Forward),
+            (Control::AgentDispatch, WorkbenchIcon::Board),
         ],
     );
     frame.state.settings.open_custom_page();
