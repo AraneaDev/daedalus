@@ -2468,6 +2468,11 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 #agent-join-form { max-width: 32rem; }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
+@media (forced-colors: none) {
+  #agent-board :is(input, textarea)::selection {
+    background: color-mix(in srgb, var(--muted) 24%, transparent); color: var(--text);
+  }
+}
 .board-outcome {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
   min-inline-size: 0; border: 0; margin: 0; padding: 0;

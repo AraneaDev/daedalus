@@ -517,6 +517,14 @@ xdotool windowsize --sync "$window" 562 720
 xdotool key End
 settings_control "Review the readiness endpoint"
 capture agent-board-list-scroll 562x720+0+0
+xdotool windowsize --sync "$window" 1224 740
+settings_control "New goal" activate
+settings_control "Goal" focused
+xdotool type 'Review the platform build'
+xdotool key Home
+xdotool key --repeat 6 shift+Right
+capture agent-board-draft-selection 1224x740+0+0
+xdotool key Escape
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

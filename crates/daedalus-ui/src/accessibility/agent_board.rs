@@ -75,12 +75,12 @@ pub(super) fn append(
                     .filter(|editor| editor.session == *session)
             {
                 let value = editor.value(*field);
-                let end = value.len()..value.len();
+                let selection = editor.selection_endpoints(*field);
                 let mut child = if field.is_multiline() {
                     let mut field_node = editable_multiline_field(
                         field.label(),
                         value,
-                        end,
+                        selection,
                         &mut next_editor_run,
                         nodes,
                     );
@@ -93,7 +93,7 @@ pub(super) fn append(
                     field_node
                 } else {
                     let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
-                    editable_field(field.label(), value, run, end, nodes)
+                    editable_field(field.label(), value, run, selection, nodes)
                 };
                 child.set_bounds(bounds(item.rect));
                 child.add_action(AccessAction::Focus);

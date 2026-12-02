@@ -9653,6 +9653,31 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert.deepEqual(errors, []);
 });
 
+test("Agent Board goal drafts show the selection while editing in place", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page } = await start(t, workspace, (_, state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [
+      { name: "lead", pane: fixture.pane, online: true },
+      { name: "reviewer", pane: secondPane, online: true },
+    ];
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1224, height: 740 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "New goal", exact: true }).click();
+  const goal = board.getByRole("region", { name: "New goal", exact: true }).getByLabel("Goal", { exact: true });
+  await goal.fill("Review the platform build");
+  await goal.press("Home");
+  for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");
+  assert.deepEqual(await goal.evaluate((node) => [node.selectionStart, node.selectionEnd]), [0, 6]);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-draft-selection.png") });
+  await page.keyboard.insertText("Verify");
+  assert.equal(await goal.inputValue(), "Verify the platform build");
+});
+
 test("Agent Board scrolls the task list independently of its inspector", async (t) => {
   const { page, state } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.emulateMedia({ colorScheme: "dark" });

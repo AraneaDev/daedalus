@@ -805,7 +805,9 @@ def exercise_agent_board(ui, cli):
 
     for name in ("lead", "worker"):
         ui.click_control("Register participant")
-        edit("Participant name", name)
+        edit("Participant name", "x" + name)
+        ui.key("Home")
+        ui.key("Delete")
         ui.click_control("Register participant")
         until(
             f"registered participant {name}",

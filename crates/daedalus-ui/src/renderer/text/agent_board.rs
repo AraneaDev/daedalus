@@ -7,7 +7,11 @@ use crate::agent_board::{
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
+use crate::settings::argument_line_ranges;
 use daedalus_proto::agent_bus::{Outcome, Request};
+use glyphon::Family;
+use glyphon::cosmic_text::{Cursor, Ellipsize};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 const TAB_ICON_SIZE: f32 = 12.;
@@ -309,10 +313,15 @@ impl TextRenderer {
                     .as_ref()
                     .filter(|editor| editor.session == session)
                 {
+                    let selection = (state.agent_board.focused == item.action
+                        && !state.agent_board.editor_submitting())
+                    .then(|| editor.selection_endpoints(field));
                     if field.is_multiline() {
-                        self.board_multiline_field(spec, field, editor, theme);
+                        self.board_multiline_field(spec, field, editor, selection, theme);
                     } else {
-                        self.board_field_text(spec, field.label(), editor.value(field), 0., theme);
+                        let spec = self.board_field_value_spec(spec, field.label(), 0., theme);
+                        let value = editor.value(field);
+                        self.board_editable_line(spec, value, selection, 0..value.len(), theme);
                     }
                 } else {
                     self.push_chrome_line(spec);
@@ -430,11 +439,107 @@ impl TextRenderer {
         }
     }
 
+    fn board_editable_line(
+        &mut self,
+        mut spec: ChromeLineSpec<'_>,
+        value: &str,
+        selection: Option<Range<usize>>,
+        line: Range<usize>,
+        theme: &Theme,
+    ) {
+        let Some(selection) = selection else {
+            if !value.is_empty() {
+                self.push_chrome_line(ChromeLineSpec {
+                    text: value,
+                    ..spec
+                });
+            }
+            return;
+        };
+        let viewport = spec.max_w;
+        let caret_width = self.scale_factor.max(1.);
+        spec.bounds.x = spec.left;
+        spec.bounds.width = viewport;
+        let line_height = spec.line_height_logical * self.scale_factor;
+        let Some(mut item) = self.build_chrome_text_with(
+            spec,
+            false,
+            false,
+            Family::SansSerif,
+            |buffer, attrs, shaping| {
+                buffer.set_ellipsize(Ellipsize::None);
+                buffer.set_size(None, Some(line_height * 1.5));
+                buffer.set_text(value, attrs, shaping, None);
+            },
+        ) else {
+            return;
+        };
+        let offset = line.start;
+        let line_end = offset + value.len();
+        let caret = (offset..=line_end)
+            .contains(&selection.end)
+            .then(|| Cursor::new(0, selection.end - offset));
+        let local = |index: usize| Cursor::new(0, index.clamp(offset, line_end) - offset);
+        let start = local(selection.start.min(selection.end));
+        let end = local(selection.start.max(selection.end));
+        let top = spec.top.max(spec.bounds.y);
+        let height = ((spec.top + line_height).min(spec.bounds.bottom()) - top).max(0.);
+        let run = item.buffer.layout_runs().next();
+        let caret_x = caret.map(|cursor| {
+            run.as_ref()
+                .and_then(|run| run.cursor_position(&cursor))
+                .unwrap_or_default()
+        });
+        let shift = caret_x.map_or(0., |x| (x - (viewport - caret_width).max(0.)).max(0.));
+        let mut highlight = |x: f32, width: f32| {
+            let left = (x - shift).clamp(0., viewport);
+            let right = (x + width - shift).clamp(0., viewport);
+            if right > left {
+                self.board_icon_quads.push(QuadInstance::from_xywh(
+                    spec.left + left,
+                    top,
+                    right - left,
+                    height,
+                    theme.text_muted.with_alpha(0.24),
+                ));
+            }
+        };
+        if start != end
+            && let Some(run) = run.as_ref()
+        {
+            for (x, width) in run.highlight(start, end) {
+                highlight(x, width);
+            }
+        }
+        if line_end < line.end
+            && selection.start.min(selection.end) < line.end
+            && selection.start.max(selection.end) > line_end
+        {
+            let x = run
+                .as_ref()
+                .and_then(|run| run.cursor_position(&Cursor::new(0, value.len())))
+                .unwrap_or_default();
+            highlight(x, 4. * caret_width);
+        }
+        if let Some(x) = caret_x {
+            self.board_icon_quads.push(QuadInstance::from_xywh(
+                spec.left + (x - shift).max(0.),
+                top,
+                caret_width.min(viewport),
+                height,
+                theme.text_primary,
+            ));
+        }
+        item.left -= shift;
+        self.chrome_items.push(item);
+    }
+
     fn board_multiline_field(
         &mut self,
         spec: ChromeLineSpec<'_>,
         field: Field,
         editor: &Editor,
+        selection: Option<Range<usize>>,
         theme: &Theme,
     ) {
         let value = editor.value(field);
@@ -443,11 +548,12 @@ impl TextRenderer {
         } else {
             field.label()
         };
-        if !value.contains('\n') {
-            self.board_field_text(spec, caption, value, 0., theme);
+        if !value.contains(['\r', '\n']) {
+            let spec = self.board_field_value_spec(spec, caption, 0., theme);
+            self.board_editable_line(spec, value, selection, 0..value.len(), theme);
             return;
         }
-        let lines: Vec<_> = value.split('\n').collect();
+        let lines: Vec<_> = argument_line_ranges(value).collect();
         let count = lines.len();
         let end = count
             .saturating_sub(editor.preview_lines_from_end(field))
@@ -466,17 +572,23 @@ impl TextRenderer {
             caption.into()
         };
         let spec = self.board_field_value_spec(spec, &caption, 0., theme);
-        let shown = &lines[end.saturating_sub(visible)..end];
+        let first = end.saturating_sub(visible);
+        let shown = &lines[first..end];
         let top =
             spec.bounds.y + ((spec.bounds.height - shown.len() as f32 * line_height) / 2.).max(0.);
         for (index, line) in shown.iter().enumerate() {
-            self.push_chrome_line(ChromeLineSpec {
-                text: line.trim_end_matches('\r'),
-                top: top + index as f32 * line_height,
-                font_size_logical: 12.,
-                line_height_logical: 14.,
-                ..spec
-            });
+            self.board_editable_line(
+                ChromeLineSpec {
+                    top: top + index as f32 * line_height,
+                    font_size_logical: 12.,
+                    line_height_logical: 14.,
+                    ..spec
+                },
+                value[line.clone()].trim_end_matches(['\r', '\n']),
+                selection.clone(),
+                line.clone(),
+                theme,
+            );
         }
     }
 
@@ -526,6 +638,41 @@ impl TextRenderer {
 mod tests {
     use super::*;
     use crate::layout::Rect;
+
+    #[test]
+    fn a_selected_line_break_is_visible_even_without_selected_letters() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            300,
+            180,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        renderer.board_editable_line(
+            ChromeLineSpec {
+                text: "",
+                left: 20.,
+                top: 20.,
+                max_w: 200.,
+                bounds: Rect::new(20., 20., 200., 20.),
+                font_size_logical: 13.,
+                line_height_logical: 17.,
+                color: theme.text_primary,
+                bold: false,
+            },
+            "one",
+            Some(3..4),
+            0..4,
+            &theme,
+        );
+        assert_eq!(renderer.board_icon_quads.len(), 1);
+        assert!(renderer.board_icon_quads[0].rect[2] > 0.);
+    }
 
     #[test]
     fn agent_board_draft_values_align_with_the_recipient_picker() {

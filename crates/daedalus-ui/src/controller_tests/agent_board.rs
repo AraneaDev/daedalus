@@ -1875,6 +1875,69 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
         None,
         false,
     );
+    w.app.key_pressed(
+        KeyCode::Home.into(),
+        &Key::Named(NamedKey::Home),
+        None,
+        false,
+    );
+    w.app.modifiers = ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::ArrowRight.into(),
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        false,
+    );
+    w.app.modifiers = ModifiersState::empty();
+    let metrics = ViewportMetrics {
+        size: (1200, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1200.,
+        900.,
+        1.,
+        &mut Default::default(),
+        None,
+        Some(&layout),
+    );
+    let (_, field) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(field.label(), Some("Participant name"));
+    let selection = field.text_selection().unwrap();
+    assert_eq!(
+        (
+            selection.anchor.character_index,
+            selection.focus.character_index
+        ),
+        (0, 1)
+    );
+    w.app.commit_text("R".into());
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::Name),
+        "Reviewer"
+    );
+    w.app.key_pressed(
+        KeyCode::Home.into(),
+        &Key::Named(NamedKey::Home),
+        None,
+        false,
+    );
+    w.app.key_pressed(
+        KeyCode::Delete.into(),
+        &Key::Named(NamedKey::Delete),
+        None,
+        false,
+    );
+    w.app.commit_text("r".into());
     assert_eq!(
         w.app
             .state

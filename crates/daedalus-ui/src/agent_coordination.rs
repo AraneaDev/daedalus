@@ -6,6 +6,7 @@ use daedalus_ui::agent_board::{
     self, Action, BoardLayout, Details, Editor, EditorKind, Field, Tab,
 };
 use daedalus_ui::bridge::{AgentBoardCheck, UiCommand};
+use daedalus_ui::input::SearchMove;
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
 use std::time::{Duration, Instant};
@@ -719,7 +720,7 @@ impl DaedalusApp {
                             .any(|member| &member.name == name)
                     {
                         editor.set_value(Field::To, name.clone());
-                        editor.select_all();
+                        editor.select_all(Field::To);
                     }
                     panel.focused = match editor.kind {
                         EditorKind::Dispatch => {
@@ -747,7 +748,7 @@ impl DaedalusApp {
                     .filter(|editor| editor.session == session)
                 {
                     if panel.focused.as_ref() != Some(&Action::Field(field, session)) {
-                        editor.select_all();
+                        editor.select_all(field);
                     }
                     panel.focused = Some(Action::Field(field, session));
                 }
@@ -1020,14 +1021,35 @@ impl DaedalusApp {
                 && !self.modifiers.alt_key();
             match key {
                 Key::Character(ch) if primary && ch.eq_ignore_ascii_case("a") => {
-                    editor.select_all()
+                    editor.select_all(field)
                 }
                 Key::Character(ch) if primary && ch.eq_ignore_ascii_case("v") => {
                     if let Some(text) = self.form_clipboard() {
                         self.agent_board_text(&text);
                     }
                 }
+                Key::Character(ch)
+                    if primary
+                        && (ch.eq_ignore_ascii_case("c") || ch.eq_ignore_ascii_case("x")) =>
+                {
+                    self.copy_agent_board_selection(field, ch.eq_ignore_ascii_case("x"));
+                }
                 Key::Named(NamedKey::Backspace) if !primary => editor.backspace(field),
+                Key::Named(NamedKey::Delete) if !primary => editor.delete(field),
+                Key::Named(
+                    direction @ (NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::Home
+                    | NamedKey::End),
+                ) if !self.modifiers.alt_key() => {
+                    let movement = match direction {
+                        NamedKey::ArrowLeft => SearchMove::Left,
+                        NamedKey::ArrowRight => SearchMove::Right,
+                        NamedKey::Home => SearchMove::Home,
+                        _ => SearchMove::End,
+                    };
+                    editor.move_cursor(field, movement, self.modifiers.shift_key(), primary);
+                }
                 Key::Named(NamedKey::Enter) if repeat => {}
                 Key::Named(NamedKey::Enter)
                     if field.is_multiline()
@@ -1035,7 +1057,7 @@ impl DaedalusApp {
                         && !primary
                         && !self.modifiers.alt_key() =>
                 {
-                    editor.append(field, "\n");
+                    editor.insert_text(field, "\n");
                 }
                 Key::Named(NamedKey::Enter) => self.activate_agent_board(Action::Submit),
                 Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
@@ -1311,6 +1333,25 @@ impl DaedalusApp {
         }
     }
 
+    fn copy_agent_board_selection(&mut self, field: Field, cut: bool) {
+        let Some(editor) = self.state.agent_board.editor.as_ref() else {
+            return;
+        };
+        let selection = editor.selection(field);
+        if selection.is_empty() {
+            return;
+        }
+        let text = editor.value(field)[selection].to_owned();
+        let copied = self.write_clipboard_text(text);
+        if let Some(editor) = self.state.agent_board.editor.as_mut() {
+            match copied {
+                Ok(()) if cut => editor.delete(field),
+                Ok(()) => {}
+                Err(error) => editor.error = Some(error),
+            }
+        }
+    }
+
     pub(super) fn agent_board_text(&mut self, text: &str) -> bool {
         if !agent_board::is_visible(&self.state) {
             return false;
@@ -1328,7 +1369,7 @@ impl DaedalusApp {
             return false;
         }
         if let Some(text) = field.filter_input(text) {
-            editor.append(*field, &text);
+            editor.insert_text(*field, &text);
             self.request_redraw();
         }
         true

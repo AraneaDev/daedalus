@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod daemon_updates;
 mod dialogs;
-mod line_cursor;
+pub(crate) mod line_cursor;
 mod membership;
 mod pane;
 mod search;

@@ -46,7 +46,9 @@ On desktop, expand either picker to type a name in **From** or **To**.
 
 On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifact list,
 message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show
-more lines in the focused field. **Enter** submits the draft.
+more lines in the focused field. Use **Left** and **Right** to move the caret,
+or hold **Shift** to select text. **Home** and **End** move to the start and end
+of the current line. **Enter** submits the draft.
 
 In the browser, open **Board controls** in a task draft to refresh the board or switch
 sections. Switching sections discards unsaved changes in the open draft.
