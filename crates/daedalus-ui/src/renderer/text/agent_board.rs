@@ -1,5 +1,6 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{Action, Appearance, Item, Tab};
+use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
 use std::sync::LazyLock;
 
@@ -87,7 +88,33 @@ impl TextRenderer {
         };
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
-            Some(Action::TaskDetails(_)) | None => self.push_chrome_line(spec),
+            Some(Action::RecipientPicker(_)) => {
+                let expanded = state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.recipient_picker_open);
+                let icon = if expanded {
+                    WorkbenchIcon::ChevronUp
+                } else {
+                    WorkbenchIcon::ChevronDown
+                };
+                let size = (14. * s).min(rect.height);
+                self.workspace_glyph(
+                    icon,
+                    rect.right() - padding - size,
+                    rect.y + (rect.height - size) / 2.,
+                    size,
+                    theme.text_muted,
+                );
+                self.push_chrome_line(ChromeLineSpec {
+                    max_w: (spec.max_w - size - padding).max(1.),
+                    ..spec
+                });
+            }
+            Some(Action::TaskDetails(_) | Action::SelectRecipient(..)) | None => {
+                self.push_chrome_line(spec)
+            }
             Some(_) => self.push_chrome_button(spec),
         }
     }

@@ -91,9 +91,9 @@ impl DaedalusApp {
                 agent_board::retained_brief(panel, *task),
                 Some(result.clone()),
             );
+            panel.focused = Some(Action::RecipientPicker(editor.session));
             panel.editor = Some(editor);
             panel.first = 0;
-            panel.focused = None;
         }
     }
 }

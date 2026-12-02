@@ -109,6 +109,16 @@ pub(super) fn append(
                 }
                 child.add_action(AccessAction::Focus);
                 match action {
+                    Action::RecipientPicker(session) => {
+                        if let Some(editor) = state
+                            .agent_board
+                            .editor
+                            .as_ref()
+                            .filter(|editor| editor.session == *session)
+                        {
+                            child.set_expanded(editor.recipient_picker_open);
+                        }
+                    }
                     Action::Lead(name)
                     | Action::Inbox(name)
                     | Action::Edit(EditorKind::Reconnect(name))

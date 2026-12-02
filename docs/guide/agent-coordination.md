@@ -31,6 +31,10 @@ to put the task in the participant's queue or reject it with `agent reject TASK_
 new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
 require-approval` to switch back. Existing proposals remain pending until explicitly decided.
 
+Use **Recipient** in the task draft to choose an online participant. On desktop, press
+**Down** on the picker to open it, use the arrow keys to choose a participant, and press
+**Enter** to confirm. The expanded picker also has a **To** field for typing a name.
+
 Give the coding agent its participant name and workspace ID so it can claim work from its
 pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
 goal, completion condition, and artifact references. A pending task stays queued while its recipient

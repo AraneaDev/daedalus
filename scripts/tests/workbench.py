@@ -792,7 +792,8 @@ def exercise_agent_board(ui, cli):
         ui.wait_focus("Tasks")
         # New goal shares the status row on Tasks and shifts the dispatch button.
         ui.activate_button(action)
-        ui.click_control(f"Recipient · {worker['name']}")
+        ui.click_control("Recipient · ", prefix=True)
+        ui.click_control(worker["name"])
         edit("Goal", goal)
         edit("Done when", "checks pass")
         edit("Artifacts (comma-separated)", "report")
@@ -920,7 +921,10 @@ def exercise_agent_board(ui, cli):
             break
         ui.click_control("Next")
     ui.wait_control("Artifacts (comma-separated)")
-    until("the proposal action after scrolling", lambda: ui.control_center("Propose task"))
+    until(
+        "the proposal action after scrolling",
+        lambda: ui.control_center("Propose task"),
+    )
     ui.key("Escape")
     ui.window.configure(height=original_height)
     ui.screen.sync()

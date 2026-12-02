@@ -234,6 +234,18 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         None,
         Some(&layout),
     );
+    let recipient = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Recipient · builder"))
+        .unwrap();
+    assert_eq!(recipient.1.is_expanded(), Some(false));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("To"))
+    );
     let (_, goal) = tree
         .nodes
         .iter()
@@ -252,6 +264,100 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         .unwrap()
         .rect;
     assert_eq!(goal.bounds().unwrap().x0, f64::from(field.x));
+    let press = |w: &mut Workbench, key| {
+        assert!(w.app.agent_board_key(&Key::Named(key), None, false));
+    };
+    press(&mut w, NamedKey::ArrowDown);
+    let picker_layout = w.app.layout_for(metrics);
+    let expanded = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        400.,
+        600.,
+        1.,
+        &mut controls,
+        None,
+        Some(&picker_layout),
+    );
+    let picker = expanded
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Recipient · builder"))
+        .unwrap();
+    assert_eq!(picker.1.is_expanded(), Some(true));
+    let option = expanded
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("lead"))
+        .unwrap()
+        .0;
+    let (_, manual) = expanded
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("To"))
+        .unwrap();
+    assert!(manual.supports_action(AccessAction::SetValue));
+
+    press(&mut w, NamedKey::ArrowDown);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::SelectRecipient(session, "lead".into()))
+    );
+    press(&mut w, NamedKey::Enter);
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(editor.value(Field::To), "lead");
+    assert!(!editor.recipient_picker_open);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::RecipientPicker(session))
+    );
+    let late_option = ActionRequest {
+        action: AccessAction::Click,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: option,
+    };
+    assert!(
+        accessibility::agent_board_action(&w.app.state, &w.app.layout_for(metrics), &late_option)
+            .is_none()
+    );
+
+    press(&mut w, NamedKey::ArrowDown);
+    w.app
+        .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
+    w.app
+        .state
+        .agent_board
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .participants[1]
+        .online = false;
+    w.app
+        .activate_agent_board(Action::SelectRecipient(session, "builder".into()));
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .recipient_picker_open
+    );
+    press(&mut w, NamedKey::Escape);
+    assert!(
+        w.app
+            .layout_for(metrics)
+            .agent_board
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.label == "Recipient · builder · unavailable")
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::RecipientPicker(session))
+    );
+
     let submit = tree
         .nodes
         .iter()

@@ -46,7 +46,8 @@ pub enum Action {
     Field(Field, Uuid),
     SetField(Field, Uuid, String),
     SetOutcome(Outcome),
-    SelectRecipient(String),
+    RecipientPicker(Uuid),
+    SelectRecipient(Uuid, String),
     Submit,
     CancelEdit,
     Inbox(String),
@@ -937,25 +938,39 @@ fn editor_rows(
             &format!("From · {}", editor.value(Field::From)),
             width,
         );
-        let recipients: Vec<_> = board
-            .participants
-            .iter()
-            .filter(|member| member.online)
-            .map(|member| {
-                control(
-                    format!("Recipient · {}", member.name),
-                    Action::SelectRecipient(member.name.clone()),
-                    if editor.value(Field::To) == member.name {
+        let name = editor.value(Field::To);
+        let selection = if name.is_empty() {
+            "Choose an online recipient".into()
+        } else if online(board, name) {
+            name.to_owned()
+        } else {
+            format!("{name} · unavailable")
+        };
+        rows.push(vec![button(
+            format!("Recipient · {selection}"),
+            Action::RecipientPicker(editor.session),
+        )]);
+        if editor.recipient_picker_open {
+            for member in board.participants.iter().filter(|member| member.online) {
+                rows.push(vec![control(
+                    member.name.clone(),
+                    Action::SelectRecipient(editor.session, member.name.clone()),
+                    if name == member.name {
                         Appearance::Selected
                     } else {
                         Appearance::Button
                     },
-                )
-            })
-            .collect();
-        rows.extend(recipients.chunks(2).map(<[Cell]>::to_vec));
+                )]);
+            }
+        }
     }
     for field in editor.fields() {
+        if *field == Field::To
+            && editor.kind == EditorKind::Dispatch
+            && !editor.recipient_picker_open
+        {
+            continue;
+        }
         let value = editor.value(*field);
         let text = if value.is_empty() {
             field.label().into()
@@ -1252,13 +1267,23 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     }
     let max_first = len.saturating_sub(visible);
     let mut first = panel.first.min(max_first);
-    if matches!(panel.focused, Some(Action::Attention(_)))
-        && let Some(row) = rows.iter().position(|line| {
-            line.iter()
-                .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
-        })
-    {
-        first = first.clamp(row.saturating_sub(visible - 1), row);
+    let expanded_recipient = panel
+        .editor
+        .as_ref()
+        .is_some_and(|editor| editor.recipient_picker_open);
+    if matches!(
+        panel.focused,
+        Some(Action::Attention(_) | Action::RecipientPicker(_) | Action::SelectRecipient(..))
+    ) && let Some(row) = rows.iter().position(|line| {
+        line.iter()
+            .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
+    }) {
+        let show_next =
+            expanded_recipient && matches!(panel.focused, Some(Action::RecipientPicker(_)));
+        first = first.clamp(
+            row.saturating_sub(visible.saturating_sub(1 + usize::from(show_next))),
+            row,
+        );
     }
     let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {

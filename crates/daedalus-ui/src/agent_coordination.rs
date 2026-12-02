@@ -359,7 +359,7 @@ impl DaedalusApp {
                 && let Some(board) = &panel.snapshot
             {
                 let editor = Editor::follow_up(board, Some(&task), None);
-                panel.focused = None;
+                panel.focused = Some(Action::RecipientPicker(editor.session));
                 panel.editor = Some(editor);
                 panel.first = 0;
             }
@@ -406,7 +406,8 @@ impl DaedalusApp {
                 action,
                 Action::Field(..)
                     | Action::SetField(..)
-                    | Action::SelectRecipient(_)
+                    | Action::RecipientPicker(_)
+                    | Action::SelectRecipient(..)
                     | Action::SetOutcome(_)
             )
         {
@@ -509,10 +510,14 @@ impl DaedalusApp {
             Action::Edit(kind) => {
                 if let Some(snapshot) = panel.snapshot.as_ref() {
                     let editor = Editor::new(kind, snapshot);
-                    panel.focused = editor
-                        .fields()
-                        .first()
-                        .map(|field| Action::Field(*field, editor.session));
+                    panel.focused = if editor.kind == EditorKind::Dispatch {
+                        Some(Action::RecipientPicker(editor.session))
+                    } else {
+                        editor
+                            .fields()
+                            .first()
+                            .map(|field| Action::Field(*field, editor.session))
+                    };
                     panel.editor = Some(editor);
                     panel.first = 0;
                     if !panel.needs_review {
@@ -579,9 +584,27 @@ impl DaedalusApp {
             {
                 self.submit_plan_editor();
             }
-            Action::SelectRecipient(name) => {
-                if let Some(editor) = &mut panel.editor {
+            Action::RecipientPicker(session) => {
+                if let Some(editor) = panel.editor.as_mut().filter(|editor| {
+                    editor.session == session && editor.kind == EditorKind::Dispatch
+                }) {
+                    editor.recipient_picker_open = !editor.recipient_picker_open;
+                    panel.focused = Some(Action::RecipientPicker(session));
+                }
+            }
+            Action::SelectRecipient(session, name) => {
+                if let Some(editor) = panel.editor.as_mut().filter(|editor| {
+                    editor.session == session
+                        && editor.kind == EditorKind::Dispatch
+                        && editor.recipient_picker_open
+                }) && panel
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|board| agent_board::online(board, &name))
+                {
                     editor.set_value(Field::To, name);
+                    editor.recipient_picker_open = false;
+                    panel.focused = Some(Action::RecipientPicker(session));
                 }
             }
             Action::Submit => {
@@ -700,8 +723,12 @@ impl DaedalusApp {
         }
         if *key == Key::Named(NamedKey::Escape) {
             let panel = &self.state.agent_board;
-            self.activate_agent_board(if panel.editor.is_some() {
-                Action::CancelEdit
+            self.activate_agent_board(if let Some(editor) = panel.editor.as_ref() {
+                if editor.recipient_picker_open && !panel.editor_submitting() {
+                    Action::RecipientPicker(editor.session)
+                } else {
+                    Action::CancelEdit
+                }
             } else if panel.plans.view.is_some() {
                 back_action(panel)
             } else if panel.details.is_some() {
@@ -772,6 +799,11 @@ impl DaedalusApp {
             self.request_redraw();
             return true;
         }
+        if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
+            && self.move_recipient_focus(&current, *direction == NamedKey::ArrowDown)
+        {
+            return true;
+        }
         match key {
             Key::Named(NamedKey::Enter | NamedKey::Space) if !repeat => {
                 let page = board.as_ref().map(|board| (board.first, board.max_first));
@@ -783,6 +815,46 @@ impl DaedalusApp {
             }
             _ => {}
         }
+        true
+    }
+
+    fn move_recipient_focus(&mut self, current: &Action, forward: bool) -> bool {
+        let session = match current {
+            Action::RecipientPicker(session) | Action::SelectRecipient(session, _) => *session,
+            _ => return false,
+        };
+        let panel = &self.state.agent_board;
+        let (Some(editor), Some(snapshot)) = (&panel.editor, &panel.snapshot) else {
+            return false;
+        };
+        if editor.session != session {
+            return false;
+        }
+        if !editor.recipient_picker_open {
+            if forward {
+                self.activate_agent_board(Action::RecipientPicker(session));
+            }
+            return true;
+        }
+        let choices: Vec<_> = std::iter::once(Action::RecipientPicker(session))
+            .chain(
+                snapshot
+                    .participants
+                    .iter()
+                    .filter(|member| member.online)
+                    .map(|member| Action::SelectRecipient(session, member.name.clone())),
+            )
+            .collect();
+        let index = choices
+            .iter()
+            .position(|choice| choice == current)
+            .unwrap_or_default();
+        let next = if forward {
+            (index + 1).min(choices.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        self.focus_agent_board(choices[next].clone());
         true
     }
 
