@@ -2320,8 +2320,8 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   padding-inline: 9px; overflow-wrap: anywhere;
 }
 #inbox-list li, #inbox-tasks li { padding-block: var(--space-1); }
-#inbox-tasks li, .inbox-message-author { color: var(--muted); font-size: 12px; }
-.inbox-message-body { margin: 3px 0 0; white-space: pre-wrap; font-family: var(--mono); }
+#inbox-status, #inbox-tasks li, .inbox-message-author { color: var(--muted); font-size: 12px; line-height: 16px; }
+.inbox-message-body { margin: 3px 0 0; white-space: pre-wrap; font: 13px/18px var(--mono); }
 @media (max-width: 520px), (pointer: coarse) {
   #agent-board #board-inbox button { min-height: 44px; }
 }

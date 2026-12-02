@@ -241,6 +241,7 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
+    InboxMeta,
     MessageBody,
     Card,
     Task { selected: bool },
@@ -775,7 +776,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
             } else {
                 format!("{count} messages")
             };
-            rows.push(vec![label(summary, Appearance::Muted)]);
+            rows.push(vec![label(summary, Appearance::InboxMeta)]);
             // Budget space for wide glyphs before paginating the thread into single rows.
             let label_columns = (width * 7 / 12).max(1);
             let message_columns = (width * 7 / 9).max(1);
@@ -785,15 +786,21 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
                 } else {
                     "Queued"
                 };
-                append_wrapped(
+                append_wrapped_as(
                     &mut rows,
                     &format!("{status} · {}", task.goal),
                     label_columns,
+                    Appearance::InboxMeta,
                 );
             }
             for event in inbox.events.iter().rev() {
                 if let EventKind::Message { from, to, text } = &event.kind {
-                    append_wrapped(&mut rows, &format!("{from} → {to}"), label_columns);
+                    append_wrapped_as(
+                        &mut rows,
+                        &format!("{from} → {to}"),
+                        label_columns,
+                        Appearance::InboxMeta,
+                    );
                     append_wrapped_as(&mut rows, text, message_columns, Appearance::MessageBody);
                 } else {
                     event_rows(&mut rows, std::iter::once(event.clone()), width, false);
@@ -1120,6 +1127,59 @@ fn editor_rows(
     (rows, actions)
 }
 
+fn paging_controls(first: usize, max_first: usize) -> Vec<Cell> {
+    [(first > 0, "Previous", -1), (first < max_first, "Next", 1)]
+        .into_iter()
+        .map(|(enabled, title, direction)| {
+            if enabled {
+                button(title, Action::Page(direction))
+            } else {
+                label("", Appearance::Muted)
+            }
+        })
+        .collect()
+}
+
+fn inbox_row_height(line: &[Cell], standard: f32, scale: f32) -> f32 {
+    match line {
+        [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
+        [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
+        _ => standard,
+    }
+}
+
+fn inbox_page(
+    offsets: &[f32],
+    height: f32,
+    pager_height: f32,
+    requested_first: usize,
+    focused: Option<usize>,
+) -> (std::ops::Range<usize>, usize, bool) {
+    let len = offsets.len() - 1;
+    let total = offsets[len];
+    let paging = total > height;
+    if !paging {
+        return (0..len, 0, false);
+    }
+
+    let budget = height - pager_height;
+    let epsilon = 0.001;
+    let start_for_end = |end: usize| {
+        let minimum = offsets[end] - budget - epsilon;
+        offsets.partition_point(|offset| *offset < minimum)
+    };
+    let max_first = start_for_end(len).min(len - 1);
+    let mut first = requested_first.min(max_first);
+    if let Some(row) = focused {
+        first = first
+            .clamp(start_for_end(row + 1).min(row), row)
+            .min(max_first);
+    }
+    let limit = offsets[first] + budget + epsilon;
+    let end = (offsets.partition_point(|offset| *offset <= limit) - 1).max(first + 1);
+    (first..end, max_first, paging)
+}
+
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
@@ -1145,7 +1205,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .max(1.);
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
     let mut items = Vec::new();
-    let mut push = |line: Vec<Cell>, row: usize, left: f32, span: f32| {
+    let row_y = |row: usize| bounds.y + pad + row as f32 * row_height;
+    let mut push = |line: Vec<Cell>, y: f32, height: f32, left: f32, span: f32| {
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
@@ -1164,9 +1225,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             };
             let rect = Rect::new(
                 left + offset,
-                bounds.y + pad + row as f32 * row_height,
+                y,
                 (width - 4. * scale).max(0.),
-                row_height - 3. * scale,
+                if height < row_height {
+                    height
+                } else {
+                    height - 3. * scale
+                },
             );
             if !label.is_empty() && rect.bottom() <= bounds.bottom() && rect.width > 0. {
                 items.push(Item {
@@ -1181,13 +1246,15 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let back_span = (144. * scale).min(w * 0.55);
     push(
         vec![button("Back to terminals", Action::Toggle)],
-        0,
+        row_y(0),
+        row_height,
         x + w - back_span,
         back_span,
     );
     push(
         vec![label("Agent Board", Appearance::Title)],
-        0,
+        row_y(0),
+        row_height,
         x,
         w - back_span,
     );
@@ -1214,7 +1281,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     };
     if let Some((header, plan_rows)) = plan_page {
         if capacity >= 4 {
-            push(header, top, x, w);
+            push(header, row_y(top), row_height, x, w);
             top += 1;
         } else {
             rows.push(header);
@@ -1278,15 +1345,21 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
             let actions_span = 134. * scale * actions.len() as f32;
             if compact_status {
-                push(status, top, x, w);
+                push(status, row_y(top), row_height, x, w);
                 top += 1;
-                push(actions, top, x, actions_span.min(w));
+                push(actions, row_y(top), row_height, x, actions_span.min(w));
             } else {
-                push(status, top, x, w - actions_span);
-                push(actions, top, x + w - actions_span, actions_span);
+                push(status, row_y(top), row_height, x, w - actions_span);
+                push(
+                    actions,
+                    row_y(top),
+                    row_height,
+                    x + w - actions_span,
+                    actions_span,
+                );
             }
             top += 1;
-            push(navigation, top, x, w.min(504. * scale));
+            push(navigation, row_y(top), row_height, x, w.min(504. * scale));
             top += 1;
         } else if panel.editor.is_none() && panel.details.is_none() {
             rows.push(navigation);
@@ -1373,6 +1446,57 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             Appearance::Muted,
         )]);
     }
+    let body_y = row_y(top);
+    let body_height = bounds.bottom() - pad - body_y;
+    if panel.tab == Tab::Inbox
+        && panel.editor.is_none()
+        && panel.plans.view.is_none()
+        && details.is_none()
+        && body_height >= row_height * 2.
+        && rows
+            .iter()
+            .any(|line| inbox_row_height(line, row_height, scale) < row_height)
+    {
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        offsets.push(0.);
+        for line in &rows {
+            offsets.push(offsets.last().unwrap() + inbox_row_height(line, row_height, scale));
+        }
+        let focused = panel
+            .focus_anchors_page()
+            .then(|| {
+                rows.iter().position(|line| {
+                    line.iter()
+                        .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
+                })
+            })
+            .flatten();
+        let (page, max_first, paging) =
+            inbox_page(&offsets, body_height, row_height, panel.first, focused);
+        let first = page.start;
+        for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
+            let height = inbox_row_height(&line, row_height, scale);
+            push(line, body_y + offsets[index] - offsets[first], height, x, w);
+        }
+        if paging {
+            push(
+                paging_controls(first, max_first),
+                body_y + body_height - row_height,
+                row_height,
+                x,
+                w.min(280. * scale),
+            );
+        }
+        return BoardLayout {
+            bounds,
+            inspector: None,
+            editor_footer: None,
+            editor_session: None,
+            items,
+            first,
+            max_first,
+        };
+    }
     let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
     let reserved = top + usize::from(editor_actions.is_some());
     let mut visible = capacity.saturating_sub(reserved).max(1);
@@ -1410,12 +1534,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     }
     let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
-        push(line, top + index, x, span);
+        push(line, row_y(top + index), row_height, x, span);
     }
     let inspector = details.map(|details| {
         let left = x + list_span + gap;
         for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
-            push(line, top + index, left, inspector_span);
+            push(line, row_y(top + index), row_height, left, inspector_span);
         }
         let y = bounds.y + pad + top as f32 * row_height;
         let height = (len.saturating_sub(first).min(visible) as f32 * row_height)
@@ -1423,17 +1547,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         Rect::new(left - 8. * scale, y, inspector_span + 8. * scale, height)
     });
     if paging {
-        let previous = if first > 0 {
-            button("Previous", Action::Page(-1))
-        } else {
-            label("", Appearance::Muted)
-        };
-        let next = if first < max_first {
-            button("Next", Action::Page(1))
-        } else {
-            label("", Appearance::Muted)
-        };
-        push(vec![previous, next], top + visible, x, w.min(280. * scale));
+        push(
+            paging_controls(first, max_first),
+            row_y(top + visible),
+            row_height,
+            x,
+            w.min(280. * scale),
+        );
     }
     let editor_footer = editor_actions.map(|actions| {
         let back_width = 88.;
@@ -1448,7 +1568,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             } else {
                 back_width
             } * fit;
-            push(vec![cell], row, left, span);
+            push(vec![cell], row_y(row), row_height, left, span);
             left += span;
         }
         let y = bounds.y + pad + row as f32 * row_height - 1.5 * scale;

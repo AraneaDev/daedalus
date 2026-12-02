@@ -743,7 +743,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                     kind: EventKind::Message {
                         from: "lead".into(),
                         to: "builder".into(),
-                        text: format!("Build is ready\n  Read the log\n{}", "W".repeat(66)),
+                        text: format!("Build is ready\n\n  Read the log\n{}", "W".repeat(66)),
                     },
                 }],
                 cursor: 12,
@@ -762,6 +762,21 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert!(position("In progress · Review the build") < position("lead → builder"));
     assert!(position("lead → builder") < position("Build is ready"));
     assert!(position("Build is ready") < position("  Read the log"));
+    let message_stride =
+        items[position("  Read the log")].rect.y - items[position("Build is ready")].rect.y;
+    assert_eq!(
+        message_stride, 36.,
+        "the blank line keeps one line of space"
+    );
+    let wide_line = items
+        .iter()
+        .find(|item| item.label.starts_with('W'))
+        .unwrap();
+    assert_eq!(
+        wide_line.rect.y - items[position("  Read the log")].rect.y,
+        18.
+    );
+    assert_eq!(refresh.rect.height, 29.);
     let compact = daedalus_ui::agent_board::layout(
         &w.app.state,
         daedalus_ui::layout::Rect::new(0., 0., 320., 780.),
@@ -775,6 +790,42 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert!(wide_rows.len() > 1);
     assert!(wide_rows.iter().all(|row| row.len() <= 32));
     assert_eq!(wide_rows.concat(), "W".repeat(66));
+    let short = |w: &Workbench| {
+        daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., 640., 540.),
+            2.,
+        )
+    };
+    let page = short(&w);
+    let next = page
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Page(1)))
+        .unwrap();
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.rect.y >= next.rect.y || item.rect.bottom() <= next.rect.y)
+    );
+    w.app.state.agent_board.first = page.max_first;
+    let end = short(&w);
+    assert_eq!(end.first, page.max_first);
+    let previous = end
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Page(-1)))
+        .unwrap();
+    assert_eq!(previous.rect.y, next.rect.y);
+    assert!(end.items.iter().any(|item| item.label == "WWWW"));
+    w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
+    assert!(
+        short(&w)
+            .items
+            .iter()
+            .any(|item| item.action == w.app.state.agent_board.focused)
+    );
+    w.app.state.agent_board.first = 0;
     click(&mut w.app, "Refresh inbox");
     assert!(matches!(
         w.command(),

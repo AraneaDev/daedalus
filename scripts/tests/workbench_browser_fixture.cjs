@@ -7760,6 +7760,18 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await entry.getByText("custom-lead → reviewer", { exact: true }).waitFor();
   const body = entry.getByText(/Review findings/);
   assert.equal(await body.innerText(), text);
+  const [lineHeight, lineDistance] = await body.evaluate((node) => {
+    const text = node.firstChild;
+    const lineTop = (offset) => {
+      const character = document.createRange();
+      character.setStart(text, offset);
+      character.setEnd(text, offset + 1);
+      return character.getBoundingClientRect().top;
+    };
+    return [getComputedStyle(node).lineHeight, lineTop(text.data.indexOf("Build log follows")) - lineTop(0)];
+  });
+  assert.equal(lineHeight, "18px");
+  assert(Math.abs(lineDistance - 36) < 0.3);
   assert(await entry.evaluate((node) => node.scrollWidth <= node.clientWidth));
   await board.getByRole("button", { name: "Activity", exact: true }).click();
   await board.getByText("custom-lead became orchestrator").waitFor();
