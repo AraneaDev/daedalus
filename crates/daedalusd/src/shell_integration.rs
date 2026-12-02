@@ -601,29 +601,30 @@ prompt | Out-Null
         use daedalus_vt::SemanticEvent::{self, CommandExecuted, CommandFinished};
 
         const PROMPT_END: &[u8] = b"\x1b]133;B\x07";
-        // Bash versions differ in whether they redraw the prompt after Ctrl-C.
-        let after_empty_interrupt: &[(&[u8], usize)] = if shell.ends_with("bash") {
-            &[(PROMPT_END, 5), (b"\x1b[?2004h", 5)]
+        const PASTE_ENABLED: &[u8] = b"\x1b[?2004h";
+        const ZLE_REPLIED: &[u8] = b"\x1b]777;daedalus-test-zle-ready\x07";
+        let mut steps: Vec<ShellStep> = vec![
+            (&[(PROMPT_END, 1)], b"false\n"),
+            (&[(PROMPT_END, 2)], b"\n"),
+            (
+                &[(PROMPT_END, 3)],
+                b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
+            ),
+            (&[(b"READY\r\n", 1)], b"\x03"),
+        ];
+        if shell.ends_with("bash") {
+            // Readline can redraw while recovering from an idle interrupt.
+            // Bash versions also differ in whether that redraw includes the prompt.
+            steps.push((&[(PROMPT_END, 4)], b"\x03"));
+            steps.push((&[(PROMPT_END, 5), (PASTE_ENABLED, 5)], b""));
         } else {
-            &[(PROMPT_END, 5)]
-        };
-        // Readline can report a redraw before it finishes recovering from an
-        // idle interrupt. Observe that interrupt after all command input.
-        let (events, _) = run_interactive_shell(
-            shell,
-            rc,
-            &[
-                (&[(PROMPT_END, 1)], b"false\n"),
-                (&[(PROMPT_END, 2)], b"\n"),
-                (
-                    &[(PROMPT_END, 3)],
-                    b"sh -c 'printf \"\\122\\105\\101\\104\\131\\n\"; exec sleep 15'\n",
-                ),
-                (&[(b"READY\r\n", 1)], b"\x03"),
-                (&[(PROMPT_END, 4)], b"\x03"),
-                (after_empty_interrupt, b""),
-            ],
-        );
+            // zsh prints the prompt before ZLE is ready. A bound key confirms
+            // that ZLE accepts input before sending the idle interrupt.
+            steps.push((&[(PASTE_ENABLED, 4)], b"\x18\x18"));
+            steps.push((&[(ZLE_REPLIED, 1)], b"\x03"));
+            steps.push((&[(PROMPT_END, 5)], b""));
+        }
+        let (events, _) = run_interactive_shell(shell, rc, &steps);
         let commands: Vec<_> = events
             .iter()
             .filter(|event| matches!(event, CommandExecuted | CommandFinished { .. }))
@@ -667,6 +668,13 @@ prompt | Out-Null
 if [[ -n "${DAEDALUS_TEST_ZSH_MODULE_PATH:-}" ]]; then
     module_path=("$DAEDALUS_TEST_ZSH_MODULE_PATH" "$module_path[@]")
 fi
+zle_bracketed_paste=($'\e[?2004h' $'\e[?2004l')
+bindkey -e
+__daedalus_test_zle_ready() {
+    printf '\033]777;daedalus-test-zle-ready\007'
+}
+zle -N __daedalus_test_zle_ready
+bindkey '^X^X' __daedalus_test_zle_ready
 "#,
         );
     }
