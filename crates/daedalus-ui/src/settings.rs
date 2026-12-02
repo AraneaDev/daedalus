@@ -10,6 +10,7 @@ use daedalus_proto::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod assignments;
+pub use assignments::PresetExecutable;
 mod choices;
 mod custom;
 mod diagnostics;
@@ -187,6 +188,8 @@ pub enum Control {
     NextLaunchFailures,
     RetryPresetLaunch,
     Executable,
+    ExecutablePreset,
+    ChooseExecutablePreset(PresetExecutable),
     Argument(usize),
     DropArgument(usize),
     AddArgument,
@@ -1895,6 +1898,53 @@ mod tests {
             panic!("could not save corrected arguments");
         };
         assert_eq!(entries[0].argv.len(), 1 + PAGE_SIZE);
+    }
+
+    #[test]
+    fn executable_presets_replace_only_the_command() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        assert!(!dialog.enabled(ExecutablePreset));
+        dialog.activate(Claude);
+        dialog.activate(AddArgument);
+        dialog.set_value(Argument(0), "two words");
+
+        dialog.activate(ExecutablePreset);
+        assert!(
+            dialog
+                .picker_option_selected(ChooseExecutablePreset(PresetExecutable::Claude))
+                .unwrap()
+        );
+        for _ in 0..3 {
+            dialog.key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty());
+        }
+        let cargo = ChooseExecutablePreset(PresetExecutable::Cargo);
+        assert_eq!(dialog.focus, cargo);
+        let layout = dialog.layout(dialog.modal_rect(550., 420., 1.), 1.);
+        assert!(layout.controls.iter().any(|(control, _)| *control == cargo));
+        dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+        assert_eq!(dialog.focus, ExecutablePreset);
+        assert_eq!(dialog.value(Executable), Some("cargo"));
+
+        dialog.activate(ExecutablePreset);
+        dialog.key(&Key::Named(NamedKey::Escape), ModifiersState::empty());
+        assert_eq!(dialog.picker_expanded(ExecutablePreset), Some(false));
+        assert_eq!(dialog.value(Executable), Some("cargo"));
+        dialog.activate(ExecutablePreset);
+        dialog.activate(ChooseExecutablePreset(PresetExecutable::Custom));
+        assert_eq!(dialog.focus, Executable);
+        assert_eq!(dialog.selection(Executable), 0.."cargo".len());
+        dialog.insert_text("./my tool");
+        assert_eq!(
+            dialog.label(ExecutablePreset),
+            "Executable preset · Custom executable"
+        );
+        let SettingsAction::Save(entries) = dialog.activate(Save) else {
+            panic!("expected the draft to be saved");
+        };
+        assert_eq!(entries[0].argv, ["./my tool", "two words"]);
+        assert_eq!(entries[0].name, "claude");
+        assert_eq!(entries[0].role, PaneRole::Agent);
     }
 
     #[test]

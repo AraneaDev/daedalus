@@ -1,4 +1,4 @@
-use super::{Control, Page, SettingsDialog};
+use super::{Control, Page, PresetExecutable, SettingsDialog};
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const STATUS_LEVELS: [StatusLevel; 4] = [
@@ -18,6 +18,7 @@ impl Control {
     pub fn picker(self) -> Option<Self> {
         Some(match self {
             Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
             Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
             Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
             Self::AgentStateChoice | Self::ChooseAgentState(_) => Self::AgentStateChoice,
@@ -29,7 +30,7 @@ impl Control {
 impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
         self.open_picker.filter(|control| match control {
-            Control::Role => self.page == Page::Assignments,
+            Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
             _ => self.is_status_page(),
         })
     }
@@ -61,6 +62,10 @@ impl SettingsDialog {
             Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
                 .into_iter()
                 .map(Control::ChooseRole)
+                .collect(),
+            Control::ExecutablePreset => PresetExecutable::ALL
+                .into_iter()
+                .map(Control::ChooseExecutablePreset)
                 .collect(),
             Control::StatusAgentPane => (0..self.diagnostics.agents.len())
                 .map(Control::ChooseStatusAgent)
@@ -103,6 +108,7 @@ impl SettingsDialog {
         let panel = &self.diagnostics;
         Some(match control {
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
             Control::ChooseStatusAgent(index) => panel
                 .agents
                 .get(index)

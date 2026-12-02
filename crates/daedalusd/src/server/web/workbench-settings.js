@@ -317,7 +317,13 @@ function addSettingsAssignment(assignment = {}) {
   reflectExecutablePreset();
   executable.addEventListener("input", reflectExecutablePreset);
   preset.addEventListener("change", () => {
-    if (preset.value) executableValue.set(preset.value);
+    if (preset.value) {
+      executableValue.set(preset.value);
+    } else {
+      executable.focus();
+      executable.select();
+      reflectExecutablePreset();
+    }
   });
   labeledInput(field, "Executable preset", identity + "-preset", preset);
   const args = assignmentArguments(field, identity, () => "Argument ", assignment.argv?.slice(1));

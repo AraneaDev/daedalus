@@ -3,6 +3,45 @@ use crate::assignments::Assignment;
 use Control::*;
 use daedalus_proto::PaneRole;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetExecutable {
+    Custom,
+    Codex,
+    Claude,
+    Antigravity,
+    Cargo,
+}
+
+impl PresetExecutable {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Custom,
+        Self::Codex,
+        Self::Claude,
+        Self::Antigravity,
+        Self::Cargo,
+    ];
+
+    fn command(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Custom => return None,
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "agy",
+            Self::Cargo => "cargo",
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom executable",
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::Antigravity => "Antigravity",
+            Self::Cargo => "Cargo",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct AssignmentPage {
     drafts: Vec<Draft>,
@@ -103,6 +142,10 @@ impl SettingsDialog {
         rows.extend([vec![Name], vec![Role]]);
         self.append_picker_options(&mut rows, Role);
         rows.push(vec![Executable]);
+        if !self.assignments.is_empty() {
+            rows.push(vec![ExecutablePreset]);
+            self.append_picker_options(&mut rows, ExecutablePreset);
+        }
         let count = self
             .assignments
             .drafts
@@ -146,6 +189,11 @@ impl SettingsDialog {
                 self.assignments.selected_role().map_or("—", role_label)
             ),
             ChooseRole(role) => role_label(role).into(),
+            ExecutablePreset => format!(
+                "Executable preset · {}",
+                self.selected_executable_preset().label()
+            ),
+            ChooseExecutablePreset(preset) => preset.label().into(),
             Executable | Argument(_) => format!(
                 "{}   {}",
                 c.field_label().unwrap(),
@@ -168,6 +216,16 @@ impl SettingsDialog {
         })
     }
 
+    pub(super) fn selected_executable_preset(&self) -> PresetExecutable {
+        let Some(command) = self.value(Executable) else {
+            return PresetExecutable::Custom;
+        };
+        PresetExecutable::ALL
+            .into_iter()
+            .find(|preset| preset.command() == Some(command))
+            .unwrap_or(PresetExecutable::Custom)
+    }
+
     pub(super) fn assignment_enabled(&self, c: Control) -> bool {
         if let Some(enabled) = self.preset_launch_enabled(c) {
             return enabled;
@@ -176,6 +234,9 @@ impl SettingsDialog {
             Prev | Next => self.assignments.drafts.len() > 1,
             SelectAssignment(index) => index < self.assignments.len(),
             ChooseRole(_) => self.picker_trigger() == Some(Role) && !self.assignments.is_empty(),
+            ChooseExecutablePreset(_) => {
+                self.picker_trigger() == Some(ExecutablePreset) && !self.assignments.is_empty()
+            }
             PreviousArguments => self.assignments.argument_page > 0,
             NextArguments => self
                 .assignments
@@ -187,9 +248,8 @@ impl SettingsDialog {
                 .drafts
                 .get(self.assignments.selected)
                 .is_some_and(|d| i < d.args.len()),
-            Remove | Name | Role | Executable | AddArgument | Launch | LaunchAfterSaving => {
-                !self.assignments.drafts.is_empty()
-            }
+            Remove | Name | Role | Executable | ExecutablePreset | AddArgument | Launch
+            | LaunchAfterSaving => !self.assignments.drafts.is_empty(),
             _ => true,
         }
     }
@@ -283,7 +343,21 @@ impl SettingsDialog {
                 let draft = &mut self.assignments.drafts[self.assignments.selected];
                 draft.launch_after_saving = !draft.launch_after_saving;
             }
-            Role => self.toggle_picker(Role),
+            Role | ExecutablePreset => self.toggle_picker(c),
+            ChooseExecutablePreset(preset) => {
+                if let Some(command) = preset.command() {
+                    let executable =
+                        &mut self.assignments.drafts[self.assignments.selected].executable;
+                    if executable.as_str() != command {
+                        *executable = command.into();
+                        self.clear_preset_launch_success();
+                    }
+                    self.finish_picker_choice(ExecutablePreset);
+                } else {
+                    self.finish_picker_choice(Executable);
+                    self.select_all = true;
+                }
+            }
             ChooseRole(role) => {
                 self.assignments.drafts[self.assignments.selected].role = role;
                 self.finish_picker_choice(Role);

@@ -281,6 +281,39 @@ mod tests {
     }
 
     #[test]
+    fn executable_preset_exposes_current_choice_and_rejects_stale_accessibility_actions() {
+        use daedalus_ui::settings::PresetExecutable;
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::Claude);
+        click(&mut state, Control::ExecutablePreset);
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let node = |control| {
+            let id = control_id(&state.settings, control);
+            &tree
+                .nodes
+                .iter()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1
+        };
+        assert_eq!(node(Control::ExecutablePreset).is_expanded(), Some(true));
+        assert_eq!(
+            node(Control::ChooseExecutablePreset(PresetExecutable::Claude)).toggled(),
+            Some(Toggled::True)
+        );
+        let stale = request(
+            &state.settings,
+            Control::ChooseExecutablePreset(PresetExecutable::Cargo),
+            Action::Click,
+            None,
+        );
+        click(&mut state, Control::ExecutablePreset);
+        assert!(settings_action(&mut state, &stale).is_none());
+        assert_eq!(state.settings.value(Control::Executable), Some("claude"));
+    }
+
+    #[test]
     fn successful_preset_launch_announces_confirmation_and_focuses_the_preset() {
         let mut state = AppState::new();
         state.settings.begin(vec![]);

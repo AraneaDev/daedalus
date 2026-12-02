@@ -3062,32 +3062,101 @@ fn marked_presets_launch_only_after_the_matching_save_succeeds() {
 }
 
 #[test]
-fn stale_painted_role_option_does_not_activate_the_field_beneath_it() {
-    let mut w = modern_client(workspace("Launch roles"));
-    apply_control(&mut w, Control::Claude);
-    apply_control(&mut w, Control::Role);
+fn stale_painted_assignment_picker_option_does_not_activate_the_field_beneath_it() {
+    use daedalus_ui::settings::PresetExecutable;
     let metrics = ViewportMetrics {
         size: (1200, 900).into(),
         scale_factor: 1.,
         cell: (8., 16.),
     };
+    for (picker, option, below) in [
+        (
+            Control::Role,
+            Control::ChooseRole(daedalus_proto::PaneRole::Agent),
+            Control::Executable,
+        ),
+        (
+            Control::ExecutablePreset,
+            Control::ChooseExecutablePreset(PresetExecutable::Custom),
+            Control::Argument(0),
+        ),
+    ] {
+        let mut w = modern_client(workspace("Launch presets"));
+        apply_control(&mut w, Control::Claude);
+        apply_control(&mut w, picker);
+        let settings = &w.app.state.settings;
+        let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
+        let rect = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == option)
+            .unwrap()
+            .1;
+        w.app.pointer.position = (rect.x + 5., rect.y + 5.);
+        w.app.record_painted_settings_controls(metrics);
+        apply_control(&mut w, picker);
+
+        w.app.click_at(metrics);
+        assert_eq!(w.app.state.settings.focus, picker);
+        w.app.record_painted_settings_controls(metrics);
+        w.app.click_at(metrics);
+        assert_eq!(w.app.state.settings.focus, below);
+    }
+}
+
+#[test]
+fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
+    let mut w = modern_client(workspace("Launch presets"));
+    apply_control(&mut w, Control::Claude);
+    for (index, value) in ["first", "second", "third", "fourth"]
+        .into_iter()
+        .enumerate()
+    {
+        apply_control(&mut w, Control::AddArgument);
+        w.app
+            .state
+            .settings
+            .set_value(Control::Argument(index), value);
+    }
+    apply_control(&mut w, Control::PreviousArguments);
+    w.app.state.settings.set_focus(Control::NextArguments);
+    let metrics = ViewportMetrics {
+        size: (1200, 700).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
     let settings = &w.app.state.settings;
-    let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
-    let rect = layout
+    let modal = settings.modal_rect(1200., 700., 1.);
+    let painted = settings.layout(modal, 1.);
+    let first = painted
         .controls
         .iter()
-        .find(|(control, _)| *control == Control::ChooseRole(daedalus_proto::PaneRole::Agent))
+        .find(|(control, _)| *control == Control::DropArgument(0))
         .unwrap()
         .1;
-    w.app.pointer.position = (rect.x + 5., rect.y + 5.);
+    let (x, y) = (first.x + 5., first.y + 5.);
+    w.app.pointer.position = (x, y);
     w.app.record_painted_settings_controls(metrics);
-    apply_control(&mut w, Control::Role);
+    w.app.settings_key(&Key::Named(NamedKey::Tab));
+    let settings = &w.app.state.settings;
+    assert_eq!(settings.focus, Control::LaunchAfterSaving);
+    assert!(
+        settings
+            .layout(modal, 1.)
+            .controls
+            .iter()
+            .any(|(control, rect)| *control == Control::DropArgument(1) && rect.contains(x, y))
+    );
 
     w.app.click_at(metrics);
-    assert_eq!(w.app.state.settings.focus, Control::Role);
-    w.app.record_painted_settings_controls(metrics);
-    w.app.click_at(metrics);
-    assert_eq!(w.app.state.settings.focus, Control::Executable);
+    assert_eq!(
+        w.app.state.settings.value(Control::Argument(1)),
+        Some("second")
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::Argument(3)),
+        Some("fourth")
+    );
 }
 
 #[test]

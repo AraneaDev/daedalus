@@ -6183,6 +6183,32 @@ test("Launch presets create editable Agent and command drafts with the same phon
   ]);
 });
 
+test("Launch presets change the executable without changing its arguments", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  await settings.getByRole("button", { name: "Add Claude", exact: true }).click();
+  await settings.getByRole("button", { name: "Add argument", exact: true }).click();
+  const argument = settings.getByRole("textbox", { name: "Argument 1", exact: true });
+  await argument.fill("two words");
+  const preset = settings.getByRole("combobox", { name: "Executable preset", exact: true });
+  const executable = settings.getByRole("textbox", { name: "Executable", exact: true });
+  await preset.selectOption("cargo");
+  assert.equal(await executable.inputValue(), "cargo");
+  await preset.selectOption("");
+  assert.equal(await executable.inputValue(), "cargo");
+  assert(await executable.evaluate((input) =>
+    document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length));
+  await executable.fill("./my tool");
+  assert.equal(await preset.inputValue(), "");
+  assert.equal(await argument.inputValue(), "two words");
+  assert.equal(await settings.getByRole("textbox", { name: "Assignment name" }).inputValue(), "claude");
+  assert.equal(await settings.getByRole("combobox", { name: "Role", exact: true }).inputValue(), "agent");
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
+});
+
 test("Launch presets keep Save available when there is no preset to launch", async (t) => {
   const { page } = await start(t);
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
