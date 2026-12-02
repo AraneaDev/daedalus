@@ -649,6 +649,21 @@ impl SettingsDialog {
                 && matches!(control, CustomDetail(index) if self.output_row(index).is_some() || self.is_composed_detail(index)))
     }
 
+    pub(crate) fn is_standard_button(&self, control: Control) -> bool {
+        !matches!(
+            control,
+            SelectWidget(_)
+                | SelectTemplate(_)
+                | SelectAssignment(_)
+                | CustomDetail(_)
+                | ElementCard(_, ElementCardControl::Heading)
+        ) && control.field_label().is_none()
+            && control.picker().is_none()
+            && control.widget_appearance_group().is_none()
+            && self.checkbox_checked(control).is_none()
+            && !self.is_read_only_text(control)
+    }
+
     pub fn open_custom_page(&mut self) {
         self.activate(CustomWidgetsPage);
     }
@@ -1691,6 +1706,19 @@ mod tests {
                     .unwrap()
                     .1
             };
+            for control in [
+                CustomEditorDefinition,
+                CustomAdvanced,
+                CustomBack,
+                CustomPreview,
+                CustomSave,
+            ] {
+                assert_eq!(
+                    bounds(control).height,
+                    crate::layout::BUTTON_HEIGHT * layout.unit
+                );
+            }
+            assert!(bounds(CustomExecutable).height > crate::layout::BUTTON_HEIGHT * layout.unit);
             for (left, right) in [
                 (CustomExecutable, CustomPublish),
                 (CustomInterval, CustomOutput),

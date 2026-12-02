@@ -888,6 +888,8 @@ impl TextRenderer {
                 Control::CustomApplyDefinition | Control::CustomApplyImport => {
                     Some(WorkbenchIcon::Check)
                 }
+                Control::Cancel => Some(WorkbenchIcon::Close),
+                _ if dialog.is_standard_button(c) => Some(WorkbenchIcon::ChevronRight),
                 _ => None,
             };
             if let Some(icon) = icon {
@@ -1030,7 +1032,7 @@ impl TextRenderer {
             self.modal_icon(icon, rect, 14. * scale, color);
         }
         for (label, rect, color) in compact_navigation_labels {
-            let line_height = 16. * scale;
+            let line_height = 14. * scale;
             let spec = ChromeLineSpec {
                 text: &label,
                 left: rect.x + 32. * scale,

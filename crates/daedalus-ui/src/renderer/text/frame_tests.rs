@@ -78,9 +78,8 @@ fn diagnostics_render_compact_actions_and_name_the_focused_action() {
             .find(|(kind, _)| *kind == control)
             .unwrap()
             .1;
-        if control != Control::DiagnosticTheme {
-            assert_eq!(rect.width, rect.height);
-        }
+        assert_eq!(rect.height, crate::layout::BUTTON_HEIGHT * layout.unit);
+        assert!(rect.width >= rect.height);
         assert!(
             frame
                 .renderer
@@ -963,7 +962,8 @@ fn compact_launch_preset_labels_stay_above_the_focused_fields() {
                 .iter()
                 .find(|(item, _)| *item == Control::DropArgument(0))
                 .unwrap();
-            assert_eq!(edit.y, remove.y);
+            assert!(remove.y >= edit.y && remove.bottom() <= edit.bottom());
+            assert_eq!(remove.height, crate::layout::BUTTON_HEIGHT * layout.unit);
             assert!(edit.right() < remove.x);
         }
     }

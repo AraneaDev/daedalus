@@ -140,7 +140,10 @@ impl TextRenderer {
             let icon = match control {
                 Control::Back => Some(WorkbenchIcon::ChevronLeft),
                 Control::Check => Some(WorkbenchIcon::Search),
-                Control::Open => Some(WorkbenchIcon::Launch),
+                Control::Open | Control::Install | Control::Guide | Control::Dependencies => {
+                    Some(WorkbenchIcon::Launch)
+                }
+                Control::Cancel => Some(WorkbenchIcon::Close),
                 _ => None,
             };
             if let Some(icon) = icon {

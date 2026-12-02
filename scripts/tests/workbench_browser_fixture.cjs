@@ -1338,7 +1338,7 @@ test("Diagnostics stays in Workspace settings and discards a read after leaving 
   assert(await clearButton.isEnabled());
   await page.setViewportSize({ width: 320, height: 420 });
   assert(await settings.evaluate((control) => control.scrollWidth <= control.clientWidth));
-  assert((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height >= 44);
+  assert.equal((await status.getByRole("button", { name: "Publish status" }).boundingBox()).height, 29);
   await assertAligned();
   for (const button of [publishButton, clearButton]) {
     assert.equal(await button.evaluate((node) => {
@@ -1916,11 +1916,11 @@ test("workspace composer uses compact folder-first fields and omits the empty re
   const actionSizes = await actions.evaluateAll((nodes) =>
     nodes.map((node) => [node.getBoundingClientRect().top, node.offsetHeight]));
   assert.equal(new Set(actionSizes.map(([top]) => top)).size, 1);
-  assert(actionSizes.every(([, height]) => height === 36));
+  assert(actionSizes.every(([, height]) => height === 29));
   await page.setViewportSize({ width: 350, height: 720 });
   assert(await create.evaluate((node) => node.scrollWidth <= node.clientWidth));
   assert(await folder.evaluate((node) => node.offsetHeight >= 44));
-  assert(await actions.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight >= 44)));
+  assert(await actions.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight === 29)));
   assert.equal(await create.getByRole("button", { name: "Open with default terminals" }).isVisible(), false);
   await create.getByText("Advanced workspace options", { exact: true }).click();
   await create.getByLabel("Default agent").selectOption("codex");
@@ -3766,7 +3766,7 @@ test("a stale setup can adopt the current baseline and retry only failed assignm
   const bounds = await review.boundingBox();
   assert.equal(bounds.width, 700);
   assert(bounds.height <= 500);
-  assert.equal((await review.getByRole("button", { name: "Save and launch" }).boundingBox()).height, 36);
+  assert.equal((await review.getByRole("button", { name: "Save and launch" }).boundingBox()).height, 29);
   assert(await review.locator("#review-draft").evaluate((node) => node.scrollHeight > node.clientHeight));
   const command = await review.getByLabel("Development server executable", { exact: true }).boundingBox();
   const launch = await review.getByLabel("Start development server", { exact: true }).boundingBox();
@@ -4548,7 +4548,14 @@ test("pinned widget chips give their action labels room before status text", asy
   await control.focus();
   result = { label: "A long reported warning ".repeat(30), level: "warn", details: [] };
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
-  assert(await label.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  const widths = await label.evaluate((node) => ({
+    rendered: node.clientWidth,
+    required: node.scrollWidth,
+    button: node.parentElement.clientWidth,
+    status: node.nextElementSibling?.clientWidth,
+    icon: getComputedStyle(node.parentElement, "::before").width,
+  }));
+  assert(widths.rendered >= widths.required, JSON.stringify(widths));
   const severity = control.locator(".widget-status-severity");
   assert.equal(await severity.textContent(), "Warning");
   assert(await severity.evaluate((node) =>
@@ -4899,8 +4906,12 @@ test("settings and widget editor navigation and headings keep shared icons and v
   for (const width of [320, 584, 640, 743]) {
     await page.setViewportSize({ width, height: 720 });
     const buttons = settingsRail.getByRole("button");
-    assert(await buttons.evaluateAll((items) => items.every((button) =>
-      button.scrollWidth <= button.clientWidth + 1 && button.getBoundingClientRect().height >= 44)));
+    const mismatched = await buttons.evaluateAll((items) => items.flatMap((button) => {
+      const height = button.getBoundingClientRect().height;
+      const overflow = button.scrollWidth - button.clientWidth;
+      return overflow > 1 || height !== 29 ? [{ label: button.textContent, height, overflow }] : [];
+    }));
+    assert.deepEqual(mismatched, [], `Settings navigation at ${width}px`);
     const current = settingsRail.getByRole("button", { name: "Templates", exact: true });
     assert(await current.evaluate((button) => {
       const style = getComputedStyle(button);
@@ -5023,7 +5034,7 @@ test("settings opens the current workspace Agent Board with keyboard focus", asy
     assert(await shortcut.evaluate((node) =>
       getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/board.svg") &&
       !node.hasAttribute("aria-current") && node.scrollWidth <= node.clientWidth + 1));
-    if (width === 320) assert((await shortcut.boundingBox()).height >= 44);
+    assert.equal((await shortcut.boundingBox()).height, 29);
     await shortcut.press("Enter");
     await settings.waitFor({ state: "hidden" });
     await heading.waitFor();
@@ -5069,11 +5080,34 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   const footer = page.locator("#widget-editor-footer");
   const buttons = ["Back to Settings", "Preview widget", "Save widget"]
     .map((name) => footer.getByRole("button", { name, exact: true }));
-  for (const button of buttons) assert((await button.boundingBox()).height < 44);
+  for (const id of ["#load-widget-template", "#save-template-from-widget"]) buttons.push(page.locator(id));
+  for (const button of buttons) {
+    assert.equal((await button.boundingBox()).height, 29);
+    assert(await button.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/")));
+  }
+  const definition = page.getByRole("navigation", { name: "Widget editor sections" })
+    .getByRole("button", { name: "Definition", exact: true });
+  assert.equal((await definition.boundingBox()).height, 29);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: join(capture, "browser-widget-shared-buttons.png") });
+  }
 
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  for (const button of [...buttons, definition]) {
+    const { face, target } = await button.evaluate((node) => {
+      const after = getComputedStyle(node, "::after");
+      return {
+        face: parseFloat(after.height) + parseFloat(after.borderTopWidth) + parseFloat(after.borderBottomWidth),
+        target: node.getBoundingClientRect().height,
+      };
+    });
+    assert.equal(face, 29);
+    assert(target >= 44);
+  }
   const pin = page.locator("#widget-pinned-label");
   const fields = ["#widget-name", "#widget-executable", "#widget-command-output"].map((id) => page.locator(id));
   for (const width of [900, 744, 320]) {
@@ -5152,6 +5186,8 @@ test("Settings and Sharing keep full-size fields and actions on wide touch scree
   await targets(["#open-settings-sharing"]);
   await settings.getByRole("button", { name: "Import / export", exact: true }).click();
   await targets(["#sharing-target", "#sharing-file-picker", "#sharing-preview", "#export-workspace", "#sharing-back"]);
+  assert.equal(await settings.locator("#sharing-file-picker").evaluate((node) =>
+    getComputedStyle(node, "::after").content), "none");
 });
 
 test("the widget Definition form aligns captions on wide screens and groups template controls", async (t) => {
@@ -5175,8 +5211,9 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const load = editor.getByRole("button", { name: "Load template", exact: true });
   const pin = editor.getByRole("checkbox", { name: "Pin to workspace", exact: true }).locator("..");
   await picker.selectOption("git-worktree");
-  assert(Math.abs((await pin.boundingBox()).y - (await load.boundingBox()).y) <= 1);
-  assert((await pin.boundingBox()).x > (await load.boundingBox()).x);
+  const [widePin, wideLoad] = await Promise.all([pin.boundingBox(), load.boundingBox()]);
+  assert(Math.abs(widePin.y + widePin.height / 2 - wideLoad.y - wideLoad.height / 2) <= 1);
+  assert(widePin.x > wideLoad.x);
 
   const executable = editor.getByRole("textbox", { name: "Executable", exact: true });
   const published = editor.getByRole("textbox", { name: "Published status key", exact: true });
@@ -5201,7 +5238,8 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const pinBounds = await pin.boundingBox();
   assert(pickerBounds.y + pickerBounds.height <= loadBounds.y);
   assert(loadBounds.y + loadBounds.height <= pinBounds.y);
-  for (const bounds of [pickerBounds, loadBounds, pinBounds]) assert(bounds.height >= 44);
+  for (const bounds of [pickerBounds, pinBounds]) assert(bounds.height >= 44);
+  assert.equal(loadBounds.height, 29);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   await load.press("Enter");
   assert(await pin.getByRole("checkbox").evaluate((node) => !node.checked));
@@ -5511,7 +5549,7 @@ test("the widget Definition editor can review a library template before saving",
   await editor.getByLabel("Pin to workspace").check();
   await template.selectOption("health-template");
   assert.equal(await name.inputValue(), "My draft");
-  assert((await load.boundingBox()).height >= 44);
+  assert.equal((await load.boundingBox()).height, 29);
   let previewPending = false;
   await page.route("**/api/v2/actions/widget.preview", async (route) => {
     previewPending = true;
@@ -5606,7 +5644,7 @@ test("Save as template copies the widget draft and retains it through a library 
   const status = editor.getByRole("status");
   const template = editor.getByRole("combobox", { name: "Template", exact: true });
   await template.locator('option[value="shared"]').waitFor({ state: "attached" });
-  assert((await button.boundingBox()).height >= 44);
+  assert.equal((await button.boundingBox()).height, 29);
   await button.press("Enter");
   assert(!calls.some(({ request }) => request.action === "widget.template.update"));
 
@@ -5713,7 +5751,7 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   const apply = editor.getByRole("button", { name: "Apply draft", exact: true });
   const discard = editor.getByRole("button", { name: "Discard JSON edits", exact: true });
   assert(await json.evaluate((node) => node === document.activeElement));
-  assert((await apply.boundingBox()).height >= 44);
+  assert.equal((await apply.boundingBox()).height, 29);
   const [applyBounds, discardBounds] = await Promise.all([apply.boundingBox(), discard.boundingBox()]);
   assert(Math.abs(applyBounds.y - discardBounds.y) <= 1);
   const original = JSON.parse(await json.inputValue());
@@ -5883,7 +5921,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   assert(await panel.getByRole("heading", { name: "Workspace sharing" }).evaluate((node) => node === document.activeElement));
   const previewButton = await sharing.getByRole("button", { name: "Preview import" }).boundingBox();
   const exportButton = await sharing.getByRole("button", { name: "Export workspace TOML" }).boundingBox();
-  assert.equal(previewButton.height, 36);
+  assert.equal(previewButton.height, 29);
   assert.equal(previewButton.y, exportButton.y);
   assert.equal(previewButton.width, exportButton.width);
   assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
@@ -9987,9 +10025,9 @@ test("Pane widgets can remove a widget in the draft while Hide preserves its set
   await page.setViewportSize({ width: 320, height: 720 });
   await opener.click();
   await pane.click();
-  assert((await remove.boundingBox()).height >= 44);
+  assert.equal((await remove.boundingBox()).height, 29);
   await page.setViewportSize({ width: 1100, height: 800 });
-  assert.equal((await remove.boundingBox()).height, 36);
+  assert.equal((await remove.boundingBox()).height, 29);
   await page.setViewportSize({ width: 320, height: 720 });
 
   await enabled.selectOption("false");

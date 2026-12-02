@@ -912,7 +912,6 @@ impl SettingsDialog {
                 unit,
             );
         }
-        let footer_start = controls.len();
         push_row(
             &mut controls,
             actions,
@@ -922,8 +921,10 @@ impl SettingsDialog {
             unit,
         );
 
-        for (_, rect) in &mut controls[footer_start..] {
-            *rect = crate::layout::button_in(*rect, unit);
+        for (control, rect) in &mut controls {
+            if self.is_standard_button(*control) {
+                *rect = crate::layout::button_in(*rect, unit);
+            }
         }
 
         let scrollbar = (max_first_row > 0).then(|| {
@@ -1049,6 +1050,7 @@ impl SettingsDialog {
         }
         let runner = self.is_runner_output();
         if runner {
+            let first_action = controls.len();
             let actions_width = width.min(186. * unit);
             push_row(
                 &mut controls,
@@ -1058,6 +1060,9 @@ impl SettingsDialog {
                 actions_width,
                 unit,
             );
+            for (_, rect) in &mut controls[first_action..] {
+                *rect = crate::layout::button_in(*rect, unit);
+            }
         } else {
             controls.push((
                 Control::Cancel,
@@ -1065,7 +1070,7 @@ impl SettingsDialog {
                     title.right() - 32. * unit,
                     title.y + 7. * unit,
                     32. * unit,
-                    30. * unit,
+                    crate::layout::BUTTON_HEIGHT * unit,
                 ),
             ));
         }
