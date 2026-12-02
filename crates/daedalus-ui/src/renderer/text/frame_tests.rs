@@ -662,6 +662,43 @@ fn pane_widget_settings_show_service_and_runner_groups() {
 }
 
 #[test]
+fn pane_widget_fields_align_captions_and_values() {
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.activate(Control::WidgetsPage);
+    settings.widgets.service_enabled = Some(true);
+    settings.widgets.service.label = Some("Preview server".into());
+    settings.widgets.runner.show_duration = Some(false);
+    settings.set_focus(Control::Cancel);
+
+    for (width, height) in [(1200., 800.), (460., 900.)] {
+        frame.labels(width, height);
+        let text = |value| {
+            frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == value)
+                .unwrap_or_else(|| panic!("missing separate text for {value} at {width} px"))
+        };
+        let enabled = text("Enabled");
+        let label = text("Label");
+        let duration = text("Show duration");
+        let value = text("Preview server");
+        assert_eq!(enabled.left, label.left);
+        assert_eq!(enabled.left, duration.left);
+        assert_eq!(text("Show").left, value.left);
+        assert_eq!(text("Hide").left, value.left);
+        assert_eq!(enabled.default_color, label.default_color);
+        assert_eq!(duration.default_color, label.default_color);
+        if width == 1200. {
+            assert_eq!(text("Show warnings").default_color, label.default_color);
+        }
+    }
+}
+
+#[test]
 fn settings_frame_draws_each_visible_argument_line() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);

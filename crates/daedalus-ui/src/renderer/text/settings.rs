@@ -240,6 +240,7 @@ impl TextRenderer {
         let mut navigation_icons = Vec::new();
         let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
+            let pane_widget_caption_width = (120. * scale).min(r.width * 0.60);
             if c == Control::CloseSettings {
                 output_actions.push((c, r, WorkbenchIcon::Close));
                 continue;
@@ -429,7 +430,7 @@ impl TextRenderer {
                 let caption_width = if wide_assignment {
                     assignment_caption_width
                 } else if dialog.is_pane_widgets_page() {
-                    (120. * scale).min(r.width * 0.42)
+                    pane_widget_caption_width
                 } else if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
                     // The standalone import path carries a longer description.
@@ -549,22 +550,8 @@ impl TextRenderer {
                 let columns = ((r.width - 44. * scale) / glyph_width).floor().max(1.) as usize;
                 label = super::label_with_trailing_detail(name, suffix, columns);
             }
-            if let Some(expanded) = dialog.picker_expanded(c) {
-                if let Some((_, value)) = label.split_once(" · ") {
-                    let caption = match c {
-                        Control::ServicePreset | Control::RunnerPreset => Some("Preset"),
-                        Control::PaneWidgetVisibility(_) => Some("Enabled"),
-                        _ => None,
-                    };
-                    if let Some(caption) = caption {
-                        let value = if r.width < 220. * scale && value == "Project default" {
-                            "Default"
-                        } else {
-                            value
-                        };
-                        label = format!("{caption} · {value}");
-                    }
-                }
+            let picker = dialog.picker_expanded(c);
+            if let Some(expanded) = picker {
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp
                 } else {
@@ -575,47 +562,67 @@ impl TextRenderer {
                     Rect::new(r.right() - 24. * scale, r.y, 14. * scale, r.height),
                     theme.text_muted,
                 ));
-                if wide_assignment
-                    && matches!(c, Control::Role | Control::ExecutablePreset)
-                    && let Some((caption, value)) = label.split_once(" · ")
-                {
-                    line(
-                        caption,
-                        Rect {
-                            width: assignment_caption_width,
-                            ..r
-                        },
-                        CHROME_SUB_FONT_SIZE_LOGICAL,
-                        theme.text_muted,
-                        false,
-                        false,
-                    );
-                    line(
-                        value,
-                        Rect::new(
-                            r.x + assignment_caption_width,
-                            r.y,
-                            r.width - assignment_caption_width - 22. * scale,
-                            r.height,
-                        ),
-                        CHROME_FONT_SIZE_LOGICAL,
-                        color,
-                        false,
-                        false,
-                    );
+            }
+            let pane_caption = match c {
+                Control::PaneWidgetVisibility(_) => Some("Enabled"),
+                Control::ServicePreset | Control::RunnerPreset => Some("Preset"),
+                Control::RunnerDuration => Some("Show duration"),
+                Control::RunnerWarnings => Some("Show warnings"),
+                _ => None,
+            };
+            let aligned_assignment =
+                wide_assignment && matches!(c, Control::Role | Control::ExecutablePreset);
+            let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
+            if (pane_caption.is_some() || aligned_assignment)
+                && let Some((caption, value)) = label.split_once(" · ")
+            {
+                let caption_width = if aligned_assignment {
+                    assignment_caption_width
                 } else {
-                    line(
-                        &label,
-                        Rect {
-                            width: r.width - 22. * scale,
-                            ..r
-                        },
-                        super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
-                        color,
-                        false,
-                        false,
-                    );
-                }
+                    pane_widget_caption_width
+                };
+                let value_width = r.width - caption_width - arrow_space;
+                let value = if pane_caption.is_some()
+                    && value_width < 112. * scale
+                    && value == "Project default"
+                {
+                    "Default"
+                } else {
+                    value
+                };
+                line(
+                    pane_caption.unwrap_or(caption),
+                    Rect {
+                        width: caption_width,
+                        ..r
+                    },
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    theme.text_muted,
+                    false,
+                    false,
+                );
+                line(
+                    value,
+                    Rect::new(r.x + caption_width, r.y, value_width, r.height),
+                    CHROME_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if picker.is_some() {
+                line(
+                    &label,
+                    Rect {
+                        width: r.width - arrow_space,
+                        ..r
+                    },
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
                 continue;
             }
             if let Some(selected) = dialog.picker_option_selected(c) {
