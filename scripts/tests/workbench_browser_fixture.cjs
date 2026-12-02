@@ -9106,7 +9106,7 @@ test("template instantiation keeps the reference and separates displayed and oth
   await settings.getByRole("button", { name: "Use template" }).click();
   await settings.getByText("Template added to the workspace.").waitFor();
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
-  await settings.getByRole("button", { name: "Pin", exact: true }).click();
+  await settings.getByRole("button", { name: "Pin to bar", exact: true }).click();
   await settings.getByText("Widget pinned.").waitFor();
   await settings.getByText("Other declared actions").click();
   const result = page.getByRole("dialog", { name: "Widget output" });
@@ -12078,8 +12078,26 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Quality"]);
   await chooser.getByRole("button", { name: "Health", exact: true }).click();
   const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const management = health.getByRole("group", { name: "Manage widget" });
+  assert.deepEqual(await management.getByRole("button").allTextContents(), [
+    "Edit widget", "Duplicate", "Pin to bar", "Move earlier", "Move later", "Remove widget",
+  ]);
+  const positions = await management.getByRole("button").evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { x, y } = button.getBoundingClientRect();
+      return { x, y };
+    }));
+  for (let first = 0; first < positions.length; first += 3) {
+    const [left, middle, right] = positions.slice(first, first + 3);
+    assert(left.x < middle.x && middle.x < right.x);
+    assert.equal(left.y, middle.y);
+    assert.equal(middle.y, right.y);
+  }
+  assert(positions[0].y < positions[3].y);
   for (const [label, icon] of [
-    ["Edit widget", "edit"], ["Duplicate", "copy"], ["Pin", "pin"],
+    ["Edit widget", "edit"], ["Duplicate", "copy"], ["Pin to bar", "pin"],
     ["Refresh result", "refresh"], ["Save as template", "save"], ["Remove widget", "close"],
   ]) {
     const control = health.getByRole("button", { name: label, exact: true });
@@ -12088,6 +12106,7 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
     `${label} should render the shared ${icon} icon`);
     assert(await control.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   }
+  await page.setViewportSize(viewport);
   await health.getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
   await editor.getByLabel("Widget name").fill("Build health");

@@ -796,6 +796,7 @@ impl TextRenderer {
                 }
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
                 Control::CustomEdit => Some(WorkbenchIcon::Edit),
+                Control::CustomInspect => Some(WorkbenchIcon::Output),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomPin => Some(WorkbenchIcon::Pin),
                 Control::CustomMove => Some(WorkbenchIcon::ChevronUp),

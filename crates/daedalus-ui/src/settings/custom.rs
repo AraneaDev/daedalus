@@ -104,8 +104,9 @@ impl SettingsDialog {
         }
         if self.custom.selected().is_some() {
             rows.extend([
-                vec![CustomEdit, CustomInspect, CustomDuplicate],
-                vec![CustomMove, CustomMoveLater, CustomPin, CustomRemove],
+                vec![CustomEdit, CustomDuplicate, CustomPin],
+                vec![CustomMove, CustomMoveLater, CustomRemove],
+                vec![CustomInspect],
             ]);
         }
         rows.push(vec![Cancel]);
@@ -129,10 +130,7 @@ impl SettingsDialog {
                 let widget = self.custom.state.as_ref()?.document.widgets.get(index)?;
                 widget.name.clone()
             }
-            CustomEdit => self.custom.selected().map_or_else(
-                || "Edit widget".into(),
-                |widget| format!("Edit {}", widget.name),
-            ),
+            CustomEdit => "Edit widget".into(),
             CustomInspect => "View widget details".into(),
             CustomDuplicate => "Duplicate".into(),
             CustomRemove => "Remove widget".into(),

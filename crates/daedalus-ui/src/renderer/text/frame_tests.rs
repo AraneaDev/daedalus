@@ -260,7 +260,36 @@ fn widget_management_draws_shared_icons_next_to_action_labels() {
     let settings = &frame.state.settings;
     let layout = settings.layout(settings.modal_rect(1000., 800., 1.), 1.);
 
+    let action_rows = [
+        [
+            Control::CustomEdit,
+            Control::CustomDuplicate,
+            Control::CustomPin,
+        ],
+        [
+            Control::CustomMove,
+            Control::CustomMoveLater,
+            Control::CustomRemove,
+        ],
+    ];
+    let rect_for = |control| {
+        layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1
+    };
+    for row in action_rows {
+        let [first, second, third] = row.map(rect_for);
+        assert!(first.x < second.x && second.x < third.x);
+        assert_eq!([first.y, second.y], [third.y; 2]);
+    }
+    assert!(rect_for(Control::CustomMove).y > rect_for(Control::CustomEdit).y);
+    assert!(rect_for(Control::CustomInspect).y > rect_for(Control::CustomRemove).y);
+
     for (control, icon) in [
+        (Control::CustomInspect, WorkbenchIcon::Output),
         (Control::CustomEdit, WorkbenchIcon::Edit),
         (Control::CustomDuplicate, WorkbenchIcon::Copy),
         (Control::CustomPin, WorkbenchIcon::Pin),

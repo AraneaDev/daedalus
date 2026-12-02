@@ -877,6 +877,10 @@ function renderWidgetSettings() {
     const result = element("div");
     result.className = "widget-result";
     card.append(result);
+    const management = element("div");
+    management.className = "controls widget-management";
+    management.setAttribute("role", "group");
+    management.setAttribute("aria-label", "Manage widget");
     const controls = element("div");
     controls.className = "controls";
     const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
@@ -887,12 +891,15 @@ function renderWidgetSettings() {
     later.dataset.focusKey = "move-later";
     later.disabled = selected === widgets.length - 1;
     const definition = currentDefinition(state.document, widget);
-    controls.append(
+    management.append(
       button("Edit widget", () => openWidgetEditor("widget", widget, definition), "widget.update", "edit"),
       button("Duplicate", (event) => widgetOperation("widget.duplicate", { widget_id: widget.id, new_id: crypto.randomUUID() }, event.currentTarget, "Widget duplicated."), "widget.duplicate", "copy"),
-      button(widget.pinned ? "Unpin" : "Pin", (event) =>
+      button(widget.pinned ? "Unpin" : "Pin to bar", (event) =>
         widgetOperation("widget.pin", { widget_id: widget.id, pinned: !widget.pinned }, event.currentTarget, widget.pinned ? "Widget unpinned." : "Widget pinned."), "widget.pin", "pin"),
       earlier, later,
+      button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove", "close"),
+    );
+    controls.append(
       button("Refresh result", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const workspace = currentSettingsWorkspace();
         const stillSelected = captureWidgetSettingsNavigation(widget.id);
@@ -912,7 +919,6 @@ function renderWidgetSettings() {
         }
       }, "Refreshing widget result…"), "widget.refresh", "refresh"),
       button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update", "save"),
-      button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove", "close"),
     );
     if (definition?.actions?.length) {
       const { elements = [], primary_action: primary } = definition.display ?? {};
@@ -938,7 +944,7 @@ function renderWidgetSettings() {
         card.append(direct);
       }
     }
-    card.append(controls);
+    card.append(management, controls);
     return [card];
   }, undefined, picker.children[selected]);
   const result = parent.querySelector(".widget-result");

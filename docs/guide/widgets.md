@@ -53,14 +53,15 @@ editable template. The built-in templates include Git Worktree, Cargo Test, Carg
 Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
 In **Custom widgets**, scroll through the saved widgets or use **Tab** to move between them.
-Select a widget and use **Move earlier** or **Move later** to change its position in the list
-and, when pinned, on the bottom bar.
+Select a widget to see **Edit widget**, **Duplicate**, and **Pin to bar** or **Unpin** together.
+Use **Move earlier** or **Move later** to change its position in the list and, when pinned, on
+the bottom bar. **Remove widget** removes it from the workspace.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. When a button widget has a report, use its
-**Details** icon beside the primary action to read it. **View widget details** in
-Custom widgets also shows status and other actions. Scroll through the widget details to see
-the full action list. In the browser, expand **Other declared actions** to see additional
-actions. The Cargo Test and Cargo Check templates start a runner terminal when clicked.
+**Details** icon beside the primary action to read it. On desktop, select **View widget details**
+in **Custom widgets** to see status, readings, and actions. The browser shows the result below
+the widget picker. Expand **Other declared actions** there to see additional actions. The Cargo
+Test and Cargo Check templates start a runner terminal when clicked.
 Drag the scrollbar, use the mouse wheel, or press **Page Up** and **Page Down** to
 move through a widget report, including wrapped lines in long readings. **Home**
 and **End** jump to the first and last readings. **Refresh** keeps the recorded

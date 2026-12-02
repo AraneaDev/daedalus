@@ -698,10 +698,10 @@ settings_control "Close" focus
 xdotool key Home
 settings_control "Worktree" activate
 settings_control "Close" focus
-settings_control "Edit Worktree" scroll
-settings_control "Unpin" scroll
+settings_control "Edit widget" scroll
+settings_control "View widget details" scroll
 capture_settings custom-widgets 852
-settings_control "Edit Worktree" activate
+settings_control "Edit widget" activate
 settings_control "Widget name"
 capture_settings widget-editor 1020
 settings_control "Appearance" activate
@@ -709,13 +709,13 @@ settings_control "Width (px)"
 capture_settings widget-appearance 852
 settings_control "Back to Settings" activate
 settings_control "Release checklist" activate
-settings_control "Edit Release checklist" activate
+settings_control "Edit widget" activate
 settings_control "Preview widget" activate
 settings_control "Preview result"
 capture_settings widget-live-preview 852
 settings_control "Back to Settings" activate
 settings_control "Health API" activate
-settings_control "Edit Health API" activate
+settings_control "Edit widget" activate
 settings_control "Preview widget" activate
 settings_control "Preview result"
 capture_settings widget-standalone-preview 852
