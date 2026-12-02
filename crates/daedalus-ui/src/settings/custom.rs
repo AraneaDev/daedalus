@@ -20,8 +20,26 @@ impl SettingsDialog {
                 .map(|widget| &widget.id)
                 .ne(snapshot.document.widgets.iter().map(|widget| &widget.id))
         });
+        let picker_focus = if widget_targets_changed
+            && let SelectWidget(index) = self.focus
+            && let Some(previous) = &self.custom.state
+            && let Some(widget) = previous.document.widgets.get(index)
+        {
+            Some(
+                snapshot
+                    .document
+                    .widgets
+                    .iter()
+                    .position(|candidate| candidate.id == widget.id)
+                    .map_or(CustomNew, SelectWidget),
+            )
+        } else {
+            None
+        };
         self.custom.accept_snapshot(snapshot);
-        if matches!(self.focus, CustomMove | CustomMoveLater) && !self.enabled(self.focus) {
+        if let Some(target) = picker_focus {
+            self.set_focus(target);
+        } else if matches!(self.focus, CustomMove | CustomMoveLater) && !self.enabled(self.focus) {
             let target = self.custom.selected_index().map_or(CustomNew, SelectWidget);
             self.set_focus(target);
         }
@@ -48,6 +66,13 @@ impl SettingsDialog {
         }
     }
 
+    pub(super) fn is_widget_chooser(&self) -> bool {
+        self.is_custom_page()
+            && !self.custom.showing_details
+            && !self.custom.sharing
+            && self.custom.draft.is_none()
+    }
+
     pub(super) fn custom_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         if self.custom.showing_details {
             return self.detail_rows(pages);
@@ -72,14 +97,10 @@ impl SettingsDialog {
         }
         let mut rows = vec![pages, vec![CustomNew, CustomSharing]];
         if let Some(state) = &self.custom.state {
-            let start = self.custom.selected_index().unwrap_or(0) / 4 * 4;
-            let choices: Vec<_> = (start..(start + 4).min(state.document.widgets.len()))
+            let choices: Vec<_> = (0..state.document.widgets.len())
                 .map(SelectWidget)
                 .collect();
             rows.extend(choices.chunks(2).map(<[_]>::to_vec));
-            if state.document.widgets.len() > 4 {
-                rows.push(vec![CustomPrev, CustomNext]);
-            }
         }
         if self.custom.selected().is_some() {
             rows.extend([
@@ -113,8 +134,6 @@ impl SettingsDialog {
                 |widget| format!("Edit {}", widget.name),
             ),
             CustomInspect => "View widget details".into(),
-            CustomPrev => "‹ Previous".into(),
-            CustomNext => "Next ›".into(),
             CustomDuplicate => "Duplicate".into(),
             CustomRemove => "Remove widget".into(),
             CustomMove => "Move earlier".into(),
@@ -155,10 +174,6 @@ impl SettingsDialog {
                 .is_some_and(|state| index < state.document.widgets.len()),
             CustomTemplate => !self.custom.library.templates.is_empty(),
             CustomImportTemplate | CustomSaveTemplate => self.custom.can_update_template_library(),
-            CustomPrev | CustomNext => self.custom.state.as_ref().is_some_and(|state| {
-                let count = state.document.widgets.len();
-                count > 1 || (count == 1 && self.custom.selected().is_none())
-            }),
             CustomEdit | CustomInspect | CustomDuplicate | CustomRemove | CustomExportTemplate => {
                 self.custom.selected().is_some()
             }
@@ -501,8 +516,6 @@ impl SettingsDialog {
                 self.select_all = true;
             }
             SelectWidget(index) => editor.select(index),
-            CustomPrev => editor.move_selection(-1),
-            CustomNext => editor.move_selection(1),
             CustomSharing => {
                 editor.sharing = true;
                 editor.clear_import_review();

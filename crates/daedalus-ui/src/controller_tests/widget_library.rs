@@ -490,7 +490,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     assert_eq!(document.widgets[0].name, "Second variant");
     assert!(!document.widgets[0].pinned);
 
-    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::SelectWidget(0));
     activate(&mut w, Control::CustomEdit);
     w.app
         .state
@@ -505,7 +505,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     let duplicated = accept_edit(&mut w, id, "widget.duplicate");
     assert_eq!(duplicated.widgets.len(), 2);
     assert_ne!(duplicated.widgets[0].id, duplicated.widgets[1].id);
-    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::SelectWidget(1));
     activate(&mut w, Control::CustomMove);
     let reordered = accept_edit(&mut w, id, "widget.move");
     assert_eq!(reordered.widgets[0].id, duplicated.widgets[1].id);
@@ -523,7 +523,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     assert!(settings.enabled(Control::CustomMove));
     assert!(!settings.enabled(Control::CustomMoveLater));
     assert_eq!(settings.focus, Control::SelectWidget(1));
-    activate(&mut w, Control::CustomPrev);
+    activate(&mut w, Control::SelectWidget(0));
     activate(&mut w, Control::CustomPin);
     let pinned = accept_edit(&mut w, id, "widget.pin");
     assert!(w.app.state.settings.custom.selected().unwrap().pinned);
@@ -532,7 +532,7 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     let remaining = accept_edit(&mut w, id, "widget.remove");
     assert_eq!(remaining.widgets.len(), 1);
 
-    activate(&mut w, Control::CustomNext);
+    activate(&mut w, Control::SelectWidget(0));
     activate(&mut w, Control::CustomSharing);
     let path = w.root.path().join("template.toml");
     w.app

@@ -373,7 +373,8 @@ impl OverlayQuads<'_> {
                 }
                 continue;
             }
-            if control.is_settings_navigation() {
+            let widget_choice = matches!(control, Control::SelectWidget(_));
+            if control.is_settings_navigation() || widget_choice {
                 let selected = state.settings.page_selected(control);
                 let focused = state.settings.focus == control;
                 if layout.rail.is_some() && control == crate::settings::Control::AgentDispatch {
@@ -387,6 +388,8 @@ impl OverlayQuads<'_> {
                 }
                 let fill = if selected {
                     selection_background(theme)
+                } else if widget_choice {
+                    theme.bg_pane
                 } else if layout.rail.is_none() || focused {
                     theme.bg_header
                 } else {
@@ -394,7 +397,7 @@ impl OverlayQuads<'_> {
                 };
                 let border = if focused {
                     theme.text_muted
-                } else if layout.rail.is_none() {
+                } else if layout.rail.is_none() && !widget_choice {
                     theme.border_unfocused
                 } else {
                     Rgba::new(0., 0., 0., 0.)

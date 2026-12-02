@@ -22,13 +22,76 @@ fn snapshot(revision: u64, ids: &[&str]) -> WorkbenchState {
 }
 
 #[test]
+fn widget_chooser_scrolls_directly_to_later_entries_and_keeps_focus_by_identity() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let mut dialog = SettingsDialog::default();
+    dialog.begin(vec![]);
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.open_custom_page();
+    let names = [
+        "Build", "Checks", "Health", "Worktree", "Lint", "Release", "Preview", "Deploy",
+    ];
+    dialog.accept_widget_snapshot(snapshot(1, &names));
+    let choices: Vec<_> = dialog
+        .control_order()
+        .filter_map(|control| match control {
+            Control::SelectWidget(index) => Some(index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(choices, (0..names.len()).collect::<Vec<_>>());
+
+    let (width, height) = (350., 650.);
+    let rect = |dialog: &SettingsDialog, control| {
+        dialog
+            .layout(dialog.modal_rect(width, height, 1.), 1.)
+            .controls
+            .into_iter()
+            .find_map(|(candidate, area)| (candidate == control).then_some(area))
+    };
+    dialog.set_focus(Control::SelectWidget(0));
+    let first = rect(&dialog, Control::SelectWidget(0)).unwrap();
+    let second = rect(&dialog, Control::SelectWidget(1)).unwrap();
+    assert_eq!(first.x, second.x);
+    assert!(first.bottom() <= second.y);
+    assert!(rect(&dialog, Control::SelectWidget(7)).is_none());
+    for index in 1..names.len() {
+        dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        assert_eq!(dialog.focus, Control::SelectWidget(index));
+        assert!(rect(&dialog, dialog.focus).is_some());
+    }
+    assert_eq!(dialog.custom.selected().unwrap().id, "Build");
+    assert!(rect(&dialog, Control::SelectWidget(0)).is_none());
+
+    let mut reordered = names;
+    reordered.swap(5, 7);
+    dialog.accept_widget_snapshot(snapshot(2, &reordered));
+    assert_eq!(dialog.focus, Control::SelectWidget(5));
+    assert_eq!(dialog.label(dialog.focus), "Deploy");
+    dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+    dialog.activate(Control::CustomEdit);
+    assert_eq!(dialog.custom.draft.as_ref().unwrap().widget.id, "Deploy");
+    dialog.activate(Control::CustomBack);
+    dialog.set_focus(Control::SelectWidget(5));
+    let remaining: Vec<_> = reordered
+        .into_iter()
+        .filter(|name| *name != "Deploy")
+        .collect();
+    dialog.accept_widget_snapshot(snapshot(3, &remaining));
+    assert_eq!(dialog.focus, Control::CustomNew);
+    assert!(dialog.custom.selected().is_none());
+}
+
+#[test]
 fn decompose_widget_remove_keeps_its_target_across_snapshot_changes() {
     let mut dialog = SettingsDialog::default();
     dialog.begin(vec![]);
     dialog.widget_workspace = Some(WorkspaceId::new());
     dialog.open_custom_page();
     dialog.custom.accept_snapshot(snapshot(1, &["a", "b"]));
-    dialog.activate(Control::CustomNext);
+    dialog.activate(Control::SelectWidget(1));
     dialog.custom.accept_snapshot(snapshot(2, &["c", "a", "b"]));
 
     let SettingsAction::Workbench { request, .. } = dialog.activate(Control::CustomRemove) else {
@@ -56,7 +119,7 @@ fn decompose_widget_remove_keeps_its_target_across_snapshot_changes() {
         dialog.activate(Control::CustomRemove),
         SettingsAction::None
     ));
-    dialog.activate(Control::CustomNext);
+    dialog.activate(Control::SelectWidget(0));
     assert_eq!(dialog.custom.selected().unwrap().id, "a");
 }
 

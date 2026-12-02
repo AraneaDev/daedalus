@@ -307,6 +307,18 @@ kind = "diff"
 label = "Inspect change $number"
 TOML
 done
+for name in "Dependency audit" "Static analysis" "Deployment readiness"; do
+    id=${name,,}
+    cat >> "$scratch/workspace.toml" <<TOML
+
+[[widgets]]
+id = "${id// /-}"
+name = "$name"
+pinned = false
+[widgets.definition.display]
+style = "badge"
+TOML
+done
 sed -i "s/DEMO_PORT/$demo_port/" "$scratch/workspace.toml"
 "$bin/daedalusd" --runtime-dir "$scratch/daemon" --state-file "$scratch/state.json" \
     --events-socket "$scratch/events.sock" >"$scratch/daemon.log" 2>&1 &
@@ -664,7 +676,17 @@ settings_control "Pane widgets" activate
 settings_control "Save widgets"
 capture_settings pane-widgets 720
 settings_control "Custom widgets" activate
-settings_control "Edit Worktree"
+xdotool windowsize --sync "$window" 600 960
+settings_control "Close" focus
+settings_control "Deployment readiness" scroll
+settings_control "Deployment readiness" activate
+capture widget-chooser-scroll 600x960+0+0
+xdotool windowsize --sync "$window" 1224 780
+settings_control "Close" focus
+xdotool key Home
+settings_control "Worktree" activate
+settings_control "Close" focus
+settings_control "Edit Worktree" scroll
 capture_settings custom-widgets 780
 settings_control "Edit Worktree" activate
 settings_control "Widget name"

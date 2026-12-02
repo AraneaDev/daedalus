@@ -117,8 +117,6 @@ pub enum Control {
     SelectWidget(usize),
     CustomNew,
     CustomEdit,
-    CustomPrev,
-    CustomNext,
     CustomDuplicate,
     CustomRemove,
     CustomPin,

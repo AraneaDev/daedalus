@@ -375,7 +375,11 @@ impl SettingsDialog {
         let split_preset_shortcuts = self.is_assignments_page() && width / unit < 428.;
         let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
-        let stacked_rows = (split_preset_shortcuts || stack_pane_widgets || stack_status_actions)
+        let stack_widget_choices = self.is_widget_chooser() && modal.width <= 396. * dpi;
+        let stacked_rows = (split_preset_shortcuts
+            || stack_pane_widgets
+            || stack_status_actions
+            || stack_widget_choices)
             .then(|| {
                 content
                     .iter()
@@ -385,6 +389,8 @@ impl SettingsDialog {
                         }
                         [first, second]
                             if (stack_pane_widgets && first.pane_widget_group().is_some())
+                                || (stack_widget_choices
+                                    && matches!(first, Control::SelectWidget(_)))
                                 || (stack_status_actions
                                     && *first == Control::AgentStateChoice) =>
                         {
@@ -972,6 +978,7 @@ impl SettingsDialog {
             && !self.is_widget_report()
             && !self.is_diagnostics_page()
             && !self.is_assignments_page()
+            && !self.is_widget_chooser()
             && !custom_readings
         {
             return false;

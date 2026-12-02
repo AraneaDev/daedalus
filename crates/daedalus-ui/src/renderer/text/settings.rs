@@ -857,7 +857,7 @@ impl TextRenderer {
                 },
                 color,
                 false,
-                !read_only,
+                !read_only && !matches!(c, Control::SelectWidget(_)),
             );
         }
         let refresh_feedback = dialog.widget_report_refresh_feedback();

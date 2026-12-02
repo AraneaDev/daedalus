@@ -288,20 +288,6 @@ impl WidgetEditor {
         }
     }
 
-    pub fn move_selection(&mut self, step: isize) {
-        let Some(state) = &self.state else { return };
-        let widgets = &state.document.widgets;
-        let count = widgets.len() as isize;
-        if count == 0 {
-            return;
-        }
-        let index = self.selected_index().map_or_else(
-            || if step < 0 { count - 1 } else { 0 },
-            |index| (index as isize + step).rem_euclid(count),
-        );
-        self.select(index as usize);
-    }
-
     pub fn edit(&mut self) {
         let Some(state) = &self.state else { return };
         let Some(widget) = self.selected() else {

@@ -8834,6 +8834,47 @@ test("pinned widget errors and a successful retry use notices while retaining fo
   }
 });
 
+test("Custom widgets scroll to later choices and open the selected editor", async (t) => {
+  const names = ["Worktree", "Checks", "Health API", "Release checklist", "Validate config",
+    "Dependency audit", "Static analysis", "Deployment readiness"];
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = names.map((name, index) => ({
+      id: "widget-" + index, name, pinned: false, definition: { sources: [], rules: [], actions: [], display: {} },
+    }));
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 960, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const picker = settings.getByRole("group", { name: "Choose widget" });
+  assert.deepEqual(await picker.getByRole("button").allTextContents(), names);
+  const close = settings.getByRole("button", { name: "Close", exact: true });
+  const scroll = () => settings.locator("#settings-content").evaluate((node) => node.scrollTop);
+  const before = await scroll();
+  await close.press("PageDown");
+  assert(await scroll() > before, "Page Down scrolls the chooser from the header");
+
+  await page.setViewportSize({ width: 400, height: 640 });
+  const [first, second] = await Promise.all([picker.getByRole("button").nth(0).boundingBox(),
+    picker.getByRole("button").nth(1).boundingBox()]);
+  assert.equal(first.x, second.x);
+  assert(first.y + first.height <= second.y);
+  const last = picker.getByRole("button", { name: names.at(-1), exact: true });
+  await last.press("Enter");
+  assert.equal(await last.getAttribute("aria-current"), "true");
+  assert(await last.evaluate((node) => node === document.activeElement));
+  assert(await settings.evaluate((node) => node.scrollTop > 0));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(capture, "browser-widget-chooser-scroll.png") });
+  }
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget", exact: true });
+  assert.equal(await editor.getByRole("textbox", { name: "Widget name", exact: true }).inputValue(), names.at(-1));
+});
+
 test("widget details scroll to the final declared action", async (t) => {
   const name = "Validate config";
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
