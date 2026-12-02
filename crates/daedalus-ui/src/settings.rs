@@ -172,8 +172,6 @@ pub enum Control {
     CustomPreviewHeading,
     CustomDetail(usize),
     ForwardOutput,
-    CustomActionPrev,
-    CustomActionNext,
     CustomViewAction(usize),
     CustomRefresh,
     CustomAdvanced,

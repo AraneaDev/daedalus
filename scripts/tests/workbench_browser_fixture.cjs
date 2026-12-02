@@ -8798,6 +8798,71 @@ test("pinned widget errors and a successful retry use notices while retaining fo
   }
 });
 
+test("widget details scroll to the final declared action", async (t) => {
+  const name = "Validate config";
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    const inspection = Array.from({ length: 12 }, (_, index) => {
+      const number = String(index + 1).padStart(2, "0");
+      return { id: "inspect-" + number, label: "Inspect change " + number, kind: "diff" };
+    });
+    state.settings.document.widgets = [{
+      id: "validate", name, pinned: true,
+      definition: {
+        sources: [], rules: [],
+        actions: [{ id: "validate", label: name, kind: "diff" }, ...inspection],
+        display: { style: "button", primary_action: "validate" },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "validate", result: {
+        label: "Configuration needs review", level: "error", details: [["Check", "Config paths"]],
+      } }]),
+    } }));
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 640, height: 480 });
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  await pinned.getByRole("button", { name: "Details for " + name }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const readings = settings.locator(".widget-result details");
+  await readings.locator("summary").waitFor();
+  if (await readings.getAttribute("open") !== null) await readings.locator("summary").press("Enter");
+  const disclosure = settings.getByText("Other declared actions", { exact: true });
+  await disclosure.press("Enter");
+  const top = () => settings.evaluate((node) => node.scrollTop);
+  const initial = await top();
+  await disclosure.press("PageDown");
+  assert(await top() > initial);
+  const actions = settings.getByRole("button", { name: /^Inspect change / });
+  assert.equal(await actions.count(), 12);
+  const last = actions.last();
+  await last.focus();
+  assert.equal(await last.textContent(), "Inspect change 12");
+  assert(await last.evaluate((node) => {
+    const scroll = [node.closest("dialog"), node.closest("#settings-content")];
+    return node === document.activeElement && scroll.some((parent) => parent?.scrollTop > 0);
+  }));
+  const close = settings.getByRole("button", { name: "Close", exact: true });
+  const closeReachable = () => close.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const header = node.parentElement.getBoundingClientRect();
+    const modal = node.closest("dialog").getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Math.abs(header.top - modal.top) <= 2 && rect.bottom <= modal.bottom && node.contains(hit);
+  });
+  assert(await closeReachable(), "Close stays reachable at the end of the action list");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-widget-action-list-scroll.png") });
+  await page.setViewportSize({ width: 320, height: 400 });
+  await last.scrollIntoViewIfNeeded();
+  assert(await closeReachable(), "Close stays reachable on a phone");
+  await last.press("Enter");
+  await settings.getByText("OK · Declared action performed", { exact: true }).waitFor();
+  const invocation = calls.find(({ request }) => request.action === "widget.invoke").request;
+  assert.equal(invocation.widget, "validate");
+  assert.equal(invocation.action_id, "inspect-12");
+});
+
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
   const { page, calls, state } = await start(t, userWorkspace, undefined, {
     deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"],

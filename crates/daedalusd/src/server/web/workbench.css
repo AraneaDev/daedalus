@@ -1072,6 +1072,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings, #widget-editor { max-width: min(940px, calc(100vw - 24px)); border-radius: 6px; }
 #settings[open] { min-height: min(470px, calc(100dvh - 24px)); }
 #settings-content { min-width: 0; }
+@media (max-width: 743px) {
+  #settings { scroll-padding-block-start: calc(54px + var(--space-2)); }
+  #settings > header { position: sticky; inset-block-start: calc(-1 * var(--dialog-inset)); z-index: 1; }
+}
 :is(#settings-content, #shared-settings-form, #widget-editor-content) > section > h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 400; }
 #settings-launch-heading {
   display: flex; align-items: center; justify-content: space-between;

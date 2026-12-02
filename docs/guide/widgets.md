@@ -57,8 +57,9 @@ to change its position in the list and, when pinned, on the bottom bar.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. When a button widget has a report, use its
 **Details** icon beside the primary action to read it. **View widget details** in
-Custom widgets also shows status and other actions. The Cargo Test and Cargo Check
-templates start a runner terminal when clicked.
+Custom widgets also shows status and other actions. Scroll through the widget details to see
+the full action list. In the browser, expand **Other declared actions** to see additional
+actions. The Cargo Test and Cargo Check templates start a runner terminal when clicked.
 Drag the scrollbar, use the mouse wheel, or press **Page Up** and **Page Down** to
 move through a widget report, including wrapped lines in long readings. **Home**
 and **End** jump to the first and last readings. **Refresh** keeps the recorded

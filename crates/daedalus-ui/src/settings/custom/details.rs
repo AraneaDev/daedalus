@@ -6,8 +6,6 @@ use daedalus_proto::workbench::{WidgetDefinition, WidgetElement, WidgetResult};
 use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
 use std::borrow::Cow;
 
-const ACTION_PAGE_SIZE: usize = 8;
-
 impl SettingsDialog {
     pub(super) fn detail_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages];
@@ -23,18 +21,11 @@ impl SettingsDialog {
         } else {
             1
         };
-        if let Some(page) = actions
-            .chunks(ACTION_PAGE_SIZE)
-            .nth(self.custom.detail_action_page)
-        {
-            rows.extend(
-                page.chunks(columns)
-                    .map(|row| row.iter().copied().map(CustomViewAction).collect()),
-            );
-        }
-        if actions.len() > ACTION_PAGE_SIZE {
-            rows.push(vec![CustomActionPrev, CustomActionNext]);
-        }
+        rows.extend(
+            actions
+                .chunks(columns)
+                .map(|row| row.iter().copied().map(CustomViewAction).collect()),
+        );
         if self.is_widget_report() {
             rows.push(vec![CustomEdit]);
             rows.push(vec![CustomRefresh, CustomBack, Cancel]);
@@ -52,8 +43,6 @@ impl SettingsDialog {
         Some(match control {
             CustomRefresh => "Refresh widget".into(),
             CustomPreviewHeading => "Preview result".into(),
-            CustomActionPrev => "‹ Previous actions".into(),
-            CustomActionNext => "Next actions ›".into(),
             CustomDetail(index) if self.custom.sharing => self
                 .custom
                 .import_lines()
@@ -70,16 +59,12 @@ impl SettingsDialog {
     }
 
     pub(super) fn detail_command(
-        &mut self,
+        &self,
         id: WorkspaceId,
         control: Control,
     ) -> Result<Option<ClientMessage>, String> {
-        let editor = &mut self.custom;
+        let editor = &self.custom;
         match control {
-            CustomActionPrev => {
-                editor.detail_action_page = editor.detail_action_page.saturating_sub(1)
-            }
-            CustomActionNext => editor.detail_action_page += 1,
             CustomRefresh => {
                 let widget = editor.selected().ok_or("Select a widget to refresh")?;
                 return Ok(Some(ClientMessage::GetWidgetResults {
@@ -139,10 +124,6 @@ impl SettingsDialog {
             }
         }
         indices
-    }
-
-    pub(super) fn has_next_action_page(&self) -> bool {
-        (self.custom.detail_action_page + 1) * ACTION_PAGE_SIZE < self.detail_actions().len()
     }
 
     fn composed_details(&self) -> impl Iterator<Item = &WidgetElement> {

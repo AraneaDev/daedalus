@@ -178,8 +178,6 @@ impl SettingsDialog {
                 !self.custom.is_reviewing_import() && self.next_import_conflict().is_some()
             }
             CustomPreviewHeading | CustomDetail(_) => false,
-            CustomActionPrev => self.custom.detail_action_page > 0,
-            CustomActionNext => self.has_next_action_page(),
             _ => true,
         }
     }
@@ -572,7 +570,7 @@ impl SettingsDialog {
             | CustomSaveTemplate => {
                 return self.definition_command(id, control);
             }
-            CustomActionPrev | CustomActionNext | CustomRefresh | CustomViewAction(_) => {
+            CustomRefresh | CustomViewAction(_) => {
                 return self.detail_command(id, control);
             }
             CustomImport

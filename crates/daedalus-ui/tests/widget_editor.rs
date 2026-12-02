@@ -395,7 +395,9 @@ fn appearance_form_validates_and_preserves_widget_edits() {
 }
 
 #[test]
-fn widget_details_show_composed_values_and_referenced_actions() {
+fn widget_details_keep_every_action_in_one_scrollable_list() {
+    use winit::keyboard::{Key, NamedKey};
+
     let mut definition = WidgetDefinition {
         actions: (0..14)
             .map(|index| NamedAction {
@@ -435,7 +437,7 @@ fn widget_details_show_composed_values_and_referenced_actions() {
     dialog.widget_workspace = Some(WorkspaceId::new());
     dialog.custom = editor(widget(definition));
     dialog.open_custom_page();
-    assert!(dialog.custom.open_details(0));
+    assert!(dialog.open_widget_report(0));
     dialog.custom.preview = Some(WidgetResult {
         label: "Ready".into(),
         level: StatusLevel::Ok,
@@ -458,27 +460,54 @@ fn widget_details_show_composed_values_and_referenced_actions() {
             "Log · Done"
         ]
     );
-    assert!(controls.contains(&CustomViewAction(5)));
-    assert!(!controls.contains(&CustomViewAction(4)));
-    let SettingsAction::Workbench { request, .. } = dialog.activate(CustomViewAction(5)) else {
-        panic!("expected a widget action")
+    let actions: Vec<_> = controls
+        .iter()
+        .filter_map(|control| match control {
+            CustomViewAction(index) => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3, 4]);
+
+    let (width, height, dpi) = (640., 480., 1.);
+    let visible_last_action = |dialog: &SettingsDialog| {
+        dialog
+            .layout(dialog.modal_rect(width, height, dpi), dpi)
+            .controls
+            .into_iter()
+            .find_map(|(control, rect)| (control == CustomViewAction(4)).then_some(rect))
+    };
+    assert!(visible_last_action(&dialog).is_none());
+    let mut visited = Vec::new();
+    for _ in 0..controls.len() {
+        let layout = dialog.layout(dialog.modal_rect(width, height, dpi), dpi);
+        for (control, _) in layout.controls {
+            if let CustomViewAction(index) = control
+                && !visited.contains(&index)
+            {
+                visited.push(index);
+            }
+        }
+        if visible_last_action(&dialog).is_some() {
+            break;
+        }
+        assert!(dialog.scroll_output_key(&Key::Named(NamedKey::ArrowDown), width, height, dpi));
+    }
+    assert_eq!(visited, actions);
+    assert_eq!(dialog.focus, CloseSettings);
+    let rect = visible_last_action(&dialog).expect("last action after scrolling");
+    let SettingsAction::Workbench { request, .. } = dialog.click(
+        rect.x + rect.width * 0.5,
+        rect.y + rect.height * 0.5,
+        width,
+        height,
+        dpi,
+    ) else {
+        panic!("expected the last widget action");
     };
     assert!(
-        matches!(*request, ClientMessage::InvokeWidgetAction { action, .. } if action == "action-5")
+        matches!(*request, ClientMessage::InvokeWidgetAction { action, .. } if action == "action-4")
     );
-    assert!(controls.contains(&CustomActionNext));
-    dialog.activate(CustomActionNext);
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomViewAction(13))
-    );
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomViewAction(0))
-    );
-    assert!(!dialog.enabled(CustomActionNext));
 }
 
 #[test]

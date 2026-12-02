@@ -299,6 +299,14 @@ kind = "command"
 label = "Validate config"
 command = { argv = ["python3", "-B", "-m", "unittest", "-q"] }
 TOML
+for number in {01..12}; do
+    cat >> "$scratch/workspace.toml" <<TOML
+[[widgets.definition.actions]]
+id = "inspect-$number"
+kind = "diff"
+label = "Inspect change $number"
+TOML
+done
 sed -i "s/DEMO_PORT/$demo_port/" "$scratch/workspace.toml"
 "$bin/daedalusd" --runtime-dir "$scratch/daemon" --state-file "$scratch/state.json" \
     --events-socket "$scratch/events.sock" >"$scratch/daemon.log" 2>&1 &
@@ -496,6 +504,9 @@ settings_control "Close" focused
 capture footer-widget-keyboard-home 600x480+0+0
 xdotool key End
 capture footer-widget-keyboard-end 600x480+0+0
+xdotool windowsize --sync "$window" 960 720
+settings_control "Inspect change 12" scroll
+capture widget-action-list-scroll 960x720+0+0
 xdotool key Escape
 xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Details for Release checklist" activate
