@@ -653,6 +653,12 @@ function renderMembers(view) {
       const tasks = button("Tasks · " + assignments, () => {
         if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
         selectBoardSection(view, "tasks");
+        if (view.planSelection.expandedPlan) {
+          view.attentionPlan = null;
+          view.planSelection.expandedPlan = null;
+          view.planSelection.expandedTask = null;
+          renderPlanBoard(view);
+        }
         const filter = byId("board-task-filter");
         filter.value = view.filter = name;
         renderTasks(view);

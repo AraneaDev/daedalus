@@ -8929,6 +8929,7 @@ test("saved runner launch requires a fresh selection after returning to a worksp
 test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
+  setupAttentionFixture(state);
   const rejected = "88888888-8888-4888-8888-888888888888";
   const canceled = "99999999-9999-4999-8999-999999999999";
   const task = { from: "lead", to: "worker", done_when: "", artifacts: [], claimed: false };
@@ -8944,6 +8945,9 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await page.setViewportSize({ width: 375, height: 800 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const goalPlan = board.getByRole("region", { name: "Goal plan", exact: true });
+  await goalPlan.getByRole("button", { name: "Review revision 4", exact: true }).click();
+  await goalPlan.getByRole("button", { name: "Hide plan details", exact: true }).waitFor();
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   const remove = board.getByRole("button", { name: "Remove participant worker" });
   await remove.waitFor();
@@ -8952,6 +8956,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
   assert.equal(await workerTasks.textContent(), "Tasks · 2");
   await workerTasks.press("Enter");
   const filter = board.getByLabel("Participant filter");
+  assert(await filter.isVisible());
   assert.equal(await filter.inputValue(), "worker");
   assert(await filter.evaluate((node) => node === document.activeElement));
   const leadTask = board.getByRole("button", { name: "Lead review", exact: true });
