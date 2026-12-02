@@ -55,6 +55,60 @@ async function askWorkspace() {
   showDialog("create-workspace");
   await listRecentProjects();
 }
+function recentProjectAge(lastUsed, now) {
+  const timestamp = Number(lastUsed);
+  if (lastUsed == null || !Number.isFinite(timestamp)) return "";
+  const age = Math.max(0, now - timestamp);
+  const count = (seconds, unit) => {
+    const value = Math.floor(age / seconds);
+    return value + " " + unit + (value === 1 ? "" : "s") + " ago";
+  };
+  if (age < 60) return "just now";
+  if (age < 3600) return count(60, "minute");
+  if (age < 86400) return count(3600, "hour");
+  if (age < 172800) return "yesterday";
+  return count(86400, "day");
+}
+
+function recentProjectRow(project, now) {
+  const { name, root_dir: root, last_used: lastUsed, has_setup: saved } = project;
+  const label = name + (saved ? " · Open saved setup" : "");
+  const age = recentProjectAge(lastUsed, now);
+  const node = button("", (event) => openRecentProject(project, event.currentTarget));
+  node.className = "recent-project";
+  node.title = root;
+  node.setAttribute("aria-label", label);
+  node.setAttribute("aria-description", age ? root + " · " + age : root);
+
+  const nameText = element("span", label);
+  nameText.className = "recent-project-name";
+  const path = element("span");
+  path.className = "recent-project-path";
+  const isolatedPath = element("bdi", root);
+  path.append(isolatedPath);
+  const time = element("span", age);
+  time.className = "recent-project-age";
+  node.append(nameText, path, time);
+  return node;
+}
+
+function openRecentProject({ name, root_dir: root, has_setup: saved }, trigger) {
+  if (saved) {
+    void inDialog("create-workspace", "create-status", trigger, async () => {
+      const inspection = await setupInspection(root, setupTools);
+      const entries = rpc(await execute("workspace.list"), "Workspaces");
+      const opened = entries.find(({ root_dir: directory }) => directory === root) ?? await createManual(name, root);
+      const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
+      await chooseWorkspace(workspace.id);
+      startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
+    }, "Checking project on the daemon host…");
+    return;
+  }
+  byId("new-name").value = name;
+  byId("new-directory").value = root;
+  byId("submit-create").focus();
+}
+
 async function listRecentProjects() {
   const opening = ++recentProjectsOpening;
   const isCurrent = () => byId("create-workspace").open && recentProjectsOpening === opening;
@@ -65,26 +119,8 @@ async function listRecentProjects() {
   try {
     const projects = rpc(await execute("workspace.recent"), "RecentProjects");
     if (!isCurrent()) return;
-    const nodes = projects.map(({ name, root_dir: root, has_setup: saved }) => {
-      const node = button(name + (saved ? " · Open saved setup" : ""), (event) => {
-        if (saved) {
-          void inDialog("create-workspace", "create-status", event.currentTarget, async () => {
-            const inspection = await setupInspection(root, setupTools);
-            const entries = rpc(await execute("workspace.list"), "Workspaces");
-            const opened = entries.find(({ root_dir: directory }) => directory === root) ?? await createManual(name, root);
-            const workspace = rpc(await execute("workspace.state", { workspace_id: opened.id }), "WorkspaceResolved");
-            await chooseWorkspace(workspace.id);
-            startReview({ workspace, name, root, preset: byId("new-agent").value, inspection, from: "create-workspace" });
-          }, "Checking project on the daemon host…");
-          return;
-        }
-        byId("new-name").value = name;
-        byId("new-directory").value = root;
-        byId("submit-create").focus();
-      });
-      node.title = root;
-      return node;
-    });
+    const now = Math.floor(Date.now() / 1000);
+    const nodes = projects.map((project) => recentProjectRow(project, now));
     list.replaceChildren(...nodes);
     recent.hidden = nodes.length === 0;
   } catch (error) {

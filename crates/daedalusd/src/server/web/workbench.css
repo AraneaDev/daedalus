@@ -1006,6 +1006,14 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   margin: 0; text-align: start;
 }
 .workspace-composer .button-list button:hover { --button-fill: var(--tint); }
+.recent-project {
+  display: grid; align-items: center; grid-template-columns: 12px fit-content(44%) minmax(0, 1fr) max-content;
+  gap: var(--space-1); min-width: 0;
+}
+.recent-project::before { margin-inline-end: 0; }
+.recent-project > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.recent-project-path { direction: rtl; text-align: left; }
+.recent-project-path, .recent-project-age { color: var(--muted); }
 #worktree-form .worktree-branch-intent {
   display: flex; flex-wrap: wrap; gap: 0 var(--space-3);
   margin: 0; padding: 0 var(--space-2); border: 0;

@@ -1942,11 +1942,16 @@ test("workspace composer uses compact folder-first fields and omits the empty re
 });
 
 test("workspace composer scrolls to older projects without moving the form actions", async (t) => {
-  const projects = Array.from({ length: 8 }, (_, index) => ({
-    name: `Project ${index + 1}`, root_dir: `/projects/${index + 1}`, has_setup: false,
+  const epoch = 1_800_000_000;
+  const projects = [0, 60, 120, 3_600, 7_200, 86_400, 172_800, -60].map((age, index) => ({
+    name: `Project ${index + 1}`,
+    root_dir: `/long/workspaces/organization/department/team/projects/${index + 1}`,
+    last_used: epoch - age,
+    has_setup: index === 1,
   }));
-  const { page } = await start(t, userWorkspace, async (page) => {
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
     await page.emulateMedia({ colorScheme: "dark" });
+    await page.clock.setFixedTime(new Date(epoch * 1000));
     await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
       cursor: fixture.cursor, result: rpc("RecentProjects", projects),
     } }));
@@ -1957,6 +1962,28 @@ test("workspace composer scrolls to older projects without moving the form actio
   const first = dialog.getByRole("button", { name: "Project 1", exact: true });
   const last = dialog.getByRole("button", { name: "Project 8", exact: true });
   await last.waitFor();
+  const rows = dialog.locator("#recent-list").getByRole("button");
+  const ages = ["just now", "1 minute ago", "2 minutes ago", "1 hour ago", "2 hours ago", "yesterday", "2 days ago", "just now"];
+  for (const [index, project] of projects.entries()) {
+    const row = rows.nth(index);
+    const age = row.getByText(ages[index], { exact: true });
+    const path = row.getByText(project.root_dir, { exact: true });
+    assert(await path.isVisible(), "A recent project should show its folder");
+    assert(await age.isVisible(), "A recent project should show when it was used");
+    assert.equal(await row.getAttribute("aria-label"), project.name + (project.has_setup ? " · Open saved setup" : ""));
+    assert.equal(await row.getAttribute("aria-description"), project.root_dir + " · " + ages[index]);
+    assert.equal((await row.boundingBox()).height, 29);
+  }
+  await page.setViewportSize({ width: 320, height: 630 });
+  assert(await last.evaluate((node) => {
+    const row = node.getBoundingClientRect();
+    const [name, path, age] = node.children;
+    return name.getBoundingClientRect().right <= path.getBoundingClientRect().left &&
+      path.getBoundingClientRect().right <= age.getBoundingClientRect().left &&
+      age.getBoundingClientRect().right <= row.right &&
+      path.scrollWidth > path.clientWidth && getComputedStyle(path).direction === "rtl";
+  }), "The compact row keeps the folder suffix and the last-used time visible");
+  await page.setViewportSize({ width: 440, height: 630 });
   const actions = dialog.locator(".dialog-actions");
   const actionsBefore = await actions.boundingBox();
   assert(actionsBefore.y + actionsBefore.height <= 630);
@@ -1973,6 +2000,9 @@ test("workspace composer scrolls to older projects without moving the form actio
   if (capture) await page.screenshot({ path: join(capture, "browser-workspace-recent-projects.png") });
   await last.press("Enter");
   assert.equal(await dialog.getByLabel("Directory on daemon host").inputValue(), projects[7].root_dir);
+  await dialog.getByRole("button", { name: "Project 2 · Open saved setup", exact: true }).click();
+  await page.getByRole("dialog", { name: "Review setup" }).waitFor();
+  assert(calls.some(({ request }) => request.action === "setup.inspect" && request.root_dir === projects[1].root_dir));
 });
 
 for (const action of ["workspace.recent", "worktree.list"]) {
