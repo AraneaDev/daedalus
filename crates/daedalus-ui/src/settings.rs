@@ -1644,6 +1644,30 @@ mod tests {
         );
         assert_eq!(dialog.dialog_title(), "New widget");
         assert!(dialog.page_selected(pages[0]));
+        for width in [420., 1050.] {
+            let layout = dialog.layout(dialog.modal_rect(width, 800., 1.), 1.);
+            let bounds = |control| {
+                layout
+                    .controls
+                    .iter()
+                    .find(|(kind, _)| *kind == control)
+                    .unwrap()
+                    .1
+            };
+            for (left, right) in [
+                (CustomExecutable, CustomPublish),
+                (CustomInterval, CustomOutput),
+            ] {
+                let (left, right) = (bounds(left), bounds(right));
+                if width < 500. {
+                    assert_eq!(left.x, right.x);
+                    assert!(left.bottom() <= right.y);
+                } else {
+                    assert_eq!(left.y, right.y);
+                    assert!(left.right() <= right.x);
+                }
+            }
+        }
         for (index, &page) in pages.iter().enumerate() {
             dialog.activate(page);
             assert!(dialog.page_selected(page));

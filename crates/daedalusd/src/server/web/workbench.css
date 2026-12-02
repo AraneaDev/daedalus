@@ -1208,6 +1208,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #widget-editor :is(#widget-editor-definition, #widget-editor-appearance) { font-size: 13px; }
 #widget-editor .workspace-composer-field { display: grid; margin: 0; color: var(--muted); background: var(--base); }
 #widget-editor .workspace-composer-field :is(input, select) { width: 100%; color: var(--text); min-height: 34px; }
+#widget-editor-content { container: widget-editor / inline-size; }
 #widget-editor-definition > .workspace-composer-field { margin-block-end: 6px; }
 @media (min-width: 744px) {
   #widget-editor-definition .workspace-composer-field { grid-template-columns: min(152px, 50%) minmax(0, 1fr); }
@@ -1237,7 +1238,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--panel);
 }
 @media (min-width: 744px) and (max-width: 839px) {
-  #widget-editor #widget-editor-definition .widget-definition-grid { grid-template-columns: minmax(0, 1fr); }
+  #widget-editor #widget-template-field { grid-template-columns: minmax(0, 1fr); }
 }
 @media (min-width: 840px) {
   #widget-editor #widget-template-field { grid-template-columns: minmax(0, 1fr) max-content max-content; }
@@ -1248,6 +1249,15 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #save-template-from-widget { inline-size: 100%; }
 @media (max-width: 780px), (pointer: coarse) {
   :is(#load-widget-template, #save-template-from-widget) { min-height: 44px; }
+}
+#widget-editor #widget-quick-source {
+  min-inline-size: 0; grid-template-columns: minmax(0, 1fr);
+}
+@container widget-editor (min-width: 520px) {
+  #widget-editor #widget-quick-source { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #widget-quick-source .workspace-composer-field:has(#widget-published-key) {
+    grid-template-columns: min(152px, 65%) minmax(0, 1fr);
+  }
 }
 #widget-quick-source-note { color: var(--muted); margin: 0 0 var(--space-2); }
 #widget-appearance-preview {

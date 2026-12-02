@@ -1981,15 +1981,29 @@ test("Templates lists the same built-in choices shown in desktop Settings", asyn
   const editor = page.getByRole("dialog", { name: "Edit template", exact: true });
   await actions.getByRole("button", { name: "Edit template", exact: true }).press("Enter");
   assert.equal(await editor.getByLabel("Widget name").inputValue(), "Cargo Test");
+  for (const [left, right] of [
+    ["Executable", "Published status key"], ["Refresh seconds", "Output"],
+  ]) {
+    const first = await editor.getByLabel(left, { exact: true }).boundingBox();
+    const second = await editor.getByLabel(right, { exact: true }).boundingBox();
+    assert(first.x < second.x && Math.abs(first.y - second.y) < 1, `${left} and ${right} should share a row`);
+  }
+  const caption = editor.getByLabel("Published status key", { exact: true }).locator("..").getByText("Published status key");
+  assert(await caption.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getClientRects().length === 1;
+  }), "The published status key caption should fit on one line");
   await editor.getByRole("button", { name: "Back to Settings", exact: true }).click();
   assert(await cargo.evaluate((choice) => choice === document.activeElement));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   await choices.getByRole("button", { name: "Git Worktree", exact: true }).click();
   if (capture) {
     await settings.screenshot({ path: join(capture, "browser-widget-templates.png") });
-    await actions.getByRole("button", { name: "Edit template", exact: true }).click();
-    await editor.getByRole("button", { name: "Save template", exact: true }).waitFor();
-    await editor.screenshot({ path: join(capture, "browser-template-editor.png") });
+    await library.getByRole("button", { name: "New template", exact: true }).click();
+    const draft = page.getByRole("dialog", { name: "New template", exact: true });
+    await draft.getByLabel("Widget name").waitFor();
+    await draft.screenshot({ path: join(capture, "browser-template-editor.png") });
   }
 });
 
@@ -5018,6 +5032,8 @@ test("the widget Definition form aligns captions on wide screens and groups temp
 
   const executable = editor.getByRole("textbox", { name: "Executable", exact: true });
   const published = editor.getByRole("textbox", { name: "Published status key", exact: true });
+  assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  await page.setViewportSize({ width: 816, height: 720 });
   assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
   await page.setViewportSize({ width: 744, height: 720 });
   assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);

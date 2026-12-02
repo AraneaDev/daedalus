@@ -691,7 +691,7 @@ settings_control "Templates" activate
 settings_control "Git Worktree"
 settings_control "Use template"
 capture_settings widget-templates 852
-settings_control "Edit template" activate
+settings_control "New template" activate
 settings_control "Save template"
 capture_settings template-editor 852
 settings_control "Back to Settings" activate
