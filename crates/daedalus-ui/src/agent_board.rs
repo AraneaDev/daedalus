@@ -202,6 +202,28 @@ impl AgentBoard {
         self.pending.is_none().then_some(request)
     }
 
+    pub fn participant_removal_blocker(&self, name: &str) -> Option<ParticipantRemovalBlocker> {
+        if self
+            .plans
+            .board
+            .as_ref()
+            .and_then(|board| board.active.as_ref())
+            .is_some_and(|plan| plan.lead == name || plan.team.iter().any(|member| member == name))
+        {
+            Some(ParticipantRemovalBlocker::ActiveGoal)
+        } else if self.snapshot.as_ref().is_some_and(|board| {
+            board
+                .tasks
+                .iter()
+                .chain(&board.proposals)
+                .any(|task| task.to == name)
+        }) {
+            Some(ParticipantRemovalBlocker::Assignments)
+        } else {
+            None
+        }
+    }
+
     pub fn focus_anchors_page(&self) -> bool {
         matches!(
             self.focused,
@@ -250,6 +272,23 @@ impl AgentBoard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticipantRemovalBlocker {
+    ActiveGoal,
+    Assignments,
+}
+
+impl ParticipantRemovalBlocker {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ActiveGoal => "Close the active goal before removing this participant.",
+            Self::Assignments => {
+                "Finish or cancel this participant’s assignments before removing them."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appearance {
     Title,
     EditorTitle,
@@ -258,6 +297,7 @@ pub enum Appearance {
     Section,
     Context,
     Explanation,
+    DisabledRemove(ParticipantRemovalBlocker),
     InboxMeta,
     MessageBody,
     Card,
@@ -592,12 +632,6 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
 const PARTICIPANT_ACTION_SPAN: f32 = 152.;
 
 fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
-    let active_goal = state
-        .agent_board
-        .plans
-        .board
-        .as_ref()
-        .and_then(|board| board.active.as_ref());
     let mut rows = vec![
         vec![label("Approval policy", Appearance::Section)],
         [ApprovalMode::RequireApproval, ApprovalMode::AutoStart]
@@ -667,28 +701,25 @@ fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
                 Action::Edit(EditorKind::Reconnect(member.name.clone())),
             ));
         }
-        let removal_blocker = if active_goal
-            .is_some_and(|plan| plan.lead == member.name || plan.team.contains(&member.name))
-        {
-            Some("Close the active goal before removing this participant.")
-        } else if assignments > 0 {
-            Some("Finish or cancel this participant’s assignments before removing them.")
+        let removal_blocker = state.agent_board.participant_removal_blocker(&member.name);
+        actions.push(if let Some(blocker) = removal_blocker {
+            label(
+                format!("Remove participant {}", member.name),
+                Appearance::DisabledRemove(blocker),
+            )
         } else {
-            None
-        };
-        if removal_blocker.is_none() {
-            actions.push(button(
+            button(
                 "Leave participant",
                 Action::Request(Request::Leave {
                     name: member.name.clone(),
                 }),
-            ));
-        }
+            )
+        });
         while !actions.is_empty() {
             rows.push(actions.drain(..actions.len().min(columns)).collect());
         }
-        if let Some(reason) = removal_blocker {
-            rows.push(vec![label(reason, Appearance::Explanation)]);
+        if let Some(blocker) = removal_blocker {
+            rows.push(vec![label(blocker.message(), Appearance::Explanation)]);
         }
     }
     rows
@@ -1804,17 +1835,21 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             && panel.editor.is_none()
             && panel.plans.view.is_none()
             && matches!(
-                line.first().and_then(|cell| cell.2.as_ref()),
-                Some(
-                    Action::Mode(_)
-                        | Action::Request(Request::List)
-                        | Action::Inbox(_)
-                        | Action::ParticipantTasks(_)
-                        | Action::Lead(_)
-                        | Action::Focus(_)
-                        | Action::Edit(EditorKind::Reconnect(_))
-                        | Action::Request(Request::Leave { .. })
-                )
+                line.first(),
+                Some((_, Appearance::DisabledRemove(_), _))
+                    | Some((
+                        _,
+                        _,
+                        Some(
+                            Action::Mode(_)
+                                | Action::Request(Request::List | Request::Leave { .. })
+                                | Action::Inbox(_)
+                                | Action::ParticipantTasks(_)
+                                | Action::Lead(_)
+                                | Action::Focus(_)
+                                | Action::Edit(EditorKind::Reconnect(_))
+                        )
+                    ))
             )
         {
             span.min(line.len() as f32 * PARTICIPANT_ACTION_SPAN * scale)

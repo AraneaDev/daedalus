@@ -241,6 +241,10 @@ pub(super) fn collect_prepared_quads(
                     theme.border_focused.with_alpha(0.45)
                 },
             ),
+            Appearance::DisabledRemove(_) => (
+                theme.bg_header.with_alpha(0.64),
+                theme.border_unfocused.with_alpha(0.64),
+            ),
             Appearance::Button | Appearance::Input => (
                 theme.bg_header,
                 if focused {

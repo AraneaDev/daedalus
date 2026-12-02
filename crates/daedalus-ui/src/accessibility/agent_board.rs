@@ -105,7 +105,9 @@ pub(super) fn append(
             let mut child = named(
                 if is_outcome {
                     Role::RadioButton
-                } else if item.action.is_some() {
+                } else if item.action.is_some()
+                    || matches!(item.appearance, Appearance::DisabledRemove(_))
+                {
                     Role::Button
                 } else if matches!(
                     item.appearance,
@@ -121,6 +123,10 @@ pub(super) fn append(
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.rect));
+            if let Appearance::DisabledRemove(blocker) = item.appearance {
+                child.set_disabled();
+                child.set_description(blocker.message());
+            }
             if let Some(action) = &item.action {
                 if *action == Action::CheckBoard
                     && (!state.agent_board.can_refresh_board()

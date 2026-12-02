@@ -86,6 +86,7 @@ impl TextRenderer {
             Appearance::Section => (14., theme.text_primary, false),
             Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
             Appearance::Explanation => (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false),
+            Appearance::DisabledRemove(_) => (13., theme.text_primary.with_alpha(0.64), false),
             Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
@@ -152,6 +153,19 @@ impl TextRenderer {
                 return;
             }
         }
+        if matches!(item.action, Some(Action::Request(Request::Leave { .. })))
+            || matches!(item.appearance, Appearance::DisabledRemove(_))
+        {
+            self.board_editor_label(
+                ChromeLineSpec {
+                    text: "Remove",
+                    ..spec
+                },
+                WorkbenchIcon::Close,
+                true,
+            );
+            return;
+        }
         match item.action {
             Some(Action::Tab(_)) if board_width <= 460. * s => self.push_chrome_button(spec),
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
@@ -180,16 +194,6 @@ impl TextRenderer {
                 WorkbenchIcon::Refresh,
                 true,
             ),
-            Some(Action::Request(Request::Leave { .. })) => {
-                self.board_editor_label(
-                    ChromeLineSpec {
-                        text: "Remove",
-                        ..spec
-                    },
-                    WorkbenchIcon::Close,
-                    true,
-                );
-            }
             Some(Action::CheckBoard) if rect.width < 60. * s => {
                 let size = (14. * s).min(rect.width).min(rect.height);
                 self.workspace_glyph(

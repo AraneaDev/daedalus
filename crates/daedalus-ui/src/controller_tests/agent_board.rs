@@ -2952,6 +2952,43 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
             .iter()
             .any(|item| item.label == "Close the active goal before removing this participant.")
     );
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: (1450, 840).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1450.,
+        840.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (_, remove) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Remove participant builder"))
+        .expect("the blocked removal control stays visible");
+    assert_eq!(remove.role(), accesskit::Role::Button);
+    assert!(remove.is_disabled());
+    assert!(!remove.supports_action(accesskit::Action::Click));
+    assert!(!remove.supports_action(accesskit::Action::Focus));
+    assert_eq!(
+        remove.description(),
+        Some("Close the active goal before removing this participant.")
+    );
+    w.app.activate_agent_board(leave.clone());
+    assert!(
+        w.idle(),
+        "a previously available removal must stay local when blocked"
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Participants))
+    );
     w.app.state.agent_board.plans.board.as_mut().unwrap().active = None;
     assert!(
         rendered_board(&w)

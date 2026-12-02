@@ -134,6 +134,19 @@ impl DaedalusApp {
         {
             return;
         }
+        if let Request::Leave { name } = &request
+            && let Some(blocker) = panel.participant_removal_blocker(name)
+        {
+            panel.error = Some(blocker.message().into());
+            if panel.tab == Tab::Participants
+                && panel.editor.is_none()
+                && panel.plans.view.is_none()
+            {
+                panel.focused = Some(Action::Tab(Tab::Participants));
+            }
+            self.request_redraw();
+            return;
+        }
         if panel.pending.is_some() {
             if request != Request::Board {
                 if panel.deferred.is_none() {
