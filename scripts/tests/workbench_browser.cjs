@@ -78,7 +78,7 @@ async function main() {
     assert.equal(vectorResponse.status(), 200);
     assert.equal(vectorResponse.headers()["content-type"], "image/svg+xml; charset=utf-8");
     assert.deepEqual(await vectorResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.svg")));
-    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings", "check", "save", "refresh",
+    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings", "launch", "check", "save", "refresh",
       "agent-claude", "agent-codex", "agent-agy", "agent-shell"]) {
       const path = `/workbench-icons/${icon}.svg`;
       const response = await page.request.get(new URL(path, launchUrl).href);
@@ -319,21 +319,24 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const before = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(before.document.name, "Saved from browser");
 
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const heading = settings.getByRole("heading", { name: "Launch presets", exact: true });
+  assert(await heading.evaluate((node) => {
+    const icon = getComputedStyle(node, "::before");
+    return icon.content === '""' && parseFloat(icon.width) > 0 &&
+      icon.maskImage.includes("/workbench-icons/launch.svg");
+  }), "Launch presets should render the shared launch icon beside its heading");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
-    await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
-    const heading = settings.getByRole("heading", { name: "Launch presets", exact: true });
-    assert(await heading.evaluate((node) =>
-      getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/launch.svg")));
     await settings.getByRole("button", { name: "Add command", exact: true }).click();
     await settings.getByRole("textbox", { name: "Assignment name", exact: true }).fill("Unit tests");
     await settings.getByRole("textbox", { name: "Executable", exact: true }).fill("cargo");
     await settings.getByRole("button", { name: "Add argument", exact: true }).click();
     await settings.getByRole("textbox", { name: "Argument 1", exact: true }).fill("test");
     await settings.screenshot({ path: join(capture, "browser-launch-presets.png") });
-    await settings.getByRole("button", { name: "Close", exact: true }).click();
-    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   }
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
