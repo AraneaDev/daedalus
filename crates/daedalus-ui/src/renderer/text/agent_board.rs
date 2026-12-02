@@ -127,12 +127,12 @@ impl TextRenderer {
         }
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
-            Some(Action::RecipientPicker(_)) => {
+            Some(Action::ParticipantPicker(field, _)) => {
                 let expanded = state
                     .agent_board
                     .editor
                     .as_ref()
-                    .is_some_and(|editor| editor.recipient_picker_open);
+                    .is_some_and(|editor| editor.open_participant_picker == Some(field));
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp
                 } else {
@@ -146,11 +146,12 @@ impl TextRenderer {
                     size,
                     theme.text_muted,
                 );
-                let value = item
+                let caption = field.picker_label();
+                let (_, value) = item
                     .label
-                    .strip_prefix("Recipient · ")
-                    .unwrap_or(&item.label);
-                self.board_field_text(spec, "Recipient", value, size + padding, theme);
+                    .split_once(" · ")
+                    .unwrap_or((caption, &item.label));
+                self.board_field_text(spec, caption, value, size + padding, theme);
             }
             Some(Action::Field(field, session)) => {
                 if let Some(editor) = state
@@ -168,7 +169,7 @@ impl TextRenderer {
                     self.push_chrome_line(spec);
                 }
             }
-            Some(Action::TaskDetails(_) | Action::SelectRecipient(..)) | None => {
+            Some(Action::TaskDetails(_) | Action::SelectParticipant(..)) | None => {
                 self.push_chrome_line(spec)
             }
             Some(_) => self.push_chrome_button(spec),
@@ -376,7 +377,7 @@ mod tests {
             for (index, (label, action, appearance)) in [
                 (
                     "Recipient · worker",
-                    Action::RecipientPicker(session),
+                    Action::ParticipantPicker(Field::To, session),
                     Appearance::Button,
                 ),
                 (

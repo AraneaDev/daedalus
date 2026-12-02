@@ -46,8 +46,8 @@ pub enum Action {
     Field(Field, Uuid),
     SetField(Field, Uuid, String),
     SetOutcome(Outcome),
-    RecipientPicker(Uuid),
-    SelectRecipient(Uuid, String),
+    ParticipantPicker(Field, Uuid),
+    SelectParticipant(Field, Uuid, String),
     Submit,
     CancelEdit,
     Inbox(String),
@@ -894,12 +894,12 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
     rows
 }
 
-fn append_recipient_choices(rows: &mut Rows, editor: &Editor, board: &Board) {
-    for member in editor.kind.recipients(board) {
+fn append_participant_choices(rows: &mut Rows, editor: &Editor, board: &Board, field: Field) {
+    for member in editor.kind.participants(field, board) {
         rows.push(vec![control(
             member.name.clone(),
-            Action::SelectRecipient(editor.session, member.name.clone()),
-            if editor.value(Field::To) == member.name {
+            Action::SelectParticipant(field, editor.session, member.name.clone()),
+            if editor.value(field) == member.name {
                 Appearance::Selected
             } else {
                 Appearance::Button
@@ -979,21 +979,21 @@ fn editor_rows(
             width,
         );
     }
-    for field in editor.fields() {
-        let recipient = *field == Field::To && editor.kind.has_recipient_picker();
-        if recipient {
-            let name = editor.value(Field::To);
+    for &field in editor.fields() {
+        let picker = editor.kind.has_participant_picker(field);
+        if picker {
+            let name = editor.value(field);
             let dispatch = editor.kind == EditorKind::Dispatch;
             let selection = if name.is_empty() {
-                if dispatch {
-                    "Choose an online recipient"
-                } else {
-                    "Choose a recipient"
+                match (field, dispatch) {
+                    (Field::From, _) => "Choose a sender",
+                    (_, true) => "Choose an online recipient",
+                    _ => "Choose a recipient",
                 }
                 .into()
             } else if editor
                 .kind
-                .recipients(board)
+                .participants(field, board)
                 .any(|member| member.name == name)
             {
                 name.to_owned()
@@ -1001,17 +1001,17 @@ fn editor_rows(
                 format!("{name} · unavailable")
             };
             rows.push(vec![button(
-                format!("Recipient · {selection}"),
-                Action::RecipientPicker(editor.session),
+                format!("{} · {selection}", field.picker_label()),
+                Action::ParticipantPicker(field, editor.session),
             )]);
-            if !editor.recipient_picker_open {
+            if editor.open_participant_picker != Some(field) {
                 continue;
             }
             if dispatch {
-                append_recipient_choices(&mut rows, editor, board);
+                append_participant_choices(&mut rows, editor, board, field);
             }
         }
-        let value = editor.value(*field);
+        let value = editor.value(field);
         let text = if value.is_empty() {
             field.label().into()
         } else {
@@ -1019,11 +1019,11 @@ fn editor_rows(
         };
         rows.push(vec![control(
             text,
-            Action::Field(*field, editor.session),
+            Action::Field(field, editor.session),
             Appearance::Input,
         )]);
-        if recipient && editor.kind == EditorKind::Message {
-            append_recipient_choices(&mut rows, editor, board);
+        if picker && editor.kind == EditorKind::Message {
+            append_participant_choices(&mut rows, editor, board, field);
         }
     }
     if matches!(editor.kind, EditorKind::Finish { .. }) {
@@ -1312,19 +1312,30 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     }
     let max_first = len.saturating_sub(visible);
     let mut first = panel.first.min(max_first);
-    let expanded_recipient = panel
+    let expanded_picker = panel
         .editor
         .as_ref()
-        .is_some_and(|editor| editor.recipient_picker_open);
-    if matches!(
-        panel.focused,
-        Some(Action::Attention(_) | Action::RecipientPicker(_) | Action::SelectRecipient(..))
-    ) && let Some(row) = rows.iter().position(|line| {
-        line.iter()
-            .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
-    }) {
-        let show_next =
-            expanded_recipient && matches!(panel.focused, Some(Action::RecipientPicker(_)));
+        .and_then(|editor| editor.open_participant_picker);
+    let manual_picker_field_focused = matches!(
+        panel.focused, Some(Action::Field(field, _)) if Some(field) == expanded_picker
+    );
+    if (manual_picker_field_focused
+        || matches!(
+            panel.focused,
+            Some(
+                Action::Attention(_)
+                    | Action::ParticipantPicker(..)
+                    | Action::SelectParticipant(..)
+            )
+        ))
+        && let Some(row) = rows.iter().position(|line| {
+            line.iter()
+                .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
+        })
+    {
+        let show_next = matches!(
+            panel.focused, Some(Action::ParticipantPicker(field, _)) if Some(field) == expanded_picker
+        );
         first = first.clamp(
             row.saturating_sub(visible.saturating_sub(1 + usize::from(show_next))),
             row,

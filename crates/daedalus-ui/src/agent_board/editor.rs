@@ -58,16 +58,26 @@ impl EditorKind {
         }
     }
 
-    pub fn has_recipient_picker(&self) -> bool {
-        matches!(self, Self::Dispatch | Self::Message)
+    pub fn has_participant_picker(&self, field: Field) -> bool {
+        matches!(
+            (self, field),
+            (Self::Dispatch, Field::To) | (Self::Message, Field::From | Field::To)
+        )
     }
 
-    pub fn recipients<'a>(&self, board: &'a Board) -> impl Iterator<Item = &'a Participant> {
-        board.participants.iter().filter(move |member| match self {
-            Self::Dispatch => member.online,
-            Self::Message => true,
-            _ => false,
-        })
+    pub fn participants<'a>(
+        &self,
+        field: Field,
+        board: &'a Board,
+    ) -> impl Iterator<Item = &'a Participant> {
+        board
+            .participants
+            .iter()
+            .filter(move |member| match (self, field) {
+                (Self::Dispatch, Field::To) | (Self::Message, Field::From) => member.online,
+                (Self::Message, Field::To) => true,
+                _ => false,
+            })
     }
 
     pub fn title(&self) -> &'static str {
@@ -113,6 +123,14 @@ impl Field {
             Self::Result => "Result",
             Self::Note => "Revision note",
             Self::Reason => "Cancellation reason",
+        }
+    }
+
+    pub fn picker_label(self) -> &'static str {
+        if self == Self::To {
+            "Recipient"
+        } else {
+            self.label()
         }
     }
 
@@ -171,7 +189,7 @@ pub struct Editor {
     pub mode: ApprovalMode,
     pub brief: Option<Task>,
     pub context: Option<String>,
-    pub recipient_picker_open: bool,
+    pub open_participant_picker: Option<Field>,
     original_artifacts: Option<Vec<String>>,
     preview_lines_from_end: [usize; 10],
     select_all: bool,
@@ -181,10 +199,17 @@ pub struct Editor {
 impl Editor {
     pub fn new(kind: EditorKind, board: &Board) -> Self {
         let mut values = std::array::from_fn(|_| String::new());
-        if kind.has_recipient_picker() {
+        if kind.has_participant_picker(Field::To) {
             values[Field::From.slot()] = board
                 .orchestrator
-                .clone()
+                .as_ref()
+                .filter(|name| {
+                    kind != EditorKind::Message
+                        || kind
+                            .participants(Field::From, board)
+                            .any(|member| &member.name == *name)
+                })
+                .cloned()
                 .or_else(|| {
                     board
                         .participants
@@ -195,7 +220,7 @@ impl Editor {
                 .unwrap_or_default();
             let from = &values[Field::From.slot()];
             values[Field::To.slot()] = kind
-                .recipients(board)
+                .participants(Field::To, board)
                 .find(|member| &member.name != from)
                 .map(|member| member.name.clone())
                 .unwrap_or_default();
@@ -217,7 +242,7 @@ impl Editor {
                 _ => None,
             },
             context: None,
-            recipient_picker_open: false,
+            open_participant_picker: None,
             original_artifacts: None,
             preview_lines_from_end: [0; 10],
             select_all: true,

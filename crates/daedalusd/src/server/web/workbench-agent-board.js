@@ -959,7 +959,9 @@ function openReconnect(view, entry) {
 on("send-agent-message", "click", () => {
   const view = boardView;
   openBoardOperation(view, "Send a message", "Send message", "agent.send", (fields) => {
-    requiredSelect(fields, "message-from", "From", participantOptions(onlineMembers(view)), view.state.orchestrator);
+    const senders = onlineMembers(view);
+    const sender = senders.find(({ name }) => name === view.state.orchestrator) ?? senders[0];
+    requiredSelect(fields, "message-from", "From", participantOptions(senders), sender?.name);
     requiredSelect(fields, "message-recipient", "Recipient", participantOptions(boardParticipants(view)), view.inboxSelection);
     requiredText(fields, "message-text", "Message", 4096);
   }, () => {

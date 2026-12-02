@@ -140,14 +140,14 @@ pub(super) fn append(
                 }
                 child.add_action(AccessAction::Focus);
                 match action {
-                    Action::RecipientPicker(session) => {
+                    Action::ParticipantPicker(field, session) => {
                         if let Some(editor) = state
                             .agent_board
                             .editor
                             .as_ref()
                             .filter(|editor| editor.session == *session)
                         {
-                            child.set_expanded(editor.recipient_picker_open);
+                            child.set_expanded(editor.open_participant_picker == Some(*field));
                         }
                     }
                     Action::Lead(name)

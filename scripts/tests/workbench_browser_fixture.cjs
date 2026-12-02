@@ -7676,6 +7676,43 @@ test("Agent Board approval policy buttons do not overwrite a changed baseline", 
   assert(await direct.evaluate((node) => node === document.activeElement));
 });
 
+test("Agent Board starts messages with an online sender and preserves stale choices", async (t) => {
+  const panes = [...userWorkspace.panes, { ...userWorkspace.panes[0], id: replacementPane }]
+    .map((pane) => ({ ...pane, role: "agent" }));
+  const { page, state, calls } = await start(t, { ...userWorkspace, panes });
+  state.board.orchestrator = "away";
+  state.board.participants = [
+    { name: "away", pane: fixture.pane, online: false },
+    { name: "lead", pane: secondPane, online: true },
+    { name: "builder", pane: replacementPane, online: true },
+  ];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Inbox", exact: true }).click();
+  await board.getByRole("button", { name: "Send a message", exact: true }).click();
+  const draft = board.getByRole("region", { name: "Send a message", exact: true });
+  const sender = draft.getByLabel("From", { exact: true });
+  const message = draft.getByLabel("Message", { exact: true });
+  assert.equal(await sender.inputValue(), "lead");
+  await draft.getByLabel("Recipient", { exact: true }).selectOption("away");
+  await message.fill("Please check the logs");
+  state.board.participants[1].online = false;
+  await refreshAttentionFixture(page);
+  await sender.getByRole("option", { name: "lead · unavailable" }).waitFor({ state: "attached" });
+  assert.equal(await sender.inputValue(), "lead");
+  assert.equal(await message.inputValue(), "Please check the logs");
+  const submit = draft.getByRole("button", { name: "Send message", exact: true });
+  await submit.click();
+  await draft.getByText("Choose an online sender and a registered recipient.").waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.send"));
+  await sender.selectOption("builder");
+  await submit.click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.send"));
+  assert.deepEqual(calls.find(({ request }) => request.action === "agent.send").request, {
+    action: "agent.send", workspace_id: fixture.workspace, from: "builder", to: "away", text: "Please check the logs",
+  });
+});
+
 test("Agent Board permits custom registration and reads persisted inbox and timeline events", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls } = await start(t, workspace);

@@ -301,15 +301,15 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
     press(&mut w, NamedKey::ArrowDown);
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::SelectRecipient(session, "lead".into()))
+        Some(Action::SelectParticipant(Field::To, session, "lead".into()))
     );
     press(&mut w, NamedKey::Enter);
     let editor = w.app.state.agent_board.editor.as_ref().unwrap();
     assert_eq!(editor.value(Field::To), "lead");
-    assert!(!editor.recipient_picker_open);
+    assert_eq!(editor.open_participant_picker, None);
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::RecipientPicker(session))
+        Some(Action::ParticipantPicker(Field::To, session))
     );
     let late_option = ActionRequest {
         action: AccessAction::Click,
@@ -334,8 +334,11 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         .unwrap()
         .participants[1]
         .online = false;
-    w.app
-        .activate_agent_board(Action::SelectRecipient(session, "builder".into()));
+    w.app.activate_agent_board(Action::SelectParticipant(
+        Field::To,
+        session,
+        "builder".into(),
+    ));
     assert!(
         w.app
             .state
@@ -343,7 +346,8 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
             .editor
             .as_ref()
             .unwrap()
-            .recipient_picker_open
+            .open_participant_picker
+            == Some(Field::To)
     );
     press(&mut w, NamedKey::Escape);
     assert!(
@@ -357,7 +361,7 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
     );
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::RecipientPicker(session))
+        Some(Action::ParticipantPicker(Field::To, session))
     );
 
     w.app.state.agent_board.snapshot = online_snapshot;
@@ -466,7 +470,7 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
 }
 
 #[test]
-fn message_recipient_picker_accepts_registered_offline_participants() {
+fn message_pickers_offer_online_senders_and_registered_recipients() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::{EditorKind, Field};
 
@@ -478,15 +482,20 @@ fn message_recipient_picker_accepts_registered_offline_participants() {
         &mut w,
         id,
         Board {
-            orchestrator: Some("lead".into()),
-            participants: [("lead", true), ("builder", true), ("worker", false)]
-                .into_iter()
-                .map(|(name, online)| Participant {
-                    name: name.into(),
-                    pane: PaneId::new(),
-                    online,
-                })
-                .collect(),
+            orchestrator: Some("away".into()),
+            participants: [
+                ("away", false),
+                ("lead", true),
+                ("builder", true),
+                ("worker", false),
+            ]
+            .into_iter()
+            .map(|(name, online)| Participant {
+                name: name.into(),
+                pane: PaneId::new(),
+                online,
+            })
+            .collect(),
             ..Default::default()
         },
     );
@@ -504,12 +513,92 @@ fn message_recipient_picker_accepts_registered_offline_participants() {
             .value(Field::To),
         "worker"
     );
-    let picker = Action::RecipientPicker(session);
-    let worker = Action::SelectRecipient(session, "worker".into());
     assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Field(Field::From, session))
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::From),
+        "lead"
     );
+    let from = Action::ParticipantPicker(Field::From, session);
+    let picker = Action::ParticipantPicker(Field::To, session);
+    let builder = Action::SelectParticipant(Field::From, session, "builder".into());
+    let worker = Action::SelectParticipant(Field::To, session, "worker".into());
+    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
+    w.app.activate_agent_board(from.clone());
+    let manual_from = Action::Field(Field::From, session);
+    let compact = |w: &Workbench| {
+        daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., 440., 176.),
+            1.,
+        )
+    };
+    assert!(
+        compact(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&manual_from))
+    );
+    w.app.activate_agent_board(manual_from.clone());
+    assert!(
+        compact(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&manual_from))
+    );
+    assert!(w.app.agent_board_text("lead"));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::From),
+        "lead"
+    );
+    let board = rendered_board(&w);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(builder.clone()))
+    );
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Field(Field::From, session)))
+    );
+    assert!(!board.items.iter().any(|item| matches!(
+        &item.action, Some(Action::SelectParticipant(Field::From, _, name)) if name == "away" || name == "worker"
+    )));
+    w.app.activate_agent_board(builder);
+    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
+    w.app
+        .state
+        .agent_board
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .participants[2]
+        .online = false;
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "From · builder · unavailable")
+    );
+    w.app.activate_agent_board(from);
+    w.app.activate_agent_board(Action::SelectParticipant(
+        Field::From,
+        session,
+        "lead".into(),
+    ));
     assert!(
         rendered_board(&w)
             .items
@@ -517,6 +606,21 @@ fn message_recipient_picker_accepts_registered_offline_participants() {
             .any(|item| item.action == Some(picker.clone()))
     );
     w.app.activate_agent_board(picker.clone());
+    w.app.activate_agent_board(Action::SelectParticipant(
+        Field::From,
+        session,
+        "lead".into(),
+    ));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .open_participant_picker,
+        Some(Field::To)
+    );
     let board = rendered_board(&w);
     assert!(
         board
@@ -1766,7 +1870,7 @@ fn compact_accessible_dispatch_shows_its_validation_error() {
         .activate_agent_board(Action::Edit(EditorKind::Dispatch));
     assert!(matches!(
         w.app.state.agent_board.focused,
-        Some(Action::RecipientPicker(_))
+        Some(Action::ParticipantPicker(_, _))
     ));
 
     let metrics = ViewportMetrics {

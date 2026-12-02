@@ -359,7 +359,7 @@ impl DaedalusApp {
                 && let Some(board) = &panel.snapshot
             {
                 let editor = Editor::follow_up(board, Some(&task), None);
-                panel.focused = Some(Action::RecipientPicker(editor.session));
+                panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
                 panel.editor = Some(editor);
                 panel.first = 0;
             }
@@ -406,8 +406,8 @@ impl DaedalusApp {
                 action,
                 Action::Field(..)
                     | Action::SetField(..)
-                    | Action::RecipientPicker(_)
-                    | Action::SelectRecipient(..)
+                    | Action::ParticipantPicker(..)
+                    | Action::SelectParticipant(..)
                     | Action::SetOutcome(_)
             )
         {
@@ -514,19 +514,23 @@ impl DaedalusApp {
                         && let Some(name) = panel.inbox_member.as_ref()
                         && editor
                             .kind
-                            .recipients(snapshot)
+                            .participants(Field::To, snapshot)
                             .any(|member| &member.name == name)
                     {
                         editor.set_value(Field::To, name.clone());
                         editor.select_all();
                     }
-                    panel.focused = if editor.kind == EditorKind::Dispatch {
-                        Some(Action::RecipientPicker(editor.session))
-                    } else {
-                        editor
+                    panel.focused = match editor.kind {
+                        EditorKind::Dispatch => {
+                            Some(Action::ParticipantPicker(Field::To, editor.session))
+                        }
+                        EditorKind::Message => {
+                            Some(Action::ParticipantPicker(Field::From, editor.session))
+                        }
+                        _ => editor
                             .fields()
                             .first()
-                            .map(|field| Action::Field(*field, editor.session))
+                            .map(|field| Action::Field(*field, editor.session)),
                     };
                     panel.editor = Some(editor);
                     panel.first = 0;
@@ -594,28 +598,27 @@ impl DaedalusApp {
             {
                 self.submit_plan_editor();
             }
-            Action::RecipientPicker(session) => {
+            Action::ParticipantPicker(field, session) => {
                 if let Some(editor) = panel.editor.as_mut().filter(|editor| {
-                    editor.session == session && editor.kind.has_recipient_picker()
+                    editor.session == session && editor.kind.has_participant_picker(field)
                 }) {
-                    editor.recipient_picker_open = !editor.recipient_picker_open;
-                    panel.focused = Some(Action::RecipientPicker(session));
+                    editor.open_participant_picker =
+                        (editor.open_participant_picker != Some(field)).then_some(field);
+                    panel.focused = Some(Action::ParticipantPicker(field, session));
                 }
             }
-            Action::SelectRecipient(session, name) => {
+            Action::SelectParticipant(field, session, name) => {
                 if let Some(editor) = panel.editor.as_mut().filter(|editor| {
-                    editor.session == session
-                        && editor.kind.has_recipient_picker()
-                        && editor.recipient_picker_open
+                    editor.session == session && editor.open_participant_picker == Some(field)
                 }) && panel.snapshot.as_ref().is_some_and(|board| {
                     editor
                         .kind
-                        .recipients(board)
+                        .participants(field, board)
                         .any(|member| member.name == name)
                 }) {
-                    editor.set_value(Field::To, name);
-                    editor.recipient_picker_open = false;
-                    panel.focused = Some(Action::RecipientPicker(session));
+                    editor.set_value(field, name);
+                    editor.open_participant_picker = None;
+                    panel.focused = Some(Action::ParticipantPicker(field, session));
                 }
             }
             Action::Submit => {
@@ -639,9 +642,9 @@ impl DaedalusApp {
                             editor.error = Some(error);
                             if matches!(
                                 panel.focused,
-                                Some(Action::RecipientPicker(_) | Action::SelectRecipient(..))
+                                Some(Action::ParticipantPicker(..) | Action::SelectParticipant(..))
                             ) {
-                                // The recipient focus would scroll back past the error.
+                                // Picker focus would scroll back past the error.
                                 panel.focused = Some(Action::Submit);
                             }
                             panel.first = usize::MAX;
@@ -742,8 +745,10 @@ impl DaedalusApp {
         if *key == Key::Named(NamedKey::Escape) {
             let panel = &self.state.agent_board;
             self.activate_agent_board(if let Some(editor) = panel.editor.as_ref() {
-                if editor.recipient_picker_open && !panel.editor_submitting() {
-                    Action::RecipientPicker(editor.session)
+                if let Some(field) = editor.open_participant_picker
+                    && !panel.editor_submitting()
+                {
+                    Action::ParticipantPicker(field, editor.session)
                 } else {
                     Action::CancelEdit
                 }
@@ -845,7 +850,7 @@ impl DaedalusApp {
             return true;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
-            && self.move_recipient_focus(&current, *direction == NamedKey::ArrowDown)
+            && self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
         {
             return true;
         }
@@ -863,9 +868,10 @@ impl DaedalusApp {
         true
     }
 
-    fn move_recipient_focus(&mut self, current: &Action, forward: bool) -> bool {
-        let session = match current {
-            Action::RecipientPicker(session) | Action::SelectRecipient(session, _) => *session,
+    fn move_participant_focus(&mut self, current: &Action, forward: bool) -> bool {
+        let (field, session) = match current {
+            Action::ParticipantPicker(field, session)
+            | Action::SelectParticipant(field, session, _) => (*field, *session),
             _ => return false,
         };
         let panel = &self.state.agent_board;
@@ -875,18 +881,20 @@ impl DaedalusApp {
         if editor.session != session {
             return false;
         }
-        if !editor.recipient_picker_open {
-            if forward {
-                self.activate_agent_board(Action::RecipientPicker(session));
+        let picker = Action::ParticipantPicker(field, session);
+        if editor.open_participant_picker != Some(field) {
+            if !forward || current != &picker {
+                return false;
             }
+            self.activate_agent_board(picker);
             return true;
         }
-        let choices: Vec<_> = std::iter::once(Action::RecipientPicker(session))
+        let choices: Vec<_> = std::iter::once(picker)
             .chain(
                 editor
                     .kind
-                    .recipients(snapshot)
-                    .map(|member| Action::SelectRecipient(session, member.name.clone())),
+                    .participants(field, snapshot)
+                    .map(|member| Action::SelectParticipant(field, session, member.name.clone())),
             )
             .collect();
         let index = choices
