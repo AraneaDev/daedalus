@@ -96,12 +96,23 @@ impl Field {
             Self::To => "To",
             Self::Goal => "Goal",
             Self::DoneWhen => "Done when",
-            Self::Artifacts => "Artifacts (comma-separated)",
+            Self::Artifacts => "Artifact references, one per line",
             Self::Message => "Message",
             Self::Result => "Result",
             Self::Note => "Revision note",
             Self::Reason => "Cancellation reason",
         }
+    }
+
+    pub fn filter_input(self, raw: &str) -> Option<String> {
+        if self != Self::Artifacts {
+            return crate::input::filter_modal_text(raw, true);
+        }
+        let text: String = normalize_artifact_lines(raw)
+            .chars()
+            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+            .collect();
+        (!text.is_empty()).then_some(text)
     }
 
     fn slot(self) -> usize {
@@ -137,6 +148,7 @@ pub struct Editor {
     pub context: Option<String>,
     pub recipient_picker_open: bool,
     original_artifacts: Option<Vec<String>>,
+    pub artifact_lines_from_end: usize,
     select_all: bool,
     pub error: Option<String>,
 }
@@ -185,6 +197,7 @@ impl Editor {
             context: None,
             recipient_picker_open: false,
             original_artifacts: None,
+            artifact_lines_from_end: 0,
             select_all: true,
             error: None,
         }
@@ -218,7 +231,10 @@ impl Editor {
         if let Some(task) = task {
             editor.set_value(Field::Goal, task.goal.clone());
             editor.set_value(Field::DoneWhen, task.done_when.clone());
-            editor.set_value(Field::Artifacts, task.artifacts.join(", "));
+            editor.set_value(
+                Field::Artifacts,
+                normalize_artifact_lines(&task.artifacts.join("\n")),
+            );
             editor.original_artifacts = Some(task.artifacts.clone());
         }
         editor.context = context;
@@ -263,7 +279,7 @@ impl Editor {
     pub fn set_value(&mut self, field: Field, text: String) {
         if self.fields().contains(&field) {
             if field == Field::Artifacts {
-                self.original_artifacts = None;
+                self.artifact_lines_from_end = 0;
             }
             self.values[field.slot()] = text;
             self.error = None;
@@ -274,7 +290,7 @@ impl Editor {
     pub fn append(&mut self, field: Field, text: &str) {
         if self.fields().contains(&field) {
             if field == Field::Artifacts {
-                self.original_artifacts = None;
+                self.artifact_lines_from_end = 0;
             }
             if self.select_all {
                 self.values[field.slot()].clear();
@@ -288,7 +304,7 @@ impl Editor {
     pub fn backspace(&mut self, field: Field) {
         if self.fields().contains(&field) {
             if field == Field::Artifacts {
-                self.original_artifacts = None;
+                self.artifact_lines_from_end = 0;
             }
             let value = &mut self.values[field.slot()];
             if self.select_all {
@@ -299,6 +315,34 @@ impl Editor {
             self.select_all = false;
             self.error = None;
         }
+    }
+
+    pub fn scroll_artifact_lines(&mut self, older: bool) {
+        let line_count = self.value(Field::Artifacts).split('\n').count();
+        let delta = if older { 1 } else { -1 };
+        self.artifact_lines_from_end = self
+            .artifact_lines_from_end
+            .saturating_add_signed(delta)
+            .min(line_count.saturating_sub(1));
+    }
+
+    fn artifact_references(&self) -> Vec<String> {
+        let text = self.value(Field::Artifacts);
+        if let Some(original) = &self.original_artifacts
+            && text == normalize_artifact_lines(&original.join("\n"))
+        {
+            return original.clone();
+        }
+        let separators: &[char] = if text.contains(['\r', '\n']) {
+            &['\r', '\n']
+        } else {
+            &[',']
+        };
+        text.split(separators)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect()
     }
 
     fn required(&self, field: Field) -> Result<String, String> {
@@ -328,14 +372,7 @@ impl Editor {
                     .map_err(|_| "Choose an online recipient.".to_owned())?,
                 goal: self.required(Field::Goal)?,
                 done_when: self.required(Field::DoneWhen)?,
-                artifacts: self.original_artifacts.clone().unwrap_or_else(|| {
-                    self.value(Field::Artifacts)
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                }),
+                artifacts: self.artifact_references(),
             },
             EditorKind::Message => Request::Send {
                 from: self.required(Field::From)?,
@@ -396,10 +433,59 @@ impl Editor {
     }
 }
 
+fn normalize_artifact_lines(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use daedalus_proto::agent_bus::Participant;
+
+    #[test]
+    fn artifact_lines_keep_embedded_commas_and_skip_blank_lines() {
+        let board = Board {
+            orchestrator: Some("lead".into()),
+            participants: vec![Participant {
+                name: "maker".into(),
+                pane: PaneId::new(),
+                online: true,
+            }],
+            ..Default::default()
+        };
+        let mut editor = Editor::new(EditorKind::Dispatch, &board);
+        editor.set_value(Field::Goal, "Verify output".into());
+        editor.set_value(Field::DoneWhen, "Checks pass".into());
+        editor.set_value(
+            Field::Artifacts,
+            " report,final.txt\r\n\r\n notes.md\n   \nlogs/test.txt".into(),
+        );
+        let Request::Dispatch { artifacts, .. } = editor.request().unwrap() else {
+            panic!("expected a task dispatch");
+        };
+        assert_eq!(artifacts, ["report,final.txt", "notes.md", "logs/test.txt"]);
+    }
+
+    #[test]
+    fn unchanged_or_restored_follow_up_reuses_exact_artifact_references() {
+        let task = Task {
+            id: Uuid::new_v4(),
+            from: "lead".into(),
+            to: "maker".into(),
+            goal: "Verify output".into(),
+            done_when: "Checks pass".into(),
+            artifacts: vec![" reports/a,b.txt ".into(), "verbatim\r\npath".into()],
+            claimed: false,
+        };
+        let mut editor = Editor::follow_up(&Board::default(), Some(&task), None);
+        let original_text = editor.value(Field::Artifacts).to_owned();
+        assert_eq!(original_text, " reports/a,b.txt \nverbatim\npath");
+        assert_eq!(editor.artifact_references(), task.artifacts);
+        editor.set_value(Field::Artifacts, " added,file.txt\n".into());
+        assert_eq!(editor.artifact_references(), ["added,file.txt"]);
+        editor.set_value(Field::Artifacts, original_text);
+        assert_eq!(editor.artifact_references(), task.artifacts);
+    }
 
     #[test]
     fn dispatch_requires_a_goal_and_builds_the_reviewed_eligibility_fields() {

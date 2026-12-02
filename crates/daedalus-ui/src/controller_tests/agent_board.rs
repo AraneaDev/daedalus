@@ -416,9 +416,37 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         session,
         "Checks pass".into(),
     ));
-    w.app.activate_agent_board(Action::Submit);
+    let &(artifact_node, ref artifacts) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Artifact references, one per line"))
+        .unwrap();
+    assert_eq!(artifacts.role(), Role::MultilineTextInput);
+    assert!(!artifacts.is_required());
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("reports/a,b.txt\r\nnotes.md".into())),
+        target_tree: TreeId::ROOT,
+        target_node: artifact_node,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    w.app.modifiers = winit::keyboard::ModifiersState::SHIFT;
+    press(&mut w, NamedKey::Enter);
+    w.app.modifiers = winit::keyboard::ModifiersState::empty();
+    assert!(w.app.agent_board_text("logs/test.txt"));
     assert!(
-        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, .. }, .. } if from == "lead" && to == "builder" && goal == "Run checks" && done_when == "Checks pass")
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, true)
+    );
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(
+        editor.value(Field::Artifacts),
+        "reports/a,b.txt\nnotes.md\nlogs/test.txt"
+    );
+    press(&mut w, NamedKey::Enter);
+    assert!(
+        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, artifacts }, .. } if from == "lead" && to == "builder" && goal == "Run checks" && done_when == "Checks pass" && artifacts == ["reports/a,b.txt", "notes.md", "logs/test.txt"])
     );
     assert_eq!(
         w.app.state.agent_board.snapshot.as_ref().unwrap().mode,

@@ -398,6 +398,36 @@ fn editable_field(
     node
 }
 
+fn editable_multiline_field(
+    label: &str,
+    value: &str,
+    selection: std::ops::Range<usize>,
+    next_run_id: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let mut field = named(Role::MultilineTextInput, label);
+    let mut anchor = None;
+    let mut focus = None;
+    for range in daedalus_ui::settings::argument_line_ranges(value) {
+        let id = NodeId(*next_run_id);
+        *next_run_id += 1;
+        let run = text_run(&value[range.clone()]);
+        if range.start <= selection.start {
+            anchor = Some(text_position(&run, id, selection.start - range.start));
+        }
+        if range.start <= selection.end {
+            focus = Some(text_position(&run, id, selection.end - range.start));
+        }
+        field.push_child(id);
+        nodes.push((id, run));
+    }
+    if let (Some(anchor), Some(focus)) = (anchor, focus) {
+        field.set_text_selection(TextSelection { anchor, focus });
+    }
+    field.add_action(Action::SetValue);
+    field
+}
+
 #[cfg(test)]
 fn tree(state: &AppState, width: f32, height: f32, scale: f32) -> TreeUpdate {
     workbench_tree(

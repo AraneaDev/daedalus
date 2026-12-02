@@ -781,7 +781,21 @@ impl DaedalusApp {
                     }
                 }
                 Key::Named(NamedKey::Backspace) if !primary => editor.backspace(field),
-                Key::Named(NamedKey::Enter) if !repeat => self.activate_agent_board(Action::Submit),
+                Key::Named(NamedKey::Enter) if repeat => {}
+                Key::Named(NamedKey::Enter)
+                    if field == Field::Artifacts
+                        && self.modifiers.shift_key()
+                        && !primary
+                        && !self.modifiers.alt_key() =>
+                {
+                    editor.append(field, "\n");
+                }
+                Key::Named(NamedKey::Enter) => self.activate_agent_board(Action::Submit),
+                Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
+                    if field == Field::Artifacts =>
+                {
+                    editor.scroll_artifact_lines(*direction == NamedKey::PageUp);
+                }
                 Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                     self.move_agent_board_focus(
                         board.as_ref(),
@@ -926,7 +940,7 @@ impl DaedalusApp {
         if editor.session != *session {
             return false;
         }
-        if let Some(text) = daedalus_ui::input::filter_modal_text(text, true) {
+        if let Some(text) = field.filter_input(text) {
             editor.append(*field, &text);
             self.request_redraw();
         }

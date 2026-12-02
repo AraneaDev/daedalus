@@ -1,5 +1,5 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
-use crate::agent_board::{Action, Appearance, Item, Tab};
+use crate::agent_board::{Action, Appearance, Editor, Field, Item, Tab};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
 use std::sync::LazyLock;
@@ -120,7 +120,11 @@ impl TextRenderer {
                     .as_ref()
                     .filter(|editor| editor.session == session)
                 {
-                    self.board_field_text(spec, field.label(), editor.value(field), 0., theme);
+                    if field == Field::Artifacts {
+                        self.board_artifact_text(spec, editor, theme);
+                    } else {
+                        self.board_field_text(spec, field.label(), editor.value(field), 0., theme);
+                    }
                 } else {
                     self.push_chrome_line(spec);
                 }
@@ -140,13 +144,24 @@ impl TextRenderer {
         trailing_space: f32,
         theme: &Theme,
     ) {
+        let spec = self.board_field_value_spec(spec, caption, trailing_space, theme);
+        if !value.is_empty() {
+            self.push_chrome_line(ChromeLineSpec {
+                text: value,
+                ..spec
+            });
+        }
+    }
+
+    fn board_field_value_spec<'a>(
+        &mut self,
+        spec: ChromeLineSpec<'a>,
+        caption: &str,
+        trailing_space: f32,
+        theme: &Theme,
+    ) -> ChromeLineSpec<'a> {
         let scale = self.scale_factor;
         let caption_width = (190. * scale).min(spec.max_w * 0.50);
-        let caption = if caption == "Artifacts (comma-separated)" && caption_width < 180. * scale {
-            "Artifacts"
-        } else {
-            caption
-        };
         self.push_chrome_line(ChromeLineSpec {
             text: caption,
             max_w: (caption_width - 12. * scale).max(1.),
@@ -154,11 +169,40 @@ impl TextRenderer {
             color: theme.text_muted,
             ..spec
         });
-        if !value.is_empty() {
+        ChromeLineSpec {
+            left: spec.left + caption_width,
+            max_w: (spec.max_w - caption_width - trailing_space).max(1.),
+            ..spec
+        }
+    }
+
+    fn board_artifact_text(&mut self, spec: ChromeLineSpec<'_>, editor: &Editor, theme: &Theme) {
+        let value = editor.value(Field::Artifacts);
+        if !value.contains('\n') {
+            self.board_field_text(spec, "Artifact references", value, 0., theme);
+            return;
+        }
+        let lines: Vec<_> = value.split('\n').collect();
+        let count = lines.len();
+        let end = count.saturating_sub(editor.artifact_lines_from_end).max(1);
+        let scale = self.scale_factor;
+        let line_height = 14. * scale;
+        let visible = ((spec.bounds.height / line_height).floor() as usize).clamp(1, 2);
+        let caption = if count > visible {
+            format!("Artifacts · {end}/{count}")
+        } else {
+            "Artifact references".into()
+        };
+        let spec = self.board_field_value_spec(spec, &caption, 0., theme);
+        let shown = &lines[end.saturating_sub(visible)..end];
+        let top =
+            spec.bounds.y + ((spec.bounds.height - shown.len() as f32 * line_height) / 2.).max(0.);
+        for (index, line) in shown.iter().enumerate() {
             self.push_chrome_line(ChromeLineSpec {
-                text: value,
-                left: spec.left + caption_width,
-                max_w: (spec.max_w - caption_width - trailing_space).max(1.),
+                text: line,
+                top: top + index as f32 * line_height,
+                font_size_logical: 12.,
+                line_height_logical: 14.,
                 ..spec
             });
         }
@@ -213,7 +257,7 @@ mod tests {
 
     #[test]
     fn agent_board_draft_values_align_with_the_recipient_picker() {
-        use crate::agent_board::{Editor, EditorKind, Field};
+        use crate::agent_board::EditorKind;
         use daedalus_proto::agent_bus::Board;
 
         let (device, queue) = wgpu::Device::noop(&Default::default());
@@ -232,7 +276,7 @@ mod tests {
         let mut draft = Editor::new(EditorKind::Dispatch, &Board::default());
         draft.set_value(Field::Goal, "Verify workspace checks".into());
         draft.set_value(Field::DoneWhen, "The release checks pass".into());
-        draft.set_value(Field::Artifacts, "report.txt".into());
+        draft.set_value(Field::Artifacts, "report.txt\nnotes.md".into());
         let session = draft.session;
         state.agent_board.editor = Some(draft);
         for width in [1100., 430.] {
@@ -254,7 +298,7 @@ mod tests {
                     Appearance::Input,
                 ),
                 (
-                    "Artifacts (comma-separated) · report.txt",
+                    "Artifact references, one per line · report.txt",
                     Action::Field(Field::Artifacts, session),
                     Appearance::Input,
                 ),
@@ -286,8 +330,9 @@ mod tests {
             assert_eq!(recipient.left, goal.left);
             assert_eq!(recipient.left, done.left);
             assert_eq!(recipient.left, text("report.txt").left);
+            assert_eq!(recipient.left, text("notes.md").left);
             assert_eq!(
-                text("Artifacts (comma-separated)").default_color,
+                text("Artifact references").default_color,
                 theme.text_muted.to_glyphon_color()
             );
             assert_eq!(

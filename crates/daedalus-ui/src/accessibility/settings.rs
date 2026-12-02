@@ -1,10 +1,9 @@
-use super::{bounds, editable_field, named, text_position, text_run};
+use super::{bounds, editable_field, editable_multiline_field, named};
 use accesskit::{
-    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, TextSelection, Toggled,
-    TreeId,
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
 };
 use daedalus_ui::layout::Rect;
-use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog, argument_line_ranges};
+use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 fn id(dialog: &SettingsDialog, offset: u64) -> NodeId {
@@ -18,36 +17,6 @@ fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
         .position(|c| c == control)
         .unwrap_or_default();
     id(settings, offset as u64)
-}
-
-fn editable_multiline_field(
-    label: &str,
-    value: &str,
-    selection: std::ops::Range<usize>,
-    next_run_id: &mut u64,
-    nodes: &mut Vec<(NodeId, Node)>,
-) -> Node {
-    let mut field = named(Role::MultilineTextInput, label);
-    let mut anchor = None;
-    let mut focus = None;
-    for range in argument_line_ranges(value) {
-        let id = NodeId(*next_run_id);
-        *next_run_id += 1;
-        let run = text_run(&value[range.clone()]);
-        if range.start <= selection.start {
-            anchor = Some(text_position(&run, id, selection.start - range.start));
-        }
-        if range.start <= selection.end {
-            focus = Some(text_position(&run, id, selection.end - range.start));
-        }
-        field.push_child(id);
-        nodes.push((id, run));
-    }
-    if let (Some(anchor), Some(focus)) = (anchor, focus) {
-        field.set_text_selection(TextSelection { anchor, focus });
-    }
-    field.add_action(Action::SetValue);
-    field
 }
 
 pub(super) fn fields(

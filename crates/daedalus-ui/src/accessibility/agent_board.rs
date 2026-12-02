@@ -1,4 +1,4 @@
-use super::{bounds, editable_field, named};
+use super::{bounds, editable_field, editable_multiline_field, named};
 use accesskit::{Action as AccessAction, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
@@ -53,6 +53,7 @@ pub(super) fn append(
     if let Some(board) = &layout.agent_board {
         let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
+        let mut next_artifact_run = 1u64 << 63;
         for (index, item) in board.items.iter().enumerate() {
             let id = item_id(workspace, board.editor_session, index, item);
             if let Some(Action::Field(field, session)) = &item.action
@@ -63,12 +64,19 @@ pub(super) fn append(
                     .filter(|editor| editor.session == *session)
             {
                 let value = editor.value(*field);
-                let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
-                let mut child =
-                    editable_field(field.label(), value, run, value.len()..value.len(), nodes);
-                if *field == agent_board::Field::Artifacts {
-                    child.clear_required();
-                }
+                let end = value.len()..value.len();
+                let mut child = if *field == agent_board::Field::Artifacts {
+                    editable_multiline_field(
+                        field.label(),
+                        value,
+                        end,
+                        &mut next_artifact_run,
+                        nodes,
+                    )
+                } else {
+                    let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
+                    editable_field(field.label(), value, run, end, nodes)
+                };
                 child.set_bounds(bounds(item.rect));
                 child.add_action(AccessAction::Focus);
                 if item.action == state.agent_board.focused {
@@ -178,7 +186,7 @@ pub(super) fn action(
             AccessAction::SetValue,
             Some(ActionData::Value(text)),
         ) => {
-            let text = daedalus_ui::input::filter_modal_text(text, true).unwrap_or_default();
+            let text = field.filter_input(text).unwrap_or_default();
             Some(Action::SetField(*field, *session, text))
         }
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),

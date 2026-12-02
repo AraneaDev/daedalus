@@ -796,7 +796,9 @@ def exercise_agent_board(ui, cli):
         ui.click_control(worker["name"])
         edit("Goal", goal)
         edit("Done when", "checks pass")
-        edit("Artifacts (comma-separated)", "report")
+        edit("Artifact references, one per line", "report")
+        ui.key("Shift_L", "Return")
+        ui.type_text("notes")
         ui.click_control(action)
         return until(
             f"recorded task {goal}",
@@ -836,7 +838,8 @@ def exercise_agent_board(ui, cli):
 
     until("desktop checked both dispatches", lambda: checked_dispatches() == 2)
     assert first["from"] == lead and first["to"] == worker["name"]
-    assert first["done_when"] == "checks pass" and first["artifacts"] == ["report"]
+    assert first["done_when"] == "checks pass"
+    assert first["artifacts"] == ["report", "notes"]
     ui.wait_control("Needs you")
     attention = f"Review task · {second['goal']} · Awaiting approval"
     ui.click_control(attention)
@@ -848,7 +851,7 @@ def exercise_agent_board(ui, cli):
     for task in (second, first):
         ui.click_control(task["goal"])
         ui.wait_control("Done when · checks pass")
-        ui.wait_control("Artifacts · report")
+        ui.wait_control("Artifacts · report, notes")
         ui.click_control("Approve")
         until(
             "approval adds the reviewed task to the queue",
@@ -917,10 +920,10 @@ def exercise_agent_board(ui, cli):
 
     until("the pinned proposal action", lambda: ui.control_center("Propose task"))
     for _ in range(12):
-        if ui.find("Artifacts (comma-separated)"):
+        if ui.find("Artifact references, one per line"):
             break
         ui.click_control("Next")
-    ui.wait_control("Artifacts (comma-separated)")
+    ui.wait_control("Artifact references, one per line")
     until(
         "the proposal action after scrolling",
         lambda: ui.control_center("Propose task"),
