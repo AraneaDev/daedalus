@@ -6874,7 +6874,7 @@ test("Launch presets update the heading position and preserve focus as presets a
   assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
 });
 
-test("Launch presets keep Save and launch visible with the editor scrolled on a phone", async (t) => {
+test("Launch presets can step through a long list or open it in full on a phone", async (t) => {
   const { page, state } = await start(t);
   state.settings.document.assignments = Array.from({ length: 10 }, (_, index) => ({
     id: String(index), name: "Checks " + index, role: "runner", argv: ["cargo", "test"],
@@ -6883,6 +6883,48 @@ test("Launch presets keep Save and launch visible with the editor scrolled on a 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const picker = settings.getByRole("group", { name: "Saved launch presets" });
+  const choices = picker.getByRole("button");
+  const position = settings.locator("#settings-launch-position");
+  await position.waitFor();
+  assert.equal(await choices.count(), 4);
+  assert.equal(await position.textContent(), "1 of 10");
+  const previous = settings.getByRole("button", { name: "Previous assignment" });
+  const next = settings.getByRole("button", { name: "Next assignment" });
+  await previous.press("Enter");
+  assert.equal(await position.textContent(), "10 of 10");
+  assert.equal(await choices.count(), 2);
+  await next.press("Enter");
+  assert.equal(await position.textContent(), "1 of 10");
+  await picker.getByRole("button", { name: "Checks 3 · Runner", exact: true }).click();
+  const launch = settings.getByRole("checkbox", { name: "Launch after saving" });
+  await launch.check();
+  await next.press("Enter");
+  assert.equal(await position.textContent(), "5 of 10");
+  assert(await next.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return button === document.activeElement && style.outlineStyle === "solid" && style.outlineOffset === "-1px";
+  }));
+  assert.deepEqual(await choices.allTextContents(), ["Checks 4 · Runner", "Checks 5 · Runner", "Checks 6 · Runner", "Checks 7 · Runner"]);
+  const showAll = settings.getByRole("button", { name: "Show all presets" });
+  assert((await showAll.boundingBox()).height >= 44);
+  await showAll.press("Enter");
+  assert.equal(await choices.count(), 10);
+  const firstRevealed = picker.getByRole("button", { name: "Checks 0 · Runner", exact: true });
+  assert(await firstRevealed.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press("Tab");
+  assert(await picker.getByRole("button", { name: "Checks 1 · Runner", exact: true })
+    .evaluate((button) => button === document.activeElement));
+  await picker.getByRole("button", { name: "Checks 3 · Runner", exact: true }).press("Enter");
+  assert(await launch.isChecked());
+  await picker.getByRole("button", { name: "Checks 9 · Runner", exact: true }).press("Enter");
+  const showFewer = settings.getByRole("button", { name: "Show fewer presets" });
+  assert.equal(await showFewer.getAttribute("aria-expanded"), "true");
+  await showFewer.press("Enter");
+  assert.equal(await choices.count(), 2);
+  assert.equal(await position.textContent(), "10 of 10");
+  assert(await showAll.evaluate((button) => button === document.activeElement));
+  assert(await settings.evaluate((dialog) => dialog.scrollWidth === dialog.clientWidth));
   const footer = settings.locator("#settings-actions");
   await footer.getByRole("button", { name: "Save and launch selected", exact: true }).waitFor();
   await settings.evaluate((dialog) => { dialog.scrollTop = 0; });
@@ -6903,6 +6945,9 @@ test("Launch presets keep Save and launch visible with the editor scrolled on a 
 test("launch presets keep one visible editor and reveal an invalid preset before saving", async (t) => {
   const assignments = [
     { id: "agent", name: "Saved agent", role: "agent", argv: ["co\ndex", "--check"] },
+    ...Array.from({ length: 4 }, (_, index) => ({
+      id: "extra-" + index, name: "Extra " + index, role: "runner", argv: ["cargo", "check"],
+    })),
     { id: "runner", name: "Saved runner", role: "runner", argv: ["cargo", "test"] },
   ];
   const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
@@ -6923,13 +6968,13 @@ test("launch presets keep one visible editor and reveal an invalid preset before
   assert.equal(await editors.getByLabel("Executable", { exact: true }).inputValue(), "codex");
   await editors.getByLabel("Executable", { exact: true }).clear();
   const runner = settings.getByRole("button", { name: "Saved runner · Runner", exact: true });
-  await runner.click();
+  await settings.getByRole("button", { name: "Previous assignment" }).click();
   assert.equal(await runner.getAttribute("aria-current"), "true");
   assert.equal(await editors.getByLabel("Executable", { exact: true }).inputValue(), "cargo");
   await settings.getByRole("button", { name: "Workspace", exact: true }).click();
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   assert(await editors.getByLabel("Executable", { exact: true }).evaluate((node) => node === document.activeElement));
-  assert.equal(await settings.locator("#settings-launch-position").textContent(), "1 of 2");
+  assert.equal(await settings.locator("#settings-launch-position").textContent(), "1 of 6");
   assert.equal(state.launches, 0);
   await editors.getByLabel("Executable preset").selectOption("codex");
   await settings.getByRole("button", { name: "Save shared settings" }).click();

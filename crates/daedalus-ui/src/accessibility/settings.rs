@@ -720,6 +720,42 @@ mod tests {
     }
 
     #[test]
+    fn launch_preset_navigation_wraps_and_keeps_keyboard_focus() {
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        for _ in 0..4 {
+            click(&mut state, Control::Codex);
+        }
+        let tree = crate::accessibility::tree(&state, 320., 480., 1.);
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            matches!(
+                node.label(),
+                Some("Previous assignment" | "Next assignment")
+            )
+        }));
+        click(&mut state, Control::Agy);
+        for (control, label, position) in [
+            (Control::Next, "Next assignment", "1 of 5"),
+            (Control::Prev, "Previous assignment", "5 of 5"),
+        ] {
+            state.settings.set_focus(control);
+            state
+                .settings
+                .key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+            assert_eq!(state.settings.position_label(), position);
+            let tree = crate::accessibility::tree(&state, 320., 480., 1.);
+            assert_eq!(tree.focus, control_id(&state.settings, control));
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(id, node)| { *id == tree.focus && node.label() == Some(label) })
+            );
+        }
+    }
+
+    #[test]
     fn composed_widget_details_expose_values_as_static_text() {
         use daedalus_proto::StatusLevel;
         use daedalus_proto::workbench::{

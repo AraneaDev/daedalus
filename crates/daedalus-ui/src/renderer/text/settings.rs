@@ -728,7 +728,10 @@ impl TextRenderer {
                     Some(WorkbenchIcon::Save)
                 }
                 Control::Launch => Some(WorkbenchIcon::Launch),
-                Control::CustomBack | Control::StatusBack => Some(WorkbenchIcon::ChevronLeft),
+                Control::Prev | Control::CustomBack | Control::StatusBack => {
+                    Some(WorkbenchIcon::ChevronLeft)
+                }
+                Control::Next => Some(WorkbenchIcon::ChevronRight),
                 Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),

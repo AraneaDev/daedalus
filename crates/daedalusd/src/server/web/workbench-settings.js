@@ -2,9 +2,13 @@
 
 const actionRpc = async (action, fields, key) => rpc(await execute(action, fields), key);
 const sharedStates = new Map();
-const browserSettings = { workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0, launch: null };
+const browserSettings = {
+  workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0,
+  launch: null, showAllAssignments: false,
+};
 const settingsTabs = ["preferences", "widgets", "sharing", "diagnostics", "status-editor", "templates"];
 const settingsDraftTabs = ["shared", "launch", "pane"];
+const launchPresetPageSize = 4;
 let widgetResultCache;
 let editorState;
 let editorOpening = 0;
@@ -204,7 +208,9 @@ async function showSettings(section, opener) {
   const workspace = workspaceId;
   const view = { workspace, generation: workspaceGeneration };
   if (browserSettings.workspace !== workspace) browserSettings.widgetSelection = null;
-  Object.assign(browserSettings, { workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null });
+  Object.assign(browserSettings, {
+    workspace, view, baseline: null, conflict: null, launch: null, assignmentId: null, showAllAssignments: false,
+  });
   byId("settings-save").disabled = true;
   syncSettingsLaunchControls();
   byId("new-widget").disabled = true;
@@ -277,17 +283,53 @@ on("load-settings-current", "click", () => {
 function selectSettingsAssignment(selected) {
   browserSettings.assignmentId = selected?.dataset.id ?? null;
   const fields = [...byId("assignment-settings").children];
-  for (const field of fields) {
+  const index = fields.indexOf(selected);
+  const pageStart = Math.floor(index / launchPresetPageSize) * launchPresetPageSize;
+  const paged = fields.length > launchPresetPageSize;
+  if (!paged) browserSettings.showAllAssignments = false;
+  const showAll = browserSettings.showAllAssignments;
+  for (const [offset, field] of fields.entries()) {
     field.hidden = field !== selected;
+    field.pickerButton.hidden = !showAll && (offset < pageStart || offset >= pageStart + launchPresetPageSize);
     if (field.hidden) field.pickerButton.removeAttribute("aria-current");
     else field.pickerButton.setAttribute("aria-current", "true");
   }
+  byId("settings-assignment-picker").classList.toggle("expanded", showAll);
+  const navigation = byId("settings-preset-navigation");
+  if (!paged && navigation.contains(document.activeElement)) {
+    (selected?.pickerButton ?? byId("new-settings-assignment")).focus();
+  }
+  navigation.hidden = !paged;
+  const disclosure = byId("settings-toggle-presets");
+  disclosure.setAttribute("aria-expanded", String(showAll));
+  disclosure.setAttribute("aria-label", showAll ? "Show fewer presets" : "Show all presets");
+  disclosure.dataset.icon = showAll ? "chevron-up" : "chevron-down";
+  disclosure.textContent = showAll ? "Show fewer" : "Show all";
   const position = byId("settings-launch-position");
-  const label = selected ? `${fields.indexOf(selected) + 1} of ${fields.length}` : "No assignments";
+  const label = selected ? `${index + 1} of ${fields.length}` : "No assignments";
   if (position.textContent !== label) position.textContent = label;
   byId("settings-launch-hint").hidden = !selected;
   syncSettingsLaunchControls();
 }
+
+function selectedSettingsAssignment() {
+  return byId("assignment-settings").querySelector(":scope > fieldset:not([hidden])");
+}
+
+on("settings-previous-preset", "click", () => {
+  const selected = selectedSettingsAssignment();
+  if (selected) selectSettingsAssignment(selected.previousElementSibling ?? selected.parentElement.lastElementChild);
+});
+on("settings-next-preset", "click", () => {
+  const selected = selectedSettingsAssignment();
+  if (selected) selectSettingsAssignment(selected.nextElementSibling ?? selected.parentElement.firstElementChild);
+});
+on("settings-toggle-presets", "click", () => {
+  const firstRevealed = byId("settings-assignment-picker").querySelector("button[hidden]");
+  browserSettings.showAllAssignments = !browserSettings.showAllAssignments;
+  selectSettingsAssignment(selectedSettingsAssignment());
+  if (browserSettings.showAllAssignments) firstRevealed?.focus();
+});
 
 function syncSettingsLaunchControls() {
   const unavailable = !browserSettings.baseline || Boolean(byId("settings").dataset.busy);
