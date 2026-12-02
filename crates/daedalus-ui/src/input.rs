@@ -33,6 +33,7 @@ pub enum UiAction {
     },
     ToggleZoom,
     ToggleSidebar,
+    ToggleSidebarPanel(crate::sidebar_content::SidebarPanel),
     ToggleAgentPicker,
     ToggleActionPalette,
     ToggleCommandPalette,

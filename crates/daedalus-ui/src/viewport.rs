@@ -309,13 +309,13 @@ impl DaedalusApp {
         }
         layout.sidebar_first = self.state.sidebar_first;
         if let Some(sidebar) = layout.sidebar {
-            use daedalus_ui::sidebar_content::{SidebarContent, SidebarRow};
-            let list = SidebarContent::for_workspaces(
-                &self.state.workspaces,
-                sidebar,
-                self.state.sidebar_first,
-                scale_factor,
-            );
+            use daedalus_ui::sidebar_content::{SidebarContent, SidebarPanel, SidebarRow};
+            let recent = self
+                .state
+                .active_workspace_id
+                .filter(|_| self.state.sidebar_panels[SidebarPanel::RecentActions.index()])
+                .map_or_else(Vec::new, |id| self.action_feed.sidebar_rows(id));
+            let list = SidebarContent::for_workbench(&self.state, sidebar, scale_factor, recent);
             if self.state.connection == ConnectionState::Connected
                 && self.state.workbench_capable
                 && let Some(workspace) = self.state.active_workspace_id

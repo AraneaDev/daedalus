@@ -27,7 +27,7 @@ pub(super) fn append_active_workspace(
             | SidebarRow::Heading(text)
             | SidebarRow::Detail(text, None) => description.push(text),
             SidebarRow::Detail(text, Some(level)) => description.push(format!("{text}, {level:?}")),
-            SidebarRow::Workspace(_) => {}
+            _ => {}
         }
     }
     description.extend(state.recap_rows(ws).into_iter().map(|row| row.label));

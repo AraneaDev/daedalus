@@ -402,6 +402,12 @@ impl TextRenderer {
                         Some(WorkbenchIcon::Moon)
                     }
                     GlobalCommand::SwitchTheme(_) => Some(WorkbenchIcon::Sun),
+                    GlobalCommand::SidebarPanel(crate::sidebar_content::SidebarPanel::Details) => {
+                        Some(WorkbenchIcon::Folder)
+                    }
+                    GlobalCommand::SidebarPanel(
+                        crate::sidebar_content::SidebarPanel::RecentActions,
+                    ) => Some(WorkbenchIcon::Activity),
                 }
             } else {
                 session_action

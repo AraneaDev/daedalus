@@ -49,6 +49,7 @@ pub enum SettingsAction {
     SetPreferenceTheme(ThemePreference),
     SetPreferenceAgent(AgentPreset),
     SetPreferenceFont(f32),
+    SetSidebarPanelDefault(crate::sidebar_content::SidebarPanel, bool),
     ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
@@ -76,6 +77,7 @@ pub enum Control {
     ChoosePreferenceAgent(AgentPreset),
     PreferenceFont,
     ApplyPreferenceFont,
+    PreferenceSidebarPanel(crate::sidebar_content::SidebarPanel),
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
@@ -1043,6 +1045,7 @@ impl SettingsDialog {
         if self.is_preferences_page() {
             return match c {
                 PreferenceTheme | PreferenceAgent | PreferenceFont | ApplyPreferenceFont => true,
+                PreferenceSidebarPanel(_) => true,
                 ChoosePreferenceTheme(_) | ChoosePreferenceAgent(_) => {
                     self.picker_trigger() == c.picker()
                 }

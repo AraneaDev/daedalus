@@ -250,6 +250,11 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::SetSidebarPanelDefault(panel, open) => {
+                self.set_sidebar_panel_default(panel, open);
+                self.request_redraw();
+                return;
+            }
             SettingsAction::Save(entries) => (entries, Vec::new()),
             SettingsAction::Launch(entries, ids) => (entries, ids),
             SettingsAction::RetryPresetLaunch => {

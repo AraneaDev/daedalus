@@ -871,6 +871,7 @@ pub enum HitTarget {
     WorkspaceSettings,
     SidebarPageUp,
     SidebarPageDown,
+    SidebarPanel(crate::sidebar_content::SidebarPanel),
     SidebarWorkspace(usize),
     SidebarWorkspaceClose(usize),
     SidebarFailedRun(WorkspaceId),
@@ -1690,6 +1691,11 @@ fn sidebar_target(
         return HitTarget::SidebarFailedRun(workspace);
     }
     for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
+        if let SidebarRow::Disclosure(panel, _) = row
+            && rect.contains(x, y)
+        {
+            return HitTarget::SidebarPanel(*panel);
+        }
         if let SidebarRow::Workspace(i) = row
             && rect.contains(x, y)
         {

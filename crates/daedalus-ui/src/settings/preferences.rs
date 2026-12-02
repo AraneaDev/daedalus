@@ -1,5 +1,6 @@
 use super::{Control, Page, SettingsAction, SettingsDialog};
 use crate::config::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::sidebar_content::SidebarPanel;
 use crate::state::AgentPreset;
 use crate::theme::{ThemeName, ThemePreference};
 
@@ -9,6 +10,7 @@ pub struct ProfilePreferences {
     pub agent: AgentPreset,
     pub agent_override: Option<AgentPreset>,
     pub font_size: String,
+    pub sidebar_panels: [bool; 2],
 }
 
 impl Default for ProfilePreferences {
@@ -18,6 +20,7 @@ impl Default for ProfilePreferences {
             agent: AgentPreset::Shell,
             agent_override: None,
             font_size: DEFAULT_FONT_SIZE.to_string(),
+            sidebar_panels: [false; 2],
         }
     }
 }
@@ -61,6 +64,8 @@ impl SettingsDialog {
         }
         rows.extend([
             vec![Control::PreferenceFont],
+            vec![Control::PreferenceSidebarPanel(SidebarPanel::Details)],
+            vec![Control::PreferenceSidebarPanel(SidebarPanel::RecentActions)],
             vec![Control::ApplyPreferenceFont],
         ]);
         rows
@@ -79,6 +84,7 @@ impl SettingsDialog {
             Control::ChoosePreferenceAgent(preset) => agent_name(preset).into(),
             Control::PreferenceFont => format!("Terminal font size   {}", prefs.font_size),
             Control::ApplyPreferenceFont => "Apply font size".into(),
+            Control::PreferenceSidebarPanel(panel) => panel.default_label().into(),
             _ => return None,
         })
     }
@@ -106,6 +112,12 @@ impl SettingsDialog {
                 self.error = Some("Enter a font size from 8 to 32 px.".into());
                 self.invalid_field = Some(Control::PreferenceFont);
                 self.set_focus(Control::PreferenceFont);
+            }
+            Control::PreferenceSidebarPanel(panel) => {
+                return SettingsAction::SetSidebarPanelDefault(
+                    panel,
+                    !self.profile_preferences.sidebar_panels[panel.index()],
+                );
             }
             _ => {}
         }

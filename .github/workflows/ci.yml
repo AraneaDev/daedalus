@@ -112,8 +112,8 @@ jobs:
         working-directory: ${{ runner.temp }}/workbench-screenshots
         run: |
           for screenshot in \
-            desktop/{workbench-2560,agent-coordination,add-agent,workspace-settings,pane-widgets,custom-widgets,widget-editor,widget-appearance}.png \
-            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-local-approval,browser-launch-presets,browser-widget-editor}.png; do
+            desktop/{workbench-2560,workspace-sidebar,agent-coordination,add-agent,workspace-settings,workspace-preferences,pane-widgets,custom-widgets,widget-editor,widget-appearance}.png \
+            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-sidebar,browser-preferences,browser-local-approval,browser-launch-presets,browser-widget-editor}.png; do
             format=$(identify -regard-warnings -format '%m' "$screenshot")
             if [[ "$format" != PNG ]]; then
               echo "Expected a PNG capture at $screenshot." >&2

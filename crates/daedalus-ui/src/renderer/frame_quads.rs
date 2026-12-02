@@ -436,7 +436,24 @@ pub(super) fn collect_sidebar_quads(
             }
         }
     }
-    if let Some(workspace) = state.active_workspace() {
+    let rows = &cards.list.rows;
+    for (row, rect) in rows[cards.list.visible.clone()]
+        .iter()
+        .zip(&cards.list.rects)
+    {
+        if matches!(row, crate::sidebar_content::SidebarRow::Disclosure(..)) {
+            quads.push(QuadInstance::from_xywh(
+                rect.x,
+                rect.y,
+                rect.width,
+                border_w,
+                theme.border_unfocused,
+            ));
+        }
+    }
+    if let Some(workspace) = state.active_workspace()
+        && !rows.contains(&crate::sidebar_content::SidebarRow::RailActions)
+    {
         let sections = sidebar::SidebarSections::new(
             workspace,
             sidebar,

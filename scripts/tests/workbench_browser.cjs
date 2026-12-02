@@ -138,6 +138,15 @@ async function main() {
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture) {
       await page.screenshot({ path: join(capture, "daedalus-workbench-wide.png"), fullPage: true });
+      for (const id of ["workspace-details", "activity"]) {
+        await page.locator("#" + id + " summary").click();
+      }
+      await page.screenshot({
+        path: join(capture, "browser-sidebar.png"), clip: { x: 0, y: 0, width: 740, height: 720 },
+      });
+      for (const id of ["activity", "workspace-details"]) {
+        await page.locator("#" + id + " summary").click();
+      }
       await page.setViewportSize({ width: 320, height: 720 });
       await page.screenshot({ path: join(capture, "daedalus-workbench-narrow.png"), fullPage: true });
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -334,6 +343,11 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await settings.getByRole("button", { name: "Add argument", exact: true }).click();
     await settings.getByRole("textbox", { name: "Argument 1", exact: true }).fill("test");
     await settings.screenshot({ path: join(capture, "browser-launch-presets.png") });
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+    await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
+    await settings.screenshot({ path: join(capture, "browser-preferences.png") });
   }
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();

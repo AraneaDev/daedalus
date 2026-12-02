@@ -325,6 +325,9 @@ impl DaedalusApp {
             }
             HitTarget::ToggleLayout => self.handle_ui_action(UiAction::ToggleZoom),
             HitTarget::ToggleSidebar => self.handle_ui_action(UiAction::ToggleSidebar),
+            HitTarget::SidebarPanel(panel) => {
+                self.handle_ui_action(UiAction::ToggleSidebarPanel(panel))
+            }
             HitTarget::SidebarFailedRun(workspace) => {
                 self.handle_ui_action(UiAction::OpenFailedRun(workspace));
             }

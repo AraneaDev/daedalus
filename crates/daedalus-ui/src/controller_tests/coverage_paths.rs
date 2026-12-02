@@ -17,6 +17,68 @@ fn click(app: &mut DaedalusApp, at: Rect) {
 }
 
 #[test]
+fn workspace_sidebar_disclosures_share_bounds_and_profile_defaults() {
+    use accesskit::Role;
+    use daedalus_ui::settings::Control;
+    use daedalus_ui::sidebar_content::SidebarPanel;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Orbit panels");
+    let folder = format!("Folder · {}", workspace.root_dir.display());
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.sidebar_override = Some(true);
+    let layout = w.app.layout_for(metrics());
+    let list = layout.sidebar_content.as_ref().unwrap();
+    let details = list.rows[list.visible.clone()]
+        .iter()
+        .zip(&list.rects)
+        .find_map(|(row, rect)| {
+            matches!(row, SidebarRow::Disclosure(SidebarPanel::Details, false)).then_some(*rect)
+        })
+        .unwrap();
+    click(&mut w.app, details);
+    let layout = w.app.layout_for(metrics());
+    assert!(layout.sidebar_content.as_ref().unwrap().rows.iter().any(|row|
+        matches!(row, SidebarRow::PanelLine(SidebarPanel::Details, line, _) if line == &folder)));
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1200.,
+        500.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button
+                && node.label() == Some("Workspace details")
+                && node.is_expanded() == Some(true))
+    );
+    assert!(
+        !w.app
+            .preferences
+            .sidebar_panel_default(SidebarPanel::Details)
+    );
+    w.app.open_workspace_settings();
+    let action = w.app.state.settings.activate(Control::PreferencesPage);
+    w.app.handle_settings_action(action);
+    let action = w
+        .app
+        .state
+        .settings
+        .activate(Control::PreferenceSidebarPanel(SidebarPanel::RecentActions));
+    w.app.handle_settings_action(action);
+    assert!(w.app.state.sidebar_panels[SidebarPanel::RecentActions.index()]);
+    assert!(
+        w.app
+            .preferences
+            .sidebar_panel_default(SidebarPanel::RecentActions)
+    );
+}
+
+#[test]
 fn sidebar_paging_and_card_controls_target_the_visible_workspace() {
     let mut workbench = Workbench::new();
     let app = &mut workbench.app;

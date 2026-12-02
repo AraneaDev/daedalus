@@ -31,6 +31,10 @@ portable archives and checksum verification.
 
 To try it with a shell from a project directory, run `daedalus-ui --dir . --agent shell`.
 
+Use **Launch** to start a saved preset and **Focus terminal** or **Split terminals** to change the
+layout. The desktop and browser share workspace settings and running terminals. Each client keeps
+its own theme, terminal font size, and default agent for new workspaces.
+
 ## Documentation
 
 - [Workspaces and terminals](https://araneadev.github.io/daedalus/guide/workspaces.html)

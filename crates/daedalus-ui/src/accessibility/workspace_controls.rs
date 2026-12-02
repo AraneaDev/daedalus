@@ -4,8 +4,9 @@ use daedalus_proto::{StatusLevel, WorkspaceId};
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::{Rect, WorkspaceLayout, sidebar_workspace_close_rect};
 use daedalus_ui::sidebar_content::{
-    SidebarRow, docker_health_counts, workspace_branch_label, workspace_display_label,
-    workspace_publisher_detail, workspace_publisher_statuses, workspace_rail_status,
+    SidebarPanel, SidebarRow, docker_health_counts, workspace_branch_label,
+    workspace_display_label, workspace_publisher_detail, workspace_publisher_statuses,
+    workspace_rail_status,
 };
 use daedalus_ui::state::AppState;
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ const TOGGLE_WORKSPACES: NodeId = NodeId(31);
 pub(super) struct WorkspaceControls {
     rows: HashMap<WorkspaceId, NodeId>,
     sharing_workspace: Option<WorkspaceId>,
+    panels: [Option<(WorkspaceId, NodeId)>; 2],
 }
 
 impl WorkspaceControls {
@@ -150,9 +152,82 @@ impl WorkspaceControls {
                 append_button(root, nodes, sharing_node(base), "Sharing", Some(rect));
                 Some(workspace)
             });
+        self.append_panels(state, root, nodes, serial, sidebar.map(|(list, _)| list));
+    }
+
+    fn append_panels(
+        &mut self,
+        state: &AppState,
+        root: &mut Node,
+        nodes: &mut Vec<(NodeId, Node)>,
+        serial: &mut u64,
+        list: Option<&std::sync::Arc<daedalus_ui::sidebar_content::SidebarContent>>,
+    ) {
+        let Some((workspace, list)) = state.active_workspace_id.zip(list) else {
+            self.panels = [None; 2];
+            return;
+        };
+        for panel in SidebarPanel::ALL {
+            let slot = &mut self.panels[panel.index()];
+            let visible = &list.rows[list.visible.clone()];
+            let header = visible.iter().zip(&list.rects).find_map(|(row, rect)| {
+                matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel).then_some(*rect)
+            });
+            let visible_lines = visible
+                .iter()
+                .any(|row| matches!(row, SidebarRow::PanelLine(kind, ..) if *kind == panel));
+            if header.is_none() && !visible_lines {
+                *slot = None;
+                continue;
+            }
+            let id = slot
+                .filter(|(owner, _)| *owner == workspace)
+                .map_or_else(|| next_control_group(serial), |(_, id)| id);
+            *slot = Some((workspace, id));
+            let group_id = NodeId(id.0 + 1);
+            let open = state.sidebar_panels[panel.index()];
+            if let Some(rect) = header {
+                let mut button = named(Role::Button, panel.title());
+                button.set_bounds(bounds(rect));
+                button.set_expanded(open);
+                button.add_action(Action::Click);
+                if open {
+                    button.push_controlled(group_id);
+                }
+                root.push_child(id);
+                nodes.push((id, button));
+            }
+            if open {
+                let description = list
+                    .rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        SidebarRow::PanelLine(kind, text, level) if *kind == panel => Some(
+                            level
+                                .map_or_else(|| text.clone(), |level| format!("{text}, {level:?}")),
+                        ),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(". ");
+                let mut group = named(Role::Group, panel.title());
+                group.set_description(description);
+                root.push_child(group_id);
+                nodes.push((group_id, group));
+            }
+            if header.is_none() {
+                *slot = None;
+            }
+        }
     }
 
     pub(super) fn action(&self, state: &AppState, target: NodeId) -> Option<UiAction> {
+        if let Some(panel) = SidebarPanel::ALL.into_iter().find(|panel| {
+            self.panels[panel.index()]
+                .is_some_and(|(owner, id)| Some(owner) == state.active_workspace_id && id == target)
+        }) {
+            return Some(UiAction::ToggleSidebarPanel(panel));
+        }
         match target {
             TOGGLE_WORKSPACES => Some(UiAction::ToggleSidebar),
             OPEN_NEW_WORKSPACE => Some(UiAction::NewWorkspace),

@@ -2,10 +2,10 @@
 
 ## Pane summaries
 
-The focused agent view shows service and runner summaries below the terminal. Select a summary to
-open its terminal. When Cargo reports a diagnostic, **View failure** reveals it in place and keeps
-the agent selected. In split view the same information appears in the pane header. Terminal tabs
-show the session name and a status icon when a status is available.
+The focused Agent view shows service and runner summaries below the terminal. In Split view the
+Service and Runner each have a pane. Terminal tabs show session names and available status
+indicators. On desktop, select a summary to open its terminal. When Cargo reports a diagnostic,
+**View failure** in the desktop summary reveals it while keeping the Agent selected.
 
 Add the **Cargo Test** or **Cargo Check** templates in **Settings → Custom widgets** to run
 Cargo from the bottom bar. Use **Unpin** to hide a widget from the bar. To save an editable
@@ -36,8 +36,9 @@ includes an observed workspace port when available. Choose `command` for process
 Open **Settings → Pane widgets** to add or remove a service or runner widget, choose presets,
 and set labels. **Show duration** and **Show warnings** offer **Project default**, **Show**, and
 **Hide** in both apps. On desktop, Left and Right step through the values while a closed picker
-has focus. **Save widgets** saves the overrides to the daemon for this workspace. Older daemons
-use local settings. Default values and blank labels inherit the project configuration.
+has focus. Choose **Save widgets** on desktop or **Save** in the browser to save the overrides
+for this workspace. Older daemons use local settings. Default values and blank labels inherit
+the project configuration.
 Removing a widget leaves its terminal running.
 For Cargo workspaces, the workbench footer shows **Cargo Test** and **Cargo Check**
 alongside pinned widgets. Use the shortcut controls on **Pane widgets** to show or hide
@@ -55,7 +56,9 @@ Use **On click** in the widget editor to choose between opening details and runn
 an action directly from the bottom bar. Open **View widget details** in Custom widgets
 to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
 templates start a runner terminal when clicked.
-**View diff** opens the Git patch in an output dialog with page controls for longer results.
+An action on the bottom bar shows a short status notice or opens **Widget output** for a
+detailed result, such as a Git patch. Scroll or page through longer output. In **Custom widgets**,
+action results appear in the widget details.
 
 Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
@@ -81,8 +84,9 @@ offers **Show all elements** for editing several elements from one view.
 | Progress | A source value against a positive maximum |
 | Button | A named action you can run directly |
 
-When the row needs more space than the bottom bar has, open the widget to see its elements
-and run its actions in **Custom widgets**. Templates store the row in `display.elements`.
+When the row needs more space than the bottom bar has, choose a compact widget shortcut or
+**More widgets** to see its elements and run its actions in **Custom widgets**. Templates store
+the row in `display.elements`.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
 The **Advanced** editor accepts the full widget definition, including multiple
@@ -238,6 +242,7 @@ statuses = ["build", "test"]
 
 Publish to a row using the provider ID and status key joined by a dot. Clearing a result returns
 that row to **No report**. A plain external badge can still be published without a declaration.
+Open **Workspace details** in the rail to see the workspace’s reported checks.
 
 ```sh
 daedalus-ctl status publish --source ci.build --dir . --level ok --label "Passed"

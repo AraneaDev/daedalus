@@ -7,20 +7,31 @@ daemon host. Clipboard access and file selection use the browser's permissions.
 
 Open an existing or recent workspace, start a reviewed setup, or choose a new or existing
 worktree branch. The workbench shows individual launch outcomes so you can retry pending
-assignments. Use **Find** to search terminal output and scrollback. **Take size control**
+assignments. Use **Find** to search terminal output and scrollback. **Take control of size**
 lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
+Use **Older output** and **Live output** to move between scrollback and the live terminal.
 Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 
 In **Workspace settings**, use **Workspace** for the name and terminal layout, **Launch presets**
 for saved commands, and **Pane widgets** or **Custom widgets** to configure workbench controls.
+**Preferences** sets the theme, terminal font size, default agent, and which sections of the
+workspace rail open by default in this browser.
+
+![Browser Preferences for theme, default agent, font size and sidebar sections](../screenshots/browser-preferences.png)
+
 Open **Import / export** under **Custom widgets** to preview a local file or the daemon-host
 repository configuration before applying it. The workspace rail's **Sharing** button opens
 the same view.
 When a preview reports conflicts, choose which values to keep and review the result before saving.
-**Agent Board** opens a workspace view for participants, approvals, inboxes, and task results.
-Dispatch requires approval by default. **Activity** shows workspace changes, and **Diagnostics**
-in **Workspace settings** shows the current daemon session and recent workbench actions.
+Open **Agent Board** from the toolbar or **Workspace settings** to manage participants,
+approvals, inboxes, and task results. Dispatch requires approval by default.
+Expand **Workspace details** or **Recent actions** in the rail for the active workspace.
+**Activity** opens a longer workspace history, and **Diagnostics** in **Workspace settings**
+shows the current daemon session and recent workbench actions.
+
 ![Browser workbench showing terminal output and the Find controls](../screenshots/browser-workbench.png)
+
+![Browser workspace rail with Workspace details and Recent actions expanded](../screenshots/browser-sidebar.png)
 
 ## Connect through SSH
 

@@ -1,6 +1,6 @@
 use crate::layout::{
-    LayoutMetrics, Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList, sidebar_new_workspace_rect,
-    sidebar_new_worktree_rect,
+    LayoutMetrics, Rect, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList,
+    sidebar_new_workspace_rect, sidebar_new_worktree_rect,
 };
 use crate::state::{AppState, WorkspaceView};
 use daedalus_proto::{
@@ -17,6 +17,41 @@ pub enum SidebarRow {
     Repository(String),
     Heading(String),
     Detail(String, Option<StatusLevel>),
+    RailActions,
+    Recap(crate::recap::RecapEntry),
+    Disclosure(SidebarPanel, bool),
+    PanelLine(SidebarPanel, String, Option<StatusLevel>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarPanel {
+    Details,
+    RecentActions,
+}
+
+impl SidebarPanel {
+    pub const ALL: [Self; 2] = [Self::Details, Self::RecentActions];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Details => 0,
+            Self::RecentActions => 1,
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Details => "Workspace details",
+            Self::RecentActions => "Recent actions",
+        }
+    }
+
+    pub const fn default_label(self) -> &'static str {
+        match self {
+            Self::Details => "Open workspace details by default",
+            Self::RecentActions => "Open recent actions by default",
+        }
+    }
 }
 
 impl SidebarRow {
@@ -42,6 +77,9 @@ impl SidebarRow {
             Self::Repository(_) => 24.,
             Self::Heading(_) => 20.,
             Self::Detail(..) => 16.,
+            Self::RailActions => SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
+            Self::Recap(_) | Self::PanelLine(..) => 17.,
+            Self::Disclosure(..) => 27.,
         }) * scale
     }
 }
@@ -325,6 +363,141 @@ impl SidebarContent {
         first: usize,
         scale: f32,
     ) -> Self {
+        Self::layout(
+            Self::workspace_rows(workspaces),
+            workspaces,
+            sidebar,
+            first,
+            scale,
+        )
+    }
+
+    pub fn for_workbench(state: &AppState, sidebar: Rect, scale: f32, recent: Vec<String>) -> Self {
+        let mut rows = Self::workspace_rows(&state.workspaces);
+        if let Some(workspace) = state.active_workspace() {
+            rows.push(SidebarRow::RailActions);
+            Self::append_services(&mut rows, workspace, state.connection);
+            let recap = state.recap_rows(workspace);
+            let recap_label = if recap.iter().any(|entry| entry.pane.is_some()) {
+                if cfg!(target_os = "macos") {
+                    "Since you left · ⌘⇧Y"
+                } else {
+                    "Since you left · Ctrl+Shift+Y"
+                }
+            } else {
+                "Since you left"
+            };
+            rows.push(SidebarRow::Heading(recap_label.into()));
+            rows.extend(recap.into_iter().map(SidebarRow::Recap));
+            for panel in SidebarPanel::ALL {
+                let open = state.sidebar_panels[panel.index()];
+                rows.push(SidebarRow::Disclosure(panel, open));
+                if open {
+                    match panel {
+                        SidebarPanel::Details => Self::append_details(&mut rows, workspace),
+                        SidebarPanel::RecentActions if recent.is_empty() => {
+                            rows.push(SidebarRow::PanelLine(
+                                panel,
+                                "No recent actions.".into(),
+                                None,
+                            ));
+                        }
+                        SidebarPanel::RecentActions => rows.extend(
+                            recent
+                                .iter()
+                                .cloned()
+                                .map(|text| SidebarRow::PanelLine(panel, text, None)),
+                        ),
+                    }
+                }
+            }
+        }
+        Self::layout(rows, &state.workspaces, sidebar, state.sidebar_first, scale)
+    }
+
+    fn append_services(
+        rows: &mut Vec<SidebarRow>,
+        workspace: &WorkspaceView,
+        connection: crate::state::ConnectionState,
+    ) {
+        let heading = if connection == crate::state::ConnectionState::Connected {
+            "Workspace services"
+        } else {
+            "Last known services"
+        };
+        rows.push(SidebarRow::Heading(heading.into()));
+        for container in &workspace.containers {
+            let name = container.service.as_ref().unwrap_or(&container.name);
+            let status = container.health.as_ref().unwrap_or(&container.state);
+            rows.push(SidebarRow::Detail(format!("{name} · {status}"), None));
+        }
+        for port in &workspace.bound_ports {
+            let name = port.service.as_deref().unwrap_or("Port");
+            rows.push(SidebarRow::Detail(
+                format!("{name} · bound :{}", port.host_port),
+                None,
+            ));
+        }
+        if workspace.containers.is_empty() && workspace.bound_ports.is_empty() {
+            rows.push(SidebarRow::Detail("No service observations".into(), None));
+        }
+    }
+
+    fn append_details(rows: &mut Vec<SidebarRow>, workspace: &WorkspaceView) {
+        let mut add =
+            |text, level| rows.push(SidebarRow::PanelLine(SidebarPanel::Details, text, level));
+        add(format!("Folder · {}", workspace.root_dir.display()), None);
+        if let Some(repository) = &workspace.project.repository {
+            add(format!("Repository · {}", repository.display()), None);
+        }
+        if let Some(branch) = &workspace.git_branch {
+            let mut line = format!("Git · {branch}");
+            if let Some(git) = &workspace.git_status {
+                if git.dirty {
+                    line.push_str(" · Local changes");
+                }
+                if git.ahead > 0 {
+                    line.push_str(&format!(" · Ahead {}", git.ahead));
+                }
+                if git.behind > 0 {
+                    line.push_str(&format!(" · Behind {}", git.behind));
+                }
+            }
+            add(line, None);
+        }
+        for tools in workspace.project.tools.chunks(2) {
+            add(tools.join(" · "), None);
+        }
+        let mut grouped = HashSet::new();
+        if let Some(manifest) = &workspace.manifest {
+            for widget in &manifest.sidebar_widgets {
+                add(widget.title.clone(), None);
+                for key in &widget.statuses {
+                    let source = format!("{}.{key}", widget.provider);
+                    let status = workspace
+                        .external_statuses
+                        .iter()
+                        .find(|status| status.source == source);
+                    if let Some(status) = status {
+                        grouped.insert(status.source.as_str());
+                        add(
+                            format!("{key} · {}", status_with_detail(status)),
+                            Some(status.level),
+                        );
+                    } else {
+                        add(format!("{key} · No report"), None);
+                    }
+                }
+            }
+        }
+        for status in &workspace.external_statuses {
+            if !grouped.contains(status.source.as_str()) {
+                add(status_with_detail(status), Some(status.level));
+            }
+        }
+    }
+
+    fn workspace_rows(workspaces: &[WorkspaceView]) -> Vec<SidebarRow> {
         let groups = repository_groups(workspaces);
         let mut suffix_counts = HashMap::new();
         for path in groups.iter().filter_map(|(path, _)| *path) {
@@ -349,7 +522,7 @@ impl SidebarContent {
                 rows.extend(workspace_details(ws));
             }
         }
-        Self::layout(rows, workspaces, sidebar, first, scale)
+        rows
     }
 
     pub fn plain(count: usize, sidebar: Rect, first: usize, scale: f32) -> Self {
@@ -433,7 +606,16 @@ impl SidebarContent {
             .flatten();
         let mut new_workspace = sidebar_new_workspace_rect(sidebar, rows.len(), scale);
         let mut new_worktree = sidebar_new_worktree_rect(sidebar, rows.len(), scale);
-        if visible.end == rows.len() && first == 0 {
+        if let Some((_, rect)) = rows[visible.clone()]
+            .iter()
+            .zip(&rects)
+            .find(|(row, rect)| {
+                matches!(row, SidebarRow::RailActions) && rect.height >= m.sidebar_new_btn_height
+            })
+        {
+            new_workspace.y = rect.y;
+            new_worktree.y = rect.y;
+        } else if visible.end == rows.len() && first == 0 {
             new_workspace.y = new_workspace.y.min(y);
             new_worktree.y = new_workspace.y;
         }
@@ -448,6 +630,17 @@ impl SidebarContent {
             new_worktree,
         }
     }
+}
+
+fn status_with_detail(status: &ExternalStatus) -> String {
+    status
+        .detail
+        .as_ref()
+        .filter(|detail| !detail.is_empty())
+        .map_or_else(
+            || status.label.clone(),
+            |detail| format!("{} · {detail}", status.label),
+        )
 }
 
 #[cfg(test)]

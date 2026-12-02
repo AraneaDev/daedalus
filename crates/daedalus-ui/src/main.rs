@@ -250,6 +250,9 @@ impl DaedalusApp {
             ui_config.font_size = size;
         }
         let mut state = AppState::new();
+        for panel in daedalus_ui::sidebar_content::SidebarPanel::ALL {
+            state.sidebar_panels[panel.index()] = preferences.sidebar_panel_default(panel);
+        }
         state.reduced_motion = ui_config.reduced_motion;
         state.settings.diagnostics.theme = ui_config.theme;
         let widget_directory = profile.with_extension("widgets");
@@ -431,6 +434,32 @@ impl DaedalusApp {
             .start
             .saturating_add_signed(delta)
             .min(list.max_first);
+        self.request_redraw();
+    }
+
+    fn toggle_sidebar_panel(&mut self, panel: daedalus_ui::sidebar_content::SidebarPanel) {
+        use daedalus_ui::sidebar_content::SidebarRow;
+        if self.state.active_workspace_id.is_none() {
+            return;
+        }
+        self.state.sidebar_panels[panel.index()] = !self.state.sidebar_panels[panel.index()];
+        if self
+            .compute_current_layout()
+            .is_some_and(|layout| layout.sidebar.is_none())
+        {
+            self.state.sidebar_override = Some(true);
+            self.sync_divider_layout();
+            self.schedule_resize_flush();
+        }
+        if let Some(list) = self.sidebar_list()
+            && let Some(index) = list
+                .rows
+                .iter()
+                .position(|row| matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel))
+            && !list.visible.contains(&index)
+        {
+            self.state.sidebar_first = index.min(list.max_first);
+        }
         self.request_redraw();
     }
 
@@ -625,6 +654,7 @@ impl DaedalusApp {
                 self.schedule_resize_flush();
                 self.request_redraw();
             }
+            UiAction::ToggleSidebarPanel(panel) => self.toggle_sidebar_panel(panel),
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
             UiAction::OpenSessions => self.open_sessions(),

@@ -445,11 +445,49 @@ impl TextRenderer {
                 let status_label;
                 let repository = matches!(row, SidebarRow::Repository(_));
                 let (text, color, bold) = match row {
-                    SidebarRow::Workspace(_) => continue,
+                    SidebarRow::Workspace(_) | SidebarRow::RailActions => continue,
+                    SidebarRow::Disclosure(panel, open) => {
+                        let glyph = if *open {
+                            WorkbenchIcon::ChevronDown
+                        } else {
+                            WorkbenchIcon::ChevronRight
+                        };
+                        self.sidebar_glyph(glyph, *rect, rect.x + 4. * s, theme.text_muted);
+                        self.push_chrome_line(ChromeLineSpec {
+                            text: panel.title(),
+                            bounds: *rect,
+                            left: rect.x + 24. * s,
+                            top: rect.y + (rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+                            max_w: (rect.width - 29. * s).max(1.),
+                            font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+                            color: theme.text_primary,
+                            bold: false,
+                        });
+                        continue;
+                    }
+                    SidebarRow::Recap(entry) => {
+                        self.recap_drawn = true;
+                        if entry.pane.is_some() {
+                            self.recap_targets.push((*rect, entry.clone()));
+                        }
+                        (
+                            &entry.label,
+                            if state.recap.keyboard_row.as_ref() == Some(entry) {
+                                theme.border_focused
+                            } else {
+                                theme.text_muted
+                            },
+                            false,
+                        )
+                    }
                     SidebarRow::Repository(text) => (text, theme.text_muted, false),
                     SidebarRow::Heading(text) => (text, theme.text_muted, true),
-                    SidebarRow::Detail(text, None) => (text, theme.text_muted, false),
-                    SidebarRow::Detail(text, Some(level)) => {
+                    SidebarRow::Detail(text, None) | SidebarRow::PanelLine(_, text, None) => {
+                        (text, theme.text_muted, false)
+                    }
+                    SidebarRow::Detail(text, Some(level))
+                    | SidebarRow::PanelLine(_, text, Some(level)) => {
                         status_label = widget_status_label(*level, text);
                         (
                             &status_label,
@@ -503,7 +541,12 @@ impl TextRenderer {
                     },
                 );
             }
-            self.build_sidebar_recap_text(state, theme, sidebar, cards);
+            if !list
+                .rows
+                .contains(&crate::sidebar_content::SidebarRow::RailActions)
+            {
+                self.build_sidebar_recap_text(state, theme, sidebar, cards);
+            }
         }
     }
 

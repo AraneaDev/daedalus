@@ -82,6 +82,26 @@ impl ViewPreferences {
     pub fn save_terminal_font_size(&self, size: f32) -> Result<(), String> {
         write(&self.profile.join("terminal-font.json"), &size)
     }
+
+    pub fn sidebar_panel_default(&self, panel: crate::sidebar_content::SidebarPanel) -> bool {
+        read(&self.sidebar_panel_path(panel)).unwrap_or_default()
+    }
+
+    pub fn save_sidebar_panel_default(
+        &self,
+        panel: crate::sidebar_content::SidebarPanel,
+        open: bool,
+    ) -> Result<(), String> {
+        write(&self.sidebar_panel_path(panel), &open)
+    }
+
+    fn sidebar_panel_path(&self, panel: crate::sidebar_content::SidebarPanel) -> PathBuf {
+        use crate::sidebar_content::SidebarPanel;
+        self.profile.join(match panel {
+            SidebarPanel::Details => "open-workspace-details.json",
+            SidebarPanel::RecentActions => "open-recent-actions.json",
+        })
+    }
 }
 
 pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {

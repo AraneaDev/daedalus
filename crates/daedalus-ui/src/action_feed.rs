@@ -130,6 +130,80 @@ impl ActionFeed {
                     .map(|event| format!("{} · {}", event.action, origin_label(event.origin))),
             )
     }
+
+    pub fn sidebar_rows(&self, workspace: WorkspaceId) -> Vec<String> {
+        self.saved
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.workspace_id == Some(workspace))
+            .take(10)
+            .map(|event| {
+                let origin = match event.origin {
+                    ActionOrigin::DesktopDeclared => "Desktop (declared)",
+                    ActionOrigin::CliDeclared => "CLI (declared)",
+                    ActionOrigin::Http => "HTTP",
+                    ActionOrigin::HumanAuthenticated => "Human (authenticated)",
+                    ActionOrigin::AutomationAuthenticated => "Automation (authenticated)",
+                    ActionOrigin::DaemonBackground => "Daemon (background)",
+                    origin => origin_label(origin),
+                };
+                format!("{} · {origin}", action_label(&event.action))
+            })
+            .collect()
+    }
+}
+
+fn action_label(action: &str) -> &str {
+    match action {
+        "workspace.create_manual" | "workspace.create" => "Opened workspace",
+        "workspace.create_and_provision" => "Created workspace",
+        "workspace.close" => "Closed workspace",
+        "workspace.provision" => "Started default terminals",
+        "worktree.create" => "Opened worktree",
+        "setup.save_and_launch" => "Saved terminal setup",
+        "setup.launch_assignment" => "Started saved terminal",
+        "setup.launch_reviewed" => "Launched terminal assignments",
+        "setup.launch_runner" => "Started saved runner",
+        "setup.install" => "Started installer",
+        "terminal.spawn" => "Started terminal",
+        "terminal.close" => "Closed terminal",
+        "terminal.input" | "terminal.send_bytes" => "Sent terminal input",
+        "terminal.paste" => "Pasted terminal input",
+        "terminal.resize" => "Resized terminal",
+        "terminal.take_resize_ownership" => "Took control of terminal size",
+        "terminal.replace_agent" => "Replaced agent",
+        "terminal.forward_failure" => "Forwarded failure",
+        "workspace.run_manifest_action" => "Ran project action",
+        "settings.update" => "Updated shared settings",
+        "widget.create" => "Added widget",
+        "widget.update" => "Updated widget",
+        "widget.duplicate" => "Duplicated widget",
+        "widget.remove" => "Removed widget",
+        "widget.move" => "Moved widget",
+        "widget.pin" => "Changed widget pin",
+        "widget.refresh" => "Refreshed widget",
+        "widget.activate" | "widget.invoke" => "Ran widget action",
+        "widget.template.update" => "Updated widget templates",
+        "sharing.apply_import" => "Imported workspace settings",
+        "sharing.apply_creation" => "Created workspace from shared settings",
+        "agent.join" => "Registered participant",
+        "agent.leave" => "Removed participant",
+        "agent.select_orchestrator" => "Selected orchestrator",
+        "agent.set_approval_mode" => "Updated approval mode",
+        "agent.dispatch" | "agent.dispatch_checked" => "Requested task",
+        "agent.approve" => "Approved task",
+        "agent.reject" => "Rejected task",
+        "agent.claim" => "Claimed task",
+        "agent.finish" => "Finished task",
+        "agent.cancel" => "Canceled task",
+        "agent.send" => "Sent agent message",
+        "agent.plan.apply" => "Updated goal plan",
+        "status.publish" => "Published external status",
+        "status.clear" => "Cleared external status",
+        "status.set_agent" => "Updated agent state",
+        _ => action,
+    }
 }
 
 pub fn origin_label(origin: ActionOrigin) -> &'static str {
@@ -178,6 +252,11 @@ mod tests {
             gap: false,
         };
         assert!(feed.received(token, Ok(page.clone())));
+        assert_eq!(
+            feed.sidebar_rows(ws),
+            ["Changed widget pin · Human (authenticated)"]
+        );
+        assert!(feed.sidebar_rows(WorkspaceId::new()).is_empty());
         let mut fresh = ActionFeed::new(&profile, endpoint);
         fresh.connection(true);
         let UiCommand::ReadActionEvents {

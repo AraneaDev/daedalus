@@ -304,7 +304,7 @@ active_id=$(jq -er '.task.id' <<<"$active")
 for widget in checks release; do
     "$bin/daedalus-ctl" widget refresh "$widget" --workspace "$workspace" --json >"$scratch/$widget.json"
 done
-"$bin/daedalus-ui" --dir "$PWD" --config "$scratch/ui.toml" --agent shell --no-auto-spawn >"$scratch/ui.log" 2>&1 &
+"$bin/daedalus-ui" --dir "$PWD" --config "$scratch/ui.toml" --no-auto-spawn >"$scratch/ui.log" 2>&1 &
 ui_pid=$!
 
 window=
@@ -392,6 +392,11 @@ capture_settings() {
 # Capture the full workbench before opening the Agent Board.
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
+settings_control "Workspace details" activate
+settings_control "Recent actions" activate
+capture workspace-sidebar 880x780+0+0
+settings_control "Recent actions" activate
+settings_control "Workspace details" activate
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" 1560 820
 sleep .6
@@ -408,6 +413,9 @@ xdotool key ctrl+shift+s
 # Verify each page through its accessible controls before taking the image.
 settings_control "Save and launch selected"
 capture_settings workspace-settings 840
+settings_control "Preferences" activate
+settings_control "Open recent actions by default"
+capture_settings workspace-preferences 840
 settings_control "Pane widgets" activate
 settings_control "Save widgets"
 capture_settings pane-widgets 720
@@ -422,4 +430,4 @@ settings_control "Width (px)"
 capture_settings widget-appearance 852
 
 install -m644 "$scratch/"*.png "$out/"
-printf 'Captured the workbench and seven feature screenshots in %s\n' "$out"
+printf 'Captured the workbench and feature screenshots in %s\n' "$out"

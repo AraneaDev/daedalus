@@ -1,9 +1,9 @@
 # Agent coordination
 
-Open **Agent Board** in the web or desktop workbench. On desktop, **Ctrl+Shift+G** opens
-it from a terminal. In **Participants**, register an available Agent terminal and select an online
-orchestrator. In **Tasks**, review proposals, queued work, and active claims. Direct dispatch queues
-work for the recipient to claim.
+Open **Agent Board** from the toolbar or **Workspace settings** in either client. On desktop,
+**Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. In **Participants**,
+register an available Agent terminal and select an online orchestrator. In **Tasks**, review
+proposals, queued work, and active claims. Direct dispatch queues work for the recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
 create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you

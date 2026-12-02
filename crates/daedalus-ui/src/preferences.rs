@@ -59,6 +59,8 @@ impl DaedalusApp {
             agent: self.ui_config.default_agent,
             agent_override: self.default_agent_override,
             font_size: self.ui_config.font_size.to_string(),
+            sidebar_panels: daedalus_ui::sidebar_content::SidebarPanel::ALL
+                .map(|panel| self.preferences.sidebar_panel_default(panel)),
         };
     }
 
@@ -81,6 +83,19 @@ impl DaedalusApp {
         if let Err(error) = self.preferences.save_terminal_font_size(size) {
             self.state.settings.error =
                 Some(format!("Could not save the terminal font size: {error}"));
+        }
+    }
+
+    pub(super) fn set_sidebar_panel_default(
+        &mut self,
+        panel: daedalus_ui::sidebar_content::SidebarPanel,
+        open: bool,
+    ) {
+        self.state.settings.profile_preferences.sidebar_panels[panel.index()] = open;
+        self.state.sidebar_panels[panel.index()] = open;
+        if let Err(error) = self.preferences.save_sidebar_panel_default(panel, open) {
+            self.state.settings.error =
+                Some(format!("Could not save the sidebar preference: {error}"));
         }
     }
 

@@ -242,6 +242,9 @@ impl SettingsDialog {
 
     pub fn checkbox_checked(&self, control: Control) -> Option<bool> {
         match control {
+            Control::PreferenceSidebarPanel(panel) if self.is_preferences_page() => {
+                Some(self.profile_preferences.sidebar_panels[panel.index()])
+            }
             Control::WorkspaceSplit if self.is_workspace_page() => Some(self.workspace_draft.split),
             Control::LaunchAfterSaving if self.is_assignments_page() => {
                 self.assignment_launch_checked()
