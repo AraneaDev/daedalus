@@ -34,9 +34,10 @@ summaries accumulate across crates. Final status follows command completion. The
 includes an observed workspace port when available. Choose `command` for process status alone.
 
 Open **Settings → Pane widgets** to add or remove a service or runner widget, choose presets,
-set labels, and control runner duration and warnings. **Save widgets** saves the overrides to
-the daemon for this workspace. Older daemons use local settings. Default values and blank
-labels inherit the project configuration.
+and set labels. **Show duration** and **Show warnings** offer **Project default**, **Show**, and
+**Hide** in both apps. On desktop, Left and Right step through the values while a closed picker
+has focus. **Save widgets** saves the overrides to the daemon for this workspace. Older daemons
+use local settings. Default values and blank labels inherit the project configuration.
 Removing a widget leaves its terminal running.
 For Cargo workspaces, the workbench footer shows **Cargo Test** and **Cargo Check**
 alongside pinned widgets. Use the shortcut controls on **Pane widgets** to show or hide

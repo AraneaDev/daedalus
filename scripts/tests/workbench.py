@@ -373,9 +373,10 @@ def exercise(binaries, scratch, screen):
             ui.key("i")
             ui.click_control("Runner preset", prefix=True)
             ui.click_control("Cargo Check")
-            ui.click_control("Duration · Default")
-            ui.click_control("Duration · Show")
-            ui.click_control("Warnings · Default")
+            ui.click_control("Show duration", prefix=True)
+            ui.click_control("Hide")
+            ui.click_control("Show warnings", prefix=True)
+            ui.click_control("Show")
             ui.key("Control_L", "s")
 
             def widget_settings():

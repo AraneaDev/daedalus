@@ -1,6 +1,8 @@
 use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
+const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
 const STATUS_LEVELS: [StatusLevel; 4] = [
     StatusLevel::Info,
     StatusLevel::Ok,
@@ -23,6 +25,8 @@ impl Control {
                 Self::PaneWidgetVisibility(role)
             }
             Self::ServicePreset | Self::RunnerPreset => self,
+            Self::RunnerDuration | Self::ChooseRunnerDuration(_) => Self::RunnerDuration,
+            Self::RunnerWarnings | Self::ChooseRunnerWarnings(_) => Self::RunnerWarnings,
             Self::ChoosePaneWidgetPreset(role, _) => PaneWidgetPreset::trigger(role)?,
             Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
             Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
@@ -36,9 +40,11 @@ impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
         self.open_picker.filter(|control| match control {
             Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
-            Control::PaneWidgetVisibility(_) | Control::ServicePreset | Control::RunnerPreset => {
-                self.is_pane_widgets_page()
-            }
+            Control::PaneWidgetVisibility(_)
+            | Control::ServicePreset
+            | Control::RunnerPreset
+            | Control::RunnerDuration
+            | Control::RunnerWarnings => self.is_pane_widgets_page(),
             _ => self.is_status_page(),
         })
     }
@@ -75,9 +81,17 @@ impl SettingsDialog {
                 .into_iter()
                 .map(Control::ChooseExecutablePreset)
                 .collect(),
-            Control::PaneWidgetVisibility(role) => [None, Some(true), Some(false)]
+            Control::PaneWidgetVisibility(role) => PANE_WIDGET_CHOICES
                 .into_iter()
                 .map(|value| Control::ChoosePaneWidgetVisibility(role, value))
+                .collect(),
+            Control::RunnerDuration => PANE_WIDGET_CHOICES
+                .into_iter()
+                .map(Control::ChooseRunnerDuration)
+                .collect(),
+            Control::RunnerWarnings => PANE_WIDGET_CHOICES
+                .into_iter()
+                .map(Control::ChooseRunnerWarnings)
                 .collect(),
             Control::ServicePreset | Control::RunnerPreset => {
                 let role = if trigger == Control::ServicePreset {
@@ -139,6 +153,8 @@ impl SettingsDialog {
             Control::ChoosePaneWidgetPreset(role, preset) => {
                 self.selected_pane_widget_preset(role) == Some(preset)
             }
+            Control::ChooseRunnerDuration(value) => self.widgets.runner.show_duration == value,
+            Control::ChooseRunnerWarnings(value) => self.widgets.runner.show_warnings == value,
             Control::ChooseStatusAgent(index) => panel
                 .agents
                 .get(index)

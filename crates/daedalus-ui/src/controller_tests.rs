@@ -233,7 +233,7 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
         daedalus_ui::settings::PaneWidgetPreset::Service,
     ));
     settings.activate(Control::RunnerWarnings);
-    settings.activate(Control::RunnerWarnings);
+    settings.activate(Control::ChooseRunnerWarnings(Some(false)));
     let action = settings.activate(Control::Save);
     workbench.app.handle_settings_action(action);
 

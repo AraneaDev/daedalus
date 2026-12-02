@@ -179,7 +179,9 @@ pub enum Control {
     CustomPaneWidgetPreset(PaneRole),
     RunnerLabel,
     RunnerDuration,
+    ChooseRunnerDuration(Option<bool>),
     RunnerWarnings,
+    ChooseRunnerWarnings(Option<bool>),
     CargoTestShortcut,
     CargoCheckShortcut,
     Prev,
@@ -1240,6 +1242,14 @@ impl SettingsDialog {
             {
                 self.move_multiline_caret(*direction);
             }
+            Key::Named(direction @ (NamedKey::ArrowLeft | NamedKey::ArrowRight))
+                if self.is_pane_widgets_page()
+                    && matches!(self.focus, RunnerDuration | RunnerWarnings)
+                    && self.picker_trigger().is_none()
+                    && mods.is_empty() =>
+            {
+                self.step_runner_detail(*direction == NamedKey::ArrowRight);
+            }
             Key::Named(
                 key @ (NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
@@ -1682,6 +1692,15 @@ mod tests {
         let save = rect(&end, Save);
         assert!(warnings.bottom() <= save.y);
         assert_eq!(save, rect(&initial, Save));
+
+        dialog.activate(RunnerWarnings);
+        let expanded = dialog.layout(modal, 1.);
+        let first = rect(&expanded, ChooseRunnerWarnings(None));
+        let last = rect(&expanded, ChooseRunnerWarnings(Some(false)));
+        assert!(rect(&expanded, RunnerWarnings).bottom() <= first.y);
+        assert!(first.bottom() <= last.y);
+        assert!(last.bottom() <= save.y);
+        assert_eq!(rect(&expanded, Save), save);
     }
 
     #[test]

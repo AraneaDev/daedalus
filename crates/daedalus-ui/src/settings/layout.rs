@@ -191,8 +191,21 @@ impl SettingsDialog {
             .iter()
             .position(|controls| controls.contains(&self.focus))
         {
+            let mut required_end = row + 1;
+            if matches!(
+                self.focus,
+                Control::RunnerDuration | Control::RunnerWarnings
+            ) && self.picker_trigger() == Some(self.focus)
+            {
+                required_end += content[required_end..]
+                    .iter()
+                    .take_while(|controls| {
+                        controls.first().and_then(|control| control.picker()) == Some(self.focus)
+                    })
+                    .count();
+            }
             let earliest = offsets
-                .partition_point(|offset| *offset < offsets[row + 1] - available)
+                .partition_point(|offset| *offset < offsets[required_end] - available)
                 .min(row);
             first_row = first_row.clamp(earliest, row).min(max_first_row);
         }

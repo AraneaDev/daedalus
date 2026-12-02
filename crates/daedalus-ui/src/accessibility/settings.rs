@@ -392,6 +392,45 @@ mod tests {
     }
 
     #[test]
+    fn runner_detail_picker_announces_expansion_and_the_current_choice() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::WidgetsPage);
+        state.settings.widgets.runner.show_warnings = Some(false);
+        click(&mut state, Control::RunnerWarnings);
+        let option = Control::ChooseRunnerWarnings(Some(false));
+        state.settings.set_focus(option);
+        let tree = crate::accessibility::tree(&state, 440., 620., 1.);
+        let node = |control| {
+            let id = control_id(&state.settings, control);
+            &tree
+                .nodes
+                .iter()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1
+        };
+        let trigger = node(Control::RunnerWarnings);
+        let selected = node(option);
+        let group = &tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Group && node.label() == Some("Runner"))
+            .unwrap()
+            .1;
+        assert_eq!(trigger.is_expanded(), Some(true));
+        assert_eq!(selected.label(), Some("Hide"));
+        assert_eq!(selected.toggled(), Some(Toggled::True));
+        assert!(
+            group
+                .children()
+                .contains(&control_id(&state.settings, option))
+        );
+        assert_eq!(tree.focus, control_id(&state.settings, option));
+        assert!(selected.bounds().unwrap().y1 <= node(Control::Save).bounds().unwrap().y0);
+    }
+
+    #[test]
     fn arguments_expose_preserved_multiline_text_runs_to_accessibility() {
         let mut state = AppState::new();
         state.settings.begin(vec![]);

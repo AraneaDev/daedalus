@@ -29,9 +29,13 @@ impl Control {
             | ChoosePaneWidgetPreset(role, _)
             | CustomPaneWidgetPreset(role) => role,
             ServicePreset | ServiceLabel | ServiceWidget => PaneRole::Service,
-            RunnerPreset | RunnerLabel | RunnerWidget | RunnerDuration | RunnerWarnings => {
-                PaneRole::Runner
-            }
+            RunnerPreset
+            | RunnerLabel
+            | RunnerWidget
+            | RunnerDuration
+            | RunnerWarnings
+            | ChooseRunnerDuration(_)
+            | ChooseRunnerWarnings(_) => PaneRole::Runner,
             _ => return None,
         };
         match role {
@@ -189,11 +193,16 @@ impl SettingsDialog {
         rows.push(vec![runner, RunnerPreset]);
         self.append_picker_options(&mut rows, runner);
         self.append_pane_widget_preset_rows(&mut rows, PaneRole::Runner, RunnerPreset);
-        rows.extend([
-            vec![RunnerLabel],
-            vec![RunnerDuration, RunnerWarnings],
-            vec![RunnerWidget],
-        ]);
+        rows.push(vec![RunnerLabel]);
+        if matches!(self.picker_trigger(), Some(RunnerDuration | RunnerWarnings)) {
+            for trigger in [RunnerDuration, RunnerWarnings] {
+                rows.push(vec![trigger]);
+                self.append_picker_options(&mut rows, trigger);
+            }
+        } else {
+            rows.push(vec![RunnerDuration, RunnerWarnings]);
+        }
+        rows.push(vec![RunnerWidget]);
         rows.push(vec![Cancel, Save]);
         rows
     }
@@ -260,10 +269,10 @@ impl SettingsDialog {
                 };
                 format!(
                     "{name} visibility · {}",
-                    visibility_label(self.pane_widget_visibility(role))
+                    pane_widget_choice_label(self.pane_widget_visibility(role))
                 )
             }
-            ChoosePaneWidgetVisibility(_, value) => visibility_label(value).into(),
+            ChoosePaneWidgetVisibility(_, value) => pane_widget_choice_label(value).into(),
             ServiceWidget | RunnerWidget => {
                 let (role, name) = if c == ServiceWidget {
                     (PaneRole::Service, "service")
@@ -295,13 +304,16 @@ impl SettingsDialog {
                 self.value(c).unwrap_or_default()
             ),
             RunnerDuration => format!(
-                "Duration · {}",
-                detail_label(self.widgets.runner.show_duration)
+                "Show duration · {}",
+                pane_widget_choice_label(self.widgets.runner.show_duration)
             ),
             RunnerWarnings => format!(
-                "Warnings · {}",
-                detail_label(self.widgets.runner.show_warnings)
+                "Show warnings · {}",
+                pane_widget_choice_label(self.widgets.runner.show_warnings)
             ),
+            ChooseRunnerDuration(value) | ChooseRunnerWarnings(value) => {
+                pane_widget_choice_label(value).into()
+            }
             CargoTestShortcut => "Show Cargo Test".into(),
             CargoCheckShortcut => "Show Cargo Check".into(),
             Cancel if self.is_pane_widgets_page() && self.widgets_saved => "Done".into(),
@@ -315,6 +327,9 @@ impl SettingsDialog {
             PaneWidgetVisibility(role) => role != PaneRole::Agent,
             ChoosePaneWidgetVisibility(role, _) => {
                 self.picker_trigger() == Some(PaneWidgetVisibility(role))
+            }
+            ChooseRunnerDuration(_) | ChooseRunnerWarnings(_) => {
+                self.picker_trigger() == c.picker()
             }
             ChoosePaneWidgetPreset(role, choice) => {
                 PaneWidgetPreset::trigger(role)
@@ -370,6 +385,20 @@ impl SettingsDialog {
         }
     }
 
+    pub(super) fn step_runner_detail(&mut self, forward: bool) {
+        let value = match self.focus {
+            RunnerDuration => &mut self.widgets.runner.show_duration,
+            RunnerWarnings => &mut self.widgets.runner.show_warnings,
+            _ => return,
+        };
+        *value = match (*value, forward) {
+            (None, true) | (Some(false), false) => Some(true),
+            (None, false) | (Some(true), true) => Some(false),
+            _ => None,
+        };
+        self.widgets_saved = false;
+    }
+
     pub(super) fn apply_pane_widget_control(&mut self, c: Control) -> SettingsAction {
         if matches!(
             c,
@@ -377,8 +406,8 @@ impl SettingsDialog {
                 | RunnerWidget
                 | ChoosePaneWidgetVisibility(_, _)
                 | ChoosePaneWidgetPreset(_, _)
-                | RunnerDuration
-                | RunnerWarnings
+                | ChooseRunnerDuration(_)
+                | ChooseRunnerWarnings(_)
                 | CargoTestShortcut
                 | CargoCheckShortcut
         ) {
@@ -418,8 +447,15 @@ impl SettingsDialog {
                 self.choose_pane_widget_preset(role, choice);
                 self.finish_picker_choice(trigger);
             }
-            RunnerDuration => cycle_detail(&mut self.widgets.runner.show_duration),
-            RunnerWarnings => cycle_detail(&mut self.widgets.runner.show_warnings),
+            RunnerDuration | RunnerWarnings => self.toggle_picker(c),
+            ChooseRunnerDuration(value) => {
+                self.widgets.runner.show_duration = value;
+                self.finish_picker_choice(RunnerDuration);
+            }
+            ChooseRunnerWarnings(value) => {
+                self.widgets.runner.show_warnings = value;
+                self.finish_picker_choice(RunnerWarnings);
+            }
             CargoTestShortcut => self.widgets.hide_cargo_test = !self.widgets.hide_cargo_test,
             CargoCheckShortcut => self.widgets.hide_cargo_check = !self.widgets.hide_cargo_check,
             ServiceLabel | RunnerLabel | CustomPaneWidgetPreset(_) => self.select_all = true,
@@ -484,33 +520,65 @@ fn merge_role<T: Eq>(baseline: T, draft: T, requested: T, saved: T) -> Option<T>
     }
 }
 
-fn visibility_label(value: Option<bool>) -> &'static str {
-    if value.is_none() {
-        "Project default"
-    } else {
-        detail_label(value)
-    }
-}
-
-fn detail_label(value: Option<bool>) -> &'static str {
+fn pane_widget_choice_label(value: Option<bool>) -> &'static str {
     match value {
-        None => "Default",
+        None => "Project default",
         Some(true) => "Show",
         Some(false) => "Hide",
     }
 }
 
-fn cycle_detail(value: &mut Option<bool>) {
-    *value = match *value {
-        None => Some(true),
-        Some(true) => Some(false),
-        Some(false) => None,
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_detail_options_change_only_after_selection() {
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+        let mut dialog = SettingsDialog::default();
+        let press = |dialog: &mut SettingsDialog, key| {
+            dialog.key(&Key::Named(key), ModifiersState::empty())
+        };
+        dialog.begin(Vec::new());
+        dialog.activate(WidgetsPage);
+        dialog.widgets_saved = true;
+        dialog.activate(RunnerDuration);
+        assert_eq!(dialog.picker_expanded(RunnerDuration), Some(true));
+        assert_eq!(dialog.widgets.runner.show_duration, None);
+        assert!(dialog.widgets_saved);
+        press(&mut dialog, NamedKey::Tab);
+        assert_eq!(dialog.focus, ChooseRunnerDuration(None));
+        press(&mut dialog, NamedKey::ArrowDown);
+        press(&mut dialog, NamedKey::ArrowDown);
+        press(&mut dialog, NamedKey::Enter);
+        assert_eq!(dialog.focus, RunnerDuration);
+        assert_eq!(dialog.picker_expanded(RunnerDuration), Some(false));
+        assert_eq!(dialog.widgets.runner.show_duration, Some(false));
+        assert!(!dialog.widgets_saved);
+
+        dialog.activate(RunnerWarnings);
+        press(&mut dialog, NamedKey::ArrowDown);
+        press(&mut dialog, NamedKey::ArrowDown);
+        press(&mut dialog, NamedKey::Escape);
+        assert_eq!(dialog.focus, RunnerWarnings);
+        assert_eq!(dialog.widgets.runner.show_warnings, None);
+        press(&mut dialog, NamedKey::ArrowRight);
+        assert_eq!(dialog.widgets.runner.show_warnings, Some(true));
+
+        let SettingsAction::SaveWidgets(saved) = dialog.activate(Save) else {
+            panic!("expected a pane widget save");
+        };
+        assert_eq!(saved.runner.show_duration, Some(false));
+        assert_eq!(saved.runner.show_warnings, Some(true));
+        dialog.activate(RunnerWarnings);
+        assert_eq!(
+            dialog.picker_option_selected(ChooseRunnerWarnings(Some(true))),
+            Some(true)
+        );
+        dialog.activate(ChooseRunnerWarnings(None));
+        assert_eq!(dialog.widgets.runner.show_warnings, None);
+    }
 
     #[test]
     fn visibility_picker_keeps_hidden_configuration_and_remove_clears_it() {
