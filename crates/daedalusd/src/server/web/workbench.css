@@ -2322,7 +2322,13 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (forced-colors: active) {
   .board-outcome input:checked + span { border: 2px solid Highlight; }
 }
-#board-operation-fields .board-brief { margin: 0 0 var(--space-2); }
+#board-operation-fields > .board-brief {
+  display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  align-items: start; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-2);
+}
+#board-operation-fields > .board-brief > dt { margin: 0; color: var(--muted); font-weight: 400; }
+#board-operation-fields > .board-brief > dd { min-width: 0; overflow-wrap: anywhere; }
+#board-operation-fields > .board-brief ul { padding-inline-start: var(--space-4); }
 .board-brief { margin-block: var(--space-3); }
 .board-brief > dt { font-weight: 500; margin-block-start: var(--space-2); }
 .board-brief > dd { margin-inline-start: 0; white-space: pre-wrap; }

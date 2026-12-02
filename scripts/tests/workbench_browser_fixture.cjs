@@ -5262,6 +5262,19 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   await details.getByRole("button", { name: "Report result", exact: true }).click();
   const finish = board.getByRole("region", { name: "Report result", exact: true });
   await finish.getByText("Output is green", { exact: true }).waitFor();
+  const brief = finish.locator(".board-brief");
+  assert.deepEqual(await brief.locator("dt").allTextContents(),
+    ["Goal", "Done when", "Artifacts", "Sender", "Recipient"]);
+  assert(await brief.evaluate((node) => {
+    const terms = [...node.querySelectorAll("dt")];
+    const valueColumn = terms[0].nextElementSibling.getBoundingClientRect().x;
+    return terms.every((term) => {
+      const caption = term.getBoundingClientRect();
+      const value = term.nextElementSibling.getBoundingClientRect();
+      return caption.top === value.top && caption.right < value.x && value.x === valueColumn;
+    });
+  }), "phone reports put each caption beside its value");
+  assert.deepEqual(await brief.getByRole("listitem").allTextContents(), ["test-report.txt"]);
   const choices = finish.getByRole("group", { name: "Outcome", exact: true });
   const completed = choices.getByRole("radio", { name: "Completed", exact: true });
   const blocked = choices.getByRole("radio", { name: "Blocked", exact: true });
@@ -8582,10 +8595,11 @@ test("Agent Board lists participants and removes them after rejection or cancell
 test("Agent Board reconnects a claimed assignment and confirms cancellation before drafting a replacement", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
+  const longReference = "report," + "field".repeat(45) + ".log";
   const task = {
     id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "worker",
     goal: "Recover the old assignment", done_when: "Save the log",
-    artifacts: [" report.log ", "reports/line\r\nnotes.log"], claimed: true,
+    artifacts: [" report.log ", "reports/line\r\nnotes.log", longReference], claimed: true,
   };
   state.board.orchestrator = "lead";
   state.board.participants = [
@@ -8619,6 +8633,10 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   await board.getByRole("button", { name: "Cancel and redispatch", exact: true }).click();
   const cancel = board.getByRole("region", { name: "Cancel and redispatch", exact: true });
   await cancel.getByText(/terminal process can continue/i).waitFor();
+  const cancelBrief = cancel.locator(".board-brief");
+  assert.deepEqual(await cancelBrief.getByRole("listitem").allTextContents(), task.artifacts);
+  assert(await cancelBrief.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(!calls.some(({ request }) => request.action === "agent.cancel"));
   let failNextBoard = false;
   state.agentBeforeRequest = (request) => {
@@ -8636,7 +8654,7 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   const draft = board.getByRole("region", { name: "Propose task", exact: true });
   assert.equal(await draft.getByLabel("Goal").inputValue(), "Redispatch offline");
   assert.equal(await draft.getByLabel("Done when").inputValue(), task.done_when);
-  assert.equal(await draft.getByLabel(/Artifact references/).inputValue(), " report.log \nreports/line\nnotes.log");
+  assert.equal(await draft.getByLabel(/Artifact references/).inputValue(), ` report.log \nreports/line\nnotes.log\n${longReference}`);
   assert.equal(await draft.getByLabel("Recipient").inputValue(), "");
   await draft.getByLabel("Recipient").selectOption("lead");
   await draft.getByRole("button", { name: "Propose task", exact: true }).click();

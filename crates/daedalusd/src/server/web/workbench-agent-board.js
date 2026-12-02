@@ -488,10 +488,6 @@ function boardBrief(task, includeGoal = false, inspector = false) {
   const pair = (label, value) => brief.append(element("dt", label), element("dd", value));
   if (includeGoal) pair("Goal", task.goal);
   pair("Done when", task.done_when);
-  if (!inspector) {
-    pair("Sender", task.from);
-    pair("Recipient", task.to);
-  }
   const artifacts = element("dd");
   if (task.artifacts.length) {
     const list = element("ul");
@@ -500,8 +496,13 @@ function boardBrief(task, includeGoal = false, inspector = false) {
   } else {
     artifacts.textContent = "None";
   }
-  brief.append(element("dt", inspector ? "Artifacts" : "Artifact references"), artifacts);
-  if (inspector) pair("From", task.from + " to " + task.to);
+  brief.append(element("dt", "Artifacts"), artifacts);
+  if (inspector) {
+    pair("From", task.from + " to " + task.to);
+  } else {
+    pair("Sender", task.from);
+    pair("Recipient", task.to);
+  }
   return brief;
 }
 function setBoardDraftControls(expanded) {
