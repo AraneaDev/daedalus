@@ -492,6 +492,17 @@ capture agent-board-task-recipients 1560x820+0+0
 xdotool windowsize --sync "$window" 480 1020
 settings_control "Review task"
 capture agent-board-attention 480x1020+0+0
+printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..35}
+"$bin/daedalus-ctl" agent dispatch lead reviewer "Review the full release log" \
+    --done-when "$long_brief" --workspace "$workspace" >/dev/null
+xdotool windowsize --sync "$window" 1560 1020
+settings_control "Refresh board" activate
+settings_control "Review the full release log" activate
+xdotool windowsize --sync "$window" 562 720
+settings_control "Next" activate
+settings_control "Next" activate
+settings_control "Back"
+capture agent-board-inspector-back 562x720+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

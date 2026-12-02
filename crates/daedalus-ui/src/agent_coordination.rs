@@ -923,6 +923,8 @@ impl DaedalusApp {
                             Action::CancelEdit
                         } else if panel.plans.view.is_some() {
                             back_action(panel)
+                        } else if panel.editor.is_none() && panel.details.is_some() {
+                            Action::CloseDetails
                         } else {
                             Action::Toggle
                         },

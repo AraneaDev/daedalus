@@ -1258,15 +1258,25 @@ fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
     rows
 }
 
-fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usize) -> Rows {
+fn details_header(details: Details) -> Vec<Cell> {
     let title = match details {
         Details::Result(_) => "Result details",
-        Details::Task(_) | Details::Cancel { .. } => "Task details",
+        Details::Task(_) => "Task details",
+        Details::Cancel {
+            redispatch: true, ..
+        } => "Cancel and redispatch",
+        Details::Cancel {
+            redispatch: false, ..
+        } => "Cancel task",
     };
-    let mut rows = vec![vec![
+    vec![
         label(title, Appearance::Section),
         button("Back", Action::CloseDetails),
-    ]];
+    ]
+}
+
+fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usize) -> Rows {
+    let mut rows = Vec::new();
     match details {
         Details::Result(sequence) => {
             if let Some(EventKind::TaskFinished {
@@ -1304,9 +1314,16 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
                     }
                     append_wrapped(
                         &mut rows,
-                        "Cancel this assignment? The terminal process can continue after cancellation.",
+                        "Cancellation releases the assignment. The terminal process can continue.",
                         width,
                     );
+                    if redispatch {
+                        append_wrapped(
+                            &mut rows,
+                            "After cancellation, choose a recipient and submit a separate task.",
+                            width,
+                        );
+                    }
                     if !panel.needs_review && panel.pending.is_none() {
                         rows.push(vec![control(
                             "Confirm cancellation",
@@ -1732,6 +1749,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             navigation && bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
         let extra = if more_participants_space { 0.3 } else { 0. };
         let trailing_width = match line.as_slice() {
+            [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
             [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
             [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
             _ => None,
@@ -2024,6 +2042,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 });
             }
             if let Some(selection) = panel.details {
+                let header_y = row_y(top) + context_extra;
+                top += 1;
                 let detail_rows = details_rows(
                     panel,
                     snapshot,
@@ -2035,8 +2055,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     },
                 );
                 if wide {
-                    details = Some(detail_rows);
+                    details = Some((selection, detail_rows, header_y));
                 } else {
+                    push(details_header(selection), header_y, row_height, x, w);
                     rows.extend(detail_rows);
                 }
             }
@@ -2058,6 +2079,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .floor()
         .max(1.) as usize;
     let body_y = row_y(top);
+    let list_y = if details.is_some() {
+        body_y - row_height
+    } else {
+        body_y
+    };
     let body_height = bounds.bottom() - pad - body_y;
     let body_span = |line: &[Cell], span: f32| {
         if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
@@ -2115,7 +2141,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             )
         })
     {
-        let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
+        let len = rows
+            .len()
+            .max(details.as_ref().map_or(0, |(_, rows, _)| rows.len()));
         let mut offsets = Vec::with_capacity(len + 1);
         offsets.push(0.);
         for index in 0..len {
@@ -2144,14 +2172,21 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             let span = body_span(&line, span);
             push(
                 line,
-                body_y + offsets[index] - offsets[first],
+                list_y + offsets[index] - offsets[first],
                 height,
                 x,
                 span,
             );
         }
-        let inspector = details.map(|details| {
+        let inspector = details.map(|(selection, details, top)| {
             let left = x + list_span + gap;
+            push(
+                details_header(selection),
+                top,
+                row_height,
+                left,
+                inspector_span,
+            );
             for (index, line) in details.into_iter().skip(first).take(page.len()).enumerate() {
                 push(
                     line,
@@ -2163,9 +2198,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
             Rect::new(
                 left - 8. * scale,
-                body_y,
+                top,
                 inspector_span + 8. * scale,
-                offsets[page.end] - offsets[first],
+                body_y - top + offsets[page.end] - offsets[first],
             )
         });
         if paging {
@@ -2187,7 +2222,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             max_first,
         };
     }
-    let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
+    let len = rows
+        .len()
+        .max(details.as_ref().map_or(0, |(_, rows, _)| rows.len()));
     let reserved = top + usize::from(editor_actions.is_some());
     let mut visible = capacity.saturating_sub(reserved).max(1);
     let paging = len > visible && visible > 1;
@@ -2225,15 +2262,27 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
         let span = body_span(&line, span);
-        push(line, row_y(top + index), row_height, x, span);
+        push(
+            line,
+            list_y + index as f32 * row_height,
+            row_height,
+            x,
+            span,
+        );
     }
-    let inspector = details.map(|details| {
+    let inspector = details.map(|(selection, details, y)| {
         let left = x + list_span + gap;
+        push(
+            details_header(selection),
+            y,
+            row_height,
+            left,
+            inspector_span,
+        );
         for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
             push(line, row_y(top + index), row_height, left, inspector_span);
         }
-        let y = row_y(top);
-        let height = (len.saturating_sub(first).min(visible) as f32 * row_height)
+        let height = (body_y - y + len.saturating_sub(first).min(visible) as f32 * row_height)
             .min((bounds.bottom() - y).max(0.));
         Rect::new(left - 8. * scale, y, inspector_span + 8. * scale, height)
     });

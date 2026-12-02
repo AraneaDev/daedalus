@@ -9530,6 +9530,38 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert.deepEqual(errors, []);
 });
 
+test("Agent Board keeps Back visible while reading a long task brief", async (t) => {
+  const { page, state } = await start(t);
+  await page.emulateMedia({ colorScheme: "dark" });
+  const task = {
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
+    goal: "Review the deployment notes", done_when: "Check each deployment note in the release log. ".repeat(110),
+    artifacts: ["tests/report.txt"], claimed: false,
+  };
+  state.board.proposals = [task];
+  await page.setViewportSize({ width: 375, height: 480 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const opener = board.getByRole("button", { name: task.goal, exact: true });
+  await opener.click();
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
+  const approve = details.getByRole("button", { name: "Approve task", exact: true });
+  assert((await approve.boundingBox()).y > 480);
+  await approve.scrollIntoViewIfNeeded();
+  const bounds = await back.boundingBox();
+  assert(bounds.y >= 0 && bounds.y + bounds.height <= 480);
+  assert(await back.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-back.png") });
+  await back.click();
+  await details.waitFor({ state: "hidden" });
+  assert(await opener.evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board task rows identify recipients when goals match", async (t) => {
   const { page, state } = await start(t);
   await page.emulateMedia({ colorScheme: "dark" });
@@ -9579,13 +9611,17 @@ test("Agent Board task rows identify recipients when goals match", async (t) => 
 });
 
 test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
-  const { page, calls, state } = await start(t);
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace);
   const task = {
-    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "lead",
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
     goal: "Pending remote decision", done_when: "Confirm the outcome", artifacts: [], claimed: false,
   };
   state.board.orchestrator = "lead";
-  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
   state.board.proposals = [task];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
@@ -9608,12 +9644,17 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   await page.keyboard.press("Enter");
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByText("Confirm the outcome").waitFor();
-  state.board.participants[0].online = false;
+  state.board.participants[1].online = false;
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await details.getByText(/recipient is offline/).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
-  state.board.participants[0].online = true;
+  const redispatch = details.getByRole("button", { name: "Cancel and redispatch", exact: true });
+  await redispatch.focus();
+  state.board.participants[1].online = true;
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await redispatch.waitFor({ state: "hidden" });
+  const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
+  assert(await back.evaluate((node) => node === document.activeElement));
   await details.getByRole("button", { name: "Cancel task", exact: true }).waitFor();
   assert(await inspect.isHidden());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -2303,8 +2303,13 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-join-form { padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
 .board-panel { padding: 0 4px 8px 8px; border-inline-start: 1px solid var(--line); }
 .board-inspector-header {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  position: sticky; inset-block-start: 0; z-index: 1;
+  background: var(--board-panel);
+  display: grid; grid-template-columns: minmax(0, 1fr) min(112px, 50%);
   align-items: center; gap: 4px; padding-inline-start: 8px;
+}
+:is(#board-detail-content, #board-result-content) :is(button, [tabindex]) {
+  scroll-margin-block-start: 38px;
 }
 :is(#board-detail-content, #board-result-content) { padding-inline: 8px 0; }
 #board-detail-content .board-inspector-goal { margin-block: 0; font-size: 13px; }

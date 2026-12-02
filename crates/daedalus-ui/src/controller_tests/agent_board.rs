@@ -2307,6 +2307,66 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
+fn task_inspector_keeps_back_visible_while_paging_a_long_brief() {
+    use daedalus_ui::{agent_board::layout, layout::Rect};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Long task brief");
+    let id = ws.id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "reviewer".into(),
+        goal: "Review the deployment notes".into(),
+        done_when: (1..=30).map(|line| format!("Check {line:02}\n")).collect(),
+        artifacts: vec!["tests/report.txt".into()],
+        claimed: false,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: vec![proposal.clone()],
+            ..Default::default()
+        },
+    );
+    for width in [440., 1200.] {
+        w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+        let bounds = Rect::new(0., 0., width, 360.);
+        let top = layout(&w.app.state, bounds, 1.);
+        let back = |board: &daedalus_ui::agent_board::BoardLayout| {
+            board
+                .items
+                .iter()
+                .find(|item| item.action == Some(Action::CloseDetails))
+                .unwrap()
+                .rect
+        };
+        assert!(top.max_first > 0);
+        w.app.activate_agent_board_with_page(
+            Action::Page(isize::MAX),
+            Some((top.first, top.max_first)),
+        );
+        let bottom = layout(&w.app.state, bounds, 1.);
+        assert_eq!(bottom.first, bottom.max_first);
+        assert_eq!(back(&top), back(&bottom));
+        assert_eq!(w.app.state.agent_board.focused, Some(Action::CloseDetails));
+        assert!(
+            bottom
+                .items
+                .iter()
+                .any(|item| item.action == Some(Action::Approve(proposal.id)))
+        );
+        w.app.activate_agent_board(Action::CloseDetails);
+        assert_eq!(
+            w.app.state.agent_board.focused,
+            Some(Action::TaskDetails(proposal.id))
+        );
+    }
+}
+
+#[test]
 fn task_rows_expose_descriptions_for_identical_goals() {
     let mut w = Workbench::new();
     let ws = workspace("Duplicate task goals");
