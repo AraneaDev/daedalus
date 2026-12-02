@@ -98,17 +98,22 @@ class Accessibility:
         match = re.search(r'string "([^"]*)"', reply)
         return match[1] if match else ""
 
-    def find_all(self, root, label, *, prefix=False):
+    def find_all(self, root, label, *, prefix=False, description=None):
         nodes = deque(self.children(root))
         while nodes:
             node = nodes.popleft()
             name = self.property(node, "Name")
-            if name.startswith(label) if prefix else name == label:
+            matches = name.startswith(label) if prefix else name == label
+            if matches and (
+                description is None or self.property(node, "Description") == description
+            ):
                 yield node
             nodes.extend(self.children(node))
 
-    def find(self, root, label, *, prefix=False):
-        return next(self.find_all(root, label, prefix=prefix), None)
+    def find(self, root, label, *, prefix=False, description=None):
+        return next(
+            self.find_all(root, label, prefix=prefix, description=description), None
+        )
 
     def window(self):
         for app in self.children(self.ROOT):
@@ -180,8 +185,8 @@ class Workbench:
             xtest.fake_input(self.screen, event, 1)
         self.screen.sync()
 
-    def find(self, label, *, prefix=False):
-        return self.a11y.find(self.tree, label, prefix=prefix)
+    def find(self, label, *, prefix=False, description=None):
+        return self.a11y.find(self.tree, label, prefix=prefix, description=description)
 
     def wait_control(self, label, *, prefix=False):
         return until(label, lambda: self.find(label, prefix=prefix))
@@ -189,26 +194,36 @@ class Workbench:
     def wait_absent(self, label, *, prefix=False):
         until(f"{label} to close", lambda: not self.find(label, prefix=prefix))
 
-    def wait_focus(self, label):
+    def wait_focus(self, label, *, description=None):
         def focused():
-            node = self.find(label)
+            node = self.find(label, description=description)
             return node if node and self.a11y.focused(node) else None
 
         return until(f"keyboard focus on {label}", focused)
 
-    def control_center(self, label, *, prefix=False, button=True, index=0):
-        nodes = self.a11y.find_all(self.tree, label, prefix=prefix)
+    def control_center(
+        self, label, *, prefix=False, button=True, index=0, description=None
+    ):
+        nodes = self.a11y.find_all(
+            self.tree, label, prefix=prefix, description=description
+        )
         centers = (self.a11y.center(node, button=button) for node in nodes)
         for match, center in enumerate(value for value in centers if value):
             if match == index:
                 return center
         return None
 
-    def click_control(self, label, *, prefix=False, button=True, index=0):
+    def click_control(
+        self, label, *, prefix=False, button=True, index=0, description=None
+    ):
         center = until(
             f"enabled, visible {label}",
             lambda: self.control_center(
-                label, prefix=prefix, button=button, index=index
+                label,
+                prefix=prefix,
+                button=button,
+                index=index,
+                description=description,
             ),
         )
         self.click(*center)
@@ -843,12 +858,12 @@ def exercise_agent_board(ui, cli):
     assert first["done_when"] == "checks pass"
     assert first["artifacts"] == ["report", "notes"]
     ui.wait_control("Needs you")
-    attention = f"Review task · {second['goal']} · Awaiting approval"
-    ui.click_control(attention)
+    review_description = f"{second['goal']}. To {second['to']} · Awaiting approval"
+    ui.click_control("Review task", description=review_description)
     ui.wait_control("Back")
     ui.key("Escape")
     ui.wait_absent("Back")
-    ui.wait_focus(attention)
+    ui.wait_focus("Review task", description=review_description)
     ui.wait_control("Back to terminals")
     for task in (second, first):
         ui.click_control(task["goal"])
@@ -918,25 +933,10 @@ def exercise_agent_board(ui, cli):
     original_height = ui.window.get_geometry().height
     ui.window.configure(height=300)
     ui.screen.sync()
-    ui.wait_control("Next")
 
     until("the pinned proposal action", lambda: ui.control_center("Propose task"))
     artifacts_label = "Artifact references, one per line"
-
-    def follow_up_page():
-        # The final page replaces Next with the Artifacts field.
-        if ui.control_center(artifacts_label, button=False):
-            return ("artifacts", None)
-        center = ui.control_center("Next")
-        return ("next", center) if center else None
-
-    for _ in range(12):
-        kind, center = until(
-            "artifact references or the next draft page", follow_up_page
-        )
-        if kind == "artifacts":
-            break
-        ui.click(*center)
+    ui.key("End")
     until(
         "visible artifact references",
         lambda: ui.control_center(artifacts_label, button=False),
@@ -1046,7 +1046,8 @@ def exercise_agent_board(ui, cli):
         )
         agent("plan", "propose", goal["id"], "0", lead, "--file", proposal)
     ui.click_control(
-        "Review revision 1 · review the workspace rollout · Awaiting approval"
+        "Review revision",
+        description="review the workspace rollout. Revision 1 awaits approval.",
     )
     ui.click_control("Approve revision 1")
     approval = until(

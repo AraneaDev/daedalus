@@ -1276,36 +1276,38 @@ impl DaedalusApp {
         let (cell_w, cell_h) = metrics.cell;
         let layout = self.layout_for(metrics);
         if let Some(board) = &layout.agent_board
-            && let Some(scroll) = &board.inspector_scroll
-            && board.inspector.is_some_and(|bounds| {
-                bounds.contains(self.pointer.position.0, self.pointer.position.1)
-            })
+            && board
+                .bounds
+                .contains(self.pointer.position.0, self.pointer.position.1)
         {
-            let steps = self.wheel_scroll.steps(
-                ScrollTarget::AgentBoardInspector,
-                delta,
-                21. * scale_factor,
-            );
-            if steps != 0 {
-                self.scroll_agent_board_inspector(
+            use agent_coordination::BoardScrollRegion;
+            let inspector = board.inspector_scroll.as_ref().filter(|_| {
+                board.inspector.is_some_and(|bounds| {
+                    bounds.contains(self.pointer.position.0, self.pointer.position.1)
+                })
+            });
+            let (region, scroll, target) = if let Some(scroll) = inspector {
+                (
+                    BoardScrollRegion::Inspector,
+                    Some(scroll),
+                    ScrollTarget::AgentBoardInspector,
+                )
+            } else {
+                (
+                    BoardScrollRegion::List,
+                    board.list_scroll.as_ref(),
+                    ScrollTarget::AgentBoard,
+                )
+            };
+            let steps = self.wheel_scroll.steps(target, delta, 24. * scale_factor);
+            if steps != 0
+                && let Some(scroll) = scroll
+            {
+                self.scroll_agent_board(
+                    region,
                     scroll,
                     scroll.first.saturating_add_signed(steps.saturating_neg()),
                 );
-            }
-            return;
-        }
-        if layout.agent_board.as_ref().is_some_and(|board| {
-            board
-                .bounds
-                .contains(self.pointer.position.0, self.pointer.position.1)
-        }) {
-            let steps =
-                self.wheel_scroll
-                    .steps(ScrollTarget::AgentBoard, delta, 30. * scale_factor);
-            if steps != 0 {
-                self.activate_agent_board(daedalus_ui::agent_board::Action::Page(
-                    steps.saturating_neg(),
-                ));
             }
             return;
         }

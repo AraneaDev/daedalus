@@ -502,24 +502,12 @@ fn narrow_plan_pages_keep_task_labels_and_navigation_visible() {
                 .all(|item| item.rect.bottom() <= bounds.bottom())
         );
         assert!(page.items.iter().any(|item| item.label == "Back"));
-        if w.app.state.agent_board.first > 0 {
-            assert!(
-                page.items
-                    .iter()
-                    .any(|item| { matches!(item.action, Some(Action::Page(step)) if step < 0) })
-            );
-        }
         seen.extend(page.items.iter().map(|item| item.label.clone()));
-        let Some(step) = page.items.iter().find_map(|item| match item.action {
-            Some(Action::Page(step)) if step > 0 => Some(step as usize),
-            _ => None,
-        }) else {
+        if page.first >= page.max_first {
             break;
-        };
-        let panel = &mut w.app.state.agent_board;
-        let next = (panel.first + step).min(page.max_first);
-        assert!(next > panel.first, "Next must advance the visible rows");
-        panel.first = next;
+        }
+        assert!(page.list_scroll.as_ref().unwrap().scrollbar.is_some());
+        w.app.state.agent_board.first = page.first + 1;
     }
     assert!(seen.iter().any(|label| label == "Approve revision 2"));
     assert!(
@@ -987,12 +975,7 @@ fn attention_focus_returns_to_the_available_tasks_control() {
             .iter()
             .any(|item| item.action.as_ref() == Some(&control))
     );
-    assert!(
-        tasks
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Page(1)))
-    );
+    assert!(tasks.list_scroll.as_ref().unwrap().scrollbar.is_some());
 
     click(&mut w, control);
     let mut labels = Vec::new();
@@ -1010,17 +993,18 @@ fn attention_focus_returns_to_the_available_tasks_control() {
                 .iter()
                 .all(|item| item.rect.bottom() <= bounds.bottom())
         );
-        let next = review
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Page(1)));
         labels.extend(review.items.into_iter().map(|item| item.label));
-        if !next {
+        if review.first >= review.max_first {
             break back;
         }
-        w.app.state.agent_board.first += 1;
+        assert!(review.list_scroll.as_ref().unwrap().scrollbar.is_some());
+        w.app.state.agent_board.first = review.first + 1;
     };
-    assert!(labels.iter().any(|label| label == "Next"));
+    assert!(
+        !labels
+            .iter()
+            .any(|label| matches!(label.as_str(), "Previous" | "Next"))
+    );
     assert!(labels.iter().any(|label| label == "Approve revision 2"));
     plan.status = PlanStatus::Running;
     board.active = Some(plan);

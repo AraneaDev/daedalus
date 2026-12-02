@@ -262,8 +262,7 @@ impl OverlayQuads<'_> {
             ));
         }
         if let Some((track, thumb)) = layout.scrollbar {
-            quads.push(QuadInstance::new(track, theme.bg_pane));
-            quads.push(QuadInstance::new(thumb, theme.border_unfocused).rounded(unit, 0., 0.));
+            super::frame_quads::paint_scrollbar(quads, track, thumb, theme, unit);
         }
         if let Some(sample) = layout
             .preview

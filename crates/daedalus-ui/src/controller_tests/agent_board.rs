@@ -856,25 +856,18 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         )
     };
     let page = short(&w);
-    let next = page
-        .items
-        .iter()
-        .find(|item| item.action == Some(Action::Page(1)))
-        .unwrap();
+    let (track, thumb) = page.list_scroll.as_ref().unwrap().scrollbar.unwrap();
     assert!(
         page.items
             .iter()
-            .all(|item| item.rect.y >= next.rect.y || item.rect.bottom() <= next.rect.y)
+            .all(|item| item.rect.bottom() <= track.bottom())
     );
     w.app.state.agent_board.first = page.max_first;
     let end = short(&w);
     assert_eq!(end.first, page.max_first);
-    let previous = end
-        .items
-        .iter()
-        .find(|item| item.action == Some(Action::Page(-1)))
-        .unwrap();
-    assert_eq!(previous.rect.y, next.rect.y);
+    let (end_track, end_thumb) = end.list_scroll.as_ref().unwrap().scrollbar.unwrap();
+    assert_eq!(track, end_track);
+    assert!(end_thumb.y > thumb.y);
     assert!(end.items.iter().any(|item| item.label == "WWWW"));
     w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
     assert!(
@@ -2381,7 +2374,7 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
             assert!(
                 !top.items
                     .iter()
-                    .any(|item| matches!(item.action, Some(Action::Page(_))))
+                    .any(|item| matches!(item.label.as_str(), "Previous" | "Next"))
             );
         }
         w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
@@ -2994,12 +2987,7 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let bounds = Rect::new(0., 0., 820., 300.);
     let first = layout(&w.app.state, bounds, 2.);
-    assert!(
-        first
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Page(1)))
-    );
+    assert!(first.list_scroll.as_ref().unwrap().scrollbar.is_some());
     let action_bounds = |layout: &daedalus_ui::agent_board::BoardLayout, action| {
         layout
             .items
@@ -3021,6 +3009,7 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     assert!(footer.y <= submit.y && footer.y <= cancel.y);
     assert!(footer.bottom() >= submit.bottom() && footer.bottom() <= bounds.bottom());
     let mut reached = Vec::new();
+    w.app.focus_agent_board(Action::CancelEdit);
     for page in 0..=first.max_first {
         w.app.state.agent_board.first = page;
         let current = layout(&w.app.state, bounds, 2.);
@@ -3052,11 +3041,11 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
 }
 
 #[test]
-fn agent_board_pagination_keeps_focus_on_a_visible_control_at_both_ends() {
+fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
     use daedalus_ui::agent_board::is_visible;
 
     let mut w = Workbench::new();
-    let ws = workspace("Board pagination");
+    let ws = workspace("Board scrolling");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     let proposals = (0..20)
@@ -3085,32 +3074,46 @@ fn agent_board_pagination_keeps_focus_on_a_visible_control_at_both_ends() {
     };
     let first = w.app.layout_for(metrics).agent_board.unwrap();
     assert!(first.max_first > 1);
-    w.app.focus_agent_board(Action::Page(1));
+    let scroll = first.list_scroll.as_ref().unwrap();
+    let last = scroll
+        .actions
+        .iter()
+        .rev()
+        .find(|action| matches!(action, Action::TaskDetails(_)))
+        .unwrap()
+        .clone();
+    assert!(
+        !first
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&last))
+    );
+    w.app.focus_agent_board(last.clone());
+    let focused = w.app.layout_for(metrics).agent_board.unwrap();
+    assert!(
+        focused
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&last))
+    );
+    assert!(focused.first > first.first);
 
-    for (steps, expected_first, expected_focus) in [
-        (1, first.max_first, Action::Page(-1)),
-        (-1, 0, Action::Page(1)),
-    ] {
-        for _ in 0..first.max_first {
-            let page = w.app.layout_for(metrics).agent_board.unwrap();
-            w.app.activate_agent_board_with_page(
-                Action::Page(steps),
-                Some((page.first, page.max_first)),
-            );
-        }
+    use winit::event::MouseScrollDelta;
+    w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
+    for (delta, expected) in [(1000., 0), (-1000., first.max_first)] {
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., delta));
         let landed = w.app.layout_for(metrics).agent_board.unwrap();
         assert!(is_visible(&w.app.state));
-        assert_eq!(landed.first, expected_first);
-        assert_eq!(
-            w.app.state.agent_board.focused.as_ref(),
-            Some(&expected_focus)
-        );
+        assert_eq!(landed.first, expected);
+        assert!(landed.list_scroll.as_ref().unwrap().scrollbar.is_some());
         assert!(
-            landed
+            !landed
                 .items
                 .iter()
-                .any(|item| item.action.as_ref() == Some(&expected_focus))
+                .any(|item| matches!(item.label.as_str(), "Previous" | "Next"))
         );
+        assert!(landed.items.iter().any(|item| item.action.is_some() && item.action == w.app.state.agent_board.focused));
     }
 }
 

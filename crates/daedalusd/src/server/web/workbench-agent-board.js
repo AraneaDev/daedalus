@@ -114,6 +114,7 @@ function selectBoardSection(view, section, load = true) {
     closeBoardOperation(view, false);
     closeTaskDetails(view, false);
     closeResultDetails(view, false);
+    byId("board-destinations").scrollTop = 0;
   }
   view.section = section;
   byId("board-new-goal").hidden = section !== "tasks";

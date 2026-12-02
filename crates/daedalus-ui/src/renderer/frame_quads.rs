@@ -8,6 +8,20 @@ use crate::layout::{Rect, WorkspaceLayout};
 use crate::state::AppState;
 use crate::theme::{Rgba, Theme};
 
+pub(super) fn paint_scrollbar(
+    quads: &mut Vec<QuadInstance>,
+    track: Rect,
+    thumb: Rect,
+    theme: &Theme,
+    scale: f32,
+) {
+    quads.push(QuadInstance::new(
+        track,
+        theme.border_unfocused.with_alpha(0.35),
+    ));
+    quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * scale, 0., 0.));
+}
+
 /// Pure Pass 1 quad collector (headless-testable without a GPU).
 ///
 /// Returns `(quads, base_quad_count)` where `0..base_quad_count` are rendered beneath base text
@@ -321,16 +335,12 @@ pub(super) fn collect_prepared_quads(
         for item in &board.items {
             paint_board_item(&mut quads, item);
         }
-        if let Some((track, thumb)) = board
-            .inspector_scroll
-            .as_ref()
-            .and_then(|scroll| scroll.scrollbar)
+        for (track, thumb) in [board.list_scroll.as_ref(), board.inspector_scroll.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|scroll| scroll.scrollbar)
         {
-            quads.push(QuadInstance::new(
-                track,
-                theme.border_unfocused.with_alpha(0.35),
-            ));
-            quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * s, 0., 0.));
+            paint_scrollbar(&mut quads, track, thumb, theme, s);
         }
     }
 

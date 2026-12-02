@@ -3,6 +3,7 @@ mod overlays;
 mod selection;
 mod terminal_mouse;
 
+use super::agent_coordination::BoardScrollRegion;
 use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::agent_board::{Action, Appearance};
@@ -32,7 +33,7 @@ pub(super) struct PointerState {
     pub(super) splits: PaneSplits,
     pub(super) hovered_url: Option<String>,
     divider_drag: Option<DividerDrag>,
-    inspector_scroll_drag: Option<f32>,
+    board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
@@ -209,7 +210,7 @@ impl DaedalusApp {
         if self.state.focused_output_opener.take().is_some() {
             self.request_redraw();
         }
-        if self.drag_inspector_scrollbar(metrics, None) {
+        if self.drag_board_scrollbar(metrics, None) {
             return;
         }
         if let Some(action) = self.agent_board_action_at(metrics) {
@@ -395,7 +396,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_left_mouse_up(&mut self) {
-        self.pointer.inspector_scroll_drag = None;
+        self.pointer.board_scroll_drag = None;
         let resized = self
             .pointer
             .divider_drag
@@ -618,13 +619,13 @@ impl DaedalusApp {
     pub(super) fn move_pointer(&mut self, x: f32, y: f32, metrics: Option<ViewportMetrics>) {
         self.pointer.position = (x, y);
         self.pointer.inside_window = true;
-        if let Some(grab) = self.pointer.inspector_scroll_drag
+        if let Some(grab) = self.pointer.board_scroll_drag
             && let Some(metrics) = metrics
-            && self.drag_inspector_scrollbar(metrics, Some(grab))
+            && self.drag_board_scrollbar(metrics, Some(grab))
         {
             return;
         }
-        self.pointer.inspector_scroll_drag = None;
+        self.pointer.board_scroll_drag = None;
         self.update_diagnostic_action_hover(metrics);
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
@@ -646,45 +647,60 @@ impl DaedalusApp {
         }
     }
 
-    fn drag_inspector_scrollbar(&mut self, metrics: ViewportMetrics, grab: Option<f32>) -> bool {
+    fn drag_board_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(BoardScrollRegion, f32)>,
+    ) -> bool {
         if self.state.active_overlay().is_some()
             || !daedalus_ui::agent_board::is_visible(&self.state)
         {
             return false;
         }
-        let Some(scroll) = self
-            .layout_for(metrics)
-            .agent_board
-            .and_then(|board| board.inspector_scroll)
-        else {
-            return false;
-        };
-        let Some((track, thumb)) = scroll.scrollbar else {
+        let Some(board) = self.layout_for(metrics).agent_board else {
             return false;
         };
         let (x, y) = self.pointer.position;
-        let hit_zone = Rect::new(
-            scroll.viewport.right() - 10. * metrics.scale_factor,
-            track.y,
-            10. * metrics.scale_factor,
-            track.height,
-        );
-        if grab.is_none() && !hit_zone.contains(x, y) {
+        let gutter = 10. * metrics.scale_factor;
+        let Some((region, scroll, track, thumb)) = [
+            (
+                BoardScrollRegion::Inspector,
+                board.inspector_scroll.as_ref(),
+            ),
+            (BoardScrollRegion::List, board.list_scroll.as_ref()),
+        ]
+        .into_iter()
+        .find_map(|(region, scroll)| {
+            let scroll = scroll?;
+            let (track, thumb) = scroll.scrollbar?;
+            let hit_zone = Rect::new(
+                scroll.viewport.right() - gutter,
+                track.y,
+                gutter,
+                track.height,
+            );
+            drag.map_or_else(|| hit_zone.contains(x, y), |(target, _)| target == region)
+                .then_some((region, scroll, track, thumb))
+        }) else {
             return false;
-        }
-        let grab = grab.unwrap_or_else(|| {
-            if y >= thumb.y && y <= thumb.bottom() {
-                y - thumb.y
-            } else {
-                thumb.height * 0.5
-            }
-        });
-        self.pointer.inspector_scroll_drag = Some(grab);
+        };
+        let grab = drag.map_or_else(
+            || {
+                if y >= thumb.y && y <= thumb.bottom() {
+                    y - thumb.y
+                } else {
+                    thumb.height * 0.5
+                }
+            },
+            |(_, grab)| grab,
+        );
+        self.pointer.board_scroll_drag = Some((region, grab));
         let travel = track.height - thumb.height;
         if travel > 0. {
             let fraction = ((y - track.y - grab) / travel).clamp(0., 1.);
-            self.scroll_agent_board_inspector(
-                &scroll,
+            self.scroll_agent_board(
+                region,
+                scroll,
                 (fraction * scroll.max_first as f32).round() as usize,
             );
         }

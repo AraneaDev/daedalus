@@ -15,6 +15,12 @@ use winit::keyboard::{Key, NamedKey};
 mod plans;
 mod task_details;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BoardScrollRegion {
+    List,
+    Inspector,
+}
+
 impl DaedalusApp {
     pub(super) fn open_agent_board(&mut self) {
         if !daedalus_ui::agent_board::is_visible(&self.state) {
@@ -545,21 +551,6 @@ impl DaedalusApp {
     }
 
     pub(super) fn activate_agent_board(&mut self, action: Action) {
-        let page = if matches!(action, Action::Page(_)) {
-            self.compute_current_layout()
-                .and_then(|layout| layout.agent_board)
-                .map(|board| (board.first, board.max_first))
-        } else {
-            None
-        };
-        self.activate_agent_board_with_page(action, page);
-    }
-
-    pub(super) fn activate_agent_board_with_page(
-        &mut self,
-        action: Action,
-        page: Option<(usize, usize)>,
-    ) {
         let visible = agent_board::is_visible(&self.state);
         let workspace = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
@@ -575,10 +566,7 @@ impl DaedalusApp {
         {
             return;
         }
-        if !matches!(
-            action,
-            Action::TaskFilter | Action::Filter(_) | Action::Page(_)
-        ) {
+        if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
             panel.task_filter_open = false;
         }
         match action {
@@ -904,34 +892,6 @@ impl DaedalusApp {
                 self.cancel_reviewed_task(task, redispatch);
             }
             Action::FollowUp(sequence) => self.open_task_follow_up(sequence),
-            Action::Page(steps) => {
-                let (first, max_first) = page.unwrap_or_default();
-                panel.first = first.saturating_add_signed(steps).min(max_first);
-                if max_first > 0 && matches!(panel.focused, Some(Action::Page(_))) {
-                    // The layout removes Previous on the first page and Next on the last.
-                    if panel.first == 0 {
-                        panel.focused = Some(Action::Page(1));
-                    } else if panel.first == max_first {
-                        panel.focused = Some(Action::Page(-1));
-                    }
-                } else {
-                    panel.focused = Some(
-                        if panel
-                            .editor
-                            .as_ref()
-                            .is_some_and(|editor| editor.kind.is_plan())
-                        {
-                            Action::CancelEdit
-                        } else if panel.plans.view.is_some() {
-                            back_action(panel)
-                        } else if panel.editor.is_none() && panel.details.is_some() {
-                            Action::CloseDetails
-                        } else {
-                            Action::Toggle
-                        },
-                    );
-                }
-            }
             Action::Focus(pane) => {
                 panel.attention_return = None;
                 panel.focused = None;
@@ -1021,24 +981,32 @@ impl DaedalusApp {
                 })
             })
             .unwrap_or(requested);
-        if let Some(scroll) = board
-            .as_ref()
-            .and_then(|board| board.inspector_scroll.as_ref())
-            && (current == Action::CloseDetails || scroll.actions.contains(&current))
+        if let Some(board) = &board
+            && !matches!(current, Action::Field(..))
             && let Key::Named(
                 direction
                 @ (NamedKey::PageUp | NamedKey::PageDown | NamedKey::Home | NamedKey::End),
             ) = key
         {
-            let step = (scroll.visible_rows.saturating_sub(1).max(1)) as isize;
-            let next = match direction {
-                NamedKey::Home => 0,
-                NamedKey::End => scroll.max_first,
-                NamedKey::PageUp => scroll.first.saturating_add_signed(-step),
-                _ => scroll.first.saturating_add_signed(step),
+            let inspector = board.inspector_scroll.as_ref().filter(|scroll| {
+                current == Action::CloseDetails || scroll.actions.contains(&current)
+            });
+            let (region, scroll) = if let Some(scroll) = inspector {
+                (BoardScrollRegion::Inspector, Some(scroll))
+            } else {
+                (BoardScrollRegion::List, board.list_scroll.as_ref())
             };
-            self.scroll_agent_board_inspector(scroll, next);
-            return true;
+            if let Some(scroll) = scroll {
+                let step = (scroll.visible_rows.saturating_sub(1).max(1)) as isize;
+                let next = match direction {
+                    NamedKey::Home => 0,
+                    NamedKey::End => scroll.max_first,
+                    NamedKey::PageUp => scroll.first.saturating_add_signed(-step),
+                    _ => scroll.first.saturating_add_signed(step),
+                };
+                self.scroll_agent_board(region, scroll, next);
+                return true;
+            }
         }
         if let Action::Field(field, session) = current
             && let Some(editor) = self
@@ -1113,8 +1081,7 @@ impl DaedalusApp {
         }
         match key {
             Key::Named(NamedKey::Enter | NamedKey::Space) if !repeat => {
-                let page = board.as_ref().map(|board| (board.first, board.max_first));
-                self.activate_agent_board_with_page(current, page)
+                self.activate_agent_board(current)
             }
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let reverse = self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp);
@@ -1212,18 +1179,40 @@ impl DaedalusApp {
     ) {
         let Some(board) = board else { return };
         let mut choices = Vec::new();
-        for action in board.items.iter().filter_map(|item| item.action.as_ref()) {
-            if let Some(scroll) = &board.inspector_scroll {
-                if scroll.actions.contains(action) {
-                    continue;
-                }
-                choices.push(action);
-                if *action == Action::CloseDetails {
-                    choices.extend(scroll.actions.iter());
-                }
-            } else {
-                choices.push(action);
+        let mut list = board.list_scroll.as_ref();
+        for item in &board.items {
+            let position = (item.rect.x, item.rect.y);
+            if list.is_some_and(|scroll| {
+                scroll.viewport.contains(position.0, position.1)
+                    || item.action == Some(Action::CloseDetails)
+                    || board
+                        .editor_footer
+                        .is_some_and(|footer| footer.contains(position.0, position.1))
+            }) && let Some(scroll) = list.take()
+            {
+                choices.extend(scroll.actions.iter());
             }
+            let Some(action) = &item.action else { continue };
+            if board
+                .list_scroll
+                .as_ref()
+                .is_some_and(|scroll| scroll.actions.contains(action))
+                || board
+                    .inspector_scroll
+                    .as_ref()
+                    .is_some_and(|scroll| scroll.actions.contains(action))
+            {
+                continue;
+            }
+            choices.push(action);
+            if *action == Action::CloseDetails
+                && let Some(scroll) = &board.inspector_scroll
+            {
+                choices.extend(scroll.actions.iter());
+            }
+        }
+        if let Some(scroll) = list {
+            choices.extend(scroll.actions.iter());
         }
         if choices.is_empty() {
             return;
@@ -1237,12 +1226,16 @@ impl DaedalusApp {
         } else {
             (index + 1) % choices.len()
         };
+        if let Some(scroll) = &board.inspector_scroll {
+            self.state.agent_board.details_first = scroll.first;
+        }
         self.focus_agent_board_with_anchor(choices[next].clone(), Some(board.first));
     }
 
-    pub(super) fn scroll_agent_board_inspector(
+    pub(super) fn scroll_agent_board(
         &mut self,
-        scroll: &agent_board::InspectorScroll,
+        region: BoardScrollRegion,
+        scroll: &agent_board::BoardScroll,
         first: usize,
     ) {
         let first = first.min(scroll.max_first);
@@ -1250,38 +1243,63 @@ impl DaedalusApp {
             return;
         }
         let panel = &mut self.state.agent_board;
-        panel.details_first = first;
+        let fallback = match region {
+            BoardScrollRegion::Inspector => {
+                panel.details_first = first;
+                Action::CloseDetails
+            }
+            BoardScrollRegion::List => {
+                panel.first = first;
+                if panel
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.kind.is_plan())
+                {
+                    Action::CancelEdit
+                } else if panel.plans.view.is_some() {
+                    back_action(panel)
+                } else {
+                    Action::Toggle
+                }
+            }
+        };
         if panel
             .focused
             .as_ref()
             .is_some_and(|action| scroll.actions.contains(action))
         {
-            panel.focused = Some(Action::CloseDetails);
+            panel.focused = Some(if scroll.actions.contains(&fallback) {
+                Action::Toggle
+            } else {
+                fallback
+            });
         }
         self.request_redraw();
     }
 
     pub(super) fn focus_agent_board(&mut self, action: Action) {
-        let anchor = if self.state.agent_board.focus_anchors_page() {
-            self.compute_current_layout()
-                .and_then(|layout| layout.agent_board)
-                .map(|board| board.first)
-        } else {
-            None
-        };
+        let board = self
+            .compute_current_layout()
+            .and_then(|layout| layout.agent_board);
+        if let Some(scroll) = board
+            .as_ref()
+            .and_then(|board| board.inspector_scroll.as_ref())
+        {
+            self.state.agent_board.details_first = scroll.first;
+        }
+        let anchor = board
+            .as_ref()
+            .and_then(|board| board.list_scroll.as_ref())
+            .map(|scroll| scroll.first);
         self.focus_agent_board_with_anchor(action, anchor);
     }
 
     fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<usize>) {
-        if self.state.agent_board.focus_anchors_page()
-            && let Some(first) = anchor
-        {
+        if let Some(first) = anchor {
             self.state.agent_board.first = first;
         }
-        if !matches!(
-            action,
-            Action::TaskFilter | Action::Filter(_) | Action::Page(_)
-        ) && std::mem::take(&mut self.state.agent_board.task_filter_open)
+        if !matches!(action, Action::TaskFilter | Action::Filter(_))
+            && std::mem::take(&mut self.state.agent_board.task_filter_open)
         {
             self.state.agent_board.first = 0;
         }

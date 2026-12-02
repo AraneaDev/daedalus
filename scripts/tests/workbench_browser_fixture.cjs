@@ -666,6 +666,31 @@ async function poll(fn) {
   assert(fn());
 }
 
+test("Workbench scrollbars share the desktop thumb and track in both themes", async (t) => {
+  const { page } = await start(t);
+  await page.locator(".terminal-viewport").first().waitFor();
+  for (const theme of ["dark", "light"]) {
+    const styles = await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+      const sample = document.createElement("span");
+      sample.style.color = "var(--scrollbar-thumb)";
+      sample.style.backgroundColor = "var(--scrollbar-track)";
+      document.body.append(sample);
+      const expected = getComputedStyle(sample);
+      const surfaces = ["html", ".terminal-viewport", "#settings-content", "#board-destinations", "#widget-action-result"];
+      const actual = surfaces.map((selector) => {
+        const element = document.querySelector(selector);
+        const sizing = getComputedStyle(element, "::-webkit-scrollbar");
+        const track = getComputedStyle(element, "::-webkit-scrollbar-track");
+        const thumb = getComputedStyle(element, "::-webkit-scrollbar-thumb");
+        return [sizing.width, track.backgroundColor, thumb.backgroundColor, thumb.borderRadius];
+      });
+      return { expected: ["10px", expected.backgroundColor, expected.color, "6px"], actual };
+    }, theme);
+    for (const style of styles.actual) assert.deepEqual(style, styles.expected, theme);
+  }
+});
+
 test("Workbench utilities share icons and keep keyboard labels and actions", async (t) => {
   const { page, errors } = await start(t, userWorkspace, (page) => page.emulateMedia({ colorScheme: "dark" }));
   const utility = (name) => page.getByRole("button", { name, exact: true });
@@ -9528,6 +9553,36 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert(await page.locator(".topbar").isVisible());
   await widgets.waitFor();
   assert.deepEqual(errors, []);
+});
+
+test("Agent Board scrolls the task list independently of its inspector", async (t) => {
+  const { page, state } = await start(t);
+  await page.emulateMedia({ colorScheme: "dark" });
+  state.board.proposals = Array.from({ length: 18 }, (_, i) => ({
+    id: "88888888-8888-4888-8888-" + String(i).padStart(12, "0"), from: "lead", to: "reviewer",
+    goal: "Review change " + (i + 1), done_when: "Check the release." + " Check the log.".repeat(80),
+    artifacts: [], claimed: false,
+  }));
+  await page.setViewportSize({ width: 375, height: 480 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const list = board.locator("#board-destinations");
+  const last = list.getByRole("button", { name: "Review change 18", exact: true });
+  await last.scrollIntoViewIfNeeded();
+  assert(await list.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await list.getByRole("button", { name: /^(Previous|Next)$/ }).count(), 0);
+  await page.setViewportSize({ width: 1200, height: 620 });
+  await last.scrollIntoViewIfNeeded();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-list-scroll.png") });
+  await last.click();
+  const inspector = board.getByRole("region", { name: "Task details", exact: true });
+  const before = await list.evaluate((node) => node.scrollTop);
+  await inspector.getByRole("button", { name: "Approve task", exact: true }).scrollIntoViewIfNeeded();
+  assert(await inspector.evaluate((node) => node.scrollTop > 0));
+  assert.equal(await list.evaluate((node) => node.scrollTop), before);
+  await inspector.getByRole("button", { name: "Back to Tasks", exact: true }).click();
+  assert(await last.evaluate((node) => node === document.activeElement));
 });
 
 test("Agent Board keeps Back visible while reading a long task brief", async (t) => {

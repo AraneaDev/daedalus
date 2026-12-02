@@ -503,6 +503,11 @@ xdotool key End
 settings_control "Approve"
 settings_control "Back"
 capture agent-board-inspector-back 562x720+0+0
+settings_control "Back" activate
+xdotool windowsize --sync "$window" 562 720
+xdotool key End
+settings_control "Review the readiness endpoint"
+capture agent-board-list-scroll 562x720+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p
