@@ -1505,6 +1505,46 @@ mod tests {
     }
 
     #[test]
+    fn accessible_workspace_list_reveals_offscreen_projects() {
+        let mut state = AppState::new();
+        let form = &mut state.workspace_form;
+        form.begin(std::path::Path::new("/projects"));
+        form.set_recent(
+            (0..8)
+                .map(|i| daedalus_proto::RecentProject {
+                    name: format!("Project {i}"),
+                    root_dir: format!("/projects/{i}").into(),
+                    last_used: 100 - i,
+                    has_setup: false,
+                })
+                .collect(),
+        );
+        let target = control_node(form, Control::Recent(7));
+        let bounds = |update: &TreeUpdate| {
+            let item = &update.nodes.iter().find(|(id, _)| *id == target).unwrap().1;
+            assert!(item.supports_action(Action::ScrollIntoView));
+            item.bounds()
+        };
+        let request = ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            action: Action::ScrollIntoView,
+            data: None,
+        };
+        assert!(bounds(&tree(&state)).is_none());
+        assert_eq!(
+            workspace_action(&mut state, &request),
+            Some(WorkspaceFormAction::None)
+        );
+        let update = tree(&state);
+        assert!(bounds(&update).is_some());
+        assert_eq!(
+            update.focus,
+            control_node(&state.workspace_form, Control::Folder)
+        );
+    }
+
+    #[test]
     fn recent_projects_are_a_list_whose_items_reopen_on_click() {
         let mut state = AppState::new();
         state

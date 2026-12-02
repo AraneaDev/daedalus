@@ -100,10 +100,11 @@ impl TextRenderer {
             false,
             false,
         );
+        let mut recent_heading = form.recent_heading(modal);
         let mut actions = Vec::new();
         for (control, rect) in form.controls(modal) {
-            if control == Control::Recent(0)
-                && let Some(band) = form.recent_heading(modal)
+            if matches!(control, Control::Recent(_))
+                && let Some(band) = recent_heading.take()
             {
                 line(
                     "Recent projects",

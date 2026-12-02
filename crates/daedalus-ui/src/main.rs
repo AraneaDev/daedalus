@@ -51,6 +51,7 @@ enum ScrollTarget {
     Settings,
     Recipients,
     LocalApproval,
+    WorkspaceRecent,
     Actions,
     Pane(PaneId),
     TerminalMouse(PaneId),
@@ -1211,6 +1212,28 @@ impl DaedalusApp {
                     );
                     choices.advance(steps.saturating_neg());
                     self.request_redraw();
+                }
+            }
+            ActiveOverlay::WorkspaceForm => {
+                let Some(metrics) = metrics else { return };
+                let (x, y) = self.pointer.position;
+                let form = &mut self.state.workspace_form;
+                let modal =
+                    form.modal_rect(metrics.size.width as f32, metrics.size.height as f32, scale);
+                if form
+                    .recent_viewport(modal)
+                    .is_some_and(|viewport| viewport.contains(x, y))
+                {
+                    let steps = self.wheel_scroll.steps(
+                        ScrollTarget::WorkspaceRecent,
+                        delta,
+                        form.recent_row_height(modal),
+                    );
+                    if form.scroll_recent(steps.saturating_neg()) {
+                        self.request_redraw();
+                    }
+                } else {
+                    self.wheel_scroll = WheelScroll::default();
                 }
             }
             ActiveOverlay::Settings => {

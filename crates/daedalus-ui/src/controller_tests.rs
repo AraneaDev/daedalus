@@ -3026,6 +3026,55 @@ fn startup_without_dir_never_uses_working_directory() {
 }
 
 #[test]
+fn workspace_recent_projects_scroll_with_wheel_and_thumb() {
+    use daedalus_ui::workspace_form::Control;
+
+    let mut w = Workbench::new();
+    let form = &mut w.app.state.workspace_form;
+    form.begin(std::path::Path::new("/projects"));
+    form.set_recent(
+        (0..8)
+            .map(|i| daedalus_proto::RecentProject {
+                name: format!("Project {i}"),
+                root_dir: format!("/projects/{i}").into(),
+                last_used: 100 - i,
+                has_setup: false,
+            })
+            .collect(),
+    );
+    let metrics = ViewportMetrics {
+        size: (800, 600).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let modal = form.modal_rect(800., 600., 1.);
+    let visible = |app: &DaedalusApp, index| {
+        app.state
+            .workspace_form
+            .controls(modal)
+            .into_iter()
+            .any(|(control, _)| control == Control::Recent(index))
+    };
+    let viewport = form.recent_viewport(modal).unwrap();
+    w.app.pointer.position = (viewport.x + 10., viewport.y + 10.);
+    w.app
+        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+    assert!(!visible(&w.app, 0));
+    assert!(visible(&w.app, 5));
+    let (track, thumb) = w.app.state.workspace_form.recent_scrollbar(modal).unwrap();
+    let x = track.x - 2.;
+    w.app.pointer.position = (x, thumb.y + thumb.height / 2.);
+    w.app.click_at(metrics);
+    w.app.move_pointer(x, track.bottom(), Some(metrics));
+    assert!(visible(&w.app, 7));
+    w.app.pointer.end_drag();
+    w.app.pointer.position = (x, track.y + 1.);
+    w.app.click_at(metrics);
+    assert!(visible(&w.app, 0));
+    assert_eq!(w.app.state.workspace_form.focus, Control::Folder);
+}
+
+#[test]
 fn worktree_fallback_uses_folder_suggestion() {
     let mut w = Workbench::new();
     w.app.handle_daemon_event(UiEvent::DaemonCapabilities {

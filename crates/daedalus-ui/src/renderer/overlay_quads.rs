@@ -220,6 +220,9 @@ impl OverlayQuads<'_> {
                 push_focus_underline(quads, field, s, theme.text_muted);
             }
         }
+        if let Some((track, thumb)) = form.recent_scrollbar(modal) {
+            super::frame_quads::paint_scrollbar(quads, track, thumb, theme, s);
+        }
     }
 
     fn settings(&mut self) {

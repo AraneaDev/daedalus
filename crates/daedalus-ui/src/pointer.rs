@@ -35,6 +35,7 @@ pub(super) struct PointerState {
     divider_drag: Option<DividerDrag>,
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     settings_scroll_drag: Option<(u64, f32)>,
+    recent_scroll_drag: Option<(u64, f32)>,
     sidebar_scroll_drag: Option<(Option<WorkspaceId>, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
@@ -82,6 +83,7 @@ impl PointerState {
         self.divider_drag = None;
         self.drag_anchor = None;
         self.settings_scroll_drag = None;
+        self.recent_scroll_drag = None;
         self.sidebar_scroll_drag = None;
     }
 
@@ -208,7 +210,10 @@ impl DaedalusApp {
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
         self.pointer.retire_selection_gestures(&self.state);
-        if self.drag_settings_scrollbar(metrics, None) || self.dispatch_overlay_click(metrics) {
+        if self.drag_settings_scrollbar(metrics, None)
+            || self.drag_recent_scrollbar(metrics, None)
+            || self.dispatch_overlay_click(metrics)
+        {
             return;
         }
         if self.state.focused_output_opener.take().is_some() {
@@ -637,6 +642,13 @@ impl DaedalusApp {
             return;
         }
         self.pointer.settings_scroll_drag = None;
+        if let Some(drag) = self.pointer.recent_scroll_drag
+            && let Some(metrics) = metrics
+            && self.drag_recent_scrollbar(metrics, Some(drag))
+        {
+            return;
+        }
+        self.pointer.recent_scroll_drag = None;
         if let Some(grab) = self.pointer.board_scroll_drag
             && let Some(metrics) = metrics
             && self.drag_board_scrollbar(metrics, Some(grab))
@@ -752,6 +764,49 @@ impl DaedalusApp {
             settings.scroll_to_fraction(fraction, &layout, dpi);
         }
         self.pointer.settings_scroll_drag = Some((settings.revision(), grab));
+        self.request_redraw();
+        true
+    }
+
+    fn drag_recent_scrollbar(
+        &mut self,
+        metrics: ViewportMetrics,
+        drag: Option<(u64, f32)>,
+    ) -> bool {
+        if self.state.active_overlay() != Some(ActiveOverlay::WorkspaceForm) {
+            return false;
+        }
+        let form = &mut self.state.workspace_form;
+        if drag.is_some_and(|(session, _)| session != form.session()) {
+            return false;
+        }
+        let modal = form.modal_rect(
+            metrics.size.width as f32,
+            metrics.size.height as f32,
+            metrics.scale_factor,
+        );
+        let Some((track, thumb)) = form.recent_scrollbar(modal) else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if drag.is_none() && !form.recent_scrollbar_hit(modal, x, y) {
+            return false;
+        }
+        let grab = drag.map_or_else(
+            || {
+                if (thumb.y..thumb.bottom()).contains(&y) {
+                    y - thumb.y
+                } else {
+                    thumb.height / 2.
+                }
+            },
+            |(_, grab)| grab,
+        );
+        let travel = track.height - thumb.height;
+        if travel > 0. {
+            form.scroll_recent_to_fraction((y - track.y - grab) / travel);
+        }
+        self.pointer.recent_scroll_drag = Some((form.session(), grab));
         self.request_redraw();
         true
     }

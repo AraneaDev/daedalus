@@ -958,6 +958,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   display: grid; gap: var(--space-1); max-height: 9rem; overflow: auto;
   margin: 0; padding: 2px;
 }
+#recent-list {
+  max-block-size: clamp(5rem, calc(100dvh - 19rem), calc(5 * 36px + 4 * var(--space-1) + 4px));
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .workspace-composer .button-list button {
   min-height: 36px; margin: 0; padding: 3px var(--space-2); text-align: start;
   background: var(--header); border-color: var(--line);

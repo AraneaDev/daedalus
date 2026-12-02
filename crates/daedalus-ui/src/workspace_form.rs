@@ -30,8 +30,6 @@ pub enum Control {
 const FIELDS: [Control; 2] = [Control::Folder, Control::Name];
 const ACTIONS: [Control; 3] = [Control::Cancel, Control::CreateOnly, Control::Save];
 
-/// The dialog shows this many recent projects; the rest stay available to `daedalus-ctl`.
-pub const MAX_RECENT_ROWS: usize = 5;
 static NEXT_RECENT_ROW: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn relative_time(then: u64, now: u64) -> String {
@@ -72,6 +70,7 @@ pub struct WorkspaceForm {
     select_all: bool,
     recent: Vec<RecentProject>,
     recent_row_ids: Vec<u64>,
+    recent_scroll: usize,
     /// Folders that are open as a workspace; they are never offered for reopening.
     open_roots: Vec<PathBuf>,
 }
@@ -103,7 +102,6 @@ impl WorkspaceForm {
         projects.retain(|project| {
             !self.open_roots.contains(&project.root_dir) && seen.insert(project.root_dir.clone())
         });
-        projects.truncate(MAX_RECENT_ROWS);
         let focused_root = match self.focus {
             Control::Recent(index) => self.recent.get(index).map(|project| &project.root_dir),
             _ => None,
@@ -127,12 +125,13 @@ impl WorkspaceForm {
             })
             .collect();
         self.recent = projects;
+        self.scroll_recent(0);
         if let Some(focus) = focus {
             self.set_focus(focus);
         }
     }
 
-    fn order(&self) -> Vec<Control> {
+    pub fn ordered_controls(&self) -> Vec<Control> {
         FIELDS
             .into_iter()
             .chain((0..self.recent.len()).map(Control::Recent))
@@ -230,6 +229,9 @@ impl WorkspaceForm {
             return;
         }
         self.focus = control;
+        if let Control::Recent(index) = control {
+            self.reveal_recent(index);
+        }
         self.cursor = self.value(self.focus).map_or(0, str::len);
         self.select_all = self.value(self.focus).is_some() && self.cursor > 0;
     }
@@ -323,7 +325,7 @@ impl WorkspaceForm {
                 }
             }
             Key::Named(NamedKey::Tab) => {
-                let order = self.order();
+                let order = self.ordered_controls();
                 let i = order.iter().position(|c| *c == self.focus).unwrap_or(0);
                 let step = if mods.shift_key() { order.len() - 1 } else { 1 };
                 if let Some(control) = (1..=order.len())
@@ -580,6 +582,41 @@ mod tests {
         assert_eq!(form.focus, Control::Folder);
         form.set_recent(Vec::new());
         assert_eq!(form.focus, Control::Folder);
+    }
+
+    #[test]
+    fn recent_projects_reveal_older_rows_without_moving_the_form_actions() {
+        let mut form = WorkspaceForm::default();
+        form.begin(Path::new("/home/dev"));
+        let projects: Vec<_> = (0..8)
+            .map(|i| project(&format!("Project {i}"), &format!("/projects/{i}"), 100 - i))
+            .collect();
+        form.set_recent(projects.clone());
+        assert_eq!(form.recent(), projects.as_slice());
+        let modal = form.modal_rect(800., 600., 1.);
+        let last = Control::Recent(7);
+        let rect = |form: &WorkspaceForm, control| {
+            form.controls(modal)
+                .into_iter()
+                .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
+        };
+        let save = rect(&form, Control::Save).unwrap();
+        assert!(rect(&form, last).is_none());
+        form.set_focus(Control::Recent(0));
+        for _ in 0..7 {
+            form.key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty());
+        }
+        assert_eq!(form.focus, last);
+        assert!(rect(&form, Control::Recent(0)).is_none());
+        assert_eq!(rect(&form, Control::Save), Some(save));
+        let target = rect(&form, last).unwrap();
+        assert_eq!(
+            form.click(target.x + 1., target.y + 1., 800., 600., 1.),
+            WorkspaceFormAction::Reopen(projects[7].clone()),
+        );
+        form.set_recent(projects[..2].to_vec());
+        assert_eq!(form.focus, Control::Folder);
+        assert!(rect(&form, Control::Recent(0)).is_some());
     }
 
     #[test]

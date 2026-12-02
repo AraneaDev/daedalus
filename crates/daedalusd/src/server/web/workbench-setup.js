@@ -95,6 +95,13 @@ async function listRecentProjects() {
   }
 }
 
+on("recent-list", "keydown", (event) => {
+  if (!["ArrowUp", "ArrowDown"].includes(event.key) || !event.target.matches("button")) return;
+  event.preventDefault();
+  const next = event.key === "ArrowUp" ? event.target.previousElementSibling : event.target.nextElementSibling;
+  next?.focus();
+});
+
 let review;
 const setupTools = ["codex", "claude", "agy", "sh", "cmd", "npm", "node", "brew"];
 function defaultAssignments(inspection, preset) {

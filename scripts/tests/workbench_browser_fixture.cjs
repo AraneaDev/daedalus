@@ -1931,6 +1931,40 @@ test("workspace composer uses compact folder-first fields and omits the empty re
   assert.equal(calls.find(({ request }) => request.action === "workspace.create_and_provision").request.options.agent, "codex");
 });
 
+test("workspace composer scrolls to older projects without moving the form actions", async (t) => {
+  const projects = Array.from({ length: 8 }, (_, index) => ({
+    name: `Project ${index + 1}`, root_dir: `/projects/${index + 1}`, has_setup: false,
+  }));
+  const { page } = await start(t, userWorkspace, async (page) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.route("**/api/v2/actions/workspace.recent", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("RecentProjects", projects),
+    } }));
+  });
+  await page.setViewportSize({ width: 440, height: 630 });
+  await page.getByRole("button", { name: "New workspace" }).click();
+  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  const first = dialog.getByRole("button", { name: "Project 1", exact: true });
+  const last = dialog.getByRole("button", { name: "Project 8", exact: true });
+  await last.waitFor();
+  const actions = dialog.locator(".dialog-actions");
+  const actionsBefore = await actions.boundingBox();
+  assert(actionsBefore.y + actionsBefore.height <= 630);
+  await first.focus();
+  for (let index = 1; index < projects.length; index++) await page.keyboard.press("ArrowDown");
+  assert(await last.evaluate((node) => node === document.activeElement));
+  assert(await last.evaluate((node) => {
+    const row = node.getBoundingClientRect();
+    const list = node.parentElement.getBoundingClientRect();
+    return row.top >= list.top && row.bottom <= list.bottom;
+  }));
+  assert.deepEqual(await actions.boundingBox(), actionsBefore);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-workspace-recent-projects.png") });
+  await last.press("Enter");
+  assert.equal(await dialog.getByLabel("Directory on daemon host").inputValue(), projects[7].root_dir);
+});
+
 for (const action of ["workspace.recent", "worktree.list"]) {
   for (const outcome of ["success", "failure"]) {
     test(`an older ${action} ${outcome} cannot overwrite a reopened dialog`, async (t) => {
