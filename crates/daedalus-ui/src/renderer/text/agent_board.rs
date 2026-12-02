@@ -107,15 +107,60 @@ impl TextRenderer {
                     size,
                     theme.text_muted,
                 );
-                self.push_chrome_line(ChromeLineSpec {
-                    max_w: (spec.max_w - size - padding).max(1.),
-                    ..spec
-                });
+                let value = item
+                    .label
+                    .strip_prefix("Recipient · ")
+                    .unwrap_or(&item.label);
+                self.board_field_text(spec, "Recipient", value, size + padding, theme);
+            }
+            Some(Action::Field(field, session)) => {
+                if let Some(editor) = state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .filter(|editor| editor.session == session)
+                {
+                    self.board_field_text(spec, field.label(), editor.value(field), 0., theme);
+                } else {
+                    self.push_chrome_line(spec);
+                }
             }
             Some(Action::TaskDetails(_) | Action::SelectRecipient(..)) | None => {
                 self.push_chrome_line(spec)
             }
             Some(_) => self.push_chrome_button(spec),
+        }
+    }
+
+    fn board_field_text(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        caption: &str,
+        value: &str,
+        trailing_space: f32,
+        theme: &Theme,
+    ) {
+        let scale = self.scale_factor;
+        let caption_width = (190. * scale).min(spec.max_w * 0.50);
+        let caption = if caption == "Artifacts (comma-separated)" && caption_width < 180. * scale {
+            "Artifacts"
+        } else {
+            caption
+        };
+        self.push_chrome_line(ChromeLineSpec {
+            text: caption,
+            max_w: (caption_width - 12. * scale).max(1.),
+            font_size_logical: 12.,
+            color: theme.text_muted,
+            ..spec
+        });
+        if !value.is_empty() {
+            self.push_chrome_line(ChromeLineSpec {
+                text: value,
+                left: spec.left + caption_width,
+                max_w: (spec.max_w - caption_width - trailing_space).max(1.),
+                ..spec
+            });
         }
     }
 
@@ -165,6 +210,93 @@ impl TextRenderer {
 mod tests {
     use super::*;
     use crate::layout::Rect;
+
+    #[test]
+    fn agent_board_draft_values_align_with_the_recipient_picker() {
+        use crate::agent_board::{Editor, EditorKind, Field};
+        use daedalus_proto::agent_bus::Board;
+
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            500,
+            300,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        let mut draft = Editor::new(EditorKind::Dispatch, &Board::default());
+        draft.set_value(Field::Goal, "Verify workspace checks".into());
+        draft.set_value(Field::DoneWhen, "The release checks pass".into());
+        draft.set_value(Field::Artifacts, "report.txt".into());
+        let session = draft.session;
+        state.agent_board.editor = Some(draft);
+        for width in [1100., 430.] {
+            renderer.chrome_items.clear();
+            for (index, (label, action, appearance)) in [
+                (
+                    "Recipient · worker",
+                    Action::RecipientPicker(session),
+                    Appearance::Button,
+                ),
+                (
+                    "Goal · Verify workspace checks",
+                    Action::Field(Field::Goal, session),
+                    Appearance::Input,
+                ),
+                (
+                    "Done when · The release checks pass",
+                    Action::Field(Field::DoneWhen, session),
+                    Appearance::Input,
+                ),
+                (
+                    "Artifacts (comma-separated) · report.txt",
+                    Action::Field(Field::Artifacts, session),
+                    Appearance::Input,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                renderer.board_label(
+                    &Item {
+                        rect: Rect::new(8., index as f32 * 32., width, 29.),
+                        label: label.into(),
+                        appearance,
+                        action: Some(action),
+                    },
+                    &state,
+                    &theme,
+                );
+            }
+            let text = |value| {
+                renderer
+                    .chrome_items
+                    .iter()
+                    .find(|item| item.buffer.lines[0].text() == value)
+                    .unwrap_or_else(|| panic!("missing separate draft text for {value}"))
+            };
+            let recipient = text("worker");
+            let goal = text("Verify workspace checks");
+            let done = text("The release checks pass");
+            assert_eq!(recipient.left, goal.left);
+            assert_eq!(recipient.left, done.left);
+            assert_eq!(recipient.left, text("report.txt").left);
+            assert_eq!(
+                text("Artifacts (comma-separated)").default_color,
+                theme.text_muted.to_glyphon_color()
+            );
+            assert_eq!(
+                text("Goal").default_color,
+                theme.text_muted.to_glyphon_color()
+            );
+            assert_eq!(goal.default_color, theme.text_primary.to_glyphon_color());
+        }
+    }
 
     #[test]
     fn agent_board_tab_centers_muted_glyph_with_label_and_hides_it_when_space_is_tight() {

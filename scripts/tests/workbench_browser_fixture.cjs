@@ -5203,7 +5203,19 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   for (const goal of ["First proposed", "Run the fixture"]) {
     await board.getByRole("button", { name: "Propose task", exact: true }).click();
     const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
-    await dispatch.getByLabel("Recipient").selectOption("worker");
+    const recipient = dispatch.getByLabel("Recipient", { exact: true });
+    await page.keyboard.press("Tab");
+    assert(await recipient.evaluate((node) => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--focus)";
+      node.after(probe);
+      const focusInk = getComputedStyle(probe).color;
+      probe.remove();
+      return document.activeElement === node && node.matches(":focus-visible") &&
+        getComputedStyle(node).borderTopColor === focusInk &&
+        node.getBoundingClientRect().height >= 44;
+    }), "the compact Recipient select has visible keyboard focus and a 44px target");
+    await recipient.selectOption("worker");
     await dispatch.getByLabel("Goal").fill(goal);
     await dispatch.getByLabel("Done when").fill("Output is green");
     await dispatch.getByLabel(/Artifact references/).fill("test-report.txt");
@@ -8889,6 +8901,12 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   assert(!(await board.locator("#board-timeline-list").isVisible()));
   await draft.getByText(/Awaiting access/).waitFor();
   assert.equal(await draft.getByLabel("Goal").inputValue(), "");
+  const valueLeft = async (label) => (await draft.getByLabel(label).boundingBox()).x;
+  const recipientColumn = await valueLeft("Recipient");
+  for (const label of ["Goal", "Done when", /Artifact references/]) {
+    assert.equal(await valueLeft(label), recipientColumn);
+  }
+
   const draftHeading = draft.getByRole("heading", { name: "Propose task", exact: true });
   const submit = draft.getByRole("button", { name: "Propose task", exact: true });
   const back = draft.getByRole("button", { name: "Back", exact: true });

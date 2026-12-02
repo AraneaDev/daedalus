@@ -2249,6 +2249,22 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   color: var(--text);
 }
 #agent-join-form, #board-operation-fields { display: grid; gap: var(--space-2); }
+#agent-board #board-operation-fields > select { min-height: 36px; border-color: var(--control-line); }
+#agent-board #board-operation-fields > select:focus-visible { border-color: var(--focus); }
+#board-operation-fields > label { color: var(--muted); }
+@media (max-width: 780px), (pointer: coarse) {
+  #agent-board #board-operation-fields > select { min-height: 44px; }
+}
+@media (min-width: 860px) {
+  #board-operation-fields:has(> #dispatch-recipient) {
+    grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
+  }
+  #board-operation-fields:has(> #dispatch-recipient) > :is(p, h3) { grid-column: 1 / -1; }
+  #board-operation-fields:has(> #dispatch-recipient) > label {
+    grid-column: 1; align-self: start; margin: 0; padding-block-start: var(--space-2);
+  }
+  #board-operation-fields:has(> #dispatch-recipient) > :is(select, textarea) { grid-column: 2; }
+}
 .board-policy, #board-agent-list, .board-participant, #inbox-chooser {
   display: grid; gap: var(--space-1);
 }

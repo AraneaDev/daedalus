@@ -324,6 +324,7 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
     press(&mut w, NamedKey::ArrowDown);
     w.app
         .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
+    let online_snapshot = w.app.state.agent_board.snapshot.clone();
     w.app
         .state
         .agent_board
@@ -357,6 +358,8 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         w.app.state.agent_board.focused,
         Some(Action::RecipientPicker(session))
     );
+
+    w.app.state.agent_board.snapshot = online_snapshot;
 
     let submit = tree
         .nodes
