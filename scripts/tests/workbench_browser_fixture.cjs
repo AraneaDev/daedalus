@@ -5184,6 +5184,37 @@ for (const template of [false, true]) {
   });
 }
 
+async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
+  const readFields = () => Promise.all(names.map((name) =>
+    form.getByLabel(name, { exact: true }).evaluate((field) => ({
+      label: field.labels[0].getBoundingClientRect().toJSON(),
+      value: field.getBoundingClientRect().toJSON(),
+    }))));
+  for (const { label, value } of await readFields()) {
+    assert.equal(label.x, value.x);
+    assert(label.bottom <= value.top, "compact forms stack labels above their fields");
+  }
+
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: 800 });
+  try {
+    const rows = await readFields();
+    for (const { label, value } of rows) {
+      assert.equal(label.x, rows[0].label.x);
+      assert.equal(value.x, rows[0].value.x);
+      assert(label.right < value.x, "wide forms put the caption to the left of the field");
+    }
+    const fields = await form.locator("#board-operation-fields").boundingBox();
+    for (const row of fullRows) {
+      const area = await row.boundingBox();
+      assert.equal(area.x, fields.x);
+      assert.equal(area.width, fields.width);
+    }
+  } finally {
+    await page.setViewportSize(original);
+  }
+}
+
 test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
@@ -5276,6 +5307,7 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   }), "phone reports put each caption beside its value");
   assert.deepEqual(await brief.getByRole("listitem").allTextContents(), ["test-report.txt"]);
   const choices = finish.getByRole("group", { name: "Outcome", exact: true });
+  await assertResponsiveBoardFields(page, finish, ["Result"], [brief, choices]);
   const completed = choices.getByRole("radio", { name: "Completed", exact: true });
   const blocked = choices.getByRole("radio", { name: "Blocked", exact: true });
   assert(await choices.isVisible());
@@ -7676,6 +7708,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
     .getByRole("button", { name: "Open inbox · reviewer", exact: true }).getAttribute("aria-current"), "true");
   await board.getByRole("button", { name: "Send a message" }).click();
   const message = board.getByRole("region", { name: "Send a message" });
+  await assertResponsiveBoardFields(page, message, ["From", "Recipient", "Message"]);
   await message.getByLabel("Message", { exact: true }).fill("Review findings");
   await message.getByRole("button", { name: "Send message", exact: true }).click();
   await board.getByText("custom-lead → reviewer · Review findings").waitFor();
@@ -8612,6 +8645,7 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   await board.getByRole("button", { name: "Reconnect participant · worker", exact: true }).click();
   const reconnect = board.getByRole("region", { name: "Reconnect participant", exact: true });
+  await assertResponsiveBoardFields(page, reconnect, ["Replacement Agent terminal"]);
   await reconnect.getByLabel("Replacement Agent terminal").selectOption(secondPane);
   await reconnect.getByRole("button", { name: "Reconnect participant", exact: true }).click();
   await board.getByText("Participant reconnected.", { exact: true }).waitFor();

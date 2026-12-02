@@ -2265,14 +2265,16 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #agent-board #board-operation-fields > select { min-height: 44px; }
 }
 @media (min-width: 860px) {
-  #board-operation-fields:has(> #dispatch-recipient) {
+  #board-content[data-panel="editor"] #board-operation-fields {
     grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
   }
-  #board-operation-fields:has(> #dispatch-recipient) > :is(p, h3) { grid-column: 1 / -1; }
-  #board-operation-fields:has(> #dispatch-recipient) > label {
+  #board-content[data-panel="editor"] #board-operation-fields > * { grid-column: 1 / -1; }
+  #board-content[data-panel="editor"] #board-operation-fields > label[for] {
     grid-column: 1; align-self: start; margin: 0; padding-block-start: var(--space-2);
   }
-  #board-operation-fields:has(> #dispatch-recipient) > :is(select, textarea) { grid-column: 2; }
+  #board-content[data-panel="editor"] #board-operation-fields > :is(input, select, textarea) {
+    grid-column: 2; min-width: 0;
+  }
 }
 .board-policy, #board-agent-list, .board-participant, #inbox-chooser {
   display: grid; gap: var(--space-1);
