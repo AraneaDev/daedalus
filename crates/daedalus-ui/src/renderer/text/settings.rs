@@ -244,6 +244,7 @@ impl TextRenderer {
         }
         let mut output_actions = Vec::new();
         let mut navigation_icons = Vec::new();
+        let mut compact_navigation_labels = Vec::new();
         let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
             let pane_widget_caption_width = (120. * scale).min(r.width * 0.60);
@@ -388,6 +389,10 @@ impl TextRenderer {
                     Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
                     color,
                 ));
+                if layout.rail.is_none() && c.is_settings_navigation() {
+                    compact_navigation_labels.push((dialog.label(c), r, color));
+                    continue;
+                }
                 line(
                     &dialog.label(c),
                     Rect::new(r.x + indent, r.y, r.width - indent, r.height),
@@ -833,6 +838,25 @@ impl TextRenderer {
         }
         for (icon, rect, color) in navigation_icons {
             self.modal_icon(icon, rect, 14. * scale, color);
+        }
+        for (label, rect, color) in compact_navigation_labels {
+            let line_height = 16. * scale;
+            let spec = ChromeLineSpec {
+                text: &label,
+                left: rect.x + 32. * scale,
+                top: rect.y,
+                max_w: rect.width - 43. * scale,
+                bounds: rect,
+                font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * scale / dpi,
+                line_height_logical: line_height / dpi,
+                color,
+                bold: false,
+            };
+            if let Some(mut item) = self.build_chrome_text(spec, false, true) {
+                let text_height = item.buffer.layout_runs().count() as f32 * line_height;
+                item.top += (rect.height - text_height) * 0.5;
+                self.modal_items.push(item);
+            }
         }
         for (label, rect, icon, color) in labeled_actions {
             self.modal_icon_button(&label, rect, icon, scale, color);

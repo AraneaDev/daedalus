@@ -4409,6 +4409,19 @@ test("settings and widget editor navigation and headings keep shared icons and v
   }
   await page.setViewportSize({ width: 320, height: 720 });
   await check(settings, settingsRail, settingsIcons, settingsHeadings);
+  for (const width of [320, 584, 640, 743]) {
+    await page.setViewportSize({ width, height: 720 });
+    const buttons = settingsRail.getByRole("button");
+    assert(await buttons.evaluateAll((items) => items.every((button) =>
+      button.scrollWidth <= button.clientWidth + 1 && button.getBoundingClientRect().height >= 44)));
+    const current = settingsRail.getByRole("button", { name: "Templates", exact: true });
+    assert(await current.evaluate((button) => {
+      const style = getComputedStyle(button);
+      return button.getAttribute("aria-current") === "true" && style.boxShadow.startsWith("rgb") &&
+        style.boxShadow.endsWith("2px 0px 0px 0px inset") && style.outlineOffset === "-1px";
+    }));
+  }
+  await page.setViewportSize({ width: 320, height: 720 });
   await settingsRail.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   await check(editor, widgetRail, widgetIcons);

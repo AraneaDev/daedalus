@@ -399,16 +399,8 @@ impl OverlayQuads<'_> {
                 };
                 push_control(quads, rect, fill, border, border_w, 6. * unit);
                 if selected {
-                    let marker = if layout.rail.is_some() {
-                        Rect::new(rect.x, rect.y + unit, 2. * unit, rect.height - 2. * unit)
-                    } else {
-                        Rect::new(
-                            rect.x + 8. * unit,
-                            rect.bottom() - 4. * unit,
-                            rect.width - 16. * unit,
-                            2. * unit,
-                        )
-                    };
+                    let marker =
+                        Rect::new(rect.x, rect.y + unit, 2. * unit, rect.height - 2. * unit);
                     quads.push(
                         QuadInstance::new(marker, theme.border_focused).rounded(unit, 0., 0.),
                     );

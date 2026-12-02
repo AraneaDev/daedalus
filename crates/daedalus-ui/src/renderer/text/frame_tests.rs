@@ -139,7 +139,8 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
         repo_baseline: None,
     });
     let check = |frame: &mut Frame, controls: &[(Control, WorkbenchIcon)]| {
-        for (width, height) in [(1200., 800.), (320., 460.)] {
+        for width in [320., 584., 640., 743., 1200.] {
+            let height = 460.;
             frame.labels(width, height);
             let settings = &frame.state.settings;
             let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
@@ -156,11 +157,31 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
                     .iter()
                     .find(|glyph| glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top))
                     .unwrap_or_else(|| panic!("missing {icon:?} for {control:?} at width {width}"));
-                assert!(frame.renderer.modal_items.iter().any(|item| {
-                    item.buffer.lines[0].text() == settings.label(control)
-                        && rect.contains(item.left, item.top)
-                        && item.left > glyph.left + glyph.width
-                }));
+                let label = frame
+                    .renderer
+                    .modal_items
+                    .iter()
+                    .find(|item| {
+                        item.buffer.lines[0].text() == settings.label(control)
+                            && rect.contains(item.left, item.top)
+                            && item.left > glyph.left + glyph.width
+                    })
+                    .unwrap_or_else(|| panic!("missing label for {control:?} at width {width}"));
+                let last = label.buffer.layout_runs().last().unwrap();
+                assert!(
+                    label
+                        .buffer
+                        .layout_runs()
+                        .flat_map(|run| run.glyphs)
+                        .all(|glyph| glyph.start < glyph.end),
+                    "elided {control:?} at width {width}"
+                );
+                assert_eq!(
+                    last.glyphs.last().unwrap().end,
+                    settings.label(control).len(),
+                    "clipped {control:?} at width {width}"
+                );
+                assert!(label.top + last.line_top + last.line_height <= rect.bottom() + 1.);
             }
         }
     };

@@ -10,6 +10,7 @@ const MAX_WIDTH: f32 = 940.;
 const MAX_HEIGHT: f32 = 710.;
 const WIDE_WIDTH: f32 = 720.;
 const COMPACT_NAV_WIDTH: f32 = 560.;
+const NAV_COLUMN_WIDTH: f32 = 140.;
 const MARGIN: f32 = 18.;
 const NAV_WIDTH: f32 = 186.;
 const HEADER: f32 = 54.;
@@ -85,13 +86,19 @@ impl SettingsDialog {
         let compact_nav = !wide && modal.width < COMPACT_NAV_WIDTH * dpi;
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
+        let nav_gap = 7.;
+        let nav_columns = if compact_nav {
+            2
+        } else {
+            ((modal.width / dpi - 2. * MARGIN + nav_gap) / (NAV_COLUMN_WIDTH + nav_gap))
+                .floor()
+                .max(1.) as usize
+        };
         let section_y = header
             + if wide || !has_navigation {
                 10.
-            } else if compact_nav {
-                navigation.len().div_ceil(2) as f32 * ROW + 12.
             } else {
-                ROW + 12.
+                navigation.len().div_ceil(nav_columns) as f32 * ROW + 12.
             };
         let preview_height = if self.show_appearance_preview() {
             PREVIEW
@@ -266,10 +273,9 @@ impl SettingsDialog {
                 ));
             }
         } else if has_navigation {
-            let columns = if compact_nav { 2 } else { navigation.len() };
-            for (index, row) in navigation.chunks(columns).enumerate() {
-                let gap = 7. * unit;
-                let width = (title.width + gap) * row.len() as f32 / columns as f32 - gap;
+            for (index, row) in navigation.chunks(nav_columns).enumerate() {
+                let gap = nav_gap * unit;
+                let width = (title.width + gap) * row.len() as f32 / nav_columns as f32 - gap;
                 push_row(
                     &mut controls,
                     row,

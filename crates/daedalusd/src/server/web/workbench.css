@@ -1118,6 +1118,13 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings-save { border-color: color-mix(in srgb, var(--accent) 42%, var(--control-line)); font-weight: 400; }
 #widget-editor-pages { margin-block-end: var(--space-2); }
 .settings-rail .dialog-icon { justify-content: flex-start; text-align: start; }
+@media (max-width: 743px) {
+  .settings-rail button[aria-current="true"] { border-color: var(--control-line); box-shadow: inset 2px 0 var(--accent); }
+  .settings-rail button:focus-visible { outline-offset: -1px; }
+}
+@media (max-width: 743px) and (forced-colors: active) {
+  .settings-rail button[aria-current="true"] { border-inline-start-color: Highlight; }
+}
 #widget-editor-status:empty, #widget-preview-result:empty { display: none; }
 #widget-editor :is(#widget-editor-definition, #widget-editor-appearance) { font-size: 13px; }
 #widget-editor .workspace-composer-field { display: grid; margin: 0; color: var(--muted); background: var(--base); }

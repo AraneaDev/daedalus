@@ -1520,7 +1520,15 @@ mod tests {
                 .filter(|(control, _)| control.is_settings_navigation())
                 .collect::<Vec<_>>()
         };
-        for (w, h, dpi) in [(1050., 780., 1.), (470., 600., 1.)] {
+        for (w, h, dpi) in [
+            (320., 460., 1.),
+            (470., 600., 1.),
+            (584., 640., 1.),
+            (743., 640., 1.),
+            (744., 640., 1.),
+            (1050., 780., 1.),
+            (1280., 920., 2.),
+        ] {
             dialog.activate(AssignmentsPage);
             let original = dialog.layout(dialog.modal_rect(w, h, dpi), dpi);
             let (_, close) = original
