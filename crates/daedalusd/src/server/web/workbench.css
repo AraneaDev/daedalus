@@ -1093,12 +1093,28 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #widget-editor :is(#widget-editor-definition, #widget-editor-appearance) { font-size: 13px; }
 #widget-editor .workspace-composer-field { display: grid; margin: 0; color: var(--muted); background: var(--base); }
 #widget-editor .workspace-composer-field :is(input, select) { width: 100%; color: var(--text); min-height: 34px; }
+#widget-editor-definition > .workspace-composer-field { margin-block-end: 6px; }
+@media (min-width: 744px) {
+  #widget-editor-definition .workspace-composer-field { grid-template-columns: min(152px, 50%) minmax(0, 1fr); }
+  #widget-editor-definition #widget-template-field .workspace-composer-field { grid-template-columns: auto minmax(0, 1fr); }
+}
 #widget-arguments, #widget-bar-fields, #widget-detail-fields { font-family: var(--mono); }
 #widget-editor .widget-definition-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
   margin: 0 0 6px; padding: 0; border: 0;
 }
 .widget-definition-grid .widget-definition-wide { grid-column: 1 / -1; }
+#widget-pinned-label {
+  grid-column: 1 / -1; justify-content: center; min-height: 36px; padding-inline: var(--space-2);
+  border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--panel);
+}
+@media (min-width: 744px) and (max-width: 839px) {
+  #widget-editor #widget-editor-definition .widget-definition-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 840px) {
+  #widget-editor #widget-template-field { grid-template-columns: minmax(0, 1fr) max-content max-content; }
+  #widget-pinned-label { grid-column: auto; }
+}
 #load-widget-template { align-self: stretch; }
 :is(#load-widget-template, #save-template-from-widget) { justify-content: center; min-height: 36px; }
 #save-template-from-widget { inline-size: 100%; }

@@ -4450,6 +4450,50 @@ test("widget editor keeps full touch targets at tablet and phone widths", async 
   }
 });
 
+test("the widget Definition form aligns captions on wide screens and groups template controls", async (t) => {
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.library.templates = [{ id: "health", name: "Team health", definition: { display: {} } }];
+  });
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  const definition = editor.locator("#widget-editor-definition");
+  const values = definition.locator(".workspace-composer-field :is(input, select):not(#widget-template)");
+  const offsets = await values.evaluateAll((fields) => fields.map((field) =>
+    field.getBoundingClientRect().x - field.closest("label").getBoundingClientRect().x));
+  assert.equal(offsets.length, 10);
+  assert(Math.max(...offsets) - Math.min(...offsets) <= 1, "Definition fields should share a caption width");
+  const picker = editor.getByRole("combobox", { name: "Template", exact: true });
+  const load = editor.getByRole("button", { name: "Load template", exact: true });
+  const pin = editor.getByRole("checkbox", { name: "Pin to workspace", exact: true }).locator("..");
+  await picker.selectOption("health");
+  assert(Math.abs((await pin.boundingBox()).y - (await load.boundingBox()).y) <= 1);
+  assert((await pin.boundingBox()).x > (await load.boundingBox()).x);
+
+  const executable = editor.getByRole("textbox", { name: "Executable", exact: true });
+  const published = editor.getByRole("textbox", { name: "Published status key", exact: true });
+  assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  await page.setViewportSize({ width: 744, height: 720 });
+  assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);
+  assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+
+  await page.setViewportSize({ width: 320, height: 720 });
+  const pickerBounds = await picker.boundingBox();
+  const loadBounds = await load.boundingBox();
+  const pinBounds = await pin.boundingBox();
+  assert(pickerBounds.y + pickerBounds.height <= loadBounds.y);
+  assert(loadBounds.y + loadBounds.height <= pinBounds.y);
+  for (const bounds of [pickerBounds, loadBounds, pinBounds]) assert(bounds.height >= 44);
+  assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+  await load.press("Enter");
+  assert(await pin.getByRole("checkbox").evaluate((node) => !node.checked));
+  await pin.getByRole("checkbox").press("Space");
+  assert(await pin.getByRole("checkbox").isChecked());
+});
+
 test("widget Definition edits common sources and Appearance previews locally", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 350, height: 780 });
