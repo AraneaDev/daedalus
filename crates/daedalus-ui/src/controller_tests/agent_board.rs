@@ -2999,6 +2999,97 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
 }
 
 #[test]
+fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
+    use daedalus_proto::{
+        actions_v2::ActionRequest,
+        agent_bus::{Participant, Task},
+        agent_plan::{self, PlanStatus, TaskStatus},
+    };
+    use daedalus_ui::agent_board::Tab;
+
+    for change in ["assignment", "goal", "participant left"] {
+        let mut w = Workbench::new();
+        let ws = workspace("Changing participant roster");
+        let id = ws.id;
+        let pane = ws.panes[0].id;
+        w.app.state.set_workspaces(vec![ws]);
+        let mut roster = Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            }],
+            ..Default::default()
+        };
+        show_board(&mut w, id, roster.clone());
+        w.app.state.agent_board.tab = Tab::Participants;
+        let remove = Action::Request(Request::Leave {
+            name: "builder".into(),
+        });
+        w.app.focus_agent_board(remove.clone());
+        assert!(
+            rendered_board(&w)
+                .items
+                .iter()
+                .any(|item| item.action.as_ref() == Some(&remove))
+        );
+
+        if change == "goal" {
+            w.app.state.agent_board.plans_supported = true;
+            w.app.poll_agent_board(Instant::now());
+            let UiCommand::AgentPlan {
+                ticket,
+                request: ActionRequest::AgentPlanGet { .. },
+                ..
+            } = w.command()
+            else {
+                panic!("expected a goal refresh");
+            };
+            w.app.handle_daemon_event(UiEvent::AgentPlan {
+                workspace_id: id,
+                ticket,
+                result: Box::new(Ok(agent_plan::Board {
+                    active: Some(managed_plan(
+                        PlanStatus::AwaitingApproval,
+                        TaskStatus::WaitingOnPrerequisites,
+                    )),
+                    ..Default::default()
+                })),
+            });
+        } else {
+            if change == "assignment" {
+                roster.proposals.push(Task {
+                    id: uuid::Uuid::new_v4(),
+                    from: "lead".into(),
+                    to: "builder".into(),
+                    goal: "Review the changes".into(),
+                    done_when: "Review recorded".into(),
+                    artifacts: Vec::new(),
+                    claimed: false,
+                });
+            } else {
+                roster.participants.clear();
+            }
+            w.app.state.agent_board.refresh_at = Some(Instant::now());
+            w.app.poll_agent_board(Instant::now());
+            let ticket = board_request(&w, id, Request::Board);
+            board_reply(&mut w, id, ticket, Ok(roster));
+        }
+        assert_eq!(
+            w.app.state.agent_board.focused,
+            Some(Action::Tab(Tab::Participants)),
+            "{change}"
+        );
+        assert!(
+            !rendered_board(&w)
+                .items
+                .iter()
+                .any(|item| item.action.as_ref() == Some(&remove))
+        );
+    }
+}
+
+#[test]
 fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revision() {
     use daedalus_proto::actions_v2::ActionRequest;
     use daedalus_proto::agent_plan::{self, Command, PlanStatus, TaskStatus};

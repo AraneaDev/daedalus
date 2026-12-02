@@ -224,6 +224,20 @@ impl AgentBoard {
         }
     }
 
+    pub fn sync_participant_removal_focus(&mut self) {
+        if self.tab != Tab::Participants || self.editor.is_some() || self.plans.view.is_some() {
+            return;
+        }
+        if let Some(Action::Request(Request::Leave { name })) = &self.focused
+            && (self.participant_removal_blocker(name).is_some()
+                || self.snapshot.as_ref().is_some_and(|board| {
+                    !board.participants.iter().any(|member| member.name == *name)
+                }))
+        {
+            self.focused = Some(Action::Tab(Tab::Participants));
+        }
+    }
+
     pub fn focus_anchors_page(&self) -> bool {
         matches!(
             self.focused,

@@ -9141,8 +9141,23 @@ test("Agent Board lists participants and removes them after rejection or cancell
   assert(!calls.some(({ request }) => request.action === "agent.leave"));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-blocker.png") });
+  const activeGoal = state.plans.active;
   state.plans.active = null;
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 320, height: 900 });
+  await remove.focus();
+  assert(await remove.evaluate((node) => node === document.activeElement));
+  const refreshFromEvents = () => page.evaluate(() => document.dispatchEvent(
+    new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  state.plans.active = activeGoal;
+  await refreshFromEvents();
+  await board.getByText(reason, { exact: true }).first().waitFor();
+  const participantsTab = board.getByRole("button", { name: "Participants", exact: true });
+  assert(await participantsTab.evaluate((node) => node === document.activeElement));
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-removal-focus.png") });
+  state.plans.active = null;
+  await refreshFromEvents();
   await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
   await remove.click();
   await board.getByText("Participant removed.").waitFor();

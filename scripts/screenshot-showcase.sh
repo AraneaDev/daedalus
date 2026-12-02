@@ -378,7 +378,18 @@ from workbench import Accessibility, until
 label, *actions = sys.argv[1:]
 a11y = Accessibility()
 tree = until("accessible showcase window", a11y.window)
-if actions:
+if actions == ["focus"]:
+    def focus():
+        for node in a11y.find_all(tree, label):
+            if a11y.center(node, button=True):
+                return "boolean true" in a11y.call(node, "org.a11y.atspi.Component.GrabFocus")
+        return False
+
+    until(f"focus {label}", focus)
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+elif actions == ["focused"]:
+    until(f"keyboard focus on {label}", lambda: any(a11y.focused(node) for node in a11y.find_all(tree, label)))
+elif actions:
     def activate():
         for node in a11y.find_all(tree, label):
             if a11y.center(node, button=True):
@@ -423,6 +434,12 @@ settings_control "Tasks · 2"
 capture agent-board-participants 1560x820+0+0
 xdotool windowsize --sync "$window" 480 900
 capture agent-board-participants-compact 480x900+0+0
+settings_control "Leave participant" focus
+"$bin/daedalus-ctl" agent dispatch lead lead "Check the release notes" \
+    --done-when "Notes reviewed" --workspace "$workspace"
+settings_control "Remove participant lead"
+settings_control "Participants" focused
+capture agent-board-participant-removal-focus 480x900+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

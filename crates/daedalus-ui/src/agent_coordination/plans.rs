@@ -156,6 +156,7 @@ impl DaedalusApp {
                     panel.first = 0;
                 }
                 panel.plans.board = Some(board);
+                panel.sync_participant_removal_focus();
                 if closed_editor && panel.plans.view.is_none() {
                     panel.restore_attention_focus();
                 }

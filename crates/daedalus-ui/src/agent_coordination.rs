@@ -339,6 +339,7 @@ impl DaedalusApp {
                 }
                 let first_snapshot = panel.snapshot.is_none();
                 panel.snapshot = Some(board);
+                panel.sync_participant_removal_focus();
                 if panel.select_default_inbox() || first_snapshot && panel.tab == Tab::Inbox {
                     panel.inbox_load_pending = panel.inbox_member.is_some();
                 }
