@@ -91,6 +91,10 @@ impl DaedalusApp {
             self.state.settings.error =
                 Some("Connection lost. Check the template library before trying again.".into());
         }
+        if self.state.settings.custom.cancel_widget_save(None) && self.state.settings.open {
+            self.state.settings.error =
+                Some("Connection lost before the widget save was confirmed.".into());
+        }
         self.history.connection(false);
         self.action_feed.connection(false);
         self.diagnostic_ticket = None;

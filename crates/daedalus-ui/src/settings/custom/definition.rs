@@ -205,6 +205,7 @@ impl SettingsDialog {
             CustomAdvanced => "Advanced".into(),
             CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
+            CustomSave if self.custom.is_saving_widget() => "Saving widget…".into(),
             CustomSave => "Save widget".into(),
             CustomSaveTemplate => "Save as template".into(),
             _ => return None,

@@ -2,6 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 use daedalus_ui::state::ConnectionState;
+use daedalus_ui::widget_editor::WidgetSaveOutcome;
 use std::time::{Duration, Instant};
 
 mod import_review;
@@ -43,6 +44,7 @@ impl DaedalusApp {
             _ => None,
         };
         let template_import = operation.template_import_token();
+        let widget_save = operation.widget_save_token();
         let pending = widget_action.then(|| (id, operation.clone()));
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
@@ -59,6 +61,9 @@ impl DaedalusApp {
             }
             if let Some(token) = creation {
                 self.state.settings.custom.finish_import_review(token);
+            }
+            if let Some(token) = widget_save {
+                self.state.settings.custom.cancel_widget_save(Some(token));
             }
             if let Some(token) = template_import {
                 self.state.settings.custom.finish_template_import(token);
@@ -227,7 +232,9 @@ impl DaedalusApp {
         } else {
             Vec::new()
         };
-        if let Some(token) = operation.template_import_token() {
+        if let Some(token) = operation.widget_save_token() {
+            self.widget_save_response(id, settings, token, response);
+        } else if let Some(token) = operation.template_import_token() {
             self.widget_template_import_response(id, operation, token, response);
         } else if let WorkbenchOperation::Layout(token) = operation {
             self.layout_save_response(id, token, response);
@@ -267,17 +274,58 @@ impl DaedalusApp {
     fn finish_workbench_operation(&mut self, operation: WorkbenchOperation) {
         let editor = &mut self.state.settings.custom;
         match operation {
-            WorkbenchOperation::WidgetEdit
-            | WorkbenchOperation::WidgetMutation {
-                save_draft: true, ..
-            } if editor.draft_matches_saved_widget() => {
-                editor.draft = None;
-                editor.clear_preview();
-            }
             WorkbenchOperation::Import if editor.sharing => {
                 editor.clear_import_review();
             }
             _ => {}
+        }
+    }
+
+    fn widget_save_response(
+        &mut self,
+        id: WorkspaceId,
+        settings: bool,
+        token: uuid::Uuid,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let changed = "The widget changed. Reopen it to review the saved definition.";
+        let error = match response {
+            Ok(ResponsePayload::Workbench(accepted)) => {
+                self.load_workbench(id, accepted.clone());
+                if !settings {
+                    return;
+                }
+                let editor = &mut self.state.settings.custom;
+                match editor.finish_widget_save(token, &accepted) {
+                    Some(WidgetSaveOutcome::Retained) => {
+                        self.show_toast(
+                            "Widget saved. Your newer edits are still in this draft.",
+                            false,
+                        );
+                    }
+                    Some(WidgetSaveOutcome::Closed(index)) => {
+                        if let Some(index) = index {
+                            self.state
+                                .settings
+                                .set_focus(daedalus_ui::settings::Control::SelectWidget(index));
+                        }
+                    }
+                    Some(WidgetSaveOutcome::Changed) => {
+                        self.state.settings.error = Some(changed.into())
+                    }
+                    None => {}
+                }
+                return;
+            }
+            Ok(ResponsePayload::WorkbenchConflict(state)) => {
+                self.load_workbench(id, state);
+                changed.into()
+            }
+            Ok(_) => "The daemon returned an unexpected widget save reply.".into(),
+            Err(error) => error,
+        };
+        if settings && self.state.settings.custom.cancel_widget_save(Some(token)) {
+            self.state.settings.error = Some(error);
         }
     }
 

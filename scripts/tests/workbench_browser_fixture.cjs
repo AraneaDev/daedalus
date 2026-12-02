@@ -9843,6 +9843,8 @@ for (const kind of ["new widget", "widget", "template"]) {
     await name.fill("Submitted name");
     await save.click();
     await poll(() => writes().length === 1);
+    await editor.getByRole("status").getByText("Saving " + noun + "…", { exact: true }).waitFor();
+    assert(!await save.isEnabled());
     await name.fill("Later edit");
     release();
     await page.waitForFunction(() => !document.getElementById("widget-editor").dataset.busy);

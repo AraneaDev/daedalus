@@ -114,3 +114,53 @@ fn decompose_widget_metadata_preserves_template_inheritance() {
     let source = &document.widgets[0].definition.as_ref().unwrap().sources[0].source;
     assert!(matches!(source, WidgetSource::Published { key } if key == "override"));
 }
+
+#[test]
+fn a_widget_save_cannot_rebase_over_an_external_template_change() {
+    let mut baseline = snapshot(1, &["widget"]);
+    baseline.document.widgets[0].template = Some("shared".into());
+    baseline.document.widgets[0].definition = None;
+    baseline.document.templates.push(WidgetTemplate {
+        id: "shared".into(),
+        name: "Shared".into(),
+        definition: WidgetDefinition::default(),
+    });
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(baseline);
+    editor.edit();
+    editor.draft.as_mut().unwrap().widget.name = "Submitted".into();
+    let workspace = WorkspaceId::new();
+    let request = editor.save(workspace).unwrap();
+    let token = editor.start_widget_save(&request).unwrap();
+    let ClientMessage::UpdateWorkbench { document, .. } = request else {
+        panic!("expected widget save");
+    };
+    let accepted = WorkbenchState {
+        revision: 2,
+        document,
+        repo_baseline: None,
+    };
+    editor.draft.as_mut().unwrap().widget.name = "Local draft".into();
+    let mut external = accepted.clone();
+    external.revision = 3;
+    external.document.templates[0].definition.display.icon = Some("new icon".into());
+    editor.accept_snapshot(external);
+
+    assert!(matches!(
+        editor.finish_widget_save(token, &accepted),
+        Some(WidgetSaveOutcome::Changed)
+    ));
+    assert_eq!(editor.draft.as_ref().unwrap().widget.name, "Local draft");
+    assert!(!editor.is_saving_widget());
+    assert!(
+        editor
+            .save(workspace)
+            .unwrap_err()
+            .contains("workspace changed")
+    );
+
+    editor.edit();
+    editor.draft.as_mut().unwrap().widget.name = "Reopened draft".into();
+    assert!(editor.finish_widget_save(token, &accepted).is_none());
+    assert_eq!(editor.draft.as_ref().unwrap().widget.name, "Reopened draft");
+}

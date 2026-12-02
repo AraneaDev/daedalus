@@ -65,6 +65,167 @@ fn accept_edit(w: &mut Workbench, workspace_id: WorkspaceId, expected: &str) -> 
 }
 
 #[test]
+fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
+    use daedalus_proto::workbench::WidgetInstance;
+    for existing in [false, true] {
+        let mut w = Workbench::new();
+        daemon_capabilities(&mut w, true);
+        let ws = workspace("Widget drafts");
+        let id = ws.id;
+        w.app.state.set_workspaces(vec![ws]);
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        w.app.open_workspace_settings();
+        let (read, _) = command(&w);
+        let mut document = WorkspaceDocument::new("Widget drafts".into());
+        if existing {
+            document.widgets.push(WidgetInstance {
+                id: "health".into(),
+                name: "Original widget".into(),
+                pinned: false,
+                template: None,
+                definition: Some(WidgetDefinition::default()),
+            });
+        }
+        reply(
+            &mut w,
+            id,
+            read,
+            ResponsePayload::Workbench(WorkbenchState {
+                revision: 3,
+                document,
+                repo_baseline: None,
+            }),
+        );
+        w.commands.try_iter().for_each(drop);
+        activate(&mut w, Control::CustomWidgetsPage);
+        activate(
+            &mut w,
+            if existing {
+                Control::CustomEdit
+            } else {
+                Control::CustomNew
+            },
+        );
+        w.app
+            .state
+            .settings
+            .set_value(Control::CustomName, "Submitted widget");
+        activate(&mut w, Control::CustomSave);
+        let (
+            operation,
+            ClientMessage::UpdateWorkbench {
+                revision: 3,
+                document,
+                ..
+            },
+        ) = command(&w)
+        else {
+            panic!("expected first widget save");
+        };
+        assert_eq!(
+            w.app.state.settings.label(Control::CustomSave),
+            "Saving widget…"
+        );
+        assert!(!w.app.state.settings.enabled(Control::CustomSave));
+        activate(&mut w, Control::CustomSave);
+        assert!(w.commands.try_recv().is_err());
+        let widget_id = document.widgets[0].id.clone();
+        let raw = "{\n  \"display\": { \"icon\": \"reviewed\" }\n}";
+        if existing {
+            w.app
+                .state
+                .settings
+                .set_value(Control::CustomName, "Newer name");
+        } else {
+            activate(&mut w, Control::CustomAdvanced);
+            w.app
+                .state
+                .settings
+                .set_value(Control::CustomDefinition, raw);
+        }
+        let next_revision = if existing {
+            let mut unrelated = document.clone();
+            unrelated.name = "Renamed elsewhere".into();
+            reply(
+                &mut w,
+                id,
+                WorkbenchOperation::Read,
+                ResponsePayload::Workbench(WorkbenchState {
+                    revision: 5,
+                    document: unrelated,
+                    repo_baseline: None,
+                }),
+            );
+            5
+        } else {
+            4
+        };
+        reply(
+            &mut w,
+            id,
+            operation,
+            ResponsePayload::Workbench(WorkbenchState {
+                revision: 4,
+                document,
+                repo_baseline: None,
+            }),
+        );
+        w.commands.try_iter().for_each(drop);
+        if existing {
+            assert_eq!(
+                w.app.state.settings.value(Control::CustomName),
+                Some("Newer name")
+            );
+        } else {
+            assert!(w.app.state.settings.page_selected(Control::CustomAdvanced));
+            assert_eq!(
+                w.app.state.settings.value(Control::CustomDefinition),
+                Some(raw)
+            );
+            activate(&mut w, Control::CustomApplyDefinition);
+        }
+        activate(&mut w, Control::CustomSave);
+        let (
+            operation,
+            ClientMessage::UpdateWorkbench {
+                revision, document, ..
+            },
+        ) = command(&w)
+        else {
+            panic!("expected the retained draft to save against the current revision");
+        };
+        assert_eq!(revision, next_revision);
+        let WorkbenchOperation::WidgetMutation { action, .. } = &operation else {
+            panic!("expected a typed widget update");
+        };
+        assert_eq!(action.id(), "widget.update");
+        assert_eq!(document.widgets.len(), 1);
+        let widget = &document.widgets[0];
+        assert_eq!(widget.id, widget_id);
+        if existing {
+            assert_eq!(widget.name, "Newer name");
+        } else {
+            assert_eq!(
+                widget.definition.as_ref().unwrap().display.icon.as_deref(),
+                Some("reviewed")
+            );
+        }
+        reply(
+            &mut w,
+            id,
+            operation,
+            ResponsePayload::Workbench(WorkbenchState {
+                revision: next_revision + 1,
+                document,
+                repo_baseline: None,
+            }),
+        );
+        assert!(w.app.state.settings.custom.draft.is_none());
+    }
+}
+
+#[test]
 fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);

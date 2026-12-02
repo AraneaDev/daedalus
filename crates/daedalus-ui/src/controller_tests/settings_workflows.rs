@@ -751,7 +751,8 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
     let UiCommand::Workbench {
         operation:
             operation @ WorkbenchOperation::WidgetMutation {
-                save_draft: true, ..
+                save_draft: Some(_),
+                ..
             },
         request,
         ..

@@ -103,10 +103,10 @@ pub enum WorkbenchOperation {
     Migration,
     StatusEdit(uuid::Uuid),
     PaneWidgets(u64),
-    WidgetEdit,
+    WidgetEdit(uuid::Uuid),
     WidgetMutation {
         action: Box<daedalus_proto::actions_v2::ActionRequest>,
-        save_draft: bool,
+        save_draft: Option<uuid::Uuid>,
     },
     WidgetPreview(uuid::Uuid),
     WidgetRefresh(u64),
@@ -134,6 +134,14 @@ pub enum WorkbenchOperation {
 }
 
 impl WorkbenchOperation {
+    pub fn widget_save_token(&self) -> Option<uuid::Uuid> {
+        match self {
+            Self::WidgetEdit(token) => Some(*token),
+            Self::WidgetMutation { save_draft, .. } => *save_draft,
+            _ => None,
+        }
+    }
+
     pub fn template_import_token(&self) -> Option<uuid::Uuid> {
         match self {
             Self::DecodeTemplateImport(token) | Self::CommitTemplateImport(token) => Some(*token),

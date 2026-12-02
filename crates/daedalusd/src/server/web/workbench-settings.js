@@ -1630,7 +1630,7 @@ on("widget-form", "submit", (event) => {
       byId("widget-settings-picker").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
     }
     settingsStatus(message);
-  });
+  }, editorState?.kind === "template" ? "Saving template…" : "Saving widget…");
 });
 function markEditorConflict(state) {
   editorState.conflict = state;

@@ -125,6 +125,7 @@ impl SettingsDialog {
         }
         match control {
             CustomNew => self.custom.state.is_some(),
+            CustomSave => !self.custom.is_saving_widget(),
             SelectWidget(index) => self
                 .custom
                 .state
@@ -282,12 +283,20 @@ impl SettingsDialog {
                         CustomSave | CustomDuplicate | CustomMove | CustomRemove | CustomPin
                     ) =>
                     {
-                        let save_draft = control == CustomSave;
-                        self.widget_mutation(control, &request).map_or(
-                            if save_draft {
-                                WorkbenchOperation::WidgetEdit
-                            } else {
-                                WorkbenchOperation::Read
+                        let save_draft = if control == CustomSave {
+                            let Some(token) = self.custom.start_widget_save(&request) else {
+                                return SettingsAction::None;
+                            };
+                            Some(token)
+                        } else {
+                            None
+                        };
+                        self.widget_mutation(control, &request).map_or_else(
+                            || {
+                                save_draft.map_or(
+                                    WorkbenchOperation::Read,
+                                    WorkbenchOperation::WidgetEdit,
+                                )
                             },
                             |action| WorkbenchOperation::WidgetMutation {
                                 action: Box::new(action),
