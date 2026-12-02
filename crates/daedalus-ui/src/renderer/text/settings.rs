@@ -476,7 +476,7 @@ impl TextRenderer {
             ) && r.width < 170. * scale
                 && label.starts_with("Remove ")
             {
-                // The adjacent preset identifies the role on narrow layouts.
+                // The controls above identify the role on narrow layouts.
                 // AccessKit still exposes the full label.
                 label = "Remove".into();
             }
@@ -499,6 +499,11 @@ impl TextRenderer {
                 label = super::label_with_trailing_detail(name, suffix, columns);
             }
             if let Some(expanded) = dialog.picker_expanded(c) {
+                if matches!(c, Control::PaneWidgetVisibility(_)) && r.width < 220. * scale {
+                    label = label
+                        .replace(" visibility · ", " · ")
+                        .replace("Project default", "Default");
+                }
                 let icon = if expanded {
                     WorkbenchIcon::ChevronUp
                 } else {
@@ -616,6 +621,14 @@ impl TextRenderer {
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
                 Control::CustomRemove => Some(WorkbenchIcon::Close),
+                Control::ServiceWidget | Control::RunnerWidget => {
+                    if let Some(text) = label.strip_prefix("+ ") {
+                        label = text.to_owned();
+                        Some(WorkbenchIcon::Add)
+                    } else {
+                        Some(WorkbenchIcon::Close)
+                    }
+                }
                 Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
                     Some(WorkbenchIcon::Save)
                 }

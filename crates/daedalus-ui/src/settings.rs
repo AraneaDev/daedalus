@@ -166,6 +166,8 @@ pub enum Control {
     CustomResolveIncoming,
     ServiceWidget,
     RunnerWidget,
+    PaneWidgetVisibility(PaneRole),
+    ChoosePaneWidgetVisibility(PaneRole, Option<bool>),
     ServicePreset,
     ServiceLabel,
     RunnerPreset,

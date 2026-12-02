@@ -241,7 +241,10 @@ impl SettingsDialog {
                     Rect::new(content_left, y, row_width, OUTPUT_ROW * unit),
                 ));
             } else {
-                let row_width = if matches!(row.as_slice(), [Control::RetryPresetLaunch]) {
+                let row_width = if matches!(
+                    row.as_slice(),
+                    [Control::RetryPresetLaunch | Control::ServiceWidget | Control::RunnerWidget]
+                ) {
                     row_width.min(192. * unit)
                 } else {
                     row_width
@@ -569,8 +572,6 @@ fn push_row(
         Cancel if compact_close => 0.,
         ForwardOutput if row.len() == 4 => 1.6,
         ForwardOutput if row.len() == 2 => 1.3,
-        ServicePreset | RunnerPreset if row.len() == 2 => 3.,
-        ServiceWidget | RunnerWidget if row.len() == 2 => 2.,
         CustomBack if row.len() == 3 => 1.2,
         CustomPreview if row.len() == 3 => 1.07,
         CustomSave if row.len() == 3 => 0.93,

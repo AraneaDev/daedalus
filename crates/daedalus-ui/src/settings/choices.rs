@@ -19,6 +19,9 @@ impl Control {
         Some(match self {
             Self::Role | Self::ChooseRole(_) => Self::Role,
             Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
+            Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
+                Self::PaneWidgetVisibility(role)
+            }
             Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
             Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
             Self::AgentStateChoice | Self::ChooseAgentState(_) => Self::AgentStateChoice,
@@ -31,6 +34,7 @@ impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
         self.open_picker.filter(|control| match control {
             Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+            Control::PaneWidgetVisibility(_) => self.is_pane_widgets_page(),
             _ => self.is_status_page(),
         })
     }
@@ -66,6 +70,10 @@ impl SettingsDialog {
             Control::ExecutablePreset => PresetExecutable::ALL
                 .into_iter()
                 .map(Control::ChooseExecutablePreset)
+                .collect(),
+            Control::PaneWidgetVisibility(role) => [None, Some(true), Some(false)]
+                .into_iter()
+                .map(|value| Control::ChoosePaneWidgetVisibility(role, value))
                 .collect(),
             Control::StatusAgentPane => (0..self.diagnostics.agents.len())
                 .map(Control::ChooseStatusAgent)
@@ -109,6 +117,9 @@ impl SettingsDialog {
         Some(match control {
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
             Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
+            Control::ChoosePaneWidgetVisibility(role, value) => {
+                self.pane_widget_visibility(role) == value
+            }
             Control::ChooseStatusAgent(index) => panel
                 .agents
                 .get(index)

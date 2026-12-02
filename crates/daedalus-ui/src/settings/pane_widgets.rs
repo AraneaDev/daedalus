@@ -77,20 +77,19 @@ impl SettingsDialog {
         if self.cargo_shortcuts_available {
             rows.push(vec![CargoTestShortcut, CargoCheckShortcut]);
         }
-        if self.widget_present(PaneRole::Service) {
-            rows.extend([vec![ServicePreset, ServiceWidget], vec![ServiceLabel]]);
-        } else {
-            rows.push(vec![ServiceWidget]);
-        }
-        if self.widget_present(PaneRole::Runner) {
-            rows.extend([
-                vec![RunnerPreset, RunnerWidget],
-                vec![RunnerLabel],
-                vec![RunnerDuration, RunnerWarnings],
-            ]);
-        } else {
-            rows.push(vec![RunnerWidget]);
-        }
+        let service = PaneWidgetVisibility(PaneRole::Service);
+        rows.push(vec![service, ServicePreset]);
+        self.append_picker_options(&mut rows, service);
+        rows.extend([vec![ServiceLabel], vec![ServiceWidget]]);
+
+        let runner = PaneWidgetVisibility(PaneRole::Runner);
+        rows.push(vec![runner, RunnerPreset]);
+        self.append_picker_options(&mut rows, runner);
+        rows.extend([
+            vec![RunnerLabel],
+            vec![RunnerDuration, RunnerWarnings],
+            vec![RunnerWidget],
+        ]);
         rows.push(vec![Cancel, Save]);
         rows
     }
@@ -106,8 +105,28 @@ impl SettingsDialog {
         }
     }
 
+    pub(super) fn pane_widget_visibility(&self, role: PaneRole) -> Option<bool> {
+        match role {
+            PaneRole::Service => self.widgets.service_enabled,
+            PaneRole::Runner => self.widgets.runner_enabled,
+            PaneRole::Agent => None,
+        }
+    }
+
     pub(super) fn pane_widget_label(&self, c: Control) -> Option<String> {
         Some(match c {
+            PaneWidgetVisibility(role) => {
+                let name = match role {
+                    PaneRole::Service => "Service",
+                    PaneRole::Runner => "Runner",
+                    PaneRole::Agent => return None,
+                };
+                format!(
+                    "{name} visibility · {}",
+                    visibility_label(self.pane_widget_visibility(role))
+                )
+            }
+            ChoosePaneWidgetVisibility(_, value) => visibility_label(value).into(),
             ServiceWidget | RunnerWidget => {
                 let (role, name) = if c == ServiceWidget {
                     (PaneRole::Service, "service")
@@ -152,10 +171,9 @@ impl SettingsDialog {
 
     pub(super) fn pane_widget_enabled(&self, c: Control) -> bool {
         match c {
-            ServiceWidget | RunnerWidget => true,
-            ServicePreset | ServiceLabel => self.widget_present(PaneRole::Service),
-            RunnerPreset | RunnerLabel | RunnerDuration | RunnerWarnings => {
-                self.widget_present(PaneRole::Runner)
+            PaneWidgetVisibility(role) => role != PaneRole::Agent,
+            ChoosePaneWidgetVisibility(role, _) => {
+                self.picker_trigger() == Some(PaneWidgetVisibility(role))
             }
             _ => true,
         }
@@ -183,6 +201,7 @@ impl SettingsDialog {
             c,
             ServiceWidget
                 | RunnerWidget
+                | ChoosePaneWidgetVisibility(_, _)
                 | ServicePreset
                 | RunnerPreset
                 | RunnerDuration
@@ -193,6 +212,15 @@ impl SettingsDialog {
             self.widgets_saved = false;
         }
         match c {
+            PaneWidgetVisibility(_) => self.toggle_picker(c),
+            ChoosePaneWidgetVisibility(role, value) => {
+                match role {
+                    PaneRole::Service => self.widgets.service_enabled = value,
+                    PaneRole::Runner => self.widgets.runner_enabled = value,
+                    PaneRole::Agent => return SettingsAction::None,
+                }
+                self.finish_picker_choice(PaneWidgetVisibility(role));
+            }
             ServiceWidget => {
                 let add = !self.widget_present(PaneRole::Service);
                 self.widgets.service_enabled = Some(add);
@@ -265,6 +293,14 @@ fn cycle_preset(preset: &mut Option<String>, choices: &[&str]) {
     *preset = choices.get(next).map(|choice| (*choice).to_owned());
 }
 
+fn visibility_label(value: Option<bool>) -> &'static str {
+    if value.is_none() {
+        "Project default"
+    } else {
+        detail_label(value)
+    }
+}
+
 fn detail_label(value: Option<bool>) -> &'static str {
     match value {
         None => "Default",
@@ -279,4 +315,82 @@ fn cycle_detail(value: &mut Option<bool>) {
         Some(true) => Some(false),
         Some(false) => None,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_picker_keeps_hidden_configuration_and_remove_clears_it() {
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+        for (role, label, action) in [
+            (PaneRole::Service, ServiceLabel, ServiceWidget),
+            (PaneRole::Runner, RunnerLabel, RunnerWidget),
+        ] {
+            let mut dialog = SettingsDialog::default();
+            dialog.begin(Vec::new());
+            dialog.set_automatic_widgets(true, true);
+            dialog.activate(WidgetsPage);
+            dialog.set_value(label, "Preview label");
+            let trigger = PaneWidgetVisibility(role);
+            let default = ChoosePaneWidgetVisibility(role, None);
+            let show = ChoosePaneWidgetVisibility(role, Some(true));
+            let hide = ChoosePaneWidgetVisibility(role, Some(false));
+
+            dialog.activate(trigger);
+            assert_eq!(dialog.picker_expanded(trigger), Some(true));
+            for option in [default, show, hide] {
+                dialog.key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty());
+                assert_eq!(dialog.focus, option);
+            }
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+            assert_eq!(dialog.focus, trigger);
+            assert_eq!(dialog.picker_expanded(trigger), Some(false));
+            assert!(!dialog.widget_present(role));
+            assert!(dialog.enabled(label));
+            assert_eq!(dialog.value(label), Some("Preview label"));
+            let SettingsAction::SaveWidgets(saved) = dialog.activate(Save) else {
+                panic!("expected a pane widget save");
+            };
+            assert!(!saved.includes(role, true));
+            assert_eq!(
+                saved.for_role(role).unwrap().label.as_deref(),
+                Some("Preview label")
+            );
+
+            dialog.activate(trigger);
+            assert_eq!(dialog.picker_option_selected(hide), Some(true));
+            dialog.activate(show);
+            assert!(dialog.widget_present(role));
+            dialog.activate(trigger);
+            dialog.activate(default);
+            assert_eq!(dialog.pane_widget_visibility(role), None);
+            assert!(dialog.widget_present(role));
+            assert_eq!(dialog.value(label), Some("Preview label"));
+
+            dialog.activate(action);
+            assert_eq!(dialog.pane_widget_visibility(role), Some(false));
+            assert_eq!(dialog.value(label), Some(""));
+        }
+    }
+
+    #[test]
+    fn visibility_controls_are_available_without_a_running_pane() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(WidgetsPage);
+        for expected in [
+            "Service visibility · Project default",
+            "Runner visibility · Project default",
+        ] {
+            assert!(
+                dialog
+                    .control_order()
+                    .any(|control| dialog.label(control) == expected),
+                "{expected}"
+            );
+        }
+    }
 }
