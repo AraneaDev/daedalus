@@ -7,7 +7,8 @@ proposals, queued work, and active claims. In Participants, select a participant
 to see their proposals and assignments. Choose **All participants** to clear the filter.
 Direct dispatch queues work for the recipient to claim.
 
-**Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
+**Inbox** shows messages and assignments per participant. **Activity** records who canceled a task
+and who it was assigned to. It also shows results and lets you
 create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you
 were using.
 

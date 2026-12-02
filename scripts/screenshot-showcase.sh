@@ -423,6 +423,15 @@ elif actions == ["enabled"]:
     until(f"enabled {label}", lambda: any(
         a11y.center(node, button=True) for node in a11y.find_all(tree, label)
     ))
+elif actions == ["center"]:
+    def center():
+        for node in a11y.find_all(tree, label):
+            point = a11y.center(node, button=True)
+            if point:
+                return point
+        return None
+
+    print(*until(f"position of {label}", center))
 elif actions == ["hidden"]:
     until(f"hide {label}", lambda: not a11y.find(tree, label))
 elif actions == ["dismiss-if-open"]:
@@ -609,6 +618,20 @@ settings_control "Refresh board" activate
 settings_control "Board refreshed."
 capture agent-board-plans-feedback 1440x900+0+0
 xdotool key Escape
+settings_control "Tasks" activate
+settings_control "Check service restart handling" activate
+settings_control "Cancel task" activate
+kill -STOP "$daemon_pid"
+settings_control "Confirm cancellation" activate
+settings_control "Canceling task…"
+capture agent-board-cancel-pending 1440x900+0+0
+read -r activity_x activity_y < <(settings_control "Activity" center)
+kill -CONT "$daemon_pid"
+settings_control "Task canceled."
+# Use the Activity target captured before the confirmation arrived.
+xdotool mousemove "$activity_x" "$activity_y" click 1
+settings_control "Task cancelled · lead → reviewer"
+capture agent-board-cancel-activity 1440x900+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

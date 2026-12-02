@@ -10139,6 +10139,7 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   state.board.proposals = [];
   await board.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
   await board.getByText("The task changed. Review its current details before canceling.").waitFor();
+  await board.getByText("Canceling task…", { exact: true }).waitFor({ state: "hidden" });
   assert(!calls.some(({ request }) => request.action === "agent.cancel"));
 });
 
@@ -10344,6 +10345,45 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await board.getByLabel("Switch workspace").selectOption(workspace.id);
   await board.getByText(/Worker only/).waitFor();
   assert.equal(await recipient.getAttribute("aria-current"), "true");
+});
+
+test("Agent Board shows cancellation progress and the resulting Activity entry", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  state.board.mode = "auto_start";
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
+  state.board.tasks = [{
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
+    goal: "Check service restart handling", done_when: "The readiness check recovers after restart",
+    artifacts: [], claimed: false,
+  }];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentAfterRequest = ({ action }) => action === "agent.cancel" ? held : undefined;
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Check service restart handling", exact: true }).click();
+  await board.getByRole("button", { name: "Cancel task", exact: true }).click();
+  await board.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.cancel"));
+  await board.getByText("Canceling task…", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-pending.png") });
+  const activity = board.getByRole("button", { name: "Activity", exact: true });
+  const pendingTarget = await activity.boundingBox();
+  release();
+  await board.getByText("Task canceled.", { exact: true }).waitFor();
+  assert.deepEqual(await activity.boundingBox(), pendingTarget);
+  await page.mouse.click(pendingTarget.x + pendingTarget.width / 2, pendingTarget.y + pendingTarget.height / 2);
+  await board.getByText("Task canceled · lead → reviewer", { exact: true }).waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-activity.png") });
 });
 
 test("Agent Board keeps a newer draft when an earlier cancellation or claim is confirmed", async (t) => {

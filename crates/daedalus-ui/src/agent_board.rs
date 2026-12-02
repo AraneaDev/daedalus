@@ -1821,6 +1821,9 @@ pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
     if let Some(error) = &panel.error {
         return Some((error, true));
     }
+    if matches!(panel.active_request, Some(Request::Cancel { .. })) {
+        return Some(("Canceling task…", false));
+    }
     if let Some((message, failed)) = &panel.notice {
         return Some((message, *failed));
     }

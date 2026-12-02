@@ -2268,6 +2268,111 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
 }
 
 #[test]
+fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
+    use daedalus_proto::agent_bus::{Event, EventKind, Participant, Reply};
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Queued cancellation");
+    let id = ws.id;
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review the queued work".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let mut board = Board {
+        tasks: vec![task.clone()],
+        participants: vec![
+            Participant {
+                name: "lead".into(),
+                pane: ws.panes[0].id,
+                online: true,
+            },
+            Participant {
+                name: "builder".into(),
+                pane: PaneId::new(),
+                online: true,
+            },
+        ],
+        orchestrator: Some("lead".into()),
+        mode: ApprovalMode::AutoStart,
+        ..Default::default()
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, board.clone());
+    w.app.activate_agent_board(Action::TaskDetails(task.id));
+    w.app.activate_agent_board(Action::ConfirmCancel {
+        task: task.id,
+        redispatch: false,
+    });
+    w.app.activate_agent_board(Action::CancelTask {
+        task: task.id,
+        redispatch: false,
+    });
+    let job = board_request(
+        &w,
+        id,
+        Request::Cancel {
+            from: "lead".into(),
+            task: task.id,
+        },
+    );
+
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(1450, 840),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let activity = Action::Tab(Tab::Activity);
+    let bounds = |w: &Workbench| {
+        w.app
+            .layout_for(metrics)
+            .agent_board
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.action.as_ref() == Some(&activity))
+            .unwrap()
+            .rect
+    };
+    let pending = bounds(&w);
+    assert_eq!(
+        daedalus_ui::agent_board::feedback(&w.app.state),
+        Some(("Canceling task…", false))
+    );
+
+    board_detail(&mut w, id, job, Reply::Updated { sequence: 5 });
+    board.tasks.clear();
+    board.recent.push(Event {
+        sequence: 5,
+        kind: EventKind::TaskCancelled {
+            by: "lead".into(),
+            to: "builder".into(),
+            task: task.id,
+        },
+    });
+    board_reply(&mut w, id, job, Ok(board));
+
+    assert_eq!(
+        bounds(&w),
+        pending,
+        "Activity moves while a pointer click is in flight"
+    );
+    w.app.activate_agent_board(activity);
+    let model = w.app.layout_for(metrics).agent_board.unwrap();
+    assert!(
+        model
+            .items
+            .iter()
+            .any(|item| item.label == "Task cancelled · lead → builder")
+    );
+}
+
+#[test]
 fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_refresh() {
     use daedalus_proto::agent_bus::{Participant, Reply};
     use daedalus_ui::agent_board::{Field, Stage};

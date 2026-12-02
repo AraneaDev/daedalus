@@ -242,7 +242,9 @@ async function writeBoard(view, action, fields, success, operation = null) {
     view.resultDetail === resultDetail && view.operation === startingOperation;
   view.writing = true;
   byId("agent-board").setAttribute("aria-busy", "true");
+  const progress = action === "agent.cancel" ? "Canceling task…" : "";
   status("");
+  if (progress) boardStatus(progress);
   let confirmed = false;
   let checkedDispatchRejected = false;
   try {
@@ -318,6 +320,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
   } finally {
     view.writing = false;
     if (isCurrentBoard(view)) {
+      if (progress && byId("board-status").textContent === progress) boardStatus("");
       if (view.requireCheck) setBoardDraftControls(true);
       byId("agent-board").removeAttribute("aria-busy");
     }
@@ -1126,7 +1129,7 @@ function describeAgentEvent(event) {
     case "task_dispatched": return "Task queued · " + event.task.goal + " → " + event.task.to;
     case "task_claimed": return event.name + " claimed task " + event.task.slice(0, 8);
     case "task_rejected": return "Task rejected · " + event.to;
-    case "task_cancelled": return "Task canceled · " + event.by;
+    case "task_cancelled": return "Task canceled · " + event.by + " → " + event.to;
     case "message": return event.from + " → " + event.to + " · " + event.text;
     default: return "Agent Board updated";
   }
