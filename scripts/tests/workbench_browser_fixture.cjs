@@ -5823,6 +5823,22 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   const taskReview = attention.getByRole("button", { name: "Review task" });
   const revisionReview = attention.getByRole("button", { name: "Review revision" });
   const reconnect = attention.getByRole("button", { name: "Reconnect participant" });
+  const taskTitle = attention.getByRole("heading", { name: "Inspect standalone patch" });
+  const taskReason = attention.getByText("To worker · Awaiting approval", { exact: true });
+  await taskReason.waitFor();
+  const [title, reason, action] = await Promise.all([taskTitle.boundingBox(), taskReason.boundingBox(), taskReview.boundingBox()]);
+  assert(title.y + title.height <= reason.y + 1);
+  assert(title.x + title.width <= action.x && reason.x + reason.width <= action.x);
+  assert(action.x + action.width <= 320);
+  assert.equal(await taskReview.evaluate((node) =>
+    node.getAttribute("aria-describedby").split(" ").map((id) => document.getElementById(id)?.textContent).join(" ")),
+  "Inspect standalone patch To worker · Awaiting approval");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await board.screenshot({ path: join(capture, "browser-agent-board-attention.png") });
+    await page.emulateMedia({ colorScheme: null });
+  }
   await taskReview.click({ timeout: 3000 });
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByText("Find the original patch", { exact: true }).waitFor();
@@ -5886,6 +5902,10 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(!calls.some(({ request }) => request.action === "agent.plan.apply" || request.action === "agent.join"));
 
+  state.plans.write_holds[0] = { pane: spawnedPane, can_confirm: false };
+  await refreshAttentionFixture(page);
+  await attention.getByText(/Terminal unavailable/).waitFor();
+  assert(await attention.getByRole("button", { name: "Open terminal" }).isDisabled());
   state.plans.write_holds[0] = { pane: fixture.pane, can_confirm: false };
   await refreshAttentionFixture(page);
   await attention.getByRole("button", { name: "Open terminal" }).click();

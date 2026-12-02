@@ -75,6 +75,9 @@ impl TextRenderer {
     }
 
     fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme, board_width: f32) {
+        if item.appearance == Appearance::AttentionSurface {
+            return;
+        }
         let s = self.scale_factor;
         let approval = approval_style(item, state, s);
         let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
@@ -83,15 +86,19 @@ impl TextRenderer {
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
             Appearance::EditorTitle => (16., theme.text_primary, false),
-            Appearance::Section => (14., theme.text_primary, false),
+            Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
             Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
-            Appearance::Explanation | Appearance::ActivityStatus { failed: false } => {
+            Appearance::AttentionReason
+            | Appearance::Explanation
+            | Appearance::ActivityStatus { failed: false } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false)
             }
             Appearance::ActivityStatus { failed: true } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
             }
-            Appearance::DisabledRemove(_) => (13., theme.text_primary.with_alpha(0.64), false),
+            Appearance::DisabledRemove(_) | Appearance::DisabledAttention => {
+                (13., theme.text_primary.with_alpha(0.64), false)
+            }
             Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
@@ -112,16 +119,20 @@ impl TextRenderer {
         let line = match item.appearance {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
-            Appearance::Context => BOARD_CONTEXT_LINE_HEIGHT,
-            Appearance::Explanation | Appearance::ActivityStatus { .. } => {
-                BOARD_EXPLANATION_LINE_HEIGHT
-            }
+            Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
+            Appearance::AttentionReason
+            | Appearance::Explanation
+            | Appearance::ActivityStatus { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
             _ => font * 1.35,
         };
         let padding = if compact_navigation {
             2.
         } else if is_navigation {
             4.
+        } else if matches!(item.action, Some(Action::Attention(_)))
+            || item.appearance == Appearance::DisabledAttention
+        {
+            5.
         } else {
             BOARD_TEXT_INSET
         } * s;
@@ -227,6 +238,21 @@ impl TextRenderer {
             }
             None if matches!(
                 item.appearance,
+                Appearance::AttentionTitle | Appearance::AttentionReason
+            ) =>
+            {
+                let text = self.build_chrome_text(
+                    ChromeLineSpec {
+                        top: rect.y,
+                        ..spec
+                    },
+                    false,
+                    true,
+                );
+                self.chrome_items.extend(text);
+            }
+            None if matches!(
+                item.appearance,
                 Appearance::Context | Appearance::Explanation | Appearance::ActivityStatus { .. }
             ) =>
             {
@@ -320,6 +346,9 @@ impl TextRenderer {
                 } else {
                     self.push_chrome_line(spec);
                 }
+            }
+            None if item.appearance == Appearance::DisabledAttention => {
+                self.push_chrome_button(spec)
             }
             Some(Action::Filter(_) | Action::SelectParticipant(..)) | None => {
                 self.push_chrome_line(spec)
@@ -555,6 +584,7 @@ mod tests {
                     &Item {
                         rect: Rect::new(8., index as f32 * 32., width, 29.),
                         label: label.into(),
+                        description: None,
                         appearance,
                         action: Some(action),
                     },
@@ -620,6 +650,7 @@ mod tests {
                 &Item {
                     rect: Rect::new(8., 0., width, 29.),
                     label: text.into(),
+                    description: None,
                     appearance,
                     action,
                 },
@@ -675,6 +706,7 @@ mod tests {
         let context = Item {
             rect: Rect::new(0., 0., 172., 88.),
             label: "Orchestrator · release-coordination-lead · Online".into(),
+            description: None,
             appearance: Appearance::Context,
             action: None,
         };
@@ -711,6 +743,7 @@ mod tests {
         let explanation = Item {
             rect: Rect::new(0., 0., 300., 40.),
             label: "Finish or cancel this participant’s assignments before removing them.".into(),
+            description: None,
             appearance: Appearance::Explanation,
             action: None,
         };
@@ -743,6 +776,7 @@ mod tests {
         let mut tab = Item {
             rect: Rect::new(0., 0., 200., 29.),
             label: "Participants".into(),
+            description: None,
             appearance: Appearance::Selected,
             action: Some(Action::Tab(Tab::Participants)),
         };

@@ -760,7 +760,7 @@ fn attention_items_route_and_deduplicate() {
     snapshot(&mut w, id, ticket, plan_board.clone());
     w.app.activate_agent_board(revision);
     assert_eq!(w.app.state.agent_board.plans.view, None);
-    let updated_revision = attention_action(&w, "Review revision 3");
+    let updated_revision = attention_action(&w, "Review revision");
     click(&mut w, updated_revision);
     assert!(shown(&w, "Approve revision 3"));
     w.app
@@ -800,7 +800,7 @@ fn attention_items_route_and_deduplicate() {
     snapshot(&mut w, id, ticket, plan_board.clone());
     assert!(!shown(&w, "Wait for a prerequisite"));
     let recovery = attention_action(&w, "Review recovery");
-    let hold = attention_action(&w, "Review stop confirmation");
+    let hold = attention_action(&w, "Confirm terminal stopped");
     click(&mut w, recovery.clone());
     assert_eq!(
         w.app.state.agent_board.plans.view,
@@ -862,7 +862,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
     w.app.state.agent_board.snapshot = Some(Board::default());
-    let revision = attention_action(&w, "Review revision 2");
+    let revision = attention_action(&w, "Review revision");
     click(&mut w, revision.clone());
     let detail_focus = w.app.state.agent_board.focused.clone();
     assert_eq!(
@@ -885,7 +885,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     assert!(shown(&w, "Plan read failed"));
     click(&mut w, Action::AttentionBack);
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&revision));
-    assert_eq!(attention_action(&w, "Review revision 2"), revision);
+    assert_eq!(attention_action(&w, "Review revision"), revision);
     assert!(shown(&w, "Goal plans · Plan read failed"));
 
     plan.revision = 3;
@@ -893,8 +893,8 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     let ticket = refresh(&mut w, id);
     snapshot(&mut w, id, ticket, board);
     assert!(!shown(&w, "Plan read failed"));
-    assert!(!shown(&w, "Review revision 2"));
-    let updated = attention_action(&w, "Review revision 3");
+    assert!(!shown(&w, "Revision 2 awaits approval."));
+    let updated = attention_action(&w, "Review revision");
     click(&mut w, updated);
     assert!(shown(&w, "Approve revision 3"));
 }
@@ -941,13 +941,12 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     let (node_id, node) = tree
         .nodes
         .iter()
-        .find(|(_, node)| {
-            node.label()
-                .is_some_and(|label| label.starts_with("Review revision 2"))
-        })
+        .find(|(_, node)| node.label() == Some("Review revision") && node.description().is_some())
         .unwrap();
-    assert!(node.label().unwrap().contains(&plan.goal));
-    assert!(node.label().unwrap().contains("Awaiting approval"));
+    assert_eq!(
+        node.description(),
+        Some(format!("{}. Revision 2 awaits approval.", plan.goal).as_str()),
+    );
     assert_eq!(tree.focus, *node_id);
     plan.goal.push_str(" with a teammate");
     board.active = Some(plan.clone());
@@ -964,6 +963,24 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&control));
     let bounds = Rect::new(0., 0., 420., 250.);
     let tasks = agent_board::layout(&w.app.state, bounds, 1.5);
+    let attention = tasks
+        .items
+        .iter()
+        .find(|item| item.action.as_ref() == Some(&control))
+        .unwrap();
+    let title = tasks
+        .items
+        .iter()
+        .find(|item| item.appearance == Appearance::AttentionTitle)
+        .unwrap();
+    let reason = tasks
+        .items
+        .iter()
+        .find(|item| item.label == "Revision 2 awaits approval.")
+        .unwrap();
+    assert!(title.rect.bottom() <= reason.rect.y);
+    assert!(title.rect.right() <= attention.rect.x && reason.rect.right() <= attention.rect.x);
+    assert!(attention.rect.right() <= bounds.right());
     assert!(
         tasks
             .items
@@ -1015,6 +1032,73 @@ fn attention_focus_returns_to_the_available_tasks_control() {
         Some(Action::Tab(Tab::Tasks))
     );
     assert!(!shown(&w, "Needs you"));
+}
+
+#[test]
+fn attention_marks_a_missing_writer_terminal_unavailable() {
+    let mut w = Workbench::new();
+    let ws = workspace("Attention writer close");
+    let pane = ws.panes[0].id;
+    let mut board = agent_plan::Board {
+        write_holds: vec![WriteHold {
+            pane,
+            can_confirm: false,
+        }],
+        ..Default::default()
+    };
+    let id = start_managed_board(&mut w, ws, board.clone());
+    w.app.state.agent_board.supported = true;
+    w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
+    w.app.state.agent_board.snapshot = Some(Board::default());
+    let control = attention_action(&w, "Open terminal");
+    w.app.focus_agent_board(control.clone());
+    w.app
+        .handle_daemon_event(UiEvent::PaneClosed { pane_id: pane });
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(daedalus_ui::agent_board::Tab::Tasks))
+    );
+    let metrics = ViewportMetrics {
+        size: (440, 780).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        440.,
+        780.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    let (_, button) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Open terminal"))
+        .unwrap();
+    assert!(button.is_disabled());
+    assert!(!button.supports_action(accesskit::Action::Click));
+    assert!(!button.supports_action(accesskit::Action::Focus));
+    assert!(
+        button
+            .description()
+            .unwrap()
+            .contains("Terminal unavailable")
+    );
+    w.app.activate_agent_board(control);
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+
+    board.write_holds[0].can_confirm = true;
+    let ticket = refresh(&mut w, id);
+    snapshot(&mut w, id, ticket, board);
+    let confirm = attention_action(&w, "Confirm terminal stopped");
+    click(&mut w, confirm);
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().kind,
+        EditorKind::ConfirmPlanStopped(pane)
+    );
 }
 
 fn click_label(w: &mut Workbench, text: &str) {

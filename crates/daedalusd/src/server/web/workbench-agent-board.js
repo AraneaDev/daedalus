@@ -368,7 +368,7 @@ function attentionItems(view) {
     items.push({ kind, key: JSON.stringify([workspace, kind, ...ids]), label, reason, action, ...target });
   };
   for (const proposal of state?.proposals ?? []) {
-    add("task", [proposal.id], proposal.goal, "Awaiting approval · To " + proposal.to, "Review task", { taskId: proposal.id });
+    add("task", [proposal.id], proposal.goal, "To " + proposal.to + " · Awaiting approval", "Review task", { taskId: proposal.id });
   }
   const active = plans?.active;
   if (active?.status === "awaiting_approval") {
@@ -408,8 +408,10 @@ function attentionItems(view) {
     const terminal = paneSummary(pane);
     const participant = plans.participants.find((entry) => entry.pane === pane);
     const label = participant ? participant.name + " terminal" : "Terminal " + pane;
-    add("writer", [pane], label, "Previous write terminal holds new write work.",
-      can_confirm ? "Confirm terminal stopped" : "Open terminal", { pane, canConfirm: can_confirm, disabled: !can_confirm && !terminal });
+    const disabled = !can_confirm && !terminal;
+    const reason = "Previous write terminal holds new write work.";
+    add("writer", [pane], label, disabled ? "Terminal unavailable · " + reason : reason,
+      can_confirm ? "Confirm terminal stopped" : "Open terminal", { pane, canConfirm: can_confirm, disabled });
   }
   return items;
 }

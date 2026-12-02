@@ -453,6 +453,15 @@ impl DaedalusApp {
                 self.live_snapshot_retries.remove(&pane_id);
                 self.setup_installer_finished(pane_id, None);
                 self.state.remove_session(pane_id);
+                if let Some(daedalus_ui::agent_board::Action::Attention(target)) =
+                    &self.state.agent_board.focused
+                    && target.resolve(&self.state).is_none()
+                {
+                    self.state.agent_board.focused = Some(daedalus_ui::agent_board::Action::Tab(
+                        daedalus_ui::agent_board::Tab::Tasks,
+                    ));
+                    self.state.agent_board.first = 0;
+                }
                 self.schedule_resize_flush();
             }
             UiEvent::Snapshot(snapshot) => {

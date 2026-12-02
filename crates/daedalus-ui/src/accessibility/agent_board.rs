@@ -60,7 +60,10 @@ pub(super) fn append(
         let mut next_editor_run = 1u64 << 63;
         let mut outcome_group = None;
         for (index, item) in board.items.iter().enumerate() {
-            if item.appearance == Appearance::EditorFeedback {
+            if matches!(
+                item.appearance,
+                Appearance::EditorFeedback | Appearance::AttentionSurface
+            ) {
                 continue;
             }
             let id = item_id(workspace, board.editor_session, index, item);
@@ -106,7 +109,10 @@ pub(super) fn append(
                 if is_outcome {
                     Role::RadioButton
                 } else if item.action.is_some()
-                    || matches!(item.appearance, Appearance::DisabledRemove(_))
+                    || matches!(
+                        item.appearance,
+                        Appearance::DisabledRemove(_) | Appearance::DisabledAttention
+                    )
                 {
                     Role::Button
                 } else if matches!(
@@ -119,6 +125,7 @@ pub(super) fn append(
                     Appearance::Title
                         | Appearance::EditorTitle
                         | Appearance::Section
+                        | Appearance::AttentionTitle
                         | Appearance::Context
                 ) {
                     Role::Heading
@@ -137,6 +144,12 @@ pub(super) fn append(
             if let Appearance::DisabledRemove(blocker) = item.appearance {
                 child.set_disabled();
                 child.set_description(blocker.message());
+            }
+            if item.appearance == Appearance::DisabledAttention {
+                child.set_disabled();
+            }
+            if let Some(description) = item.description.as_deref() {
+                child.set_description(description);
             }
             if let Some(recipient) = item.task_recipient(&state.agent_board) {
                 child.set_description(format!("To {recipient}"));

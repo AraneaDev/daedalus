@@ -225,6 +225,7 @@ pub(super) fn collect_prepared_quads(
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
         let (fill, stroke) = match item.appearance {
             Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
+            Appearance::AttentionSurface => (theme.bg_header, theme.border_unfocused),
             Appearance::Task { selected } => (
                 if selected {
                     theme.border_focused.with_alpha(0.12)
@@ -241,7 +242,7 @@ pub(super) fn collect_prepared_quads(
                     theme.border_focused.with_alpha(0.45)
                 },
             ),
-            Appearance::DisabledRemove(_) => (
+            Appearance::DisabledRemove(_) | Appearance::DisabledAttention => (
                 theme.bg_header.with_alpha(0.64),
                 theme.border_unfocused.with_alpha(0.64),
             ),

@@ -60,7 +60,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     let task_card = board
         .items
         .iter()
-        .find(|item| item.label == task.goal)
+        .find(|item| item.action == Some(Action::TaskDetails(task.id)))
         .unwrap();
     workbench
         .app
@@ -756,8 +756,13 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert_eq!(panel.filter.as_deref(), Some("builder"));
     assert_eq!(panel.focused, Some(Action::TaskFilter));
     let items = w.app.layout_for(metrics).agent_board.unwrap().items;
-    assert!(items.iter().any(|item| item.label == "Review the changes"));
-    assert!(!items.iter().any(|item| item.label == "Review the plan"));
+    let task_visible = |goal| {
+        items
+            .iter()
+            .any(|item| item.label == goal && matches!(item.action, Some(Action::TaskDetails(_))))
+    };
+    assert!(task_visible("Review the changes"));
+    assert!(!task_visible("Review the plan"));
     assert!(w.idle(), "filtering the current board needs no RPC");
 
     click(&mut w.app, "Inbox");

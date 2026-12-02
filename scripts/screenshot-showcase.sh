@@ -489,6 +489,9 @@ settings_control "All participants" activate
 settings_control "Refresh board" activate
 settings_control "Review deployment notes"
 capture agent-board-task-recipients 1560x820+0+0
+xdotool windowsize --sync "$window" 480 1020
+settings_control "Review task"
+capture agent-board-attention 480x1020+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

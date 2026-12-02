@@ -384,6 +384,10 @@ pub enum Appearance {
     InboxMeta,
     MessageBody,
     Card,
+    AttentionSurface,
+    AttentionTitle,
+    AttentionReason,
+    DisabledAttention,
     Task { selected: bool },
     Button,
     Selected,
@@ -396,6 +400,7 @@ pub enum Appearance {
 pub struct Item {
     pub rect: Rect,
     pub label: String,
+    pub description: Option<String>,
     pub appearance: Appearance,
     pub action: Option<Action>,
 }
@@ -922,6 +927,7 @@ struct WrappedLabel {
     text: String,
     width: f32,
     scale: f32,
+    font: f32,
     lines: usize,
 }
 
@@ -954,6 +960,11 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
         } = layout;
         let (cached, font, line_height) = match appearance {
             Appearance::Context => (context, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT),
+            Appearance::AttentionTitle => (
+                explanations.entry(text.into()).or_default(),
+                BOARD_CONTEXT_FONT_SIZE,
+                BOARD_CONTEXT_LINE_HEIGHT,
+            ),
             Appearance::ActivityStatus { .. } => (
                 activity_status,
                 BOARD_EXPLANATION_FONT_SIZE,
@@ -969,6 +980,7 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
             && label.text == text
             && label.width == width
             && label.scale == scale
+            && label.font == font
         {
             return label.lines;
         }
@@ -987,6 +999,7 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
             text: text.into(),
             width,
             scale,
+            font,
             lines,
         });
         lines
@@ -1548,8 +1561,31 @@ fn paging_controls(first: usize, max_first: usize) -> Vec<Cell> {
         .collect()
 }
 
+fn attention_button_width(label: &str, card_width: f32, scale: f32) -> f32 {
+    ((label.len() as f32 * 7. + 23.).min(164.) * scale).min(card_width * 0.47)
+}
+
+fn attention_title_height(title: &str, width: f32, scale: f32) -> f32 {
+    let lines = wrapped_label_lines(title, width, scale, Appearance::AttentionTitle).min(2);
+    (lines as f32 * BOARD_CONTEXT_LINE_HEIGHT * scale).ceil()
+}
+
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
     match line {
+        [
+            (title, Appearance::AttentionTitle, None),
+            (reason, Appearance::AttentionReason, None),
+            (label, _, _),
+        ] => {
+            let card = (width - BOARD_ITEM_GAP * scale).max(0.);
+            let text = card
+                - attention_button_width(label, card, scale)
+                - (5. + 2. * BOARD_TEXT_INSET) * scale;
+            let lines =
+                wrapped_label_lines(reason, text, scale, Appearance::AttentionReason).min(2);
+            (13. + lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT) * scale
+                + attention_title_height(title, text, scale)
+        }
         [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
         [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
         [
@@ -1628,6 +1664,64 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut items = Vec::new();
     let row_y = |row: usize| bounds.y + pad + row as f32 * row_height;
     let mut push = |line: Vec<Cell>, y: f32, height: f32, left: f32, span: f32| {
+        if let [
+            (title, Appearance::AttentionTitle, None),
+            (reason, Appearance::AttentionReason, None),
+            (button, appearance, action),
+        ] = line.as_slice()
+        {
+            let width = (span - BOARD_ITEM_GAP * scale).max(0.);
+            let height = (height - 3. * scale).max(0.);
+            if width <= 0. || height <= 0. || y + height > bounds.bottom() {
+                return;
+            }
+            let card = Rect::new(left, y, width, height);
+            let inset = (5. * scale).min(height * 0.15);
+            let button_width = attention_button_width(button, width, scale);
+            let button_height = (height - 2. * inset).min(30. * scale);
+            let button_left = card.right() - inset - button_width;
+            let text_width = (button_left - left).max(0.);
+            let title_height =
+                attention_title_height(title, text_width - 2. * BOARD_TEXT_INSET * scale, scale)
+                    .min((height - 2. * inset - BOARD_EXPLANATION_LINE_HEIGHT * scale).max(0.));
+            let reason_y = y + inset + title_height;
+            items.extend([
+                Item {
+                    rect: card,
+                    label: String::new(),
+                    description: None,
+                    appearance: Appearance::AttentionSurface,
+                    action: None,
+                },
+                Item {
+                    rect: Rect::new(left, y + inset, text_width, title_height),
+                    label: title.clone(),
+                    description: None,
+                    appearance: Appearance::AttentionTitle,
+                    action: None,
+                },
+                Item {
+                    rect: Rect::new(left, reason_y, text_width, card.bottom() - inset - reason_y),
+                    label: reason.clone(),
+                    description: None,
+                    appearance: Appearance::AttentionReason,
+                    action: None,
+                },
+                Item {
+                    rect: Rect::new(
+                        button_left,
+                        y + (height - button_height) / 2.,
+                        button_width,
+                        button_height,
+                    ),
+                    label: button.clone(),
+                    description: Some(format!("{title}. {reason}")),
+                    appearance: *appearance,
+                    action: action.clone(),
+                },
+            ]);
+            return;
+        }
         let navigation = matches!(line.as_slice(), [(_, _, Some(Action::Tab(Tab::Tasks))), ..]);
         let span = if navigation {
             span.min(504. * scale)
@@ -1670,6 +1764,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 items.push(Item {
                     rect,
                     label,
+                    description: None,
                     appearance,
                     action,
                 });
@@ -1893,7 +1988,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             if panel.details.is_none() || wide {
                 rows.extend(match panel.tab {
                     Tab::Tasks => {
-                        let mut tasks = attention::attention_rows(panel, snapshot);
+                        let mut tasks = attention::attention_rows(state, snapshot);
                         if panel.plans_supported {
                             let list_width = if wide && panel.details.is_some() {
                                 text_columns(list_span)
@@ -1997,32 +2092,39 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             span
         }
     };
+    let body_width = if details.is_some() { list_span } else { w };
     let body_row_height = |line: &[Cell]| {
-        board_body_row_height(line, row_height, scale, w).min(body_height - row_height)
+        board_body_row_height(line, row_height, scale, body_width).min(body_height - row_height)
     };
-    if matches!(panel.tab, Tab::Inbox | Tab::Participants | Tab::Activity)
-        && panel.editor.is_none()
+    if panel.editor.is_none()
         && panel.plans.view.is_none()
-        && details.is_none()
+        && (details.is_none() || panel.tab == Tab::Tasks)
         && body_height >= row_height * 2.
         && rows.iter().any(|line| {
             matches!(
                 line.as_slice(),
-                [(
-                    _,
-                    Appearance::MessageBody
-                        | Appearance::InboxMeta
-                        | Appearance::Explanation
-                        | Appearance::ActivityStatus { .. },
-                    None
-                )]
+                [(_, Appearance::AttentionTitle, None), ..]
+                    | [(
+                        _,
+                        Appearance::MessageBody
+                            | Appearance::InboxMeta
+                            | Appearance::Explanation
+                            | Appearance::ActivityStatus { .. },
+                        None
+                    )]
             )
         })
     {
-        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
+        let mut offsets = Vec::with_capacity(len + 1);
         offsets.push(0.);
-        for line in &rows {
-            offsets.push(offsets.last().unwrap() + body_row_height(line));
+        for index in 0..len {
+            offsets.push(
+                offsets.last().unwrap()
+                    + rows
+                        .get(index)
+                        .map_or(row_height, |line| body_row_height(line)),
+            );
         }
         let focused = panel
             .focus_anchors_page()
@@ -2036,9 +2138,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let (page, max_first, paging) =
             board_body_page(&offsets, body_height, row_height, panel.first, focused);
         let first = page.start;
+        let span = if details.is_some() { list_span } else { w };
         for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
             let height = offsets[index + 1] - offsets[index];
-            let span = body_span(&line, w);
+            let span = body_span(&line, span);
             push(
                 line,
                 body_y + offsets[index] - offsets[first],
@@ -2047,6 +2150,24 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 span,
             );
         }
+        let inspector = details.map(|details| {
+            let left = x + list_span + gap;
+            for (index, line) in details.into_iter().skip(first).take(page.len()).enumerate() {
+                push(
+                    line,
+                    body_y + index as f32 * row_height,
+                    row_height,
+                    left,
+                    inspector_span,
+                );
+            }
+            Rect::new(
+                left - 8. * scale,
+                body_y,
+                inspector_span + 8. * scale,
+                offsets[page.end] - offsets[first],
+            )
+        });
         if paging {
             push(
                 paging_controls(first, max_first),
@@ -2058,7 +2179,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
         return BoardLayout {
             bounds,
-            inspector: None,
+            inspector,
             editor_footer: None,
             editor_session: None,
             items,
