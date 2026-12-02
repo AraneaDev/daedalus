@@ -443,6 +443,9 @@ impl OverlayQuads<'_> {
                 continue;
             }
             if state.settings.is_read_only_text(control) {
+                if control == Control::CustomElementPosition {
+                    continue;
+                }
                 let inset = 11.0 * unit;
                 quads.push(QuadInstance::from_xywh(
                     rect.x + inset,

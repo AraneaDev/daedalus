@@ -1,6 +1,6 @@
 use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
 use crate::state::AgentPreset;
-use daedalus_proto::workbench::CommandOutput;
+use daedalus_proto::workbench::{CommandOutput, WidgetElement};
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
@@ -66,6 +66,11 @@ impl Control {
             Self::CustomTemplate | Self::ChooseWidgetTemplate(_) => Self::CustomTemplate,
             Self::CustomOutput | Self::ChooseWidgetOutput(_) => Self::CustomOutput,
             Self::CustomPrimaryAction | Self::ChooseWidgetAction(_) => Self::CustomPrimaryAction,
+            Self::CustomElementTarget | Self::ChooseWidgetElement(_) => Self::CustomElementTarget,
+            Self::CustomElementType | Self::ChooseWidgetElementKind(_) => Self::CustomElementType,
+            Self::CustomElementAction | Self::ChooseWidgetElementAction(_) => {
+                Self::CustomElementAction
+            }
             Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
             Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
                 Self::PaneWidgetVisibility(role)
@@ -90,6 +95,11 @@ impl SettingsDialog {
             Control::CustomTemplate => self.widget_template_picker_available(),
             Control::CustomOutput | Control::CustomPrimaryAction => {
                 self.widget_editor_page() == Some(Control::CustomEditorDefinition)
+            }
+            Control::CustomElementTarget
+            | Control::CustomElementType
+            | Control::CustomElementAction => {
+                self.widget_editor_page() == Some(Control::CustomElements)
             }
             Control::PaneWidgetVisibility(_)
             | Control::ServicePreset
@@ -158,6 +168,24 @@ impl SettingsDialog {
                     .map(Control::ChooseWidgetAction)
                     .collect()
             }
+            Control::CustomElementTarget => (0..self
+                .custom
+                .draft
+                .as_ref()
+                .map_or(0, |draft| draft.elements.len()))
+                .map(Control::ChooseWidgetElement)
+                .collect(),
+            Control::CustomElementType => super::WidgetElementKind::ALL
+                .into_iter()
+                .map(Control::ChooseWidgetElementKind)
+                .collect(),
+            Control::CustomElementAction => (0..self
+                .custom
+                .draft
+                .as_ref()
+                .map_or(0, |draft| draft.available_actions().len()))
+                .map(Control::ChooseWidgetElementAction)
+                .collect(),
             Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
                 .into_iter()
                 .map(Control::ChooseRole)
@@ -248,6 +276,30 @@ impl SettingsDialog {
                 .draft
                 .as_ref()
                 .is_some_and(|draft| WidgetOutputChoice::from_output(&draft.output) == choice),
+            Control::ChooseWidgetElement(index) => self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.element_target == Some(index)),
+            Control::ChooseWidgetElementKind(kind) => self
+                .custom
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.selected_element())
+                .is_some_and(|element| element.element_kind() == kind),
+            Control::ChooseWidgetElementAction(index) => {
+                self.custom.draft.as_ref().is_some_and(|draft| {
+                    let Some(WidgetElement::Button { action }) =
+                        draft.selected_element().map(|entry| &entry.element)
+                    else {
+                        return false;
+                    };
+                    draft
+                        .available_actions()
+                        .get(index)
+                        .is_some_and(|candidate| candidate.id == *action)
+                })
+            }
             Control::ChooseWidgetAction(index) => self.custom.draft.as_ref().is_some_and(|draft| {
                 let current = draft.definition.display.primary_action.as_deref();
                 if let Some(index) = index {

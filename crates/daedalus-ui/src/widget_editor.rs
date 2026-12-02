@@ -12,6 +12,7 @@ mod import_review;
 pub(crate) use draft::AppearanceInputError;
 pub use draft::WidgetDraft;
 use draft::{PendingWidgetSave, TemplateChoice};
+pub use elements::WidgetElementKind;
 use import_review::ImportReview;
 
 #[cfg(test)]

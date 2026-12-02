@@ -152,6 +152,75 @@ fn published_source_fields_and_url_edits_preserve_other_actions() {
 }
 
 #[test]
+fn element_navigation_reviews_a_target_and_converts_a_counter_in_place() {
+    use daedalus_ui::settings::WidgetElementKind;
+
+    let mut dialog = SettingsDialog::default();
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Editor".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomUrl, "https://example.invalid");
+    dialog.activate(CustomElements);
+    dialog.activate(CustomElementAddCounter);
+    dialog.set_value(CustomElementSource, "build");
+    dialog.set_value(CustomElementField, "passed");
+    dialog.set_value(CustomElementCaption, "Passing checks");
+    dialog.activate(CustomElementAddLabel);
+    dialog.set_value(CustomElementText, "Local draft");
+
+    assert!(!dialog.enabled(GoToWidgetElement));
+    dialog.activate(CustomElementTarget);
+    assert_eq!(dialog.picker_expanded(CustomElementTarget), Some(true));
+    assert_eq!(dialog.label(ChooseWidgetElement(0)), "Element 1 · Counter");
+    dialog.activate(ChooseWidgetElement(0));
+    assert_eq!(dialog.value(CustomElementText), Some("Local draft"));
+    dialog.activate(GoToWidgetElement);
+    assert_eq!(dialog.focus, CustomElementField);
+    assert_eq!(dialog.value(CustomElementField), Some("passed"));
+
+    dialog.activate(CustomElementType);
+    assert_eq!(
+        dialog.picker_option_selected(ChooseWidgetElementKind(WidgetElementKind::Counter)),
+        Some(true)
+    );
+    dialog.activate(ChooseWidgetElementKind(WidgetElementKind::Progress));
+    assert_eq!(dialog.label(CustomElementType), "Element type · Progress");
+    assert_eq!(dialog.value(CustomElementSource), Some("build"));
+    assert_eq!(dialog.value(CustomElementField), Some("passed"));
+    assert_eq!(dialog.value(CustomElementCaption), Some("Passing checks"));
+    assert_eq!(dialog.value(CustomElementMax), Some("100"));
+    dialog.activate(CustomElementLater);
+    assert_eq!(
+        dialog.label(CustomElementTarget),
+        "Go to element · Element 2 · Progress"
+    );
+    dialog.activate(CustomElementPrev);
+    assert_eq!(dialog.value(CustomElementText), Some("Local draft"));
+    dialog.activate(GoToWidgetElement);
+    assert_eq!(dialog.value(CustomElementField), Some("passed"));
+    dialog.activate(CustomElementEarlier);
+    dialog.activate(CustomElementNext);
+    assert_eq!(dialog.value(CustomElementText), Some("Local draft"));
+    dialog.activate(CustomElementAddButton);
+    let action_id = dialog.value(CustomElementActionId).unwrap().to_owned();
+    assert!(!action_id.is_empty());
+    dialog.set_value(CustomElementActionId, "");
+    dialog.activate(CustomElementAction);
+    assert_eq!(dialog.label(ChooseWidgetElementAction(0)), "Open link");
+    dialog.activate(ChooseWidgetElementAction(0));
+    assert_eq!(
+        dialog.value(CustomElementActionId),
+        Some(action_id.as_str())
+    );
+}
+
+#[test]
 fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     let mut dialog = SettingsDialog::default();
     dialog.custom_supported = true;

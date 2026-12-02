@@ -5113,11 +5113,42 @@ test("widget Elements focuses one card, keeps every draft, and reveals an invali
 });
 
 test("widget Elements can add by type and jump to the same draft after reordering", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{
+      id: "worktree", name: "Worktree", pinned: true,
+      definition: {
+        sources: [{ id: "git", kind: "git" }],
+        actions: [{ id: "diff", kind: "diff", label: "View diff" }],
+        display: { elements: [
+          { kind: "label", text: "Worktree" },
+          { kind: "status" },
+          { kind: "counter", source: "git", field: "changed_files", label: "Changed" },
+          { kind: "button", action: "diff" },
+        ] },
+      },
+    }];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 320, height: 720 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 920, height: 568 });
+    await settings.getByRole("button", { name: "Worktree", exact: true }).click();
+    await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+    const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
+    await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
+    await savedEditor.getByRole("combobox", { name: "Go to element", exact: true })
+      .selectOption({ label: "Element 4 · Button" });
+    await savedEditor.getByRole("button", { name: "Go to selected element", exact: true }).click();
+    await savedEditor.getByRole("combobox", { name: "Action", exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-elements.png") });
+    await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 720 });
+  }
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   await editor.getByLabel("Widget name").fill("Element example");
@@ -5150,6 +5181,18 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   const field = element(4).getByLabel("Field", { exact: true });
   assert(await field.evaluate((node) => node === document.activeElement));
   await field.fill("passed");
+  await element(4).getByLabel("Field label").fill("Passing checks");
+  const type = element(4).getByLabel("Element type");
+  await type.selectOption("counter");
+  assert.equal(await field.inputValue(), "passed");
+  await type.selectOption("progress");
+  assert.equal(await field.inputValue(), "passed");
+  assert.equal(await element(4).getByLabel("Field label").inputValue(), "Passing checks");
+  const actionId = element(5).getByLabel("Action ID", { exact: true });
+  const originalAction = await actionId.inputValue();
+  await actionId.clear();
+  await element(5).getByLabel("Action", { exact: true }).selectOption({ label: "Open link" });
+  assert.equal(await actionId.inputValue(), originalAction);
   await element(4).getByRole("button", { name: "Move up" }).press("Enter");
   assert.equal(await goTo.inputValue(), target);
   assert.equal(await goTo.locator("option:checked").textContent(), "Element 3 · Progress");

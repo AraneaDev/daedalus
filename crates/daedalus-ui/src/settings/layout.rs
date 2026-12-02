@@ -275,6 +275,8 @@ impl SettingsDialog {
         let stacked_form_fields =
             (self.is_assignments_page() || self.is_workspace_page() || self.is_preferences_page())
                 && modal.width / dpi - MARGIN - content_inset < min_inline_width;
+        let stacked_element_navigation =
+            self.widget_editor_page() == Some(Control::CustomElements) && modal.width / dpi < 496.;
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let nav_gap = 7.;
@@ -297,7 +299,10 @@ impl SettingsDialog {
         let preview_height = if show_appearance_preview { PREVIEW } else { 0. };
         let guidance_height = if self.is_workspace_page()
             || self.is_templates_page()
-            || self.widget_editor_page() == Some(Control::CustomEditorDefinition)
+            || matches!(
+                self.widget_editor_page(),
+                Some(Control::CustomEditorDefinition | Control::CustomElements)
+            )
             || show_appearance_preview
             || (self.is_preferences_page() && self.profile_preferences.agent_override.is_none())
         {
@@ -313,7 +318,7 @@ impl SettingsDialog {
             ROW + PANE_WIDGET_HEADING_HEIGHT
         } else if show_appearance_preview {
             ROW + APPEARANCE_CHOICE_HEADING_HEIGHT
-        } else if stacked_form_fields {
+        } else if stacked_form_fields || stacked_element_navigation {
             ROW + FIELD_CAPTION_HEIGHT
         } else {
             ROW
@@ -334,7 +339,12 @@ impl SettingsDialog {
             || matches!(
                 picker,
                 Some(
-                    Control::CustomTemplate | Control::CustomOutput | Control::CustomPrimaryAction
+                    Control::CustomTemplate
+                        | Control::CustomOutput
+                        | Control::CustomPrimaryAction
+                        | Control::CustomElementTarget
+                        | Control::CustomElementType
+                        | Control::CustomElementAction
                 )
             );
         let min_rail_height = if wide {
@@ -393,6 +403,15 @@ impl SettingsDialog {
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
         let stack_widget_source = widget_editor && width / unit < 520.;
         let stack_widget_template = widget_editor && modal.width / unit < 816.;
+        let element_addition_columns = if width / unit < 350. {
+            2
+        } else if width / unit < 560. {
+            3
+        } else {
+            5
+        };
+        let stack_element_additions = self.widget_editor_page() == Some(Control::CustomElements)
+            && element_addition_columns < 5;
         let stack_widget_choices =
             (self.is_widget_chooser() || self.is_templates_page()) && modal.width <= 396. * dpi;
         let stacked_rows = (split_preset_shortcuts
@@ -400,6 +419,7 @@ impl SettingsDialog {
             || stack_status_actions
             || stack_widget_source
             || stack_widget_template
+            || stack_element_additions
             || stack_widget_choices)
             .then(|| {
                 content
@@ -408,6 +428,10 @@ impl SettingsDialog {
                         [Control::Add, ..] if split_preset_shortcuts => {
                             row.chunks(2).map(<[_]>::to_vec).collect()
                         }
+                        [Control::CustomElementAddLabel, ..] if stack_element_additions => row
+                            .chunks(element_addition_columns)
+                            .map(<[_]>::to_vec)
+                            .collect(),
                         [Control::CustomTemplate, ..]
                         | [Control::LoadWidgetTemplate, Control::CustomPin]
                             if stack_widget_template =>
@@ -426,7 +450,9 @@ impl SettingsDialog {
                                 || (stack_widget_source
                                     && matches!(
                                         first,
-                                        Control::CustomExecutable | Control::CustomInterval
+                                        Control::CustomExecutable
+                                            | Control::CustomInterval
+                                            | Control::CustomElementSource
                                     )) =>
                         {
                             vec![vec![*first], vec![*second]]
@@ -463,22 +489,23 @@ impl SettingsDialog {
         let content = preview_rows.as_deref().unwrap_or(content);
         let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;
         let field_caption_height = |row: &[Control]| {
-            if stacked_form_fields
-                && matches!(
-                    row.first(),
-                    Some(
-                        Control::Name
-                            | Control::Role
-                            | Control::Executable
-                            | Control::ExecutablePreset
-                            | Control::Argument(_)
-                            | Control::WorkspaceName
-                            | Control::WorkspaceSplitWidth
-                            | Control::PreferenceTheme
-                            | Control::PreferenceAgent
-                            | Control::PreferenceFont
-                    )
-                )
+            if (stacked_element_navigation && row.first() == Some(&Control::CustomElementTarget))
+                || (stacked_form_fields
+                    && matches!(
+                        row.first(),
+                        Some(
+                            Control::Name
+                                | Control::Role
+                                | Control::Executable
+                                | Control::ExecutablePreset
+                                | Control::Argument(_)
+                                | Control::WorkspaceName
+                                | Control::WorkspaceSplitWidth
+                                | Control::PreferenceTheme
+                                | Control::PreferenceAgent
+                                | Control::PreferenceFont
+                        )
+                    ))
             {
                 FIELD_CAPTION_HEIGHT
             } else {
@@ -563,6 +590,7 @@ impl SettingsDialog {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
+                [Control::CustomElementPosition] => 24.,
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap - caption_height)
                         + argument_gap
@@ -757,7 +785,12 @@ impl SettingsDialog {
                     heading: Rect::new(content_left, row_top, row_width, heading_height),
                 });
             }
-            if let [
+            if row == [Control::CustomElementPosition] {
+                controls.push((
+                    Control::CustomElementPosition,
+                    Rect::new(content_left, y, row_width, 22. * unit),
+                ));
+            } else if let [
                 argument @ Control::Argument(_),
                 remove @ Control::DropArgument(_),
             ] = row
@@ -1125,7 +1158,10 @@ impl SettingsDialog {
                 | Control::PreferenceAgent
                 | Control::CustomTemplate
                 | Control::CustomOutput
-                | Control::CustomPrimaryAction),
+                | Control::CustomPrimaryAction
+                | Control::CustomElementTarget
+                | Control::CustomElementType
+                | Control::CustomElementAction),
             ) = self.picker_trigger()
                 && let Some((control, _)) = visible
                     .iter()
@@ -1227,6 +1263,8 @@ fn push_row(
     let launch_width = 132. * unit;
     let (fixed_control, fixed_width) = if row.contains(&ForwardOutput) && row.contains(&Cancel) {
         (Some(Cancel), 36. * unit)
+    } else if matches!(row, [CustomElementTarget, GoToWidgetElement]) {
+        (Some(GoToWidgetElement), 80. * unit)
     } else if matches!(row, [Cancel, Save, Launch]) && available / count < launch_width {
         (Some(Launch), launch_width)
     } else {

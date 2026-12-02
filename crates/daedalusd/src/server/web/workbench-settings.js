@@ -1053,6 +1053,10 @@ function showWidgetEditorPage(page) {
   }
   if (page === "definition" && !widgetDefinitionEdits.size) loadWidgetDefinitionFields();
   if (page === "appearance") renderWidgetAppearanceSample();
+  if (page === "elements") {
+    const actions = widgetElementActions();
+    for (const row of byId("widget-elements").children) row.syncElementActions?.(actions);
+  }
   for (const section of byId("widget-editor-content").children) {
     section.hidden = section.dataset.widgetPage !== page;
   }
@@ -1367,8 +1371,19 @@ function widgetElementField(parent, id, label, input) {
   input.id = id;
   const wrapper = element("label");
   wrapper.className = "workspace-composer-field";
-  wrapper.append(element("span", label), input);
+  const caption = element("span", label);
+  if (input.tagName === "SELECT") {
+    caption.id = id + "-caption";
+    input.setAttribute("aria-labelledby", caption.id);
+  }
+  wrapper.append(caption, input);
   parent.append(wrapper);
+  return wrapper;
+}
+
+function widgetElementActions() {
+  const actions = availableWidgetEditorArray("actions") ?? [];
+  return widgetDefinitionEdits.has("url") ? widgetActionsWithUrl(actions) : actions;
 }
 
 function addWidgetElement(entry) {
@@ -1410,6 +1425,7 @@ function addWidgetElement(entry) {
 
   function renderFields(value) {
     fields.replaceChildren();
+    group.syncElementActions = null;
     const inputs = {};
     const add = (key, label, fieldValue, fieldType = "text") => {
       const input = textInput();
@@ -1421,7 +1437,35 @@ function addWidgetElement(entry) {
       inputs[key] = input;
     };
     if (type.value === "label") add("text", "Label text", value.text);
-    if (type.value === "button") add("action", "Action ID", value.action);
+    if (type.value === "button") {
+      const chooser = element("select");
+      const row = widgetElementField(fields, id + "-pick-action", "Action", chooser);
+      add("action", "Action ID", value.action);
+      const input = inputs.action;
+      const syncChoice = () => {
+        const id = input.value.trim();
+        chooser.value = [...chooser.options].some((option) => option.value === id) ? id : "";
+      };
+      group.syncElementActions = (actions) => {
+        chooser.replaceChildren(new Option("Select an action", ""));
+        for (const action of actions) {
+          if (action?.id && action.label) chooser.add(new Option(action.label, action.id));
+        }
+        chooser.disabled = chooser.options.length === 1;
+        row.hidden = chooser.disabled;
+        syncChoice();
+      };
+      group.syncElementActions(widgetElementActions());
+      chooser.addEventListener("change", () => {
+        if (!chooser.value) {
+          syncChoice();
+          return;
+        }
+        input.value = chooser.value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      input.addEventListener("input", syncChoice);
+    }
     if (["counter", "progress"].includes(type.value)) {
       add("source", "Source ID", value.source);
       add("field", "Field", value.field);
@@ -1434,7 +1478,10 @@ function addWidgetElement(entry) {
     });
   }
   type.addEventListener("change", () => {
-    renderFields({});
+    const value = ["counter", "progress"].includes(type.value)
+      ? Object.fromEntries(["source", "field", "label"].map((key) => [key, byId(id + "-" + key)?.value]))
+      : {};
+    renderFields(value);
     updateElementOrder();
   });
   renderFields(entry);
@@ -1515,9 +1562,7 @@ for (const shortcut of byId("widget-element-additions").querySelectorAll("[data-
       entry.field = "count";
     }
     if (kind === "button") {
-      const actions = availableWidgetEditorArray("actions");
-      const available = actions && widgetDefinitionEdits.has("url") ? widgetActionsWithUrl(actions) : actions;
-      entry.action = available?.[0]?.id;
+      entry.action = widgetElementActions()[0]?.id;
     }
     const row = addWidgetElement(entry);
     selectedWidgetElement = row;

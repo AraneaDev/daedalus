@@ -1694,8 +1694,13 @@ dialog section > label, #sharing-new-root label, #board-operation-fields > label
 dialog section > .checkbox { display: flex; }
 dialog button[type="submit"]:not(.dialog-actions button) { margin-block-start: var(--space-2); }
 dialog input[type="number"], #preference-font { width: auto; }
-#widget-element-additions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-end: 6px; }
-#widget-element-additions button { flex: 1 1 105px; }
+#widget-element-additions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-block-end: 6px; }
+@container widget-editor (max-width: 559px) {
+  #widget-element-additions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container widget-editor (max-width: 349px) {
+  #widget-element-additions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 #widget-element-navigation { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 6px; }
 #widget-element-stepper, #widget-element-view { display: flex; align-items: center; gap: 6px; margin-block: 6px; }
 #widget-element-stepper button { flex: 1 1 0; align-self: stretch; }
@@ -1719,8 +1724,7 @@ dialog input[type="number"], #preference-font { width: auto; }
 .widget-elements-compact .controls > button { flex: 1 1 120px; }
 #widget-elements .controls { margin-block-start: 6px; }
 #widget-editor .widget-element .workspace-composer-field { margin-block-end: 6px; }
-@media (min-width: 840px) {
-  #widget-element-additions button { flex-basis: 30%; }
+@container widget-editor (min-width: 520px) {
   #widget-elements .workspace-composer-field { grid-template-columns: min(152px, 42%) minmax(0, 1fr); }
   .widget-element-fields:has(> :nth-child(3)) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 6px; }
   .widget-element-fields > :nth-child(n + 3) { grid-column: 1 / -1; }

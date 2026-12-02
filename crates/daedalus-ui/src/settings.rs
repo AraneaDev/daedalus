@@ -20,6 +20,7 @@ pub use assignments::PresetExecutable;
 mod choices;
 pub use choices::WidgetOutputChoice;
 mod custom;
+pub use crate::widget_editor::WidgetElementKind;
 pub use custom::WidgetAppearanceGroup;
 mod diagnostics;
 mod preset_launch;
@@ -173,6 +174,12 @@ pub enum Control {
     CustomElementAddCounter,
     CustomElementAddProgress,
     CustomElementAddButton,
+    CustomElementTarget,
+    ChooseWidgetElement(usize),
+    GoToWidgetElement,
+    CustomElementPosition,
+    CustomElementType,
+    ChooseWidgetElementKind(WidgetElementKind),
     CustomElementPrev,
     CustomElementNext,
     CustomElementEarlier,
@@ -184,6 +191,8 @@ pub enum Control {
     CustomElementCaption,
     CustomElementMax,
     CustomElementAction,
+    ChooseWidgetElementAction(usize),
+    CustomElementActionId,
     CustomInspect,
     CustomPreview,
     CustomPreviewHeading,
@@ -325,9 +334,10 @@ impl Control {
             CustomIcon => "Icon".into(),
             CustomElementText => "Label text".into(),
             CustomElementSource => "Source ID".into(),
-            CustomElementField => "Field name".into(),
-            CustomElementCaption => "Caption (optional)".into(),
+            CustomElementField => "Field".into(),
+            CustomElementCaption => "Field label".into(),
             CustomElementMax => "Maximum".into(),
+            CustomElementActionId => "Action ID".into(),
             CustomPath => "TOML file path".into(),
             CustomRoot => "New workspace folder (optional, on daemon host)".into(),
             CustomDefinition => "Widget definition (JSON)".into(),
@@ -624,6 +634,7 @@ impl SettingsDialog {
                 | StatusSourcesEmpty
                 | PresetLaunchFailure(_)
                 | CustomPreviewHeading
+                | CustomElementPosition
                 | TemplateLibraryEmpty
         ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
@@ -812,13 +823,7 @@ impl SettingsDialog {
     }
 
     pub fn position_label(&self) -> String {
-        if self.is_custom_page()
-            && let Some(draft) = &self.custom.draft
-            && let Some(index) = draft.editing_element
-            && !draft.elements.is_empty()
-        {
-            format!("{} of {}", index + 1, draft.elements.len())
-        } else if self.page != Page::Assignments {
+        if self.page != Page::Assignments {
             String::new()
         } else if self.assignments.is_empty() {
             "No assignments".into()
@@ -861,17 +866,7 @@ impl SettingsDialog {
                     .selected()
                     .map_or_else(|| "Widget details".into(), |widget| widget.name.clone())
             } else if let Some(page) = self.widget_editor_page() {
-                if page == CustomElements
-                    && let Some(element) = self
-                        .custom
-                        .draft
-                        .as_ref()
-                        .and_then(|draft| draft.selected_element())
-                {
-                    format!("Elements · {}", element.kind())
-                } else {
-                    self.label(page)
-                }
+                self.label(page)
             } else {
                 "Custom widgets".into()
             }
@@ -1076,10 +1071,6 @@ impl SettingsDialog {
                 "Apply to the draft, then save.",
             ],
             Page::CustomWidgets => match &self.custom.draft {
-                Some(draft) if draft.editing_element.is_some() => [
-                    "Build the widget in display order.",
-                    "Buttons run their assigned actions.",
-                ],
                 Some(_) => ["", ""],
                 None => [
                     "Add or edit widgets in this workspace.",

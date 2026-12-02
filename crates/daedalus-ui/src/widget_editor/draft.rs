@@ -56,6 +56,7 @@ pub struct WidgetDraft {
     pub(crate) editing_appearance: bool,
     pub(crate) elements: Vec<ElementDraft>,
     pub(crate) editing_element: Option<usize>,
+    pub(crate) element_target: Option<usize>,
     new_url_action_id: String,
 }
 
@@ -97,6 +98,7 @@ impl WidgetDraft {
             editing_appearance: false,
             elements: Vec::new(),
             editing_element: None,
+            element_target: None,
             new_url_action_id: uuid::Uuid::new_v4().to_string(),
         };
         draft.load_fields();
@@ -165,6 +167,7 @@ impl WidgetDraft {
             .map(ElementDraft::new)
             .collect();
         self.editing_element = None;
+        self.element_target = None;
         self.url =
             first_url(&self.definition.actions).map_or_else(String::new, |(_, url)| url.into());
     }

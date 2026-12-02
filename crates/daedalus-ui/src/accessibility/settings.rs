@@ -203,7 +203,11 @@ pub(super) fn fields(
             _ if settings.is_import_review_text(control) => {
                 named(Role::Label, settings.label(control))
             }
-            _ if control == Control::StatusNoAgents => {
+            _ if matches!(
+                control,
+                Control::StatusNoAgents | Control::CustomElementPosition
+            ) =>
+            {
                 let mut status = named(Role::Status, settings.label(control));
                 status.set_live(Live::Polite);
                 status
@@ -277,6 +281,7 @@ pub(super) fn fields(
                     Control::Claude => "Add Claude".into(),
                     Control::Codex => "Add Codex".into(),
                     Control::Launch => "Save and launch selected".into(),
+                    Control::GoToWidgetElement => "Go to selected element".into(),
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);

@@ -85,6 +85,11 @@ Use **Tab** to move between appearance groups and the arrow keys to select withi
 Choose the click action separately. **Save as template** saves the style, sources, and
 actions together for reuse.
 
+In **Elements**, choose an entry under **Go to element** and press **Go** to jump to it.
+Use **Element type** to change an entry in place. Switching between **Counter** and
+**Progress** keeps its source, field, and label. For a button, choose an **Action** by
+name or enter its **Action ID**.
+
 Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
 The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data
 and shows the current status and readings before you save the widget. Preview again after editing

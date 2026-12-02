@@ -625,7 +625,9 @@ impl TextRenderer {
             }
             let read_only = dialog.is_read_only_text(c);
             let enabled = dialog.enabled(c) && !state.settings_widget_action_pending(c);
-            let color = if read_only {
+            let color = if c == Control::CustomElementPosition {
+                theme.text_muted
+            } else if read_only {
                 theme.text_primary
             } else if !enabled {
                 theme.text_muted
@@ -671,7 +673,12 @@ impl TextRenderer {
                 matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
             let aligned_widget = matches!(
                 c,
-                Control::CustomTemplate | Control::CustomOutput | Control::CustomPrimaryAction
+                Control::CustomTemplate
+                    | Control::CustomOutput
+                    | Control::CustomPrimaryAction
+                    | Control::CustomElementTarget
+                    | Control::CustomElementType
+                    | Control::CustomElementAction
             );
             let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
             if (pane_caption.is_some()
@@ -691,6 +698,8 @@ impl TextRenderer {
                     preference_caption_width
                 } else if c == Control::CustomTemplate {
                     (82. * scale).min(r.width * 0.48)
+                } else if c == Control::CustomElementTarget {
+                    (116. * scale).min(r.width * 0.56)
                 } else if aligned_widget {
                     (160. * scale).min(r.width * 0.48)
                 } else {
@@ -825,11 +834,17 @@ impl TextRenderer {
                 Control::CustomInspect => Some(WorkbenchIcon::Output),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomPin => Some(WorkbenchIcon::Pin),
-                Control::CustomMove => Some(WorkbenchIcon::ChevronUp),
-                Control::CustomMoveLater => Some(WorkbenchIcon::ChevronDown),
+                Control::CustomMove | Control::CustomElementEarlier => {
+                    Some(WorkbenchIcon::ChevronUp)
+                }
+                Control::CustomMoveLater | Control::CustomElementLater => {
+                    Some(WorkbenchIcon::ChevronDown)
+                }
+                Control::GoToWidgetElement => Some(WorkbenchIcon::Forward),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
                 Control::Remove
                 | Control::CustomRemove
+                | Control::CustomElementRemove
                 | Control::CustomDiscardDefinition
                 | Control::RemoveLibraryTemplate => Some(WorkbenchIcon::Close),
                 Control::ServiceWidget | Control::RunnerWidget => {
@@ -844,10 +859,11 @@ impl TextRenderer {
                     Some(WorkbenchIcon::Save)
                 }
                 Control::Launch => Some(WorkbenchIcon::Launch),
-                Control::Prev | Control::CustomBack | Control::StatusBack => {
-                    Some(WorkbenchIcon::ChevronLeft)
-                }
-                Control::Next => Some(WorkbenchIcon::ChevronRight),
+                Control::Prev
+                | Control::CustomBack
+                | Control::StatusBack
+                | Control::CustomElementPrev => Some(WorkbenchIcon::ChevronLeft),
+                Control::Next | Control::CustomElementNext => Some(WorkbenchIcon::ChevronRight),
                 Control::PublishStatus | Control::SetAgentStatus | Control::ApplyPreferenceFont => {
                     Some(WorkbenchIcon::Check)
                 }

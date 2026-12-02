@@ -1,6 +1,35 @@
 use super::WidgetDraft;
 use daedalus_proto::workbench::{WidgetElement, WidgetField};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetElementKind {
+    Label,
+    Status,
+    Counter,
+    Progress,
+    Button,
+}
+
+impl WidgetElementKind {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Label,
+        Self::Status,
+        Self::Counter,
+        Self::Progress,
+        Self::Button,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Label => "Label",
+            Self::Status => "Status",
+            Self::Counter => "Counter",
+            Self::Progress => "Progress",
+            Self::Button => "Button",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ElementDraft {
     pub element: WidgetElement,
@@ -26,13 +55,55 @@ impl ElementDraft {
     }
 
     pub fn kind(&self) -> &'static str {
+        self.element_kind().label()
+    }
+
+    pub fn element_kind(&self) -> WidgetElementKind {
         match self.element {
-            WidgetElement::Label { .. } => "Label",
-            WidgetElement::Status => "Status",
-            WidgetElement::Counter { .. } => "Counter",
-            WidgetElement::Progress { .. } => "Progress",
-            WidgetElement::Button { .. } => "Button",
+            WidgetElement::Label { .. } => WidgetElementKind::Label,
+            WidgetElement::Status => WidgetElementKind::Status,
+            WidgetElement::Counter { .. } => WidgetElementKind::Counter,
+            WidgetElement::Progress { .. } => WidgetElementKind::Progress,
+            WidgetElement::Button { .. } => WidgetElementKind::Button,
         }
+    }
+
+    pub fn change_kind(&mut self, kind: WidgetElementKind) -> bool {
+        if self.element_kind() == kind {
+            return false;
+        }
+        let value_field = || {
+            self.element
+                .value_field()
+                .cloned()
+                .unwrap_or_else(|| WidgetField {
+                    source: String::new(),
+                    field: String::new(),
+                    label: None,
+                })
+        };
+        let element = match kind {
+            WidgetElementKind::Label => WidgetElement::Label {
+                text: String::new(),
+            },
+            WidgetElementKind::Status => WidgetElement::Status,
+            WidgetElementKind::Counter => WidgetElement::Counter {
+                field: value_field(),
+            },
+            WidgetElementKind::Progress => WidgetElement::Progress {
+                field: value_field(),
+                max: 100,
+            },
+            WidgetElementKind::Button => WidgetElement::Button {
+                action: String::new(),
+            },
+        };
+        let mut next = Self::new(element);
+        if next.element.value_field().is_some() && self.element.value_field().is_some() {
+            next.caption = std::mem::take(&mut self.caption);
+        }
+        *self = next;
+        true
     }
 
     pub fn build(&self) -> Result<WidgetElement, String> {
