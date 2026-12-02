@@ -798,6 +798,19 @@ impl TextRenderer {
         wrap: bool,
         family: Family<'_>,
     ) -> Option<ChromeTextItem> {
+        self.build_chrome_text_with(spec, centered, wrap, family, |buffer, attrs, shaping| {
+            buffer.set_text(spec.text, attrs, shaping, None);
+        })
+    }
+
+    fn build_chrome_text_with(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        centered: bool,
+        wrap: bool,
+        family: Family<'_>,
+        set_text: impl Fn(&mut Buffer, &Attrs<'_>, Shaping),
+    ) -> Option<ChromeTextItem> {
         if spec.max_w <= 1.0 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
             return None;
         }
@@ -829,7 +842,7 @@ impl TextRenderer {
                 metrics.line_height * 1.5
             }),
         );
-        buffer.set_text(spec.text, &attrs, Shaping::Advanced, None);
+        set_text(&mut buffer, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         // Some fallback fonts provide unusable advances. Retry with the primary
@@ -839,7 +852,7 @@ impl TextRenderer {
             let y = spec.top + g.y - g.font_size * g.y_offset;
             !(x.abs() < i32::MAX as f32 && y.abs() < i32::MAX as f32)
         }) {
-            buffer.set_text(spec.text, &attrs, Shaping::Basic, None);
+            set_text(&mut buffer, &attrs, Shaping::Basic);
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
 

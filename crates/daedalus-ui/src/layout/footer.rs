@@ -49,6 +49,7 @@ pub struct WidgetFooterCell {
     pub bounds: Rect,
     pub text: String,
     pub(crate) icon: Option<String>,
+    pub(crate) value_start: Option<usize>,
     pub kind: WidgetFooterCellKind,
 }
 
@@ -168,6 +169,7 @@ impl RowContent {
                     bounds,
                     text: cell.text,
                     icon: cell.icon,
+                    value_start: cell.value_start,
                     kind: cell.kind,
                 }
             })
@@ -184,6 +186,7 @@ impl RowContent {
 struct CellContent {
     text: String,
     icon: Option<String>,
+    value_start: Option<usize>,
     kind: WidgetFooterCellKind,
     min_logical_width: f32,
 }
@@ -198,6 +201,12 @@ impl CellContent {
         status: WidgetStatusPresentation,
     ) -> Self {
         use WidgetFooterCellKind as Kind;
+        let mut value_start = None;
+        let mut metric_text = |label: &str, value: &str| {
+            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            value_start = Some(label.len() + ": ".len());
+            format!("{label}: {value}")
+        };
         // Only configured strings and fixed allowances determine the dimensions.
         // Refreshing a report must leave button hit targets in place.
         let (text, kind, reserved_text_width) = match element {
@@ -218,7 +227,7 @@ impl CellContent {
                     .unwrap_or(UNAVAILABLE);
                 let label = field.label.as_deref().unwrap_or(&field.field);
                 (
-                    format!("{label}: {value}"),
+                    metric_text(label, value),
                     Kind::Counter,
                     text_width(label) + text_width(": 00000"),
                 )
@@ -234,9 +243,9 @@ impl CellContent {
                     .filter(|value| value.is_finite() && *max > 0);
                 let label = field.label.as_deref().unwrap_or(&field.field);
                 let text = if value.is_some() {
-                    format!("{label}: {reading}/{max}")
+                    metric_text(label, &format!("{reading}/{max}"))
                 } else {
-                    format!("{label}: {UNAVAILABLE}")
+                    metric_text(label, UNAVAILABLE)
                 };
                 let value_width = text_width(&format!(": {max}/{max}"));
                 (
@@ -261,6 +270,7 @@ impl CellContent {
         Self {
             text: text.split_whitespace().collect::<Vec<_>>().join(" "),
             icon: None,
+            value_start,
             kind,
             min_logical_width: (reserved_text_width
                 + kind.leading_text_inset(text_inset, status)

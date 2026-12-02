@@ -1996,6 +1996,30 @@ fn composed_footer_paints_ordered_text_and_a_progress_fill() {
             "Open logs"
         ]
     );
+    for (text, prefix) in [
+        ("Failures: 3", "Failures: "),
+        ("Passed: 5.5/20", "Passed: "),
+    ] {
+        let metric = frame
+            .renderer
+            .chrome_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == text)
+            .unwrap();
+        let glyphs = metric.buffer.layout_runs().next().unwrap().glyphs;
+        assert_eq!(glyphs.last().unwrap().end, text.len());
+        for glyph in glyphs {
+            let expected = if glyph.start < prefix.len() {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            assert_eq!(
+                glyph.color_opt.unwrap_or(metric.default_color),
+                expected.to_glyphon_color()
+            );
+        }
+    }
     let (quads, _) = crate::renderer::collect_quads(
         &frame.state,
         &frame.layout,

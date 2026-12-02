@@ -8,6 +8,7 @@ use crate::layout::footer::{
 use crate::renderer::footer_widget::{FooterWidget, status_color};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDensity, WidgetStatusPresentation};
+use glyphon::cosmic_text::{FeatureTag, FontFeatures};
 
 impl TextRenderer {
     pub(super) fn build_footer_text(
@@ -173,6 +174,31 @@ impl TextRenderer {
             };
             if button {
                 self.push_chrome_button(spec);
+            } else if let Some(start) = cell.value_start
+                && let Some((label, value)) = text.split_at_checked(start)
+                && !value.is_empty()
+            {
+                let item = self.build_chrome_text_with(
+                    spec,
+                    false,
+                    false,
+                    glyphon::Family::SansSerif,
+                    |buffer, attrs, shaping| {
+                        let mut features = FontFeatures::new();
+                        features.enable(FeatureTag::new(b"tnum"));
+                        let reading = attrs
+                            .clone()
+                            .color(theme.text_primary.to_glyphon_color())
+                            .font_features(features);
+                        buffer.set_rich_text(
+                            [(label, attrs.clone()), (value, reading)],
+                            attrs,
+                            shaping,
+                            None,
+                        );
+                    },
+                );
+                self.chrome_items.extend(item);
             } else {
                 self.push_chrome_line(spec);
             }
