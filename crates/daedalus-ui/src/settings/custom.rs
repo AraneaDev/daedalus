@@ -178,10 +178,6 @@ impl SettingsDialog {
                 !self.custom.is_reviewing_import() && self.next_import_conflict().is_some()
             }
             CustomPreviewHeading | CustomDetail(_) => false,
-            CustomDetailPrev => self.custom.detail_page > 0,
-            CustomDetailNext => {
-                (self.custom.detail_page + 1) * self.detail_page_size() < self.detail_line_count()
-            }
             CustomActionPrev => self.custom.detail_action_page > 0,
             CustomActionNext => self.has_next_action_page(),
             _ => true,
@@ -576,8 +572,7 @@ impl SettingsDialog {
             | CustomSaveTemplate => {
                 return self.definition_command(id, control);
             }
-            CustomDetailPrev | CustomDetailNext | CustomActionPrev | CustomActionNext
-            | CustomRefresh | CustomViewAction(_) => {
+            CustomActionPrev | CustomActionNext | CustomRefresh | CustomViewAction(_) => {
                 return self.detail_command(id, control);
             }
             CustomImport

@@ -1143,24 +1143,11 @@ fn sharing_conflicts_take_both_choices_and_export_paths_stay_with_the_request() 
         operation,
         Ok(ResponsePayload::WorkspaceImportPreview(review)),
     );
-    let mut saw_reviewed_command = false;
-    while w.app.state.settings.enabled(Control::CustomDetailNext) {
-        apply_control(&mut w, Control::CustomDetailNext);
-        saw_reviewed_command |= w
-            .app
-            .state
-            .settings
-            .control_order()
-            .filter(|control| matches!(control, Control::CustomDetail(_)))
-            .any(|control| {
-                w.app
-                    .state
-                    .settings
-                    .label(control)
-                    .contains("Reviewed command")
-            });
-    }
-    assert!(saw_reviewed_command);
+    let settings = &w.app.state.settings;
+    assert!(settings.control_order().any(|control| {
+        matches!(control, Control::CustomDetail(_))
+            && settings.label(control).contains("Reviewed command")
+    }));
     apply_control(&mut w, Control::CustomApplyImport);
     assert!(
         matches!(w.command(), UiCommand::Workbench { operation: WorkbenchOperation::Import, request, .. }
@@ -1272,7 +1259,7 @@ fn advanced_definition_validation_keeps_focus_and_preserves_edited_actions() {
 }
 
 #[test]
-fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
+fn widget_details_hold_action_output_until_explicit_refresh() {
     use daedalus_proto::StatusLevel;
     use daedalus_proto::workbench::{
         NamedAction, WidgetAction, WidgetActionResult, WidgetDefinition, WidgetInstance,
@@ -1330,25 +1317,16 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
         w.app.state.settings.label(Control::CustomDetail(0)),
         "Log · line 1"
     );
-    apply_control(&mut w, Control::CustomDetailNext);
     assert!(
         w.app
             .state
             .settings
             .control_order()
-            .any(|c| c == Control::CustomDetail(8))
+            .any(|c| c == Control::CustomDetail(9))
     );
     assert_eq!(
         w.app.state.settings.label(Control::CustomDetail(9)),
         "line 10"
-    );
-    apply_control(&mut w, Control::CustomDetailPrev);
-    assert!(
-        w.app
-            .state
-            .settings
-            .control_order()
-            .any(|c| c == Control::CustomDetail(0))
     );
 
     apply_control(&mut w, Control::CustomViewAction(0));

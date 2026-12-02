@@ -11,16 +11,8 @@ const ACTION_PAGE_SIZE: usize = 8;
 impl SettingsDialog {
     pub(super) fn detail_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         let mut rows = vec![pages];
-        let mut footer = Vec::new();
         if self.inline_widget_output().is_none() {
             self.append_detail_rows(&mut rows);
-            if self.is_widget_report()
-                && rows
-                    .last()
-                    .is_some_and(|row| row.contains(&CustomDetailNext))
-            {
-                footer = rows.pop().unwrap();
-            }
         }
         let actions = self.detail_actions();
         let columns = if self
@@ -43,12 +35,16 @@ impl SettingsDialog {
         if actions.len() > ACTION_PAGE_SIZE {
             rows.push(vec![CustomActionPrev, CustomActionNext]);
         }
-        rows.push(vec![CustomRefresh, CustomEdit]);
-        if self.inline_widget_output().is_some() {
-            self.append_detail_rows(&mut rows);
+        if self.is_widget_report() {
+            rows.push(vec![CustomEdit]);
+            rows.push(vec![CustomRefresh, CustomBack, Cancel]);
+        } else {
+            rows.push(vec![CustomRefresh, CustomEdit]);
+            if self.inline_widget_output().is_some() {
+                self.append_detail_rows(&mut rows);
+            }
+            rows.push(vec![CustomBack, Cancel]);
         }
-        footer.extend([CustomBack, Cancel]);
-        rows.push(footer);
         rows
     }
 
@@ -56,10 +52,6 @@ impl SettingsDialog {
         Some(match control {
             CustomRefresh => "Refresh widget".into(),
             CustomPreviewHeading => "Preview result".into(),
-            CustomDetailPrev if self.is_standalone_output() => "Previous".into(),
-            CustomDetailNext if self.is_standalone_output() => "Next".into(),
-            CustomDetailPrev => "‹ Previous lines".into(),
-            CustomDetailNext => "Next lines ›".into(),
             CustomActionPrev => "‹ Previous actions".into(),
             CustomActionNext => "Next actions ›".into(),
             CustomDetail(index) if self.custom.sharing => self
@@ -84,18 +76,6 @@ impl SettingsDialog {
     ) -> Result<Option<ClientMessage>, String> {
         let editor = &mut self.custom;
         match control {
-            CustomDetailPrev | CustomDetailNext => {
-                let page = if control == CustomDetailPrev {
-                    editor.detail_page.saturating_sub(1)
-                } else {
-                    editor.detail_page + 1
-                };
-                if self.is_widget_report() {
-                    self.set_report_page(page);
-                } else {
-                    self.custom.detail_page = page;
-                }
-            }
             CustomActionPrev => {
                 editor.detail_action_page = editor.detail_action_page.saturating_sub(1)
             }
@@ -253,30 +233,36 @@ impl SettingsDialog {
             })
     }
 
-    pub(crate) fn widget_report_reading(
+    pub(crate) fn widget_report_readings(
         &self,
-        control: Control,
-    ) -> Option<(Option<&str>, Cow<'_, str>)> {
-        let CustomDetail(index) = control else {
-            return None;
-        };
-        if !self.is_widget_report_text(control) {
-            return None;
-        }
-        if let Some(element) = self.composed_details().nth(index) {
-            let (label, value) = composed_metric(element, self.custom.preview.as_ref())?;
-            return Some((Some(label), value));
-        }
-        let (label, value) = self
-            .result_detail_lines()
-            .nth(index - self.composed_detail_count())?;
-        Some((label, Cow::Borrowed(value)))
+    ) -> impl Iterator<Item = (Option<&str>, Cow<'_, str>)> {
+        let result = self.custom.preview.as_ref();
+        self.composed_details()
+            .map(move |element| {
+                if let Some((label, value)) = composed_metric(element, result) {
+                    (Some(label), value)
+                } else {
+                    (
+                        None,
+                        Cow::Owned(composed_detail(element, result).unwrap_or_default()),
+                    )
+                }
+            })
+            .chain(
+                self.result_detail_lines()
+                    .map(|(label, value)| (label, Cow::Borrowed(value))),
+            )
+    }
+
+    pub fn show_inline_widget_output(&mut self, result: WidgetResult) {
+        self.custom.action_output = true;
+        self.custom.preview = Some(result);
+        self.first_row = 0;
     }
 
     pub fn accept_widget_report_refresh(&mut self, result: WidgetResult) {
         if self.custom.action_output {
             self.custom.action_output = false;
-            self.custom.detail_page = 0;
             self.first_row = 0;
         }
         self.update_widget_detail_result(result);
@@ -284,10 +270,6 @@ impl SettingsDialog {
 
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {
         self.custom.preview = Some(result);
-        if self.custom.detail_page > 0 {
-            let last_page = self.last_detail_page();
-            self.custom.detail_page = self.custom.detail_page.min(last_page);
-        }
     }
 
     pub(in crate::settings) fn detail_line_count(&self) -> usize {
@@ -300,41 +282,8 @@ impl SettingsDialog {
         self.composed_detail_count() + self.result_detail_lines().count()
     }
 
-    pub(in crate::settings) fn detail_page_size(&self) -> usize {
-        if self.is_standalone_output() || self.inline_widget_output().is_some() {
-            20
-        } else if self.custom.sharing {
-            6
-        } else {
-            8
-        }
-    }
-
-    pub(in crate::settings) fn last_detail_page(&self) -> usize {
-        self.detail_line_count().saturating_sub(1) / self.detail_page_size()
-    }
-
-    pub(in crate::settings) fn set_report_page(&mut self, page: usize) {
-        self.custom.detail_page = page;
-        self.first_row = 0;
-        self.focus = if matches!(self.focus, CustomDetailPrev | CustomDetailNext)
-            && self.enabled(self.focus)
-        {
-            self.focus
-        } else {
-            CloseSettings
-        };
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     pub(in crate::settings) fn append_detail_rows(&self, rows: &mut Vec<Vec<Control>>) {
-        let lines = self.detail_line_count();
-        let page_size = self.detail_page_size();
-        let start = self.custom.detail_page * page_size;
-        rows.extend((start..(start + page_size).min(lines)).map(|index| vec![CustomDetail(index)]));
-        if lines > page_size {
-            rows.push(vec![CustomDetailPrev, CustomDetailNext]);
-        }
+        rows.extend((0..self.detail_line_count()).map(|index| vec![CustomDetail(index)]));
     }
 }
 

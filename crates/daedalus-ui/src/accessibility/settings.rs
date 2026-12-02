@@ -6,17 +6,25 @@ use daedalus_ui::layout::Rect;
 use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
-fn id(dialog: &SettingsDialog, offset: u64) -> NodeId {
-    // A distinct namespace keeps callbacks from earlier forms and assignments isolated.
-    NodeId((1 << 62) | ((dialog.revision() & ((1 << 55) - 1)) << 7) | offset)
+const FIRST_CONTROL: u32 = 16;
+
+fn id(dialog: &SettingsDialog, offset: u32) -> NodeId {
+    // The high nibble identifies Settings, followed by the revision and the local node ID.
+    NodeId((1 << 62) | ((dialog.revision() & 0x0fff_ffff) << 32) | u64::from(offset))
 }
 
+fn control_offset(index: usize) -> u32 {
+    // A control and its editable text child have their own consecutive slots.
+    u32::try_from(index * 2 + FIRST_CONTROL as usize).expect("settings control ID")
+}
+
+#[cfg(test)]
 fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
-    let offset = settings
+    let index = settings
         .control_order()
-        .position(|c| c == control)
-        .unwrap_or_default();
-    id(settings, offset as u64)
+        .position(|candidate| candidate == control)
+        .expect("settings control in order");
+    id(settings, control_offset(index))
 }
 
 pub(super) fn fields(
@@ -29,10 +37,10 @@ pub(super) fn fields(
     let settings = &state.settings;
     dialog.set_bounds(bounds(modal));
     let layout = settings.layout(modal, scale);
-    let nav_id = id(settings, 124);
-    let heading_id = id(settings, 125);
-    let guidance_id = id(settings, 126);
-    let error_id = id(settings, 127);
+    let nav_id = id(settings, 0);
+    let heading_id = id(settings, 1);
+    let guidance_id = id(settings, 2);
+    let error_id = id(settings, 3);
     let mut navigation = named(
         Role::Navigation,
         if settings.widget_editor_page().is_some() {
@@ -115,22 +123,28 @@ pub(super) fn fields(
             let group = section.group;
             let mut node = named(Role::Group, group.label());
             node.set_bounds(bounds(section.bounds));
-            (group, id(settings, 117 + group as u64), node)
+            (group, id(settings, 4 + group as u32), node)
         })
         .collect();
     let controls = layout.controls;
+    let control_order: Vec<_> = settings.control_order().collect();
+    let node_offset = |control| {
+        let index = control_order
+            .iter()
+            .position(|&candidate| candidate == control)
+            .expect("visible settings control in order");
+        control_offset(index)
+    };
     // Multiline arguments use their own run IDs to leave the settings control offsets intact.
     let mut next_argument_run_id = 1u64 << 63;
     for &(control, rect) in &controls {
-        let index = settings
-            .control_order()
-            .position(|current| current == control)
-            .unwrap_or_default();
+        let offset = node_offset(control);
+        let node_id = id(settings, offset);
 
         if control == Control::CustomDetail(0)
             && let Some(preview) = &layout.live_widget_preview
         {
-            let group_id = id(settings, index as u64);
+            let group_id = node_id;
             let mut group = named(Role::Group, "Widget preview");
             group.set_bounds(bounds(preview.bounds));
             for cell in preview
@@ -207,7 +221,7 @@ pub(super) fn fields(
                     editable_field(
                         &label,
                         settings.value(control).unwrap_or_default(),
-                        id(settings, 64 + index as u64),
+                        id(settings, offset + 1),
                         settings.selection(control),
                         nodes,
                     )
@@ -282,7 +296,6 @@ pub(super) fn fields(
             node.set_disabled();
         }
         node.set_bounds(bounds(rect));
-        let node_id = id(settings, index as u64);
         if control.is_settings_navigation() {
             navigation.push_child(node_id);
         } else if let Some(group) = control.pane_widget_group()
@@ -311,11 +324,11 @@ pub(super) fn fields(
         .iter()
         .any(|(control, _)| *control == settings.focus)
     {
-        control_id(settings, settings.focus)
+        id(settings, node_offset(settings.focus))
     } else {
-        controls
-            .first()
-            .map_or(NodeId(0), |(control, _)| control_id(settings, *control))
+        controls.first().map_or(NodeId(0), |(control, _)| {
+            id(settings, node_offset(*control))
+        })
     }
 }
 
@@ -329,9 +342,15 @@ pub(crate) fn settings_action(
         return None;
     }
     let settings = &mut state.settings;
-    let (_, control) = settings.control_order().enumerate().find(|&(index, c)| {
-        id(settings, index as u64) == request.target_node && settings.enabled(c)
-    })?;
+    let index = (request.target_node.0 as u32).checked_sub(FIRST_CONTROL)? / 2;
+    let index = index as usize;
+    if id(settings, control_offset(index)) != request.target_node {
+        return None;
+    }
+    let control = settings
+        .control_order()
+        .nth(index)
+        .filter(|&control| settings.enabled(control))?;
     match request.action {
         Action::Focus => settings.set_focus(control),
         Action::Click if control.field_label().is_none() => {
@@ -369,6 +388,58 @@ mod tests {
     fn click(state: &mut AppState, control: Control) -> Option<SettingsAction> {
         let req = request(&state.settings, control, Action::Click, None);
         settings_action(state, &req)
+    }
+
+    #[test]
+    fn long_widget_reports_expose_unique_accessibility_nodes() {
+        use daedalus_proto::workbench::{
+            WidgetInstance, WidgetResult, WorkbenchState, WorkspaceDocument,
+        };
+        use std::collections::HashSet;
+
+        let mut state = AppState::new();
+        let settings = &mut state.settings;
+        settings.begin(Vec::new());
+        settings.custom_supported = true;
+        settings.open_custom_page();
+        let mut document = WorkspaceDocument::new("Build".into());
+        document.widgets.push(WidgetInstance {
+            id: "checks".into(),
+            name: "Checks".into(),
+            pinned: true,
+            template: None,
+            definition: Some(Default::default()),
+        });
+        settings.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        });
+        assert!(settings.open_widget_report(0));
+        settings.update_widget_detail_result(WidgetResult {
+            label: "Ready".into(),
+            level: daedalus_proto::StatusLevel::Ok,
+            details: (0..150)
+                .map(|index| (format!("Reading {index}"), "Value".into()))
+                .collect(),
+            element_values: Default::default(),
+        });
+        let Some(Control::CustomDetail(index)) = settings.control_order().nth(124) else {
+            panic!("expected report reading");
+        };
+        let report_control = control_id(settings, Control::CustomDetail(index));
+        let (width, height, dpi) = (600., 480., 1.);
+        settings.scroll_at(-(index as isize), width, height, dpi);
+        let target = control_id(settings, Control::CustomDetail(index));
+        assert_ne!(target, report_control);
+        let tree = crate::accessibility::tree(&state, width, height, dpi);
+        assert!(tree.nodes.iter().any(|(id, node)| {
+            *id == target && node.value().is_some_and(|value| value.contains("Reading"))
+        }));
+        let mut ids = HashSet::new();
+        for (id, _) in &tree.nodes {
+            assert!(ids.insert(*id), "duplicated accessibility node {id:?}");
+        }
     }
 
     #[test]

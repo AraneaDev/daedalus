@@ -293,10 +293,7 @@ impl DaedalusApp {
                         .custom
                         .matches_detail_session(&widget, detail_session)
                 {
-                    let editor = &mut self.state.settings.custom;
-                    editor.action_output = true;
-                    editor.detail_page = 0;
-                    editor.preview = Some(result);
+                    self.state.settings.show_inline_widget_output(result);
                 }
             }
         }

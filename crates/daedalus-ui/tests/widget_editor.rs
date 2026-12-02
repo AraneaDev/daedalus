@@ -482,7 +482,7 @@ fn widget_details_show_composed_values_and_referenced_actions() {
 }
 
 #[test]
-fn widget_details_return_to_first_page_when_composition_shrinks() {
+fn widget_details_update_visible_readings_when_composition_shrinks() {
     let mut definition = WidgetDefinition::default();
     definition.display.elements = (1..=9)
         .map(|index| WidgetElement::Label {
@@ -495,7 +495,6 @@ fn widget_details_return_to_first_page_when_composition_shrinks() {
     dialog.custom = editor(widget(definition));
     dialog.open_custom_page();
     assert!(dialog.custom.open_details(0));
-    dialog.activate(CustomDetailNext);
     assert!(
         dialog
             .control_order()
@@ -529,7 +528,7 @@ fn widget_details_return_to_first_page_when_composition_shrinks() {
 }
 
 #[test]
-fn widget_details_keep_a_visible_page_when_cached_results_shrink() {
+fn widget_details_remain_visible_when_cached_results_shrink() {
     let mut dialog = SettingsDialog::default();
     dialog.custom_supported = true;
     dialog.widget_workspace = Some(WorkspaceId::new());
@@ -550,29 +549,22 @@ fn widget_details_keep_a_visible_page_when_cached_results_shrink() {
         element_values: Default::default(),
     };
     dialog.update_widget_detail_result(result(17));
-    dialog.activate(CustomDetailNext);
-    dialog.activate(CustomDetailNext);
-    assert!(
+    let (width, height, dpi) = (600., 480., 1.);
+    let visible = |dialog: &SettingsDialog, control| {
         dialog
-            .control_order()
-            .any(|control| control == CustomDetail(16))
-    );
+            .layout(dialog.modal_rect(width, height, dpi), dpi)
+            .controls
+            .iter()
+            .any(|&(candidate, _)| candidate == control)
+    };
+    dialog.scroll_at(-100, width, height, dpi);
+    assert!(visible(&dialog, CustomDetail(16)));
 
     dialog.update_widget_detail_result(result(10));
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomDetail(8))
-    );
+    assert!(visible(&dialog, CustomDetail(8)));
     assert_eq!(dialog.label(CustomDetail(8)), "Line 9");
-    assert!(!dialog.enabled(CustomDetailNext));
 
     dialog.update_widget_detail_result(result(1));
-    assert!(
-        dialog
-            .control_order()
-            .any(|control| control == CustomDetail(0))
-    );
+    assert!(visible(&dialog, CustomDetail(0)));
     assert_eq!(dialog.label(CustomDetail(0)), "Log · Line 1");
-    assert!(!dialog.enabled(CustomDetailPrev));
 }

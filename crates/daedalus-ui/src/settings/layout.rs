@@ -4,6 +4,7 @@ use super::{
 use crate::layout::{Rect, footer::WidgetFooterPreview};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
+use std::collections::HashMap;
 use winit::keyboard::{Key, NamedKey};
 
 const MAX_WIDTH: f32 = 940.;
@@ -34,13 +35,17 @@ const SCROLL_GUTTER: f32 = 10.;
 
 struct ReportTextMeasure {
     fonts: glyphon::FontSystem,
-    lines: std::collections::VecDeque<(String, f32, f32, usize)>,
+    viewport: (f32, f32),
+    lines: HashMap<String, usize>,
+    cached_bytes: usize,
 }
 
 thread_local! {
     static REPORT_TEXT: std::cell::RefCell<ReportTextMeasure> = std::cell::RefCell::new(ReportTextMeasure {
         fonts: glyphon::FontSystem::new(),
+        viewport: (0., 0.),
         lines: Default::default(),
+        cached_bytes: 0,
     });
 }
 
@@ -52,14 +57,13 @@ fn report_lines(text: &str, width: f32, unit: f32, dpi: f32) -> usize {
         REPORT_LINE * unit / dpi * dpi,
     );
     REPORT_TEXT.with_borrow_mut(|cache| {
-        if let Some((_, _, _, lines)) =
-            cache
-                .lines
-                .iter()
-                .find(|(value, measured_width, scale, _)| {
-                    value == text && *measured_width == width && *scale == metrics.font_size
-                })
-        {
+        let viewport = (width, metrics.font_size);
+        if cache.viewport != viewport {
+            cache.viewport = viewport;
+            cache.lines.clear();
+            cache.cached_bytes = 0;
+        }
+        if let Some(lines) = cache.lines.get(text) {
             return *lines;
         }
         let mut buffer = Buffer::new(&mut cache.fonts, metrics);
@@ -73,12 +77,15 @@ fn report_lines(text: &str, width: f32, unit: f32, dpi: f32) -> usize {
         );
         buffer.shape_until_scroll(&mut cache.fonts, false);
         let lines = buffer.layout_runs().count().max(1);
-        if cache.lines.len() == 32 {
-            cache.lines.pop_front();
+        const CACHE_BYTES: usize = 1024 * 1024;
+        if cache.lines.len() == 65_536 || cache.cached_bytes + text.len() > CACHE_BYTES {
+            cache.lines.clear();
+            cache.cached_bytes = 0;
         }
-        cache
-            .lines
-            .push_back((text.to_owned(), width, metrics.font_size, lines));
+        if text.len() <= CACHE_BYTES {
+            cache.lines.insert(text.to_owned(), lines);
+            cache.cached_bytes += text.len();
+        }
         lines
     })
 }
@@ -139,7 +146,7 @@ impl SettingsDialog {
     pub fn modal_rect(&self, w: f32, h: f32, dpi: f32) -> Rect {
         let width = (w - 24. * dpi).max(1.).min(MAX_WIDTH * dpi);
         let preferred_height = if self.is_standalone_output() {
-            let rows = self.detail_line_count().min(self.detail_page_size());
+            let rows = self.detail_line_count();
             let (summary, minimum) = if self.is_runner_output() {
                 (0., 220.)
             } else {
@@ -306,11 +313,9 @@ impl SettingsDialog {
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
         let composed = self.composed_detail_count();
-        let mut live_widget_preview = if self.custom.detail_page == 0
-            && composed <= self.detail_page_size()
-            && content
-                .iter()
-                .any(|row| row.as_slice() == [Control::CustomPreviewHeading])
+        let mut live_widget_preview = if content
+            .iter()
+            .any(|row| row.as_slice() == [Control::CustomPreviewHeading])
             && let Some((name, definition, result)) = self.custom.tested_widget_sample()
         {
             WidgetFooterPreview::build(name, definition, result, width - 10. * unit, unit)
@@ -364,17 +369,16 @@ impl SettingsDialog {
             });
             offsets.push(offsets.last().copied().unwrap_or_default() + extent);
         };
+        let mut readings = self.widget_report_readings();
         for row in content {
             let caption_height = field_caption_height(row);
             if let [control] = row.as_slice()
                 && self.is_widget_report_text(*control)
             {
                 let content_width = report_width - 2. * REPORT_INSET * unit;
-                let lines = if let Some((caption, value)) = self.widget_report_reading(*control) {
-                    usize::from(caption.is_some()) + report_lines(&value, content_width, unit, dpi)
-                } else {
-                    report_lines(&self.label(*control), content_width, unit, dpi)
-                };
+                let (caption, value) = readings.next().expect("reading for report row");
+                let lines =
+                    usize::from(caption.is_some()) + report_lines(&value, content_width, unit, dpi);
                 let extent = lines as f32 * REPORT_LINE + REPORT_GAP;
                 // Keep short readings together. Oversized readings contribute one
                 // scroll stop per shaped line but retain a single logical control.
@@ -421,7 +425,15 @@ impl SettingsDialog {
         let max_first_row = offsets
             .partition_point(|offset| *offset < total - available)
             .min(body_rows.len().saturating_sub(1));
-        let mut first_row = self.first_row.min(max_first_row);
+        let first = if self.first_row == usize::MAX {
+            body_rows
+                .iter()
+                .position(|row| row.controls == [Control::CustomPreviewHeading])
+                .unwrap_or(max_first_row)
+        } else {
+            self.first_row
+        };
+        let mut first_row = first.min(max_first_row);
         if let Some(row) = body_rows
             .iter()
             .position(|row| row.controls.contains(&self.focus))
@@ -699,7 +711,7 @@ impl SettingsDialog {
     }
 
     fn output_footer_height(&self) -> f32 {
-        if self.is_runner_output() || self.detail_line_count() > self.detail_page_size() {
+        if self.is_runner_output() {
             OUTPUT_FOOTER
         } else {
             MARGIN
@@ -752,26 +764,17 @@ impl SettingsDialog {
             controls.extend(controls_row.iter().map(|&control| (control, body)));
         }
         let runner = self.is_runner_output();
-        let action_width = if runner { 150. } else { 136. };
-        let footer_actions = if runner {
-            actions.as_slice()
+        if runner {
+            let actions_width = width.min(186. * unit);
+            push_row(
+                &mut controls,
+                actions,
+                x + width - actions_width,
+                modal.bottom() - 46. * unit,
+                actions_width,
+                unit,
+            );
         } else {
-            &actions[..actions.len() - 1]
-        };
-        let actions_width = if runner {
-            width.min((36. + action_width * (footer_actions.len() - 1) as f32) * unit)
-        } else {
-            width.min(action_width * unit * footer_actions.len() as f32)
-        };
-        push_row(
-            &mut controls,
-            footer_actions,
-            x + width - actions_width,
-            modal.bottom() - 46. * unit,
-            actions_width,
-            unit,
-        );
-        if !runner {
             controls.push((
                 Control::Cancel,
                 Rect::new(
@@ -798,16 +801,7 @@ impl SettingsDialog {
             section,
             guidance,
             navigation: section,
-            hint: Rect::new(
-                x,
-                footer_top,
-                width,
-                if footer_actions.is_empty() {
-                    0.
-                } else {
-                    18. * unit
-                },
-            ),
+            hint: Rect::new(x, footer_top, width, if runner { 18. * unit } else { 0. }),
             rail: None,
             preview: None,
             live_widget_preview: None,
@@ -845,37 +839,22 @@ impl SettingsDialog {
         let Key::Named(key @ (ArrowUp | ArrowDown | PageUp | PageDown | Home | End)) = key else {
             return false;
         };
-        let report = self.is_widget_report();
-        if !self.is_standalone_output() && !report && !self.is_diagnostics_page() {
+        let custom_readings = self.is_custom_page()
+            && (self.inline_widget_output().is_some()
+                || (self.custom.sharing && !self.custom.import_lines().is_empty())
+                || (!self.custom.advanced && self.custom.has_current_widget_test()));
+        if !self.is_standalone_output()
+            && !self.is_widget_report()
+            && !self.is_diagnostics_page()
+            && !custom_readings
+        {
+            return false;
+        }
+        if self.focus.field_label().is_some() || self.picker_trigger().is_some() {
             return false;
         }
         let modal = self.modal_rect(w, h, dpi);
-        let mut layout = self.layout(modal, dpi);
-        if report {
-            let current = self.custom.detail_page;
-            let last = self.last_detail_page();
-            let page = match key {
-                Home => 0,
-                End => last,
-                PageDown | ArrowDown if layout.first_row == layout.max_first_row => {
-                    (current + 1).min(last)
-                }
-                PageUp | ArrowUp if layout.first_row == 0 => current.saturating_sub(1),
-                _ => current,
-            };
-            if page != current {
-                self.set_report_page(page);
-                layout = self.layout(modal, dpi);
-                let at_end = *key == End || (page < current && matches!(key, ArrowUp | PageUp));
-                let first_row = if at_end {
-                    layout.last_report_row.unwrap_or(layout.max_first_row)
-                } else {
-                    0
-                };
-                self.scroll_to(first_row, &layout, dpi);
-                return true;
-            }
-        }
+        let layout = self.layout(modal, dpi);
         let page = (layout.end_row - layout.first_row).saturating_sub(1).max(1);
         let first_row = match key {
             ArrowUp => layout.first_row.saturating_sub(1),

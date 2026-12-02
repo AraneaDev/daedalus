@@ -44,7 +44,6 @@ pub struct WidgetEditor {
     pub sharing: bool,
     pub showing_details: bool,
     pub action_output: bool,
-    pub detail_page: usize,
     pub(crate) detail_action_page: usize,
     pub advanced: bool,
     pub definition_json: String,
@@ -108,7 +107,6 @@ impl WidgetEditor {
         self.selection = WidgetSelection::Selected(widget.id.clone());
         self.showing_details = true;
         self.action_output = false;
-        self.detail_page = 0;
         self.detail_action_page = 0;
         self.detail_session = Some(uuid::Uuid::new_v4());
         self.report_refresh = None;
@@ -207,7 +205,6 @@ impl WidgetEditor {
         let token = uuid::Uuid::new_v4();
         self.preview = None;
         self.tested_widget = None;
-        self.detail_page = 0;
         self.widget_test = Some((token, name.into(), definition.clone()));
         Some(token)
     }
@@ -425,9 +422,6 @@ impl WidgetEditor {
             if widget_changed {
                 self.clear_report_refresh();
                 self.detail_session = Some(uuid::Uuid::new_v4());
-            }
-            if definition_changed || clear_action_output {
-                self.detail_page = 0;
             }
             if definition_changed {
                 self.detail_action_page = 0;

@@ -4520,7 +4520,7 @@ test("pinned widget readout opens its result and restores a refreshed shortcut",
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
 });
 
-test("short widget reports respond to paging keys from the settings header", async (t) => {
+test("widget reports scroll from the settings header in compact viewports", async (t) => {
   const name = "Service readings";
   const { page } = await start(t, userWorkspace, async (page, state) => {
     state.settings.document.widgets = [{ id: "service", name, pinned: true, definition: { sources: [] } }];
@@ -4532,7 +4532,7 @@ test("short widget reports respond to paging keys from the settings header", asy
           ? "Check the configured workspace. ".repeat(18) + "End of the report." : "Value " + (i + 1)]),
       } }]),
     } }));
-  });
+  }, { ignoreDefaultArgs: ["--hide-scrollbars"] });
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   for (const [width, height, scrollerId] of [[768, 480, "settings-content"], [390, 480, "settings"]]) {
     await page.setViewportSize({ width, height });

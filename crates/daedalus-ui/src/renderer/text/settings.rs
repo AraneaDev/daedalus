@@ -278,28 +278,10 @@ impl TextRenderer {
                 );
                 continue;
             }
-            if dialog.is_widget_report()
-                && matches!(c, Control::CustomDetailPrev | Control::CustomDetailNext)
-            {
-                let icon = if c == Control::CustomDetailPrev {
-                    WorkbenchIcon::ChevronLeft
-                } else {
-                    WorkbenchIcon::ChevronRight
-                };
-                let color = if dialog.enabled(c) {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                };
-                navigation_icons.push((icon, r, color));
-                continue;
-            }
             if output {
                 let icon = match c {
                     Control::Cancel => Some(WorkbenchIcon::Close),
                     Control::ForwardOutput => Some(WorkbenchIcon::Forward),
-                    Control::CustomDetailPrev => Some(WorkbenchIcon::ChevronLeft),
-                    Control::CustomDetailNext => Some(WorkbenchIcon::ChevronRight),
                     _ => None,
                 };
                 if let Some(icon) = icon {
@@ -865,7 +847,11 @@ impl TextRenderer {
             let control = reading.control;
             let rect = reading.bounds;
             let (caption, value) = dialog
-                .widget_report_reading(control)
+                .widget_report_readings()
+                .nth(match control {
+                    Control::CustomDetail(index) => index,
+                    _ => unreachable!("only report readings have a reading viewport"),
+                })
                 .unwrap_or_else(|| (None, std::borrow::Cow::Owned(dialog.label(control))));
             use crate::settings::{REPORT_FONT, REPORT_INSET, REPORT_LINE};
             let mut value_rect = rect;

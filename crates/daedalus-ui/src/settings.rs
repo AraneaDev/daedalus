@@ -168,8 +168,6 @@ pub enum Control {
     CustomPreview,
     CustomPreviewHeading,
     CustomDetail(usize),
-    CustomDetailPrev,
-    CustomDetailNext,
     ForwardOutput,
     CustomActionPrev,
     CustomActionNext,
@@ -478,15 +476,7 @@ impl SettingsDialog {
             if self.custom.action_output {
                 self.append_detail_rows(&mut rows);
             }
-            let mut actions = if rows
-                .last()
-                .is_some_and(|row| row.contains(&CustomDetailNext))
-            {
-                rows.pop().unwrap()
-            } else {
-                Vec::new()
-            };
-            actions.push(Cancel);
+            let mut actions = vec![Cancel];
             if self.output_runner.is_some() {
                 actions.push(ForwardOutput);
             }
@@ -788,14 +778,7 @@ impl SettingsDialog {
     }
 
     pub fn position_label(&self) -> String {
-        if self.is_custom_page() && (self.custom.sharing || self.is_standalone_output()) {
-            let pages = self.detail_line_count().div_ceil(self.detail_page_size());
-            if pages > 1 {
-                format!("Page {} of {pages}", self.custom.detail_page + 1)
-            } else {
-                String::new()
-            }
-        } else if self.is_custom_page()
+        if self.is_custom_page()
             && let Some(draft) = &self.custom.draft
             && let Some(index) = draft.editing_element
             && !draft.elements.is_empty()
@@ -1086,7 +1069,7 @@ impl SettingsDialog {
             if c == ForwardOutput {
                 return self.output_runner.is_some();
             }
-            if !matches!(c, Cancel | CustomDetailPrev | CustomDetailNext) {
+            if c != Cancel {
                 return false;
             }
         }
@@ -1273,8 +1256,6 @@ impl SettingsDialog {
         if previous_dialog_page != self.page
             || previous_editor_page != self.widget_editor_page()
             || was_widget_report != self.is_widget_report()
-            || (self.is_standalone_output()
-                && matches!(control, CustomDetailPrev | CustomDetailNext))
         {
             self.first_row = 0;
         }
@@ -1859,7 +1840,7 @@ mod tests {
     }
 
     #[test]
-    fn short_standalone_output_has_a_keyboard_scroll_route() {
+    fn standalone_output_scrolls_through_a_compact_viewport() {
         let (width, height, dpi) = (375., 320., 1.);
         let mut dialog = SettingsDialog::default();
         dialog.open_runner_failure(
@@ -1869,7 +1850,7 @@ mod tests {
                 command: None,
                 exit_code: 9,
                 cwd: None,
-                output: (1..=15)
+                output: (1..=35)
                     .map(|row| format!("Output line {row}"))
                     .collect::<Vec<_>>()
                     .join("\n"),
@@ -1882,12 +1863,7 @@ mod tests {
         let start = dialog.layout(modal, dpi);
         assert!(start.scrollbar.is_some());
         assert!(start.guidance.height > 0.);
-        assert!(
-            !dialog
-                .control_order()
-                .any(|control| control == CustomDetailNext)
-        );
-        let last_line = CustomDetail(16);
+        let last_line = CustomDetail(36);
         let last_line_visible = |layout: &SettingsLayout| {
             layout
                 .controls
@@ -1974,32 +1950,37 @@ mod tests {
             assert!(dialog.scroll_output_key(&Key::Named(key), width, height, dpi));
         };
         assert!(visible(&dialog, CustomDetail(0)));
-        assert!(visible(&dialog, CustomDetailNext));
+        assert!(visible(&dialog, CustomRefresh));
+        assert!(
+            dialog
+                .control_order()
+                .any(|control| control == CustomDetail(14))
+        );
         assert!(!visible(&dialog, CustomDetail(14)));
         key(&mut dialog, NamedKey::PageDown);
         assert!(dialog.layout(modal, dpi).first_row > 0);
         key(&mut dialog, NamedKey::End);
         assert!(visible(&dialog, CustomDetail(14)));
+        assert!(visible(&dialog, CustomRefresh));
         assert_eq!(dialog.focus, CloseSettings);
         key(&mut dialog, NamedKey::Home);
         assert!(visible(&dialog, CustomDetail(0)));
         assert!(!visible(&dialog, CustomDetail(14)));
         assert_eq!(dialog.focus, CloseSettings);
 
-        // The fixed page controls still work and the next page opens at its first reading.
-        dialog.set_focus(CustomDetailNext);
-        dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+        dialog.scroll_at(-8, width, height, dpi);
         assert!(visible(&dialog, CustomDetail(8)));
-        assert!(visible(&dialog, CustomDetailPrev));
+        assert_eq!(dialog.focus, CloseSettings);
+
+        let output = dialog.custom.preview.clone().unwrap();
+        dialog.show_inline_widget_output(output);
+        key(&mut dialog, NamedKey::End);
+        assert!(visible(&dialog, CustomDetail(14)));
         key(&mut dialog, NamedKey::Home);
-        for _ in 0..15 {
-            if dialog.custom.detail_page > 0 {
-                break;
-            }
-            key(&mut dialog, NamedKey::PageDown);
-        }
-        assert_eq!(dialog.custom.detail_page, 1);
-        assert!(visible(&dialog, CustomDetail(8)));
+        assert_eq!(dialog.layout(modal, dpi).first_row, 0);
+        assert!(!visible(&dialog, CustomDetail(14)));
+        key(&mut dialog, NamedKey::ArrowDown);
+        assert!(visible(&dialog, CustomDetail(0)));
     }
 
     #[test]
