@@ -1199,8 +1199,13 @@ fn footer_overflow_opens_the_custom_list_and_details_actions_restore_terminal_fo
             .unwrap()
     };
     assert_eq!(node("Refresh widget").0, tree.focus);
-    assert_eq!(node("Passed · 12").1.role(), Role::Button);
-    assert!(node("Passed · 12").1.is_disabled());
+    let reading = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.value() == Some("Passed · 12"))
+        .unwrap();
+    assert_eq!(reading.1.role(), Role::Label);
+    assert!(!reading.1.is_disabled());
     let (target_node, action_node) = node("Open runner terminal");
     assert_eq!(action_node.role(), Role::Button);
     assert!(action_node.supports_action(Action::Click));

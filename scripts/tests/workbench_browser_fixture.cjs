@@ -4144,6 +4144,24 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert.equal(await release.locator(".widget-status-line:visible").evaluate((node) => getComputedStyle(node).color), "rgb(234, 189, 118)");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await strip.screenshot({ path: join(capture, "browser-footer-widgets.png") });
+  const widgetSettings = page.getByRole("dialog", { name: "Workspace settings" });
+  await release.getByRole("button", { name: "Details for Release checklist" }).click();
+  const checklistReport = widgetSettings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Release checklist", exact: true }),
+  });
+  const readings = checklistReport.locator("dl");
+  await readings.getByText("7.5/10", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await readings.locator("dd").filter({ hasText: "Unavailable" }).count(), 1);
+  if (capture) await checklistReport.screenshot({ path: join(capture, "browser-footer-widget-readings.png") });
+  await page.keyboard.press("Escape");
+  await widgetSettings.waitFor({ state: "hidden" });
+  await checksDetails.click();
+  const checksReport = widgetSettings.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Checks", exact: true }),
+  });
+  await checksReport.locator("dl").getByText("3", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await widgetSettings.waitFor({ state: "hidden" });
   const primary = strip.getByRole("button", { name: "Validate config", exact: true });
   assert.equal(await primary.evaluate((node) => node.parentElement.dataset.layout), "standalone");
   const statusId = await primary.getAttribute("aria-describedby");

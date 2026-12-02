@@ -839,6 +839,7 @@ function renderWidgetSettings() {
   const results = browserSettings.workspace === cache.workspace &&
     cachedSettingsState(cache.workspace)?.revision === state.revision ? cache.results : null;
   const value = results?.get(widget.id);
+  const elements = currentDefinition(state.document, widget)?.display?.elements ?? [];
   const signature = stringifyWorkbenchJson([state.revision, widget, selected, widgets.length]);
   stableList(parent, signature, () => {
     const card = element("article");
@@ -914,10 +915,14 @@ function renderWidgetSettings() {
   }, undefined, picker.children[selected]);
   const result = parent.querySelector(".widget-result");
   const open = result.querySelector("details")?.open;
-  stableList(result, stringifyWorkbenchJson([value]), () => {
-    const update = renderWidgetResult(value);
-    const details = update.querySelector("details");
-    if (details) details.open = Boolean(open);
+  stableList(result, stringifyWorkbenchJson([value, elements]), () => {
+    const update = renderWidgetResult(value, "light_and_text", false);
+    const entries = [...widgetSurfaces.reportMetrics(elements, value), ...(value?.details ?? [])];
+    if (entries.length) {
+      const details = renderWidgetDetails(entries);
+      details.open = Boolean(open);
+      update.append(details);
+    }
     return [...update.childNodes];
   }, "summary", parent.querySelector('[data-agent-action="widget.refresh"]:enabled') ?? picker.children[selected]);
   if (browserSettings.widgetReportToReveal === widget.id && currentWidgetSettingsView()) {

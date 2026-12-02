@@ -4,6 +4,7 @@ use crate::settings::OutputRow;
 use Control::*;
 use daedalus_proto::workbench::{WidgetDefinition, WidgetElement, WidgetResult};
 use daedalus_proto::{ClientMessage, StatusLevel, WorkspaceId};
+use std::borrow::Cow;
 
 const ACTION_PAGE_SIZE: usize = 8;
 
@@ -217,19 +218,42 @@ impl SettingsDialog {
                 .nth(index)
                 .and_then(|element| composed_detail(element, result));
         }
-        result?
-            .details
+        let (label, value) = self.result_detail_lines().nth(index - count)?;
+        Some(label.map_or_else(|| value.to_owned(), |label| format!("{label} · {value}")))
+    }
+
+    fn result_detail_lines(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        self.custom
+            .preview
             .iter()
+            .flat_map(|result| &result.details)
             .flat_map(|(label, value)| {
-                value.lines().enumerate().map(move |(line, text)| {
-                    if line == 0 {
-                        format!("{label} · {text}")
-                    } else {
-                        text.to_owned()
-                    }
-                })
+                value
+                    .lines()
+                    .chain(value.is_empty().then_some(""))
+                    .enumerate()
+                    .map(|(line, value)| ((line == 0).then_some(label.as_str()), value))
             })
-            .nth(index - count)
+    }
+
+    pub(crate) fn widget_report_reading(
+        &self,
+        control: Control,
+    ) -> Option<(Option<&str>, Cow<'_, str>)> {
+        let CustomDetail(index) = control else {
+            return None;
+        };
+        if !self.is_widget_report_text(control) {
+            return None;
+        }
+        if let Some(element) = self.composed_details().nth(index) {
+            let (label, value) = composed_metric(element, self.custom.preview.as_ref())?;
+            return Some((Some(label), value));
+        }
+        let (label, value) = self
+            .result_detail_lines()
+            .nth(index - self.composed_detail_count())?;
+        Some((label, Cow::Borrowed(value)))
     }
 
     pub fn update_widget_detail_result(&mut self, result: WidgetResult) {
@@ -247,14 +271,7 @@ impl SettingsDialog {
         if self.custom.sharing {
             return self.custom.import_lines().len();
         }
-        self.composed_detail_count()
-            + self.custom.preview.as_ref().map_or(0, |result| {
-                result
-                    .details
-                    .iter()
-                    .map(|(_, value)| value.lines().count())
-                    .sum()
-            })
+        self.composed_detail_count() + self.result_detail_lines().count()
     }
 
     pub(in crate::settings) fn detail_page_size(&self) -> usize {
@@ -293,19 +310,32 @@ fn composed_detail(element: &WidgetElement, result: Option<&WidgetResult>) -> Op
             }
             None => "Status · No status".into(),
         }),
-        WidgetElement::Counter { field } | WidgetElement::Progress { field, .. } => {
-            let label = field.label.as_deref().unwrap_or(&field.field);
-            let value = result.and_then(|result| result.element_value(field));
-            Some(match element {
-                WidgetElement::Progress { max, .. } => value
-                    .and_then(|value| widget_progress_reading(value, *max))
-                    .map_or_else(
-                        || format!("{label} · Unavailable"),
-                        |(reading, _)| format!("{label} · {reading} / {max}"),
-                    ),
-                _ => format!("{label} · {}", value.unwrap_or("Unavailable")),
-            })
+        WidgetElement::Counter { .. } | WidgetElement::Progress { .. } => {
+            let (label, value) = composed_metric(element, result)?;
+            Some(format!("{label} · {value}"))
         }
         WidgetElement::Button { .. } => None,
     }
+}
+
+fn composed_metric<'a>(
+    element: &'a WidgetElement,
+    result: Option<&'a WidgetResult>,
+) -> Option<(&'a str, Cow<'a, str>)> {
+    let (field, maximum) = match element {
+        WidgetElement::Counter { field } => (field, None),
+        WidgetElement::Progress { field, max } => (field, Some(*max)),
+        _ => return None,
+    };
+    let label = field.label.as_deref().unwrap_or(&field.field);
+    let value = result.and_then(|result| result.element_value(field));
+    let reading = match maximum {
+        Some(max) => value
+            .and_then(|value| widget_progress_reading(value, max))
+            .map_or(Cow::Borrowed("Unavailable"), |(reading, _)| {
+                Cow::Owned(format!("{reading} / {max}"))
+            }),
+        None => Cow::Borrowed(value.unwrap_or("Unavailable")),
+    };
+    Some((label, reading))
 }

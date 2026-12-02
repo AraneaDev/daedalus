@@ -391,10 +391,8 @@ function createWidgetSurfaces({
     label.prepend(node);
   }
 
-  function renderWidgetMetric(entry, value) {
+  function widgetMetricReading(entry, value) {
     const label = entry.label ?? entry.field;
-    const metric = element("div");
-    metric.className = "widget-strip-metric";
     const isProgress = entry.kind === "progress";
     const maximum = Number(entry.max);
     const validMaximum = Number.isFinite(maximum) && maximum > 0;
@@ -403,9 +401,25 @@ function createWidgetSurfaces({
     const progressValue = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(progressText)
       ? Number(progressText) : NaN;
     const showProgress = Number.isFinite(progressValue) && validMaximum;
-    const unavailable = value == null || (isProgress && !showProgress);
+    const text = isProgress ? (showProgress ? progressText + "/" + entry.max : null) : value;
+    return { label, text, isProgress, maximum, validMaximum, progressValue, showProgress };
+  }
+
+  function reportMetrics(elements, result) {
+    return elements.filter(({ kind }) => kind === "counter" || kind === "progress").map((entry) => {
+      const reading = widgetMetricReading(entry, result?.element_values?.[entry.source]?.[entry.field]);
+      return [reading.label, reading.text ?? "Unavailable"];
+    });
+  }
+
+  function renderWidgetMetric(entry, value) {
+    const { label, text: valueText, isProgress, maximum, validMaximum, progressValue, showProgress } =
+      widgetMetricReading(entry, value);
+    const metric = element("div");
+    metric.className = "widget-strip-metric";
+    const unavailable = valueText == null;
     const text = element("p", label + ": ");
-    const reading = element("span", unavailable ? "—" : showProgress ? progressText + "/" + entry.max : value);
+    const reading = element("span", valueText ?? "—");
     reading.className = "widget-strip-value";
     text.append(reading);
     if (unavailable) {
@@ -664,5 +678,5 @@ function createWidgetSurfaces({
     }
   }
 
-  return { renderCargoShortcuts, renderPinnedWidgets, renderPaneSummary, renderWidgetStripItem, invokeWidget, bindActionWorkspace, syncWidgetActionProgress };
+  return { renderCargoShortcuts, renderPinnedWidgets, renderPaneSummary, renderWidgetStripItem, reportMetrics, invokeWidget, bindActionWorkspace, syncWidgetActionProgress };
 }

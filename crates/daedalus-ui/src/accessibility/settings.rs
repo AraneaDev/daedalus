@@ -56,7 +56,13 @@ pub(super) fn fields(
         nodes.push((heading_id, heading));
     }
     let guidance = settings.guidance().join(" ");
-    if !guidance.trim().is_empty() {
+    if let Some(report) = settings.widget_report() {
+        let mut status = named(Role::Status, report.status_text());
+        status.set_live(Live::Polite);
+        status.set_bounds(bounds(layout.guidance));
+        dialog.push_child(guidance_id);
+        nodes.push((guidance_id, status));
+    } else if !guidance.trim().is_empty() {
         let mut guidance = named(Role::Label, guidance);
         guidance.set_bounds(bounds(layout.guidance));
         dialog.push_child(guidance_id);
@@ -840,8 +846,12 @@ mod tests {
         assert!(!status.is_disabled());
         assert!(!status.supports_action(Action::Focus));
         assert!(!status.supports_action(Action::Click));
-        assert_eq!(detail(1).label(), Some("Log · Done"));
-        assert!(detail(1).is_disabled());
+        let reading = detail(1);
+        assert_eq!(reading.role(), Role::Label);
+        assert_eq!(reading.value(), Some("Log · Done"));
+        assert!(!reading.is_disabled());
+        assert!(!reading.supports_action(Action::Focus));
+        assert!(!reading.supports_action(Action::Click));
     }
 
     #[test]

@@ -178,7 +178,12 @@ impl TextRenderer {
                     .map(|control| dialog.label(control))
             })
             .flatten();
-        for (index, message) in dialog.guidance().into_iter().enumerate() {
+        let report = dialog.widget_report();
+        let report_status = report.map(|result| result.status_text());
+        let guidance = report_status
+            .as_deref()
+            .map_or_else(|| dialog.guidance(), |status| [status, ""]);
+        for (index, message) in guidance.into_iter().enumerate() {
             line(
                 if index == 0 {
                     diagnostic_hint.as_deref().unwrap_or(message)
@@ -191,7 +196,9 @@ impl TextRenderer {
                     ..layout.guidance
                 },
                 CHROME_SUB_FONT_SIZE_LOGICAL,
-                theme.text_muted,
+                report.map_or(theme.text_muted, |result| {
+                    crate::renderer::external_status_color(result.level, theme)
+                }),
                 false,
                 false,
             );
@@ -221,6 +228,7 @@ impl TextRenderer {
                 false,
             );
         }
+        let mut report_rows = Vec::new();
         let mut output_actions = Vec::new();
         let mut navigation_icons = Vec::new();
         let mut compact_navigation_labels = Vec::new();
@@ -283,6 +291,10 @@ impl TextRenderer {
                     output_actions.push((c, r, icon));
                     continue;
                 }
+            }
+            if dialog.is_widget_report_text(c) {
+                report_rows.push((c, r));
+                continue;
             }
             if let Control::CustomDetail(index) = c
                 && let Some(row) = dialog.output_row(index)
@@ -833,6 +845,49 @@ impl TextRenderer {
                 false,
                 false,
             );
+        }
+        for (control, rect) in report_rows {
+            let (caption, value) = dialog
+                .widget_report_reading(control)
+                .unwrap_or_else(|| (None, std::borrow::Cow::Owned(dialog.label(control))));
+            use crate::settings::{REPORT_FONT, REPORT_INSET, REPORT_LINE};
+            let mut value_rect = rect;
+            if let Some(caption) = caption {
+                let caption_rect = Rect {
+                    height: REPORT_LINE * scale,
+                    ..rect
+                };
+                self.push_modal_line(ChromeLineSpec {
+                    text: caption,
+                    left: caption_rect.x + REPORT_INSET * scale,
+                    top: caption_rect.y,
+                    max_w: caption_rect.width - 2. * REPORT_INSET * scale,
+                    bounds: caption_rect,
+                    font_size_logical: REPORT_FONT * scale / dpi,
+                    line_height_logical: REPORT_LINE * scale / dpi,
+                    color: theme.text_muted,
+                    bold: false,
+                });
+                value_rect.y += caption_rect.height;
+                value_rect.height -= caption_rect.height;
+            }
+            if let Some(item) = self.build_chrome_text(
+                ChromeLineSpec {
+                    text: &value,
+                    left: value_rect.x + REPORT_INSET * scale,
+                    top: value_rect.y,
+                    max_w: value_rect.width - 2. * REPORT_INSET * scale,
+                    bounds: value_rect,
+                    font_size_logical: REPORT_FONT * scale / dpi,
+                    line_height_logical: REPORT_LINE * scale / dpi,
+                    color: theme.text_primary,
+                    bold: false,
+                },
+                false,
+                true,
+            ) {
+                self.modal_items.push(item);
+            }
         }
         if let Some(icon) = section_icon {
             let rect = Rect::new(

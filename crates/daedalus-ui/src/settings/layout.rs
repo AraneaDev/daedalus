@@ -26,6 +26,52 @@ const OUTPUT_HEADER: f32 = 44.;
 const OUTPUT_ROW: f32 = 22.;
 const OUTPUT_FOOTER: f32 = 64.;
 const OUTPUT_GUIDANCE: f32 = 32.;
+pub(crate) const REPORT_FONT: f32 = 13.;
+pub(crate) const REPORT_LINE: f32 = 18.;
+pub(crate) const REPORT_INSET: f32 = 11.;
+const REPORT_GAP: f32 = 6.;
+
+struct ReportTextMeasure {
+    fonts: glyphon::FontSystem,
+    lines: std::collections::VecDeque<(String, f32, usize)>,
+}
+
+thread_local! {
+    static REPORT_TEXT: std::cell::RefCell<ReportTextMeasure> = std::cell::RefCell::new(ReportTextMeasure {
+        fonts: glyphon::FontSystem::new(),
+        lines: Default::default(),
+    });
+}
+
+fn report_lines(text: &str, width: f32) -> usize {
+    use glyphon::{Attrs, Buffer, Family, Metrics, Shaping, cosmic_text::Wrap};
+
+    REPORT_TEXT.with_borrow_mut(|cache| {
+        if let Some((_, _, lines)) = cache
+            .lines
+            .iter()
+            .find(|(value, columns, _)| value == text && *columns == width)
+        {
+            return *lines;
+        }
+        let mut buffer = Buffer::new(&mut cache.fonts, Metrics::new(REPORT_FONT, REPORT_LINE));
+        buffer.set_wrap(Wrap::WordOrGlyph);
+        buffer.set_size(Some(width.max(1.)), None);
+        buffer.set_text(
+            text,
+            &Attrs::new().family(Family::SansSerif),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut cache.fonts, false);
+        let lines = buffer.layout_runs().count().max(1);
+        if cache.lines.len() == 32 {
+            cache.lines.pop_front();
+        }
+        cache.lines.push_back((text.to_owned(), width, lines));
+        lines
+    })
+}
 
 pub struct SettingsLayout {
     pub modal: Rect,
@@ -287,6 +333,16 @@ impl SettingsDialog {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
+                [control] if self.is_widget_report_text(*control) => {
+                    let content_width = width / unit - 2. * REPORT_INSET - 10.;
+                    let lines = if let Some((caption, value)) = self.widget_report_reading(*control)
+                    {
+                        usize::from(caption.is_some()) + report_lines(&value, content_width)
+                    } else {
+                        report_lines(&self.label(*control), content_width)
+                    };
+                    (lines as f32 * REPORT_LINE + REPORT_GAP).min(available.max(REPORT_LINE))
+                }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap - caption_height)
@@ -463,6 +519,14 @@ impl SettingsDialog {
                 preview.place(content_left, y + 4. * unit);
                 controls.push((Control::CustomDetail(0), preview.bounds));
                 preview_visible = true;
+            } else if let [control] = row.as_slice()
+                && self.is_widget_report_text(*control)
+            {
+                let height = (offsets[index + 1] - offsets[index] - REPORT_GAP) * unit;
+                controls.push((
+                    *control,
+                    Rect::new(content_left, y, row_width, height.max(unit)),
+                ));
             } else if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
                 controls.push((
                     *control,

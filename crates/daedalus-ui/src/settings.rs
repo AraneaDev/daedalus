@@ -24,6 +24,7 @@ mod preset_launch;
 pub use diagnostics::DiagnosticSection;
 mod layout;
 pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
+pub(crate) use layout::{REPORT_FONT, REPORT_INSET, REPORT_LINE};
 mod pane_widgets;
 pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
 mod preferences;
@@ -565,6 +566,25 @@ impl SettingsDialog {
         self.is_custom_page() && self.custom.sharing && matches!(control, CustomDetail(_))
     }
 
+    fn is_widget_report(&self) -> bool {
+        self.is_custom_page()
+            && self.custom.showing_details
+            && !self.custom.sharing
+            && !self.custom.action_output
+            && !self.is_standalone_output()
+    }
+
+    pub(crate) fn is_widget_report_text(&self, control: Control) -> bool {
+        self.is_widget_report() && matches!(control, CustomDetail(_))
+    }
+
+    pub fn widget_report(&self) -> Option<&daedalus_proto::workbench::WidgetResult> {
+        self.custom
+            .preview
+            .as_ref()
+            .filter(|_| self.is_widget_report())
+    }
+
     pub fn is_read_only_text(&self, control: Control) -> bool {
         matches!(
             control,
@@ -576,6 +596,7 @@ impl SettingsDialog {
                 | CustomPreviewHeading
         ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
+            || self.is_widget_report_text(control)
             || (matches!(control, CustomDetail(_))
                 && self.custom.tested_widget_definition().is_some())
             || (self.is_custom_page()
@@ -729,6 +750,7 @@ impl SettingsDialog {
         {
             path
         } else if self.is_custom_page()
+            && !self.is_widget_report()
             && (self.custom.draft.is_none() || self.custom.has_current_widget_test())
             && let Some(preview) = &self.custom.preview
         {

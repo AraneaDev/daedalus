@@ -1673,6 +1673,9 @@ dialog input[type="number"], #preference-font { width: auto; }
 }
 .widget-result dl, .widget-chip-details dl { margin-block: var(--space-1); }
 .widget-result dd, .widget-chip-details dd { margin-inline-start: var(--space-3); }
+#widget-settings-list .widget-result dl { overflow-wrap: anywhere; }
+#widget-settings-list .widget-result dt { color: var(--muted); }
+#widget-settings-list .widget-result dd { margin-block-end: var(--space-1); white-space: pre-wrap; }
 #workbench-footer {
   display: flex; flex: none; align-items: center; gap: 8px; min-block-size: 34px;
   padding-inline: 5px; background: var(--panel); box-shadow: inset 0 1px var(--line);

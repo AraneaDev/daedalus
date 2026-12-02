@@ -1166,6 +1166,91 @@ fn widget_editor_aligns_full_width_field_values() {
 }
 
 #[test]
+fn widget_report_uses_flat_readings_and_wraps_long_values() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{WidgetDisplay, WidgetResult, WorkbenchState, WorkspaceDocument},
+    };
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    settings.custom_supported = true;
+    settings.open_custom_page();
+    let mut document = WorkspaceDocument::new("Build".into());
+    document
+        .widgets
+        .push(pinned_widget("Pipeline", WidgetDisplay::default()));
+    settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document,
+        repo_baseline: None,
+    });
+    assert!(settings.custom.open_details(0));
+    let value = "Workspace settings contain an invalid reference. Open the saved launch preset and review its arguments before continuing.";
+    settings.custom.preview = Some(WidgetResult {
+        label: "Needs review".into(),
+        level: StatusLevel::Warn,
+        details: vec![("Config check".into(), value.into())],
+        element_values: Default::default(),
+    });
+    settings.set_focus(Control::CloseSettings);
+
+    let (width, height) = (400., 640.);
+    frame.labels(width, height);
+    let status = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Warning · Needs review")
+        .unwrap();
+    let caption = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Config check")
+        .unwrap();
+    let reading = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == value)
+        .unwrap();
+    let theme = Theme::dark();
+    assert_eq!(caption.default_color, theme.text_muted.to_glyphon_color());
+    assert_eq!(reading.default_color, theme.text_primary.to_glyphon_color());
+    assert!(status.top < caption.top && caption.top < reading.top);
+    assert_eq!(caption.left, reading.left);
+    let runs = reading.buffer.layout_runs().collect::<Vec<_>>();
+    assert!(runs.len() > 1);
+    assert!(
+        runs.last()
+            .unwrap()
+            .glyphs
+            .iter()
+            .any(|glyph| glyph.end == value.len())
+    );
+
+    let settings = &frame.state.settings;
+    let (_, row) = settings
+        .controls(settings.modal_rect(width, height, 1.))
+        .find(|(control, _)| *control == Control::CustomDetail(0))
+        .unwrap();
+    let (quads, base) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &theme,
+        width,
+        height,
+        1.,
+        frame.renderer.cell_size(),
+    );
+    assert!(!quads[base as usize..].iter().any(|quad| {
+        let [x, y, w, h] = quad.rect;
+        x >= row.x && y >= row.y && x + w <= row.right() && y + h <= row.bottom()
+    }));
+}
+
+#[test]
 fn import_review_styles_content_as_readable_summary() {
     use daedalus_proto::{
         StatusLevel, WorkspaceId,

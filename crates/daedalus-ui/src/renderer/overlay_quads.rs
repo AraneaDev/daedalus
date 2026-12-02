@@ -425,6 +425,9 @@ impl OverlayQuads<'_> {
             {
                 continue;
             }
+            if state.settings.is_widget_report_text(control) {
+                continue;
+            }
             if state.settings.is_read_only_text(control) {
                 let inset = 11.0 * unit;
                 quads.push(QuadInstance::from_xywh(

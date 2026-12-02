@@ -424,6 +424,11 @@ settings_control "Refresh widget"
 capture_settings footer-widget-details 740
 xdotool key Escape
 xdotool windowsize --sync "$window" "$width" "$height"
+settings_control "Details for Release checklist" activate
+settings_control "Refresh widget"
+capture_settings footer-widget-readings 740
+xdotool key Escape
+xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Workspace details" activate
 settings_control "Recent actions" activate
 capture workspace-sidebar 880x780+0+0
