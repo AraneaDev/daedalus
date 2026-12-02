@@ -919,12 +919,24 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
             .iter()
             .any(|item| item.action == Some(Action::CheckBoard))
     );
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::CheckBoard))
+    let wide = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 960., 600.),
+        1.,
     );
+    let title = wide
+        .items
+        .iter()
+        .find(|item| item.label == "Agent Board")
+        .unwrap();
+    let refresh = wide
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::CheckBoard))
+        .unwrap();
+    assert_eq!(refresh.rect.width, 36.);
+    assert_eq!(refresh.rect.y, title.rect.y);
+    assert!(refresh.rect.x >= title.rect.right() && refresh.rect.x - title.rect.x <= 150.);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let read = board_request(&w, id, Request::Board);

@@ -630,13 +630,30 @@ function updateBoardPanel() {
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
   const overview = boardView.planOverview && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
-  const refresh = byId("reload-board");
-  const back = byId("back-to-terminals");
-  if (overview && refresh.nextElementSibling !== back) back.before(refresh);
-  else if (!overview && refresh.parentElement.id !== "board-header-actions") {
-    byId("board-header-actions").prepend(refresh);
-  }
+  placeBoardRefresh();
 }
+
+const wideBoardHeader = matchMedia("(min-width: 631px)");
+wideBoardHeader.addEventListener("change", placeBoardRefresh);
+function placeBoardRefresh() {
+  const refresh = byId("reload-board");
+  const heading = byId("board-heading");
+  const back = byId("back-to-terminals");
+  const actions = byId("board-header-actions");
+  const focused = document.activeElement === refresh;
+  if (wideBoardHeader.matches) {
+    if (heading.nextElementSibling === refresh) return;
+    heading.after(refresh);
+  } else if (byId("agent-board").hasAttribute("data-plan-overview")) {
+    if (refresh.nextElementSibling === back) return;
+    back.before(refresh);
+  } else {
+    if (refresh.parentElement === actions) return;
+    actions.prepend(refresh);
+  }
+  if (focused) refresh.focus({ preventScroll: true });
+}
+
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
   closeBoardOperation(view, false);

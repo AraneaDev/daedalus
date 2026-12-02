@@ -1898,7 +1898,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
     let compact = bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
-    let refresh_span = if compact { 44. + BOARD_ITEM_GAP } else { 134. } * scale;
+    let wide_header = bounds.width > 630. * scale;
+    let refresh_span = (if wide_header { 36. } else { 44. } + BOARD_ITEM_GAP) * scale;
     let current = panel.workspace == state.active_workspace_id;
     let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
     let current_workspace = state
@@ -2060,8 +2061,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
         .map(|width| width.min(span / 2.));
         let refresh_column = match line.as_slice() {
-            [(_, _, Some(Action::CheckBoard))] if compact => refresh_span.min(span),
-            [(_, _, Some(Action::CheckBoard)), _, ..] if compact => refresh_span.min(span / 2.),
+            [(_, _, Some(Action::CheckBoard))] => refresh_span.min(span),
+            [(_, _, Some(Action::CheckBoard)), _, ..] => refresh_span.min(span / 2.),
             _ => 0.,
         };
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
@@ -2105,7 +2106,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         !wide && panel.details.is_some() && board_editor.is_none() && goal_editor.is_none();
     let roomy_context = capacity >= if compact_details { 9 } else { 7 };
     let show_refresh = !workspace_picker && current && (panel.supported || panel.plans_supported);
+    let title_refresh = show_refresh && wide_header;
     let context_refresh = show_refresh
+        && !title_refresh
         && roomy_context
         && panel.supported
         && panel.snapshot.is_some()
@@ -2116,7 +2119,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let stacked_refresh = header_refresh && w < 460. * scale && capacity >= 7;
     let inline_refresh_span = if header_refresh && !stacked_refresh {
         if w < 460. * scale {
-            (if compact { refresh_span } else { 40. * scale }).min(w * 0.22)
+            refresh_span.min(w * 0.22)
         } else {
             refresh_span
         }
@@ -2140,12 +2143,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         back_span,
         None,
     );
+    let title_span = if title_refresh {
+        (140. * scale).min(title_space - picker_span)
+    } else {
+        title_space - picker_span
+    };
     push(
         vec![label("Agent Board", Appearance::Title)],
         row_y(0),
         row_height,
         x,
-        title_space - picker_span,
+        title_span,
         None,
     );
     let (picker_row, picker_left, picker_width) = if stacked_picker {
@@ -2158,7 +2166,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     } else {
         (
             0,
-            x + w - back_span - inline_refresh_span - picker_span,
+            x + w
+                - back_span
+                - picker_span
+                - if title_refresh {
+                    0.
+                } else {
+                    inline_refresh_span
+                },
             picker_span,
         )
     };
@@ -2173,7 +2188,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         );
     }
     if header_refresh {
-        let (row, left, span) = if stacked_refresh {
+        let (row, left, span) = if title_refresh {
+            (0, x + title_span, inline_refresh_span)
+        } else if stacked_refresh {
             (1, x, w.min(refresh_span))
         } else {
             (

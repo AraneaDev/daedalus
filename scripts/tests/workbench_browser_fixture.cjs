@@ -10272,8 +10272,16 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
     assert(textEdges.visibleWidth > 290);
   };
   await verifyBriefWrapping();
+  await refresh.focus();
   await page.setViewportSize({ width: 1040, height: 680 });
-  assert.equal((await refresh.innerText()).trim(), "Refresh board");
+  await page.waitForFunction(() => document.getElementById("reload-board").previousElementSibling?.id === "board-heading");
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  assert.equal((await refresh.innerText()).trim(), "");
+  const titleBounds = await board.getByRole("heading", { name: "Agent Board", exact: true }).boundingBox();
+  const refreshBounds = await refresh.boundingBox();
+  assert.equal(refreshBounds.width, 36);
+  assert(Math.abs(refreshBounds.x - titleBounds.x - titleBounds.width - 8) < 1);
+  assert(Math.abs(refreshBounds.y - titleBounds.y + (refreshBounds.height - titleBounds.height) / 2) < 1);
   await verifyBriefWrapping();
   await page.setViewportSize({ width: 376, height: 480 });
   assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());
@@ -10750,6 +10758,7 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   await poll(() => pending);
   await board.getByRole("status").getByText("Switching workspace…", { exact: true }).waitFor();
   assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).isVisible(), false);
+  assert.equal(await board.getByRole("button", { name: "Refresh board", exact: true }).isVisible(), false);
   await selector.selectOption(next.id);
   const scope = board.locator("#board-workspace");
   await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, next.name);
