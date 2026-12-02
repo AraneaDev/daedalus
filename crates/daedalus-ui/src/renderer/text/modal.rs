@@ -694,11 +694,13 @@ impl TextRenderer {
         if cm.is_dirty {
             let warn_rect = close_modal_dirty_banner_rect(modal, dpi);
             self.push_modal_line(ChromeLineSpec {
-                text: if metrics.compact {
-                    "Uncommitted changes"
-                } else {
-                    "Worktree has uncommitted changes"
-                },
+                text: state
+                    .close_workspace_feedback()
+                    .unwrap_or(if metrics.compact {
+                        "Uncommitted changes"
+                    } else {
+                        "Worktree has uncommitted changes"
+                    }),
                 left: warn_rect.x + 10.0 * s,
                 top: warn_rect.y + (warn_rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
                 max_w: (warn_rect.width - 20.0 * s).max(1.0),
@@ -816,6 +818,8 @@ impl TextRenderer {
         self.modal_icon_button(
             if cm.submitting {
                 "Closing…"
+            } else if state.connection != crate::state::ConnectionState::Connected {
+                "Reconnect to close"
             } else if metrics.compact {
                 "Close"
             } else {

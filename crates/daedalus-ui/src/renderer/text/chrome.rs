@@ -1093,6 +1093,50 @@ mod tests {
     }
 
     #[test]
+    fn workspace_toast_text_cannot_overlap_settings_on_wide_or_compact_layouts() {
+        use crate::layout::{LayoutInput, compute_layout};
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            1200,
+            800,
+            1.,
+            14.,
+            None,
+        );
+        let (mut state, _) = make_state_with_agent_row();
+        state.connection = crate::state::ConnectionState::Connected;
+        state.show_toast("Background workspace notice", true);
+        let theme = Theme::dark();
+        for width in [320., 1200.] {
+            let layout = compute_layout(&LayoutInput {
+                window_w: width,
+                window_h: 600.,
+                scale_factor: 1.,
+                cell_w: 8.,
+                cell_h: 19.,
+                sidebar_override: None,
+                has_top_banner: true,
+                zoomed: width < 500.,
+                focused_role: state.focused_role,
+                runner_has_failure: false,
+            });
+            state.settings.open = true;
+            renderer.modal_items.clear();
+            renderer.build_banner_text(&state, &layout, &theme);
+            assert!(renderer.modal_items.is_empty());
+            state.settings.open = false;
+            renderer.build_banner_text(&state, &layout, &theme);
+            assert_eq!(
+                renderer.modal_items[0].buffer.lines[0].text(),
+                "Background workspace notice"
+            );
+        }
+    }
+
+    #[test]
     fn narrow_persistence_notice_wraps_full_warning_separately_from_error() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(

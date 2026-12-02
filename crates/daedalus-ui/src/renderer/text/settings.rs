@@ -733,6 +733,7 @@ impl TextRenderer {
         } else if dialog.status_feedback().is_some()
             || dialog.preset_launch_feedback().is_some()
             || dialog.widget_recovery_hint().is_some()
+            || dialog.widget_save_feedback().is_some()
         {
             dialog.hint()
         } else if dialog.error.is_none() && state.widget_action_in_view() {

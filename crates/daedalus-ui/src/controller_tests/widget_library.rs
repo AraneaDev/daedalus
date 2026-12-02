@@ -171,6 +171,11 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
                 repo_baseline: None,
             }),
         );
+        assert_eq!(
+            w.app.state.settings.widget_save_feedback(),
+            Some("Widget saved. Your newer edits are still in this draft.")
+        );
+        assert!(w.app.state.toast.is_none());
         w.commands.try_iter().for_each(drop);
         if existing {
             assert_eq!(

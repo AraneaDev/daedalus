@@ -68,9 +68,10 @@ impl DaedalusApp {
     }
 
     pub(super) fn has_top_banner(&self) -> bool {
-        self.state.connection != ConnectionState::Connected
-            || self.state.toast.is_some()
-            || (!self.state.has_input_overlay() && self.state.widget_action_in_view())
+        self.state.workspace_banner_allowed()
+            && (self.state.connection != ConnectionState::Connected
+                || self.state.toast.is_some()
+                || (!self.state.has_input_overlay() && self.state.widget_action_in_view()))
     }
 
     fn persistence_notice(&self, bounds: Rect, scale: f32) -> Option<Rect> {

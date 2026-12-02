@@ -172,6 +172,17 @@ impl SettingsDialog {
         }
     }
 
+    pub fn widget_save_feedback(&self) -> Option<&'static str> {
+        self.widget_editor_page()
+            .filter(|_| {
+                self.custom
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.newer_edits_retained)
+            })
+            .map(|_| "Widget saved. Your newer edits are still in this draft.")
+    }
+
     pub fn widget_recovery_hint(&self) -> Option<&'static str> {
         if !self.is_custom_page() || !self.custom.widget_draft_conflicted() {
             return None;

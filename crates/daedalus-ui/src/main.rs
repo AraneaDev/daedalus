@@ -332,14 +332,7 @@ impl DaedalusApp {
     }
 
     fn expire_toast_if_due(&mut self, now: Instant) {
-        let expired = self
-            .state
-            .toast
-            .as_ref()
-            .is_some_and(|(_, _, created_at)| now.duration_since(*created_at) >= TOAST_TTL);
-        if expired {
-            self.state.toast = None;
-            self.state.toast_widget_level = None;
+        if self.state.update_workspace_toast(now, TOAST_TTL) {
             self.request_redraw();
         }
     }

@@ -595,7 +595,8 @@ impl SettingsDialog {
             if self.is_saving() || self.error.is_some() || self.widget_recovery_hint().is_some() {
                 Some(self.hint())
             } else {
-                self.preset_launch_feedback().map(|(message, _)| message)
+                self.widget_save_feedback()
+                    .or_else(|| self.preset_launch_feedback().map(|(message, _)| message))
             };
         if let Some(message) = feedback {
             description.push(' ');
@@ -633,6 +634,8 @@ impl SettingsDialog {
             self.preset_launch_feedback()
                 .filter(|(_, failed)| *failed || !self.select_all || !self.field_has_text())
         }) {
+            message
+        } else if let Some(message) = self.widget_save_feedback() {
             message
         } else if self.is_custom_page() && self.custom.is_reviewing_import() {
             "Reviewing workspace configuration…"

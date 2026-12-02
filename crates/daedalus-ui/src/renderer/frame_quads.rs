@@ -330,21 +330,16 @@ pub(super) fn collect_prepared_quads(
 
     let base_quad_count = quads.len() as u32;
 
-    if let Some(banner) = layout.banner {
-        let (fill, message) = banner_appearance(state, theme);
-        push_control(
-            &mut quads,
-            banner,
-            fill,
-            message
-                .filter(|(text, _)| {
-                    text != crate::state::WIDGET_ACTION_PROGRESS
-                        && state.toast_widget_level.is_none()
-                })
-                .map_or(theme.border_unfocused, |(_, color)| color),
-            border_w,
-            5. * s,
-        );
+    if let Some(banner) = layout.banner
+        && let (fill, Some((text, color))) = banner_appearance(state, theme)
+    {
+        let border =
+            if text != crate::state::WIDGET_ACTION_PROGRESS && state.toast_widget_level.is_none() {
+                color
+            } else {
+                theme.border_unfocused
+            };
+        push_control(&mut quads, banner, fill, border, border_w, 5. * s);
     }
 
     collect_overlay_quads(

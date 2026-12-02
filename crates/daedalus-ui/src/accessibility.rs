@@ -297,6 +297,9 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
         if modal.is_dirty {
             detail.push("Worktree has uncommitted changes".to_owned());
         }
+        if let Some(feedback) = state.close_workspace_feedback() {
+            detail.push(feedback.into());
+        }
         detail.push(if modal.submitting {
             "Closing workspace.".to_owned()
         } else {
@@ -441,7 +444,10 @@ pub(super) fn workbench_tree_with_layout(
         status_text.push_str(". ");
         status_text.push_str(message);
     }
-    if let Some((message, _, _)) = &state.toast {
+    if state.workspace_banner_allowed()
+        && let Some((message, error, _)) = &state.toast
+        && (state.connection == ConnectionState::Connected || *error)
+    {
         status_text.push_str(". ");
         status_text.push_str(message);
     }

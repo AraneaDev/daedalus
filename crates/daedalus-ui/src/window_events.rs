@@ -390,6 +390,8 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 .received(token, Err("Daemon unavailable.".into()));
         }
 
+        let now = Instant::now();
+        self.expire_toast_if_due(now);
         let overlay = self.state.active_overlay();
         let layout =
             if self.accessibility_active && matches!(overlay, None | Some(ActiveOverlay::Search)) {
@@ -431,16 +433,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 });
             }
         }
-        let now = Instant::now();
-        self.expire_toast_if_due(now);
         self.flush_due_resizes(false);
         self.retry_due_snapshots(now);
 
-        let toast_deadline = self
-            .state
-            .toast
-            .as_ref()
-            .map(|(_, _, created_at)| *created_at + TOAST_TTL);
+        let toast_deadline = self.state.workspace_toast_deadline(TOAST_TTL);
 
         let next_deadline = match (self.pending_resize_flush_at, toast_deadline) {
             (Some(a), Some(b)) => Some(a.min(b)),

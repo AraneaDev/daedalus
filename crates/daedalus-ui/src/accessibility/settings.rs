@@ -102,6 +102,11 @@ pub(super) fn fields(
     } else if let Some((message, failed)) = settings
         .status_feedback()
         .or_else(|| settings.preset_launch_feedback())
+        .or_else(|| {
+            settings
+                .widget_save_feedback()
+                .map(|feedback| (feedback, false))
+        })
     {
         let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
         status.set_live(if failed {

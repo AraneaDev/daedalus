@@ -297,19 +297,13 @@ impl DaedalusApp {
                 }
                 let editor = &mut self.state.settings.custom;
                 match editor.finish_widget_save(token, &accepted) {
-                    Some(WidgetSaveOutcome::Retained) => {
-                        self.show_toast(
-                            "Widget saved. Your newer edits are still in this draft.",
-                            false,
-                        );
-                    }
                     Some(WidgetSaveOutcome::Closed(Some(index))) => {
                         self.state
                             .settings
                             .set_focus(daedalus_ui::settings::Control::SelectWidget(index));
                     }
                     Some(WidgetSaveOutcome::Changed) => self.show_widget_save_error(changed),
-                    Some(WidgetSaveOutcome::Closed(None)) | None => {}
+                    Some(WidgetSaveOutcome::Retained | WidgetSaveOutcome::Closed(None)) | None => {}
                 }
                 return;
             }

@@ -375,6 +375,7 @@ impl WidgetEditor {
             .iter()
             .find(|widget| widget.id == draft.widget.id)?;
         let token = uuid::Uuid::new_v4();
+        draft.newer_edits_retained = false;
         draft.pending_save = Some(PendingWidgetSave {
             token,
             widget: widget.clone(),
@@ -430,6 +431,7 @@ impl WidgetEditor {
         draft.widget.definition = pending.widget.definition;
         self.selection = WidgetSelection::Selected(draft.widget.id.clone());
         if has_newer_edits {
+            draft.newer_edits_retained = true;
             Some(WidgetSaveOutcome::Retained)
         } else {
             self.draft = None;

@@ -348,6 +348,9 @@ fn status_dot_color(status: PaneStatus, theme: &Theme) -> Rgba {
 }
 
 pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Option<(String, Rgba)>) {
+    if !state.workspace_banner_allowed() {
+        return (theme.bg_header, None);
+    }
     let message = if state.connection != ConnectionState::Connected {
         if let Some((msg, true, _)) = &state.toast {
             Some((msg.clone(), theme.status_err))

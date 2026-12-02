@@ -7,7 +7,7 @@ use daedalus_ui::{
     bridge::{PresetLaunchResult, SettingsPresetLaunch, UiCommand, WorkbenchOperation},
     project_setups::SetupMigration,
     settings::{Control, SettingsAction},
-    state::{AgentPreset, ConnectionState, WorkspaceView},
+    state::{ActiveOverlay, AgentPreset, ConnectionState, WorkspaceView},
 };
 use uuid::Uuid;
 use winit::keyboard::Key;
@@ -660,7 +660,14 @@ impl DaedalusApp {
         match self.read_clipboard_text() {
             Ok(text) => Some(text),
             Err(err) => {
-                self.show_toast(err, true);
+                match self.state.active_overlay() {
+                    Some(ActiveOverlay::Settings) => self.state.settings.error = Some(err),
+                    Some(ActiveOverlay::WorkspaceForm) => {
+                        self.state.workspace_form.error = Some(err)
+                    }
+                    Some(ActiveOverlay::SetupReview) => self.state.setup_review.feedback = err,
+                    _ => self.show_toast(err, true),
+                }
                 None
             }
         }

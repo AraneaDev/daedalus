@@ -226,6 +226,7 @@ pub struct AppState {
     pub spawning_workspaces: HashSet<WorkspaceId>,
     pub toast: Option<(String, bool, Instant)>,
     pub toast_widget_level: Option<daedalus_proto::StatusLevel>,
+    toast_paused_at: Option<Instant>,
     pub pending_widget_action: Option<(WorkspaceId, crate::bridge::WorkbenchOperation)>,
 }
 
@@ -328,6 +329,7 @@ impl AppState {
             spawning_workspaces: HashSet::new(),
             toast: None,
             toast_widget_level: None,
+            toast_paused_at: None,
             pending_widget_action: None,
         }
     }
@@ -1178,9 +1180,60 @@ impl AppState {
             .is_some_and(|pane| pane.summary.has_failure_trace)
     }
 
+    pub fn workspace_banner_allowed(&self) -> bool {
+        matches!(self.active_overlay(), None | Some(ActiveOverlay::Search))
+    }
+
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
-        self.toast = Some((message.into(), is_error, Instant::now()));
+        let now = Instant::now();
+        self.toast = Some((message.into(), is_error, now));
+        self.toast_paused_at = (!self.workspace_banner_allowed()).then_some(now);
         self.toast_widget_level = None;
+    }
+
+    pub fn update_workspace_toast(&mut self, now: Instant, ttl: std::time::Duration) -> bool {
+        let visible = self.workspace_banner_allowed();
+        let Some((_, _, created_at)) = self.toast.as_mut() else {
+            self.toast_paused_at = None;
+            return false;
+        };
+        if !visible {
+            self.toast_paused_at.get_or_insert(now);
+            return false;
+        }
+        let resumed = if let Some(paused_at) = self.toast_paused_at.take() {
+            *created_at += now.saturating_duration_since(paused_at);
+            true
+        } else {
+            false
+        };
+        if now.saturating_duration_since(*created_at) >= ttl {
+            self.toast = None;
+            self.toast_widget_level = None;
+            return true;
+        }
+        resumed
+    }
+
+    pub fn workspace_toast_deadline(&self, ttl: std::time::Duration) -> Option<Instant> {
+        if self.workspace_banner_allowed() {
+            self.toast
+                .as_ref()
+                .map(|(_, _, created_at)| *created_at + ttl)
+        } else {
+            None
+        }
+    }
+
+    pub fn close_workspace_feedback(&self) -> Option<&'static str> {
+        let close = &self.close_modal;
+        if self.connection != ConnectionState::Connected {
+            Some("Reconnect before closing this workspace")
+        } else if close.is_dirty && close.remove_worktree && !close.force_remove_worktree {
+            Some("Confirm removal of uncommitted changes")
+        } else {
+            None
+        }
     }
 
     pub fn show_widget_outcome(&mut self, result: &daedalus_proto::workbench::WidgetResult) {

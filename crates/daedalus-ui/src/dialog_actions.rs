@@ -111,10 +111,7 @@ impl DaedalusApp {
             return;
         }
         if self.state.connection != ConnectionState::Connected {
-            self.show_toast(
-                "Reconnect to the daemon before closing this workspace.",
-                true,
-            );
+            self.request_redraw();
             return;
         }
         let Some(workspace) = self.state.workspaces.iter().find(|ws| ws.id == id) else {
@@ -129,10 +126,7 @@ impl DaedalusApp {
             self.state
                 .close_modal
                 .focus_control(daedalus_ui::state::CloseWorkspaceControl::Force, true);
-            self.show_toast(
-                "Confirm removal of the worktree with local changes before closing.",
-                true,
-            );
+            self.request_redraw();
             return;
         }
         let compose_down = self.state.close_modal.compose_down

@@ -1350,6 +1350,30 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
 }
 
 #[test]
+fn workspace_toast_waits_for_a_dialog_to_close_and_then_expires() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.state.settings.begin(vec![]);
+    w.app.state.show_toast("Background workspace notice", true);
+    let received = w.app.state.toast.as_ref().unwrap().2;
+    assert!(
+        !w.app.has_top_banner(),
+        "the workspace banner must stay behind the dialog"
+    );
+    w.app.expire_toast_if_due(received + TOAST_TTL);
+    assert!(
+        w.app.state.toast.is_some(),
+        "an obscured toast must not expire unseen"
+    );
+    w.app.state.settings.open = false;
+    let visible = received + TOAST_TTL;
+    w.app.expire_toast_if_due(visible);
+    assert!(w.app.has_top_banner());
+    w.app.expire_toast_if_due(visible + TOAST_TTL);
+    assert!(!w.app.has_top_banner());
+}
+
+#[test]
 fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visible() {
     let mut w = Workbench::new();
     w.app.handle_ui_action(UiAction::WorkspaceSettings);
@@ -1395,7 +1419,11 @@ fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visi
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     w.app.handle_daemon_event(UiEvent::Disconnected);
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("Reconnect"));
+    assert_eq!(
+        w.app.state.close_workspace_feedback(),
+        Some("Reconnect before closing this workspace")
+    );
+    assert!(w.app.state.toast.is_none());
     assert!(w.idle());
     w.app
         .handle_daemon_event(UiEvent::WorkspaceCloseFailed(vec![ws]));

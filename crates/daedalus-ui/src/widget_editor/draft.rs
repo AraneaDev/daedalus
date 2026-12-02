@@ -28,6 +28,7 @@ impl std::fmt::Display for AppearanceInputError {
 #[derive(Clone, Debug)]
 pub struct WidgetDraft {
     pub(super) pending_save: Option<PendingWidgetSave>,
+    pub(crate) newer_edits_retained: bool,
     pub(super) revision: u64,
     pub existing: bool,
     pub widget: WidgetInstance,
@@ -67,6 +68,7 @@ impl WidgetDraft {
     ) -> Self {
         let mut draft = Self {
             pending_save: None,
+            newer_edits_retained: false,
             revision,
             existing,
             widget,
