@@ -452,6 +452,58 @@ fn search_frame_displays_query_case_and_received_empty_result() {
 }
 
 #[test]
+fn runner_dialog_scrolls_through_a_single_long_output_line() {
+    let mut frame = Frame::new();
+    let prefix = "step 🚀 ".repeat(180);
+    let output = format!("{prefix}FINAL_MARKER");
+    frame.state.settings.open_runner_failure(
+        frame.state.active_workspace_id.unwrap(),
+        daedalus_proto::FailureTrace {
+            pane_id: frame.state.focused_pane_id().unwrap(),
+            exit_code: 9,
+            command: None,
+            cwd: None,
+            output: output.clone(),
+            captured_at_ms: 7,
+            git_branch: None,
+            git_diff_stat: None,
+        },
+    );
+    let (width, height) = (420., 360.);
+    let actions = |settings: &crate::settings::SettingsDialog| {
+        let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
+        assert!(
+            layout.scrollbar.is_some(),
+            "a single line may exceed the viewport"
+        );
+        layout
+            .controls
+            .into_iter()
+            .filter(|(control, _)| matches!(control, Control::Cancel | Control::ForwardOutput))
+            .collect::<Vec<_>>()
+    };
+    let before = actions(&frame.state.settings);
+    assert!(frame.state.settings.scroll_output_key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::End),
+        width,
+        height,
+        1.
+    ));
+    assert_eq!(frame.state.settings.focus, Control::Cancel);
+    assert_eq!(actions(&frame.state.settings), before);
+    frame.labels(width, height);
+    assert!(
+        frame
+            .renderer
+            .modal_items
+            .iter()
+            .any(|item| item.buffer.layout_runs().any(|run| {
+                run.text == output && run.glyphs.iter().any(|glyph| glyph.start >= prefix.len())
+            }))
+    );
+}
+
+#[test]
 fn runner_output_groups_metadata_and_output_in_compact_rows() {
     let mut frame = Frame::new();
     frame.state.settings.open_runner_failure(
@@ -1966,6 +2018,33 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
             ("More widgets", primary),
         ],
     );
+
+    let prefix = "directory/".repeat(220);
+    let path = format!("{prefix}config.toml");
+    frame
+        .state
+        .settings
+        .custom
+        .preview
+        .as_mut()
+        .unwrap()
+        .details = vec![("Path".into(), path.clone())];
+    let (width, height) = (600., 700.);
+    let modal = frame.labels(width, height);
+    assert!(modal.iter().any(|label| label == "Path"));
+    assert!(frame.state.settings.scroll_output_key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::End),
+        width,
+        height,
+        1.,
+    ));
+    let modal = frame.labels(width, height);
+    assert!(!modal.iter().any(|label| label == "Path"));
+    assert!(frame.renderer.modal_items.iter().any(|item| {
+        item.buffer.layout_runs().any(|run| {
+            run.text == path && run.glyphs.iter().any(|glyph| glyph.start >= prefix.len())
+        })
+    }));
 }
 
 #[test]

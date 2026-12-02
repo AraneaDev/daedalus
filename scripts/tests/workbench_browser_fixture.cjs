@@ -8798,7 +8798,7 @@ test("pinned widget errors and a successful retry use notices while retaining fo
 });
 
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
-  const { page, calls, state } = await start(t);
+  const { page, calls, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
   state.library.templates = [{
     id: "health", name: "Team health", definition: {
       sources: [], rules: [],
@@ -8856,7 +8856,8 @@ test("template instantiation keeps the reference and separates displayed and oth
   const text = await pinned.textContent();
   assert(text.indexOf("First element") < text.indexOf("Show result"));
   assert(text.indexOf("Show result") < text.indexOf("Last element"));
-  const patch = "diff --git a/checks.txt b/checks.txt\n\n- pending\n+ verified\n+" + "a".repeat(300);
+  const patch = "diff --git a/service.py b/service.py\n\n- pending\n+ verified\n+# " +
+    "Verify the readiness endpoint and check the response status. ".repeat(22) + "End of check.";
   await page.route("**/api/v2/actions/widget.activate", async (route) => {
     const response = await route.fetch();
     const payload = await response.json();
@@ -8885,10 +8886,21 @@ test("template instantiation keeps the reference and separates displayed and oth
   } }));
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   assert(!(await originalAction.evaluate((node) => node.isConnected)));
-  await page.setViewportSize({ width: 320, height: 190 });
   const closeOutput = result.getByRole("button", { name: "Close", exact: true });
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 640, height: 480 });
+    await closeOutput.press("End");
+    await page.screenshot({ path: join(capture, "browser-widget-output-scroll.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 190 });
+  const outputBody = result.locator(".tool-output-content");
+  await closeOutput.press("End");
+  assert(await outputBody.evaluate((body) => body.scrollHeight - body.clientHeight - body.scrollTop < 1));
+  await closeOutput.press("Home");
+  assert.equal(await outputBody.evaluate((body) => body.scrollTop), 0);
   await closeOutput.press("PageDown");
-  assert(await result.locator(".tool-output-content").evaluate((body) => body.scrollTop > 0));
+  assert(await outputBody.evaluate((body) => body.scrollTop > 0));
   assert(await closeOutput.evaluate((node) => node === document.activeElement));
   await result.getByRole("button", { name: "Close", exact: true }).click();
   await page.waitForFunction(() => {

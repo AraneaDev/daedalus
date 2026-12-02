@@ -4,7 +4,10 @@ use super::{
 };
 use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::settings::{Control, OutputRow};
+use crate::settings::{
+    Control, OUTPUT_CAPTION_FONT, OUTPUT_CODE_FONT, OUTPUT_INSET, OUTPUT_ROW, OUTPUT_VALUE_FONT,
+    OutputRow, output_caption_width, wrapped_lines,
+};
 
 fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
     Some(match control {
@@ -62,32 +65,37 @@ impl TextRenderer {
         };
         let glyph_width =
             self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
-        let mut line = |text: &str, rect: Rect, size: f32, color, monospace, centered| {
-            let inset = 11.0 * scale;
-            let spec = ChromeLineSpec {
-                text,
-                left: rect.x + inset,
-                top: rect.y + (rect.height - size * 1.4 * scale) * 0.5,
-                max_w: (rect.width - 2.0 * inset).max(1.0),
-                bounds: rect,
-                font_size_logical: size * scale / dpi,
-                line_height_logical: size * 1.4 * scale / dpi,
-                color,
-                bold: false,
-            };
-            if monospace {
-                if let Some(item) =
-                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
-                {
-                    self.modal_items.push(item);
+        let line =
+            |renderer: &mut Self, text: &str, rect: Rect, size: f32, color, monospace, centered| {
+                let inset = 11.0 * scale;
+                let spec = ChromeLineSpec {
+                    text,
+                    left: rect.x + inset,
+                    top: rect.y + (rect.height - size * 1.4 * scale) * 0.5,
+                    max_w: (rect.width - 2.0 * inset).max(1.0),
+                    bounds: rect,
+                    font_size_logical: size * scale / dpi,
+                    line_height_logical: size * 1.4 * scale / dpi,
+                    color,
+                    bold: false,
+                };
+                if monospace {
+                    if let Some(item) = renderer.build_chrome_text_in_family(
+                        spec,
+                        false,
+                        false,
+                        glyphon::Family::Monospace,
+                    ) {
+                        renderer.modal_items.push(item);
+                    }
+                } else if centered {
+                    renderer.push_modal_button(spec);
+                } else {
+                    renderer.push_modal_line(spec);
                 }
-            } else if centered {
-                self.push_modal_button(spec);
-            } else {
-                self.push_modal_line(spec);
-            }
-        };
+            };
         line(
+            self,
             dialog.dialog_title(),
             Rect {
                 x: title.x + title_indent,
@@ -129,6 +137,7 @@ impl TextRenderer {
             0.
         };
         line(
+            self,
             &dialog.heading(),
             Rect {
                 x: section.x + status_inset,
@@ -150,6 +159,7 @@ impl TextRenderer {
         );
         if !position.is_empty() {
             line(
+                self,
                 &position,
                 Rect {
                     x: section.right() - count_width,
@@ -185,6 +195,7 @@ impl TextRenderer {
             .map_or_else(|| dialog.guidance(), |status| [status, ""]);
         for (index, message) in guidance.into_iter().enumerate() {
             line(
+                self,
                 if index == 0 {
                     diagnostic_hint.as_deref().unwrap_or(message)
                 } else {
@@ -206,6 +217,7 @@ impl TextRenderer {
         for group in &layout.pane_widget_groups {
             if let Some(heading) = group.heading {
                 line(
+                    self,
                     group.group.label(),
                     heading,
                     CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -220,6 +232,7 @@ impl TextRenderer {
             .and_then(|preview| dialog.appearance_sample(preview, scale));
         if let Some(sample) = &appearance_sample {
             line(
+                self,
                 "Appearance preview",
                 sample.label,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -249,6 +262,7 @@ impl TextRenderer {
                 let square = modal_choice_box(r, scale);
                 if checked {
                     line(
+                        self,
                         "✓",
                         Rect::new(
                             square.x - 11. * scale,
@@ -269,6 +283,7 @@ impl TextRenderer {
                     theme.text_muted
                 };
                 line(
+                    self,
                     &dialog.label(c),
                     Rect::new(r.x + inset, r.y, r.width - inset, r.height),
                     CHROME_FONT_SIZE_LOGICAL,
@@ -294,40 +309,82 @@ impl TextRenderer {
             }
             if let Control::CustomDetail(index) = c
                 && let Some(row) = dialog.output_row(index)
+                && let Some(reading) = layout
+                    .output_readings
+                    .iter()
+                    .find(|reading| reading.control == c)
             {
+                use glyphon::Family;
+                let paint = |renderer: &mut Self, text, rect: Rect, font, color, family| {
+                    let width = rect.width - 2. * OUTPUT_INSET * scale;
+                    if reading.first_line > 0
+                        && reading.first_line
+                            >= wrapped_lines(
+                                text,
+                                width,
+                                font * scale,
+                                OUTPUT_ROW * scale,
+                                family == Family::Monospace,
+                            )
+                    {
+                        return;
+                    }
+                    renderer.push_modal_wrapped_text(
+                        ChromeLineSpec {
+                            text,
+                            left: rect.x + OUTPUT_INSET * scale,
+                            top: rect.y,
+                            max_w: width,
+                            bounds: rect,
+                            font_size_logical: font * scale / dpi,
+                            line_height_logical: OUTPUT_ROW * scale / dpi,
+                            color,
+                            bold: false,
+                        },
+                        family,
+                        reading.first_line,
+                    );
+                };
                 match row {
                     OutputRow::Metadata(caption, value) => {
-                        let width = (152. * scale).min(r.width * 0.42);
-                        line(
+                        let width = output_caption_width(r.width, scale);
+                        paint(
+                            self,
                             caption,
                             Rect { width, ..r },
-                            CHROME_SUB_FONT_SIZE_LOGICAL,
+                            OUTPUT_CAPTION_FONT,
                             theme.text_muted,
-                            false,
-                            false,
+                            Family::SansSerif,
                         );
-                        line(
+                        paint(
+                            self,
                             value,
                             Rect {
                                 x: r.x + width,
                                 width: r.width - width,
                                 ..r
                             },
-                            CHROME_FONT_SIZE_LOGICAL,
+                            OUTPUT_VALUE_FONT,
                             theme.text_primary,
-                            false,
-                            false,
+                            Family::SansSerif,
                         );
                     }
-                    OutputRow::Heading(title) => line(
+                    OutputRow::Heading(title) => paint(
+                        self,
                         title,
                         r,
-                        CHROME_FONT_SIZE_LOGICAL,
+                        OUTPUT_VALUE_FONT,
                         theme.text_primary,
-                        false,
-                        false,
+                        Family::SansSerif,
                     ),
-                    OutputRow::Code(text) => line(text, r, 13., theme.text_primary, true, false),
+                    OutputRow::Code(text) => paint(
+                        self,
+                        text,
+                        r,
+                        OUTPUT_CODE_FONT,
+                        theme.text_primary,
+                        Family::Monospace,
+                    ),
                 }
                 continue;
             }
@@ -359,6 +416,7 @@ impl TextRenderer {
                     theme.text_muted,
                 ));
                 line(
+                    self,
                     title,
                     Rect::new(r.x + indent, r.y, r.width - indent, r.height),
                     CHROME_FONT_SIZE_LOGICAL,
@@ -388,6 +446,7 @@ impl TextRenderer {
                     continue;
                 }
                 line(
+                    self,
                     &dialog.label(c),
                     Rect::new(r.x + indent, r.y, r.width - indent, r.height),
                     CHROME_FONT_SIZE_LOGICAL,
@@ -402,6 +461,7 @@ impl TextRenderer {
                 if c == Control::CustomDefinition {
                     let caption_height = crate::settings::DEFINITION_CAPTION_HEIGHT * scale;
                     line(
+                        self,
                         &caption,
                         Rect::new(r.x, r.y, r.width, caption_height),
                         CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -416,6 +476,7 @@ impl TextRenderer {
                         .enumerate()
                     {
                         line(
+                            self,
                             &text,
                             Rect::new(
                                 r.x,
@@ -461,6 +522,7 @@ impl TextRenderer {
                 let columns = ((value.width - 22.0 * scale) / glyph_width).max(1.0) as usize;
                 if matches!(c, Control::Argument(_)) {
                     line(
+                        self,
                         &caption,
                         stacked_caption.unwrap_or(Rect::new(
                             r.x,
@@ -479,6 +541,7 @@ impl TextRenderer {
                         .enumerate()
                     {
                         line(
+                            self,
                             &text,
                             Rect::new(
                                 value.x,
@@ -504,6 +567,7 @@ impl TextRenderer {
                     _ => &caption,
                 };
                 line(
+                    self,
                     visible_caption,
                     stacked_caption.unwrap_or(Rect::new(r.x, r.y, caption_width, r.height)),
                     CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -512,6 +576,7 @@ impl TextRenderer {
                     false,
                 );
                 line(
+                    self,
                     value_text,
                     value,
                     CHROME_FONT_SIZE_LOGICAL,
@@ -619,6 +684,7 @@ impl TextRenderer {
                     value
                 };
                 line(
+                    self,
                     pane_caption.unwrap_or(caption),
                     stacked_caption.unwrap_or(Rect {
                         width: caption_width,
@@ -641,6 +707,7 @@ impl TextRenderer {
                     value
                 };
                 line(
+                    self,
                     value,
                     Rect::new(r.x + caption_width, r.y, value_width, r.height),
                     CHROME_FONT_SIZE_LOGICAL,
@@ -652,6 +719,7 @@ impl TextRenderer {
             }
             if picker.is_some() {
                 line(
+                    self,
                     &label,
                     Rect {
                         width: r.width - arrow_space,
@@ -674,6 +742,7 @@ impl TextRenderer {
                 }
                 let inset = 21. * scale;
                 line(
+                    self,
                     &label,
                     Rect::new(r.x + inset, r.y, r.width - inset, r.height),
                     super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
@@ -694,6 +763,7 @@ impl TextRenderer {
                     color,
                 ));
                 line(
+                    self,
                     &label,
                     Rect::new(r.x + inset, r.y, r.width - inset, r.height),
                     super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
@@ -777,6 +847,7 @@ impl TextRenderer {
                 continue;
             }
             line(
+                self,
                 &label,
                 r,
                 if read_only {
@@ -817,6 +888,7 @@ impl TextRenderer {
         };
         if !hint.is_empty() {
             line(
+                self,
                 hint,
                 layout.hint,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
@@ -879,8 +951,8 @@ impl TextRenderer {
             let first_line = reading
                 .first_line
                 .saturating_sub(usize::from(caption.is_some()));
-            if value_rect.height > 0.
-                && let Some(item) = self.build_chrome_text_with(
+            if value_rect.height > 0. {
+                self.push_modal_wrapped_text(
                     ChromeLineSpec {
                         text: &value,
                         left: value_rect.x + REPORT_INSET * scale,
@@ -892,19 +964,9 @@ impl TextRenderer {
                         color: theme.text_primary,
                         bold: false,
                     },
-                    false,
-                    true,
                     glyphon::Family::SansSerif,
-                    |buffer, attrs, shaping| {
-                        use glyphon::cosmic_text::{Ellipsize, Scroll};
-                        buffer.set_text(&value, attrs, shaping, None);
-                        buffer.set_ellipsize(Ellipsize::None);
-                        let line_height = buffer.metrics().line_height;
-                        buffer.set_scroll(Scroll::new(0, first_line as f32 * line_height, 0.));
-                    },
-                )
-            {
-                self.modal_items.push(item);
+                    first_line,
+                );
             }
         }
         if let Some(icon) = section_icon {
@@ -985,6 +1047,25 @@ impl TextRenderer {
             } else {
                 self.modal_icon_button(&dialog.label(control), rect, icon, scale, color);
             }
+        }
+    }
+
+    fn push_modal_wrapped_text(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        family: glyphon::Family<'_>,
+        first_line: usize,
+    ) {
+        use glyphon::cosmic_text::{Ellipsize, Scroll};
+        if let Some(item) =
+            self.build_chrome_text_with(spec, false, true, family, |buffer, attrs, shaping| {
+                buffer.set_text(spec.text, attrs, shaping, None);
+                buffer.set_ellipsize(Ellipsize::None);
+                let height = buffer.metrics().line_height;
+                buffer.set_scroll(Scroll::new(0, first_line as f32 * height, 0.));
+            })
+        {
+            self.modal_items.push(item);
         }
     }
 

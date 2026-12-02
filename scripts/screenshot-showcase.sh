@@ -466,6 +466,20 @@ capture widget-action-pending 1920x1080+0+0
 kill -CONT "$daemon_pid"
 settings_control "Connected. Running widget action…" hidden
 settings_control "Widget output" dismiss-if-open
+cp service.py "$scratch/service.py"
+python3 - <<'PY_OUTPUT'
+from pathlib import Path
+
+with Path("service.py").open("a") as service:
+    service.write("\n# " + "Verify the readiness endpoint and check the response status. " * 22 + "End of check.\n")
+PY_OUTPUT
+settings_control "View diff" activate
+settings_control "Widget output"
+xdotool windowsize --sync "$window" 960 720
+xdotool key End
+capture widget-output-scroll 960x720+0+0
+settings_control "Widget output" dismiss-if-open
+mv "$scratch/service.py" service.py
 compact_width=1110
 xdotool windowsize --sync "$window" "$compact_width" "$height"
 capture compact-footer-widgets "${compact_width}x60+0+$((height - 60))"

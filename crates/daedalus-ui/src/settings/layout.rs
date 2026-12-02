@@ -1,5 +1,6 @@
 use super::{
-    ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, PaneWidgetGroup, SettingsDialog,
+    ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, OutputRow, PaneWidgetGroup,
+    SettingsDialog,
 };
 use crate::layout::{Rect, footer::WidgetFooterPreview};
 use daedalus_proto::StatusLevel;
@@ -24,7 +25,11 @@ const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
 const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
 const OUTPUT_HEADER: f32 = 44.;
-const OUTPUT_ROW: f32 = 22.;
+pub(crate) const OUTPUT_ROW: f32 = 22.;
+pub(crate) const OUTPUT_INSET: f32 = 11.;
+pub(crate) const OUTPUT_CODE_FONT: f32 = 13.;
+pub(crate) const OUTPUT_CAPTION_FONT: f32 = 12.;
+pub(crate) const OUTPUT_VALUE_FONT: f32 = 14.;
 const OUTPUT_FOOTER: f32 = 64.;
 const OUTPUT_GUIDANCE: f32 = 32.;
 pub(crate) const REPORT_FONT: f32 = 13.;
@@ -33,64 +38,103 @@ pub(crate) const REPORT_INSET: f32 = 11.;
 const REPORT_GAP: f32 = 6.;
 const SCROLL_GUTTER: f32 = 10.;
 
-struct ReportTextMeasure {
+type WrappedTextStyle = (u32, u32, u32, bool);
+
+struct WrappedTextMeasure {
     fonts: glyphon::FontSystem,
-    viewport: (f32, f32),
-    lines: HashMap<String, usize>,
+    lines: HashMap<WrappedTextStyle, HashMap<String, usize>>,
+    cached_lines: usize,
     cached_bytes: usize,
 }
 
 thread_local! {
-    static REPORT_TEXT: std::cell::RefCell<ReportTextMeasure> = std::cell::RefCell::new(ReportTextMeasure {
+    static WRAPPED_TEXT: std::cell::RefCell<WrappedTextMeasure> = std::cell::RefCell::new(WrappedTextMeasure {
         fonts: glyphon::FontSystem::new(),
-        viewport: (0., 0.),
         lines: Default::default(),
+        cached_lines: 0,
         cached_bytes: 0,
     });
 }
 
-fn report_lines(text: &str, width: f32, unit: f32, dpi: f32) -> usize {
+pub(crate) fn wrapped_lines(
+    text: &str,
+    width: f32,
+    font: f32,
+    line_height: f32,
+    monospace: bool,
+) -> usize {
     use glyphon::{Attrs, Buffer, Family, Metrics, Shaping, cosmic_text::Wrap};
 
-    let metrics = Metrics::new(
-        REPORT_FONT * unit / dpi * dpi,
-        REPORT_LINE * unit / dpi * dpi,
-    );
-    REPORT_TEXT.with_borrow_mut(|cache| {
-        let viewport = (width, metrics.font_size);
-        if cache.viewport != viewport {
-            cache.viewport = viewport;
-            cache.lines.clear();
-            cache.cached_bytes = 0;
-        }
-        if let Some(lines) = cache.lines.get(text) {
+    WRAPPED_TEXT.with_borrow_mut(|cache| {
+        let style = (
+            width.to_bits(),
+            font.to_bits(),
+            line_height.to_bits(),
+            monospace,
+        );
+        if let Some(lines) = cache.lines.get(&style).and_then(|lines| lines.get(text)) {
             return *lines;
         }
-        let mut buffer = Buffer::new(&mut cache.fonts, metrics);
+        let mut buffer = Buffer::new(&mut cache.fonts, Metrics::new(font, line_height));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(width.max(1.)), None);
-        buffer.set_text(
-            text,
-            &Attrs::new().family(Family::SansSerif),
-            Shaping::Advanced,
-            None,
-        );
+        let family = if monospace {
+            Family::Monospace
+        } else {
+            Family::SansSerif
+        };
+        buffer.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut cache.fonts, false);
         let lines = buffer.layout_runs().count().max(1);
         const CACHE_BYTES: usize = 1024 * 1024;
-        if cache.lines.len() == 65_536 || cache.cached_bytes + text.len() > CACHE_BYTES {
+        if cache.cached_lines == 65_536 || cache.cached_bytes + text.len() > CACHE_BYTES {
             cache.lines.clear();
+            cache.cached_lines = 0;
             cache.cached_bytes = 0;
         }
         if text.len() <= CACHE_BYTES {
-            cache.lines.insert(text.to_owned(), lines);
+            cache
+                .lines
+                .entry(style)
+                .or_default()
+                .insert(text.to_owned(), lines);
+            cache.cached_lines += 1;
             cache.cached_bytes += text.len();
         }
         lines
     })
 }
 
-pub(crate) struct ReportReadingViewport {
+pub(crate) fn output_caption_width(width: f32, unit: f32) -> f32 {
+    (152. * unit).min(width * 0.42)
+}
+
+fn output_line_count(row: OutputRow<'_>, width: f32, unit: f32) -> usize {
+    let count = |text, span, font, monospace| {
+        wrapped_lines(
+            text,
+            span - 2. * OUTPUT_INSET * unit,
+            font * unit,
+            OUTPUT_ROW * unit,
+            monospace,
+        )
+    };
+    match row {
+        OutputRow::Metadata(caption, value) => {
+            let caption_width = output_caption_width(width, unit);
+            count(caption, caption_width, OUTPUT_CAPTION_FONT, false).max(count(
+                value,
+                width - caption_width,
+                OUTPUT_VALUE_FONT,
+                false,
+            ))
+        }
+        OutputRow::Heading(text) => count(text, width, OUTPUT_VALUE_FONT, false),
+        OutputRow::Code(text) => count(text, width, OUTPUT_CODE_FONT, true),
+    }
+}
+
+pub(crate) struct ReadingViewport {
     pub control: Control,
     pub bounds: Rect,
     pub first_line: usize,
@@ -104,6 +148,7 @@ struct BodyRow<'a> {
 struct ReadingLines {
     first: usize,
     count: usize,
+    output: bool,
 }
 
 pub struct SettingsLayout {
@@ -117,7 +162,8 @@ pub struct SettingsLayout {
     pub rail: Option<Rect>,
     pub preview: Option<Rect>,
     pub live_widget_preview: Option<WidgetFooterPreview>,
-    pub(crate) report_readings: Vec<ReportReadingViewport>,
+    pub(crate) report_readings: Vec<ReadingViewport>,
+    pub(crate) output_readings: Vec<ReadingViewport>,
     pub scrollbar: Option<(Rect, Rect)>,
     pub controls: Vec<(Control, Rect)>,
     pub(crate) field_captions: Vec<(Control, Rect)>,
@@ -127,6 +173,29 @@ pub struct SettingsLayout {
     end_row: usize,
     scroll_offsets: Option<Vec<f32>>,
     last_report_row: Option<usize>,
+}
+
+fn push_reading_viewport(
+    readings: &mut Vec<ReadingViewport>,
+    controls: &mut Vec<(Control, Rect)>,
+    control: Control,
+    bounds: Rect,
+    first_line: usize,
+) {
+    if let Some(viewport) = readings
+        .last_mut()
+        .filter(|viewport| viewport.control == control)
+    {
+        viewport.bounds.height = bounds.bottom() - viewport.bounds.y;
+        controls.last_mut().unwrap().1 = viewport.bounds;
+    } else {
+        readings.push(ReadingViewport {
+            control,
+            bounds,
+            first_line,
+        });
+        controls.push((control, bounds));
+    }
 }
 
 impl SettingsLayout {
@@ -386,6 +455,7 @@ impl SettingsDialog {
             offsets.push(offsets.last().copied().unwrap_or_default() + extent);
         };
         let mut readings = self.widget_report_readings();
+        let mut output_rows = self.output_rows();
         for row in content {
             let caption_height = field_caption_height(row);
             if let [control] = row.as_slice()
@@ -393,8 +463,14 @@ impl SettingsDialog {
             {
                 let content_width = report_width - 2. * REPORT_INSET * unit;
                 let (caption, value) = readings.next().expect("reading for report row");
-                let lines =
-                    usize::from(caption.is_some()) + report_lines(&value, content_width, unit, dpi);
+                let lines = usize::from(caption.is_some())
+                    + wrapped_lines(
+                        &value,
+                        content_width,
+                        REPORT_FONT * unit,
+                        REPORT_LINE * unit,
+                        false,
+                    );
                 let extent = lines as f32 * REPORT_LINE + REPORT_GAP;
                 // Keep short readings together. Oversized readings contribute one
                 // scroll stop per shaped line but retain a single logical control.
@@ -404,6 +480,7 @@ impl SettingsDialog {
                         Some(ReadingLines {
                             first: 0,
                             count: lines,
+                            output: false,
                         }),
                         extent,
                     );
@@ -412,10 +489,31 @@ impl SettingsDialog {
                         let gap = if first + 1 == lines { REPORT_GAP } else { 0. };
                         push(
                             row.as_slice(),
-                            Some(ReadingLines { first, count: 1 }),
+                            Some(ReadingLines {
+                                first,
+                                count: 1,
+                                output: false,
+                            }),
                             REPORT_LINE + gap,
                         );
                     }
+                }
+                continue;
+            }
+            if inline_output
+                && matches!(row.as_slice(), [Control::CustomDetail(_)])
+                && let Some(output) = output_rows.next()
+            {
+                for first in 0..output_line_count(output, report_width, unit) {
+                    push(
+                        row.as_slice(),
+                        Some(ReadingLines {
+                            first,
+                            count: 1,
+                            output: true,
+                        }),
+                        OUTPUT_ROW,
+                    );
                 }
                 continue;
             }
@@ -423,7 +521,6 @@ impl SettingsDialog {
                 [Control::CustomDetail(0)] if live_widget_preview.is_some() => {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
-                [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap - caption_height)
@@ -547,27 +644,28 @@ impl SettingsDialog {
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut preview_visible = false;
         let mut field_captions = Vec::new();
-        let mut report_readings: Vec<ReportReadingViewport> = Vec::new();
+        let mut report_readings = Vec::new();
+        let mut output_readings = Vec::new();
         for (index, row) in body_rows.iter().enumerate().take(end_row).skip(first_row) {
             let row_top = top + (offsets[index] - offsets[first_row]) * unit;
             if let Some(lines) = &row.reading {
-                let control = row.controls[0];
-                let height = lines.count as f32 * REPORT_LINE * unit;
-                if let Some(viewport) = report_readings
-                    .last_mut()
-                    .filter(|viewport| viewport.control == control)
-                {
-                    viewport.bounds.height = row_top + height - viewport.bounds.y;
-                    controls.last_mut().unwrap().1 = viewport.bounds;
+                let (readings, pitch) = if lines.output {
+                    (&mut output_readings, OUTPUT_ROW)
                 } else {
-                    let bounds = Rect::new(content_left, row_top, report_width, height);
-                    report_readings.push(ReportReadingViewport {
-                        control,
-                        bounds,
-                        first_line: lines.first,
-                    });
-                    controls.push((control, bounds));
-                }
+                    (&mut report_readings, REPORT_LINE)
+                };
+                push_reading_viewport(
+                    readings,
+                    &mut controls,
+                    row.controls[0],
+                    Rect::new(
+                        content_left,
+                        row_top,
+                        report_width,
+                        lines.count as f32 * pitch * unit,
+                    ),
+                    lines.first,
+                );
                 continue;
             }
             let row_width = if max_first_row > 0 {
@@ -630,11 +728,6 @@ impl SettingsDialog {
                 preview.place(content_left, y + 4. * unit);
                 controls.push((Control::CustomDetail(0), preview.bounds));
                 preview_visible = true;
-            } else if inline_output && let [control @ Control::CustomDetail(_)] = row {
-                controls.push((
-                    *control,
-                    Rect::new(content_left, y, row_width, OUTPUT_ROW * unit),
-                ));
             } else {
                 let row_width = if matches!(
                     row,
@@ -713,6 +806,7 @@ impl SettingsDialog {
             preview,
             live_widget_preview: live_widget_preview.filter(|_| preview_visible),
             report_readings,
+            output_readings,
             scrollbar,
             controls,
             field_captions,
@@ -721,7 +815,9 @@ impl SettingsDialog {
             max_first_row,
             end_row,
             scroll_offsets: scrollbar.map(|_| offsets),
-            last_report_row: body_rows.iter().rposition(|row| row.reading.is_some()),
+            last_report_row: body_rows
+                .iter()
+                .rposition(|row| row.reading.as_ref().is_some_and(|reading| !reading.output)),
         }
     }
 
@@ -753,8 +849,15 @@ impl SettingsDialog {
         let section = Rect::new(x, title.bottom() + 10. * unit, width, summary_height * unit);
         let footer_top = modal.bottom() - footer_height * unit;
         let pitch = OUTPUT_ROW * unit;
-        let rows = self.rows();
-        let (actions, rows) = rows[1..].split_last().expect("output actions");
+        let content_width = width - SCROLL_GUTTER * unit;
+        let rows: Vec<_> = self
+            .output_rows()
+            .enumerate()
+            .flat_map(|(index, row)| {
+                (0..output_line_count(row, content_width, unit))
+                    .map(move |line| (Control::CustomDetail(index), line))
+            })
+            .collect();
         let unassisted_rows = (((footer_top - section.bottom()) / pitch).floor() as usize).max(1);
         let needs_guidance = !self.custom.action_output || rows.len() > unassisted_rows;
         let guidance = Rect::new(
@@ -771,23 +874,23 @@ impl SettingsDialog {
         let visible = (((footer_top - top) / pitch).floor() as usize).max(1);
         let max_first_row = rows.len().saturating_sub(visible);
         let first_row = self.first_row.min(max_first_row);
-        let scrollbar_width = if max_first_row > 0 { 10. * unit } else { 0. };
         let mut controls = Vec::new();
-        for (index, controls_row) in rows.iter().skip(first_row).take(visible).enumerate() {
-            let body = Rect::new(
-                x,
-                top + index as f32 * pitch,
-                width - scrollbar_width,
-                pitch,
+        let mut output_readings = Vec::new();
+        for (index, &(control, line)) in rows.iter().skip(first_row).take(visible).enumerate() {
+            push_reading_viewport(
+                &mut output_readings,
+                &mut controls,
+                control,
+                Rect::new(x, top + index as f32 * pitch, content_width, pitch),
+                line,
             );
-            controls.extend(controls_row.iter().map(|&control| (control, body)));
         }
         let runner = self.is_runner_output();
         if runner {
             let actions_width = width.min(186. * unit);
             push_row(
                 &mut controls,
-                actions,
+                &[Control::Cancel, Control::ForwardOutput],
                 x + width - actions_width,
                 modal.bottom() - 46. * unit,
                 actions_width,
@@ -826,6 +929,7 @@ impl SettingsDialog {
             preview: None,
             live_widget_preview: None,
             report_readings: Vec::new(),
+            output_readings,
             scrollbar,
             controls,
             field_captions: Vec::new(),

@@ -168,10 +168,12 @@ impl SettingsDialog {
         self.composed_details().nth(index).is_some()
     }
 
-    fn output_rows(&self) -> impl Iterator<Item = OutputRow<'_>> {
+    pub(in crate::settings) fn output_rows(&self) -> impl Iterator<Item = OutputRow<'_>> {
         self.custom
             .preview
-            .iter()
+            .as_ref()
+            .filter(|_| self.custom.action_output)
+            .into_iter()
             .flat_map(|result| &result.details)
             .flat_map(|(label, value)| {
                 let code = value.contains('\n')

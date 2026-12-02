@@ -2946,12 +2946,14 @@ on("show-failure", "click", () => {
 on("failure-agent", "change", renderFailureAvailability);
 for (const id of ["failure-dialog", "widget-result-dialog"]) {
   on(id, "keydown", (event) => {
-    if (!["PageUp", "PageDown"].includes(event.key) || !event.target.matches("button") ||
+    if (!["Home", "End", "PageUp", "PageDown"].includes(event.key) || !event.target.matches("button") ||
         event.altKey || event.ctrlKey || event.metaKey) return;
     const body = event.currentTarget.querySelector(".tool-output-content");
     if (body.clientHeight >= body.scrollHeight) return;
     event.preventDefault();
-    body.scrollTop += (event.key === "PageDown" ? 1 : -1) * body.clientHeight;
+    if (event.key === "Home") body.scrollTop = 0;
+    else if (event.key === "End") body.scrollTop = body.scrollHeight;
+    else body.scrollTop += (event.key === "PageDown" ? 1 : -1) * body.clientHeight;
   });
 }
 document.addEventListener("workbench:workspace", ({ detail }) => {

@@ -23,8 +23,11 @@ mod diagnostics;
 mod preset_launch;
 pub use diagnostics::DiagnosticSection;
 mod layout;
+pub(crate) use layout::{
+    OUTPUT_CAPTION_FONT, OUTPUT_CODE_FONT, OUTPUT_INSET, OUTPUT_ROW, OUTPUT_VALUE_FONT,
+    REPORT_FONT, REPORT_INSET, REPORT_LINE, output_caption_width, wrapped_lines,
+};
 pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
-pub(crate) use layout::{REPORT_FONT, REPORT_INSET, REPORT_LINE};
 mod pane_widgets;
 pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
 mod preferences;
