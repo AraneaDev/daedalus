@@ -292,6 +292,49 @@ impl TextRenderer {
                 );
                 continue;
             }
+            if c == Control::RunnerRecipient {
+                let caption_width = 110. * scale;
+                let glyph_width = 14. * scale;
+                let end_padding = 10. * scale;
+                line(
+                    self,
+                    "Send to agent",
+                    Rect {
+                        width: caption_width,
+                        ..r
+                    },
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    theme.text_muted,
+                    false,
+                    false,
+                );
+                line(
+                    self,
+                    &state.runner_report_recipient_name(),
+                    Rect::new(
+                        r.x + caption_width,
+                        r.y,
+                        (r.width - caption_width - glyph_width - end_padding).max(0.),
+                        r.height,
+                    ),
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    theme.text_primary,
+                    false,
+                    false,
+                );
+                self.modal_icon(
+                    WorkbenchIcon::ChevronDown,
+                    Rect::new(
+                        r.right() - end_padding - glyph_width,
+                        r.y,
+                        glyph_width,
+                        r.height,
+                    ),
+                    glyph_width,
+                    theme.text_muted,
+                );
+                continue;
+            }
             if output {
                 let icon = match c {
                     Control::Cancel => Some(WorkbenchIcon::Close),
@@ -899,13 +942,11 @@ impl TextRenderer {
         let refresh_feedback = dialog.widget_report_refresh_feedback();
         let inline_result = dialog.inline_widget_output();
         let inline_summary = inline_result.map(|result| result.status_text());
-        let forwarding = state.runner_forwarding_hint();
+        let forwarding = runner_output
+            .then(|| state.runner_report_recipient().err())
+            .flatten();
         let hint = if dialog.is_standalone_output() {
-            dialog
-                .error
-                .as_deref()
-                .or(forwarding.as_deref())
-                .unwrap_or_default()
+            dialog.error.as_deref().or(forwarding).unwrap_or_default()
         } else if dialog.status_feedback().is_some()
             || dialog.preset_launch_feedback().is_some()
             || dialog.widget_recovery_hint().is_some()

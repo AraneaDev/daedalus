@@ -679,7 +679,26 @@ impl DaedalusApp {
             UiAction::ForwardFailureToAgent => self.forward_runner_failure_to_agent(),
             UiAction::FailureRecipientConfirm => {
                 if let Some(choices) = self.state.failure_recipients.take() {
-                    self.send_failure_to_recipient(choices);
+                    if let Some(revision) = choices.report_revision {
+                        if !self.state.settings.open
+                            || self.state.settings.revision() != revision
+                            || self.state.settings.runner_output_source()
+                                != Some((choices.workspace, choices.runner))
+                        {
+                            self.request_redraw();
+                            return;
+                        }
+                        match self.state.validate_failure_recipient(&choices) {
+                            Ok(agent) => self.state.settings.select_runner_recipient(
+                                choices.workspace,
+                                choices.runner,
+                                agent,
+                            ),
+                            Err(message) => self.state.settings.error = Some(message.into()),
+                        }
+                    } else {
+                        self.send_failure_to_recipient(choices);
+                    }
                 }
                 self.request_redraw();
             }

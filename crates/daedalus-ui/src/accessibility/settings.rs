@@ -113,7 +113,9 @@ pub(super) fn fields(
         status.set_bounds(bounds(layout.hint));
         dialog.push_child(error_id);
         nodes.push((error_id, status));
-    } else if let Some(message) = state.runner_forwarding_hint() {
+    } else if settings.runner_output_source().is_some()
+        && let Err(message) = state.runner_report_recipient()
+    {
         let mut status = named(Role::Status, message);
         status.set_live(Live::Polite);
         status.set_bounds(bounds(layout.hint));
@@ -281,6 +283,15 @@ pub(super) fn fields(
                     field.set_error_message(error_id);
                 }
                 field
+            }
+            None if control == Control::RunnerRecipient => {
+                let mut select = named(Role::ComboBox, "Send to agent");
+                select.set_value(state.runner_report_recipient_name());
+                select.set_expanded(false);
+                if enabled {
+                    select.add_action(Action::Click);
+                }
+                select
             }
             _ => {
                 let label = match control {

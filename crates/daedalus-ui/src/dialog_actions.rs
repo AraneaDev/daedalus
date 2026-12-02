@@ -514,9 +514,7 @@ impl DaedalusApp {
         }
         match result {
             Ok(Some(trace)) if trace.pane_id == pane => {
-                self.state
-                    .settings
-                    .open_runner_failure(review.workspace, trace);
+                self.state.open_runner_report(review.workspace, trace);
                 if review.origin == FailureReviewOrigin::WorkspaceRail {
                     self.state.settings.output_opener =
                         Some(daedalus_ui::state::OutputOpener::FailedRun {

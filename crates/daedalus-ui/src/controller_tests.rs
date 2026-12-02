@@ -1675,13 +1675,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
             && node.label() == Some("Start an Agent to forward this failure.")
     }));
     w.app.state.panes.get_mut(&agent).unwrap().summary.status = original;
-    assert!(
-        w.app
-            .state
-            .runner_forwarding_hint()
-            .unwrap()
-            .starts_with("Forward to ")
-    );
+    assert_eq!(w.app.state.runner_report_recipient(), Ok(Some(agent)));
     w.app
         .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));

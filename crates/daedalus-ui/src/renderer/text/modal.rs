@@ -32,6 +32,7 @@ enum PickerKind {
     SavedRunners,
     WorkspaceActions,
     Recipient,
+    ReportRecipient,
 }
 
 fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
@@ -85,7 +86,7 @@ impl PickerKind {
             Self::Global => WorkbenchIcon::CommandSearch,
             Self::Sessions => WorkbenchIcon::Split,
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
-            Self::Recipient => WorkbenchIcon::Forward,
+            Self::Recipient | Self::ReportRecipient => WorkbenchIcon::Forward,
         }
     }
 
@@ -100,6 +101,10 @@ impl PickerKind {
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
             Self::Recipient => ("Send failure to agent", "↑↓ choose · Enter sends · Esc"),
+            Self::ReportRecipient => (
+                "Choose failure recipient",
+                "↑↓ choose · Enter selects · Esc",
+            ),
         }
     }
 }
@@ -218,7 +223,12 @@ impl TextRenderer {
             choices.agents.len(),
             choices.selected,
         );
-        self.build_picker_header(modal, theme, PickerKind::Recipient, 0.);
+        let kind = if choices.report_revision.is_some() {
+            PickerKind::ReportRecipient
+        } else {
+            PickerKind::Recipient
+        };
+        self.build_picker_header(modal, theme, kind, 0.);
         let s = picker_content_scale(modal, self.scale_factor);
         let font_scale = s / self.scale_factor;
         for (row, index) in visible.enumerate() {

@@ -1069,6 +1069,7 @@ mod tests {
             runner: PaneId::new(),
             agents: vec![agent],
             selected: 0,
+            report_revision: None,
         });
         frame(&mut renderer, &mut state);
         assert_eq!(renderer.pane_buffers[&agent].rows[0].lines[0].text(), "zbc");

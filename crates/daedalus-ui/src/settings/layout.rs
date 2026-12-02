@@ -245,8 +245,12 @@ impl SettingsDialog {
             } else {
                 (28., 154.)
             };
-            (OUTPUT_HEADER + 20. + summary + rows as f32 * OUTPUT_ROW + self.output_footer_height())
-                .clamp(minimum, MAX_HEIGHT)
+            (OUTPUT_HEADER
+                + 20.
+                + summary
+                + rows as f32 * OUTPUT_ROW
+                + self.output_footer_height(width, dpi))
+            .clamp(minimum, MAX_HEIGHT)
         } else {
             MAX_HEIGHT
         };
@@ -918,16 +922,25 @@ impl SettingsDialog {
         self.layout(modal, 1.).controls.into_iter()
     }
 
-    fn output_footer_height(&self) -> f32 {
+    fn stacked_runner_footer(width: f32, dpi: f32) -> bool {
+        width <= 536. * dpi
+    }
+
+    fn output_footer_height(&self, width: f32, dpi: f32) -> f32 {
         if self.is_runner_output() {
             OUTPUT_FOOTER
+                + if Self::stacked_runner_footer(width, dpi) {
+                    crate::layout::FIELD_HEIGHT + 8.
+                } else {
+                    0.
+                }
         } else {
             MARGIN
         }
     }
 
     fn output_layout(&self, modal: Rect, dpi: f32) -> SettingsLayout {
-        let footer_height = self.output_footer_height();
+        let footer_height = self.output_footer_height(modal.width, dpi);
         let min_height = OUTPUT_HEADER + 10. + 28. + OUTPUT_GUIDANCE + OUTPUT_ROW + footer_height;
         let unit = dpi.min(modal.width / 296.).min(modal.height / min_height);
         let inset = MARGIN * unit;
@@ -993,6 +1006,26 @@ impl SettingsDialog {
             for (_, rect) in &mut controls[first_action..] {
                 *rect = crate::layout::button_in(*rect, unit);
             }
+            let close = controls[first_action].1;
+            let gap = 8. * unit;
+            let height = crate::layout::FIELD_HEIGHT * unit;
+            let (field_x, field_y, field_width) = if Self::stacked_runner_footer(modal.width, dpi) {
+                (x, close.y - gap - height, width)
+            } else {
+                let field_width = (270. * unit).min((close.x - x - gap).max(0.));
+                (
+                    close.x - gap - field_width,
+                    close.bottom() - height,
+                    field_width,
+                )
+            };
+            controls.insert(
+                first_action + 1,
+                (
+                    Control::RunnerRecipient,
+                    Rect::new(field_x, field_y, field_width, height),
+                ),
+            );
         } else {
             controls.push((
                 Control::Cancel,

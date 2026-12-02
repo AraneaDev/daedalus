@@ -219,17 +219,53 @@ impl DaedalusApp {
                 self.copy_diagnostics();
                 return;
             }
-            SettingsAction::ForwardRunnerFailure(workspace, runner) => {
-                match self.state.failure_recipient_choices_for(workspace, runner) {
-                    Ok(choices) => {
-                        self.state.settings.open = false;
-                        self.offer_failure_recipients(choices);
-                    }
-                    Err(message) => {
-                        self.state.settings.error = Some(message.into());
-                        self.request_redraw();
-                    }
+            SettingsAction::ChooseRunnerRecipient(workspace, runner) => {
+                if !self.state.settings.open
+                    || self.state.settings.runner_output_source() != Some((workspace, runner))
+                {
+                    return;
                 }
+                match self.state.failure_recipient_choices_for(workspace, runner) {
+                    Ok(mut choices) => {
+                        choices.report_revision = Some(self.state.settings.revision());
+                        if let Ok(Some(agent)) = self.state.runner_report_recipient()
+                            && let Some(index) = choices.agents.iter().position(|&id| id == agent)
+                        {
+                            choices.selected = index;
+                        }
+                        self.state.failure_recipients = Some(choices);
+                    }
+                    Err(message) => self.state.settings.error = Some(message.into()),
+                }
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::ForwardRunnerFailure(workspace, runner) => {
+                if !self.state.settings.open
+                    || self.state.settings.runner_output_source() != Some((workspace, runner))
+                {
+                    return;
+                }
+                match self.state.runner_report_recipient() {
+                    Ok(Some(agent)) => match self
+                        .state
+                        .failure_recipient_choices_for(workspace, runner)
+                    {
+                        Ok(mut choices) => {
+                            if let Some(index) = choices.agents.iter().position(|&id| id == agent) {
+                                choices.selected = index;
+                                self.state.settings.open = false;
+                                self.send_failure_to_recipient(choices);
+                            }
+                        }
+                        Err(message) => self.state.settings.error = Some(message.into()),
+                    },
+                    Ok(None) => self.handle_settings_action(SettingsAction::ChooseRunnerRecipient(
+                        workspace, runner,
+                    )),
+                    Err(message) => self.state.settings.error = Some(message.into()),
+                }
+                self.request_redraw();
                 return;
             }
             SettingsAction::NextTheme => {

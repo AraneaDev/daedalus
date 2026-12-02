@@ -55,6 +55,7 @@ pub enum SettingsAction {
     OpenAgents,
     RefreshDiagnostics,
     CopyDiagnostics,
+    ChooseRunnerRecipient(WorkspaceId, PaneId),
     ForwardRunnerFailure(WorkspaceId, PaneId),
     NextTheme,
     SetPreferenceTheme(ThemePreference),
@@ -199,6 +200,7 @@ pub enum Control {
     CustomPreview,
     CustomPreviewHeading,
     CustomDetail(usize),
+    RunnerRecipient,
     ForwardOutput,
     CustomViewAction(usize),
     CustomRefresh,
@@ -379,6 +381,7 @@ pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
     output_runner: Option<PaneId>,
+    pub(crate) runner_recipient: Option<PaneId>,
     pub output_opener: Option<crate::state::OutputOpener>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
@@ -514,7 +517,7 @@ impl SettingsDialog {
             }
             let mut actions = vec![Cancel];
             if self.output_runner.is_some() {
-                actions.push(ForwardOutput);
+                actions.extend([RunnerRecipient, ForwardOutput]);
             }
             rows.push(actions);
             return rows;
@@ -711,6 +714,9 @@ impl SettingsDialog {
     pub fn label(&self, c: Control) -> String {
         if let Some(label) = self.preference_label(c) {
             return label;
+        }
+        if c == RunnerRecipient {
+            return "Send to agent".into();
         }
         if c == ForwardOutput {
             return "Forward failure".into();
@@ -963,8 +969,21 @@ impl SettingsDialog {
         self.output_runner.is_some()
     }
 
-    pub(crate) fn runner_output_source(&self) -> Option<(WorkspaceId, PaneId)> {
+    pub fn runner_output_source(&self) -> Option<(WorkspaceId, PaneId)> {
         Some((self.widget_workspace?, self.output_runner?))
+    }
+
+    pub fn select_runner_recipient(
+        &mut self,
+        workspace: WorkspaceId,
+        runner: PaneId,
+        agent: PaneId,
+    ) {
+        if self.open && self.runner_output_source() == Some((workspace, runner)) {
+            self.runner_recipient = Some(agent);
+            self.set_focus(ForwardOutput);
+            self.error = None;
+        }
     }
 
     pub(crate) fn widget_output_level(&self) -> Option<daedalus_proto::StatusLevel> {
@@ -1106,7 +1125,7 @@ impl SettingsDialog {
             return self.has_header_close();
         }
         if self.is_standalone_output() {
-            if c == ForwardOutput {
+            if matches!(c, RunnerRecipient | ForwardOutput) {
                 return self.output_runner.is_some();
             }
             if c != Cancel {
@@ -1375,6 +1394,14 @@ impl SettingsDialog {
                 return SettingsAction::RefreshDiagnostics;
             }
             CloseSettings | Cancel => return SettingsAction::Cancel,
+            RunnerRecipient => {
+                return match self.runner_output_source() {
+                    Some((workspace, runner)) => {
+                        SettingsAction::ChooseRunnerRecipient(workspace, runner)
+                    }
+                    None => SettingsAction::None,
+                };
+            }
             ForwardOutput => {
                 return match (self.widget_workspace, self.output_runner) {
                     (Some(workspace), Some(runner)) => {
@@ -2092,6 +2119,8 @@ mod tests {
                 .unwrap()
                 .1
         };
+        dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        assert_eq!(dialog.focus, RunnerRecipient);
         dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
         assert_eq!(dialog.focus, ForwardOutput);
         let press = |dialog: &mut SettingsDialog, key| {

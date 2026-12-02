@@ -369,9 +369,10 @@ impl FailureRecipientControls {
             nodes.push((node_id, node));
         }
         if let Some((send, cancel)) = self.actions {
-            for (node_id, label, shortcut) in
-                [(send, "Send failure", "Enter"), (cancel, "Cancel", "Esc")]
-            {
+            for (node_id, label, shortcut) in [
+                (send, choices.confirm_label(), "Enter"),
+                (cancel, "Cancel", "Esc"),
+            ] {
                 let mut node = named(Role::Button, label);
                 node.set_keyboard_shortcut(shortcut);
                 node.add_action(Action::Click);

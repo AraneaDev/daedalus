@@ -785,6 +785,7 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
     let agent = recipient.id;
     project.panes.extend([reviewed, recipient]);
     w.app.state.set_workspaces(vec![project]);
+    w.app.state.session_names.insert(agent, "Reviewer".into());
     w.app
         .state
         .select_session(workspace_id, PaneRole::Runner, other_runner);
@@ -810,13 +811,53 @@ fn forwarding_a_reviewed_runner_failure_keeps_its_source_and_chosen_agent() {
         .app
         .state
         .settings
-        .activate(daedalus_ui::settings::Control::ForwardOutput);
+        .activate(daedalus_ui::settings::Control::RunnerRecipient);
     w.app.handle_settings_action(action);
-    assert!(!w.app.state.settings.open);
+    assert!(w.app.state.settings.open);
     let choices = w.app.state.failure_recipients.as_mut().unwrap();
     assert_eq!(choices.runner, runner);
     choices.selected = choices.agents.iter().position(|&id| id == agent).unwrap();
     w.app.handle_ui_action(UiAction::FailureRecipientConfirm);
+    assert!(w.app.state.settings.open);
+    assert!(w.app.state.failure_recipients.is_none());
+    assert!(w.idle(), "choosing a recipient must not forward the report");
+    let tree = crate::accessibility::workbench_tree(
+        &w.app.state,
+        1100.,
+        640.,
+        1.,
+        &mut crate::accessibility::TerminalControls::default(),
+    );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::ComboBox
+            && node.label() == Some("Send to agent")
+            && node.value() == Some("Reviewer")
+    }));
+    assert_eq!(w.app.state.runner_report_recipient(), Ok(Some(agent)));
+
+    let status = w.app.state.panes[&agent].summary.status;
+    w.app.state.panes.get_mut(&agent).unwrap().summary.status =
+        PaneStatus::Exited { code: Some(0) };
+    let action = w
+        .app
+        .state
+        .settings
+        .activate(daedalus_ui::settings::Control::ForwardOutput);
+    w.app.handle_settings_action(action);
+    assert!(w.app.state.settings.open);
+    assert!(
+        w.idle(),
+        "an exited recipient must not be replaced or forwarded to"
+    );
+    assert!(w.app.state.settings.error.is_some());
+    w.app.state.panes.get_mut(&agent).unwrap().summary.status = status;
+    let action = w
+        .app
+        .state
+        .settings
+        .activate(daedalus_ui::settings::Control::ForwardOutput);
+    w.app.handle_settings_action(action);
+    assert!(!w.app.state.settings.open);
     assert!(
         matches!(w.command(), UiCommand::ForwardRunnerFailureToAgent {
         runner_pane_id, agent_pane_id,

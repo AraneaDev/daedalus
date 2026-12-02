@@ -197,9 +197,9 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     {
         (
             FAILURE_RECIPIENTS,
-            "Send failure to agent",
+            choices.title(),
             format!(
-                "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to send, or Escape to cancel.",
+                "Selected {}, {} of {}. Use Up and Down to choose a recipient, Enter to confirm, or Escape to cancel.",
                 state.failure_recipient_label(choices.agents[choices.selected]),
                 choices.selected + 1,
                 choices.agents.len()

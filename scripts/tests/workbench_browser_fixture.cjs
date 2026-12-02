@@ -4198,6 +4198,15 @@ test("Runner failure keeps the trace open and requires a new choice after an Age
   await dialog.getByText(/Agent 1 · unavailable/).waitFor({ state: "attached" });
   await agents.selectOption(spawnedPane);
   assert(await forward.isEnabled());
+  assert(!calls.some(({ request }) => request.action === "terminal.forward_failure"));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 1100, height: 640 });
+    await agents.press("Tab");
+    await forward.focus();
+    await page.screenshot({ path: join(capture, "browser-runner-recipient.png") });
+  }
   await forward.click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.forward_failure")

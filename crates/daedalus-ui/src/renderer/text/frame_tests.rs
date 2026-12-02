@@ -776,6 +776,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
     );
     let labels = frame.labels(1200., 800.);
     assert!(labels.windows(2).any(|pair| pair == ["Exit status", "9"]));
+    assert!(labels.iter().any(|label| label == "Send to agent"));
     assert!(!labels.iter().any(|label| label == "Close"));
     let index = |name| labels.iter().position(|label| label == name).unwrap();
     assert!(index("Branch") < index("Output"));
@@ -793,6 +794,7 @@ fn runner_output_groups_metadata_and_output_in_compact_rows() {
         icons,
         [
             WorkbenchIcon::Warning as u16,
+            WorkbenchIcon::ChevronDown as u16,
             WorkbenchIcon::Close as u16,
             WorkbenchIcon::Forward as u16
         ]
