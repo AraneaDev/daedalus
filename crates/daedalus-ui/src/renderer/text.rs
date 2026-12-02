@@ -263,6 +263,7 @@ pub struct TextRenderer {
     chrome_items: Vec<ChromeTextItem>,
     pub(super) board_icon_quads: Vec<super::QuadInstance>,
     toolbar_glyphs: Vec<glyphon::CustomGlyph>,
+    sidebar_glyph_clip: Option<(std::ops::Range<usize>, TextBounds)>,
     toolbar_glyph_buffer: Buffer,
     modal_items: Vec<ChromeTextItem>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
@@ -331,6 +332,7 @@ impl TextRenderer {
             chrome_items: Vec::new(),
             board_icon_quads: Vec::new(),
             toolbar_glyphs: Vec::new(),
+            sidebar_glyph_clip: None,
             toolbar_glyph_buffer: Buffer::new_empty(Metrics::new(14., 19.)),
             modal_items: Vec::new(),
             modal_glyphs: Vec::new(),
@@ -447,6 +449,7 @@ impl TextRenderer {
         self.chrome_items.clear();
         self.board_icon_quads.clear();
         self.toolbar_glyphs.clear();
+        self.sidebar_glyph_clip = None;
         self.recap_drawn = false;
         self.recap_targets.clear();
         self.build_chrome_items(state, layout, theme, cards);
@@ -592,21 +595,29 @@ impl TextRenderer {
             });
         }
 
-        if !self.toolbar_glyphs.is_empty() {
-            base_areas.push(TextArea {
-                buffer: &self.toolbar_glyph_buffer,
-                left: 0.,
-                top: 0.,
-                scale: 1.,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: i32::MAX,
-                    bottom: i32::MAX,
-                },
-                default_color: default_fg,
-                custom_glyphs: &self.toolbar_glyphs,
-            });
+        let unbounded = TextBounds {
+            left: 0,
+            top: 0,
+            right: i32::MAX,
+            bottom: i32::MAX,
+        };
+        let (sidebar, clip) = self.sidebar_glyph_clip.clone().unwrap_or((0..0, unbounded));
+        for (glyphs, bounds) in [
+            (&self.toolbar_glyphs[..sidebar.start], unbounded),
+            (&self.toolbar_glyphs[sidebar.clone()], clip),
+            (&self.toolbar_glyphs[sidebar.end..], unbounded),
+        ] {
+            if !glyphs.is_empty() {
+                base_areas.push(TextArea {
+                    buffer: &self.toolbar_glyph_buffer,
+                    left: 0.,
+                    top: 0.,
+                    scale: 1.,
+                    bounds,
+                    default_color: default_fg,
+                    custom_glyphs: glyphs,
+                });
+            }
         }
 
         if let Err(err) = self.base_renderer.prepare_with_custom(

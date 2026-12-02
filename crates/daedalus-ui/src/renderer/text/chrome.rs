@@ -421,8 +421,8 @@ impl TextRenderer {
             let list = &cards.list;
             if let Some((up, down)) = arrows {
                 for (rect, label, enabled) in [
-                    (up, "▲", list.visible.start > 0),
-                    (down, "▼", list.visible.end < list.rows.len()),
+                    (up, "▲", list.scroll_offset > 0.),
+                    (down, "▼", list.scroll_offset < list.max_scroll),
                 ] {
                     self.push_chrome_line(ChromeLineSpec {
                         text: label,
@@ -441,6 +441,8 @@ impl TextRenderer {
                     });
                 }
             }
+            let first_text = self.chrome_items.len();
+            let first_glyph = self.toolbar_glyphs.len();
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 use crate::sidebar_content::SidebarRow;
                 let status_label;
@@ -469,8 +471,10 @@ impl TextRenderer {
                     }
                     SidebarRow::Recap(entry) => {
                         self.recap_drawn = true;
-                        if entry.pane.is_some() {
-                            self.recap_targets.push((*rect, entry.clone()));
+                        if entry.pane.is_some()
+                            && let Some(bounds) = rect.intersection(list.viewport)
+                        {
+                            self.recap_targets.push((bounds, entry.clone()));
                         }
                         (
                             &entry.label,
@@ -515,6 +519,13 @@ impl TextRenderer {
             }
             for (idx, card) in cards.indices.iter().copied().zip(&cards.cards) {
                 self.build_sidebar_workspace_text(&state.workspaces[idx], card, state, theme);
+            }
+
+            let clip = super::rect_to_bounds(list.viewport);
+            self.sidebar_glyph_clip = Some((first_glyph..self.toolbar_glyphs.len(), clip));
+            for item in &mut self.chrome_items[first_text..] {
+                item.bounds.top = item.bounds.top.max(clip.top);
+                item.bounds.bottom = item.bounds.bottom.min(clip.bottom).max(item.bounds.top);
             }
 
             let new_btn = cards.list.new_workspace;
@@ -1474,7 +1485,7 @@ mod tests {
         standalone.project.repository = None;
         let workspaces = [main, other, linked, standalone];
         let sidebar = Rect::new(0., 0., 240., 1200.);
-        let scene = Arc::new(SidebarContent::for_workspaces(&workspaces, sidebar, 0, 1.));
+        let scene = Arc::new(SidebarContent::for_workspaces(&workspaces, sidebar, 0., 1.));
         let indices: Vec<_> = scene
             .rows
             .iter()
@@ -1529,7 +1540,7 @@ mod tests {
             height: 160.,
             ..sidebar
         };
-        let last = SidebarContent::for_workspaces(&workspaces, short, usize::MAX, 1.);
+        let last = SidebarContent::for_workspaces(&workspaces, short, f32::MAX, 1.);
         assert_eq!(last.visible.end, last.rows.len());
         assert!(last.arrows.is_some());
     }

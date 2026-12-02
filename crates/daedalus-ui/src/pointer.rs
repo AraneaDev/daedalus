@@ -330,15 +330,12 @@ impl DaedalusApp {
         match target {
             HitTarget::SidebarPageUp | HitTarget::SidebarPageDown => {
                 if let Some(list) = &layout.sidebar_content {
-                    let page = list.visible.len() as isize;
-                    self.scroll_sidebar(
-                        list,
-                        if target == HitTarget::SidebarPageUp {
-                            -page
-                        } else {
-                            page
-                        },
-                    );
+                    let direction = if target == HitTarget::SidebarPageUp {
+                        -1.
+                    } else {
+                        1.
+                    };
+                    self.scroll_sidebar(list, list.scroll_offset + direction * list.page_height());
                 }
             }
             HitTarget::ToggleLayout => self.handle_ui_action(UiAction::ToggleZoom),
@@ -715,11 +712,7 @@ impl DaedalusApp {
         self.pointer.sidebar_scroll_drag = Some((self.state.active_workspace_id, grab));
         let travel = track.height - thumb.height;
         if travel > 0. {
-            let first = list.scroll_index((y - track.y - grab) / travel);
-            if first != list.visible.start {
-                self.state.sidebar_first = first;
-                self.request_redraw();
-            }
+            self.scroll_sidebar(list, (y - track.y - grab) / travel * list.max_scroll);
         }
         true
     }

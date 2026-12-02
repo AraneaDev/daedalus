@@ -739,10 +739,12 @@ for number in {01..14}; do
     "$bin/daedalus-ctl" workspace create --dir "$scratch/rail-$number" "Rail workspace $number" >/dev/null
 done
 settings_control "Rail workspace 01" center >/dev/null
-xdotool mousemove --window "$window" 354 125 mousedown 1 sleep .1 \
-    mousemove --window "$window" 354 810 sleep .1 mouseup 1
-settings_control "Rail workspace 14" center >/dev/null
 settings_control "Connected. Running widget preview…" hidden
+xdotool mousemove --window "$window" 354 125 mousedown 1 sleep .1 \
+    mousemove --window "$window" 354 137
+capture workspace-rail-scrollbar-partial 1440x900+0+0
+xdotool mousemove --window "$window" 354 810 sleep .1 mouseup 1
+settings_control "Rail workspace 14" center >/dev/null
 capture workspace-rail-scrollbar 1440x900+0+0
 
 install -m644 "$scratch/"*.png "$out/"

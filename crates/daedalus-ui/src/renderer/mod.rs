@@ -632,7 +632,11 @@ impl GpuRenderer {
                 layout.sidebar_content.as_ref(),
             )
         });
-        let (mut quads, mut base_quad_count) = collect_prepared_quads(
+        let frame_quads::PreparedQuads {
+            mut quads,
+            mut base_quad_count,
+            sidebar_clip,
+        } = collect_prepared_quads(
             state,
             layout,
             &self.theme,
@@ -706,9 +710,29 @@ impl GpuRenderer {
                 multiview_mask: None,
             });
 
-            // Pass 1: base colored quads (sidebar, panes, merged cell backgrounds, selection, cursor, borders)
-            self.quad_pipeline
-                .render_range(&mut render_pass, 0..base_quad_count);
+            // Keep card outlines and icons intact as they pass behind the rail header.
+            if let Some((range, clip)) = sidebar_clip {
+                self.quad_pipeline
+                    .render_range(&mut render_pass, 0..range.start);
+                if let Some(bounds) = clip.intersection(Rect::new(0., 0., screen_w, screen_h)) {
+                    let x = bounds.x.floor() as u32;
+                    let y = bounds.y.floor() as u32;
+                    render_pass.set_scissor_rect(
+                        x,
+                        y,
+                        bounds.right().ceil() as u32 - x,
+                        bounds.bottom().ceil() as u32 - y,
+                    );
+                    self.quad_pipeline
+                        .render_range(&mut render_pass, range.clone());
+                    render_pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
+                }
+                self.quad_pipeline
+                    .render_range(&mut render_pass, range.end..base_quad_count);
+            } else {
+                self.quad_pipeline
+                    .render_range(&mut render_pass, 0..base_quad_count);
+            }
 
             // Pass 2: base text (terminal rows + UI chrome)
             self.text_renderer.render_base(&mut render_pass);

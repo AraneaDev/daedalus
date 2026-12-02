@@ -320,7 +320,10 @@ pub struct SidebarContent {
     pub arrows: Option<(Rect, Rect)>,
     pub scrollbar: Option<(Rect, Rect)>,
     row_offsets: Vec<f32>,
-    pub max_first: usize,
+    scale: f32,
+    pub viewport: Rect,
+    pub scroll_offset: f32,
+    pub max_scroll: f32,
     pub new_workspace: Rect,
     pub new_worktree: Rect,
 }
@@ -363,14 +366,14 @@ impl SidebarContent {
     pub fn for_workspaces(
         workspaces: &[WorkspaceView],
         sidebar: Rect,
-        first: usize,
+        scroll: f32,
         scale: f32,
     ) -> Self {
         Self::layout(
             Self::workspace_rows(workspaces),
             workspaces,
             sidebar,
-            first,
+            scroll,
             scale,
         )
     }
@@ -415,7 +418,13 @@ impl SidebarContent {
                 }
             }
         }
-        Self::layout(rows, &state.workspaces, sidebar, state.sidebar_first, scale)
+        Self::layout(
+            rows,
+            &state.workspaces,
+            sidebar,
+            state.sidebar_scroll,
+            scale,
+        )
     }
 
     fn append_services(
@@ -533,7 +542,7 @@ impl SidebarContent {
             (0..count).map(SidebarRow::Workspace).collect(),
             &[],
             sidebar,
-            first,
+            first as f32 * (SIDEBAR_ROW_LOGICAL_HEIGHT + crate::layout::SIDEBAR_ROW_LOGICAL_GAP),
             scale,
         )
     }
@@ -545,23 +554,23 @@ impl SidebarContent {
         })
     }
 
-    pub fn scroll_index(&self, fraction: f32) -> usize {
-        let offsets = &self.row_offsets[..=self.max_first];
-        let target = offsets[self.max_first] * fraction.clamp(0., 1.);
-        let next = offsets.partition_point(|offset| *offset < target);
-        let prior = next.saturating_sub(1);
-        if next < offsets.len() && target - offsets[prior] > offsets[next] - target {
-            next
-        } else {
-            prior
-        }
+    pub fn page_height(&self) -> f32 {
+        self.viewport.height / self.scale
+    }
+
+    pub fn reveal(&self, row: usize) -> f32 {
+        let start = self.row_offsets[row] / self.scale;
+        let end = self.row_offsets[row + 1] / self.scale;
+        let page = self.page_height();
+        let offset = self.scroll_offset.clamp((end - page).min(start), start);
+        offset.clamp(0., self.max_scroll)
     }
 
     fn layout(
         rows: Vec<SidebarRow>,
         workspaces: &[WorkspaceView],
         sidebar: Rect,
-        first: usize,
+        scroll: f32,
         scale: f32,
     ) -> Self {
         let mut names = HashMap::new();
@@ -597,69 +606,71 @@ impl SidebarContent {
         for (height, gap) in &row_sizes {
             row_offsets.push(row_offsets.last().unwrap() + height + gap);
         }
-        let mut last_page_height = 0.;
-        let mut max_first = rows.len();
-        for (height, gap) in row_sizes.iter().rev() {
-            let step = height + gap;
-            if last_page_height > 0. && last_page_height + step > available {
-                break;
-            }
-            last_page_height += step;
-            max_first -= 1;
-        }
-        let first = first.min(max_first);
-        let scrollbar = (max_first > 0
-            && available > 0.
-            && sidebar.width >= SCROLLBAR_GUTTER * scale)
-            .then(|| {
-                vertical_scrollbar(
-                    Rect::new(sidebar.x, top, sidebar.width, available),
-                    scale,
-                    row_offsets[rows.len()],
-                    row_offsets[first] / row_offsets[max_first],
-                )
-            });
+        let content_height = row_offsets[rows.len()];
+        let max_scroll = (content_height - available).max(0.);
+        let offset = (scroll * scale).clamp(0., max_scroll);
+        let viewport = Rect::new(sidebar.x, top, sidebar.width, available);
+        let scrollbar =
+            (max_scroll > 0. && available > 0. && sidebar.width >= SCROLLBAR_GUTTER * scale)
+                .then(|| vertical_scrollbar(viewport, scale, content_height, offset / max_scroll));
         let trailing_pad = if scrollbar.is_some() {
             m.sidebar_pad.max(SCROLLBAR_GUTTER * scale)
         } else {
             m.sidebar_pad
         };
-        let mut y = top;
+        let mut first = row_offsets
+            .partition_point(|position| *position <= offset)
+            .saturating_sub(1)
+            .min(rows.len());
+        if let Some((height, _)) = row_sizes.get(first)
+            && row_offsets[first] + height <= offset
+        {
+            first += 1;
+        }
         let mut rects = Vec::new();
-        let mut has_workspace = false;
-        for (row, &(h, gap)) in rows[first..].iter().zip(&row_sizes[first..]) {
-            let is_workspace = matches!(row, SidebarRow::Workspace(_));
-            let may_condense = rects.is_empty() || (is_workspace && !has_workspace);
-            if y + h + gap > limit && (!may_condense || limit - y < m.header_height.min(h)) {
-                break;
+        let mut bottom = top;
+        if available > 0. {
+            for index in first..rows.len() {
+                let (height, gap) = row_sizes[index];
+                let y = top + row_offsets[index] - offset;
+                if y >= limit {
+                    break;
+                }
+                let rect = Rect::new(
+                    sidebar.x + m.sidebar_pad,
+                    y,
+                    (sidebar.width - m.sidebar_pad - trailing_pad).max(0.),
+                    height,
+                );
+                rects.push(rect);
+                bottom = rect.bottom() + gap;
             }
-            let rect = Rect::new(
-                sidebar.x + m.sidebar_pad,
-                y,
-                (sidebar.width - m.sidebar_pad - trailing_pad).max(0.),
-                h.min(limit - y),
-            );
-            rects.push(rect);
-            has_workspace |= is_workspace;
-            y = rect.bottom() + gap;
         }
         let visible = first..first + rects.len();
-        let arrows = (first > 0 || visible.end < rows.len())
+        let arrows = (max_scroll > 0.)
             .then(|| SidebarList::new(sidebar, usize::MAX, 0, scale).arrows)
             .flatten();
-        let mut new_workspace = sidebar_new_workspace_rect(sidebar, rows.len(), scale);
-        let mut new_worktree = sidebar_new_worktree_rect(sidebar, rows.len(), scale);
+        let footer_rows = if max_scroll > 0. {
+            usize::MAX
+        } else {
+            rows.len()
+        };
+        let mut new_workspace = sidebar_new_workspace_rect(sidebar, footer_rows, scale);
+        let mut new_worktree = sidebar_new_worktree_rect(sidebar, footer_rows, scale);
         if let Some((_, rect)) = rows[visible.clone()]
             .iter()
             .zip(&rects)
             .find(|(row, rect)| {
-                matches!(row, SidebarRow::RailActions) && rect.height >= m.sidebar_new_btn_height
+                matches!(row, SidebarRow::RailActions)
+                    && rect.height >= m.sidebar_new_btn_height
+                    && rect.y >= viewport.y
+                    && rect.bottom() <= viewport.bottom()
             })
         {
             new_workspace.y = rect.y;
             new_worktree.y = rect.y;
-        } else if visible.end == rows.len() && first == 0 {
-            new_workspace.y = new_workspace.y.min(y);
+        } else if visible.end == rows.len() && max_scroll == 0. {
+            new_workspace.y = new_workspace.y.min(bottom);
             new_worktree.y = new_workspace.y;
         }
         Self {
@@ -670,7 +681,10 @@ impl SidebarContent {
             arrows,
             scrollbar,
             row_offsets,
-            max_first,
+            scale,
+            viewport,
+            scroll_offset: offset / scale,
+            max_scroll: max_scroll / scale,
             new_workspace,
             new_worktree,
         }
@@ -703,17 +717,18 @@ mod tests {
                 ],
                 &[],
                 sidebar,
-                0,
+                0.,
                 scale,
             );
             assert_eq!(list.visible, 0..2);
             let [heading, card] = list.rects.as_slice() else {
-                panic!("expected a heading and a condensed workspace card");
+                panic!("expected a heading and a workspace card");
             };
             assert!(heading.bottom() < card.y);
-            assert!(card.height >= crate::layout::HEADER_LOGICAL_HEIGHT * scale);
-            assert!(card.height < SIDEBAR_ROW_LOGICAL_HEIGHT * scale);
-            assert!(card.bottom() < list.new_workspace.y);
+            let visible = card.intersection(list.viewport).unwrap();
+            assert!(visible.height >= crate::layout::HEADER_LOGICAL_HEIGHT * scale);
+            assert!(visible.height < card.height);
+            assert!(visible.bottom() < list.new_workspace.y);
         }
     }
 

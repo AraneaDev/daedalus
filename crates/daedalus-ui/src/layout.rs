@@ -63,6 +63,14 @@ impl Rect {
         self.width.max(0.0) * self.height.max(0.0)
     }
 
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let width = self.right().min(other.right()) - x;
+        let height = self.bottom().min(other.bottom()) - y;
+        (width > 0. && height > 0.).then(|| Self::new(x, y, width, height))
+    }
+
     pub fn contains(&self, px: f32, py: f32) -> bool {
         self.width > 0.0
             && self.height > 0.0
@@ -1721,6 +1729,9 @@ fn sidebar_target(
         return HitTarget::SidebarFailedRun(workspace);
     }
     for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
+        if !list.viewport.contains(x, y) {
+            break;
+        }
         if let SidebarRow::Disclosure(panel, _) = row
             && rect.contains(x, y)
         {
@@ -2438,7 +2449,8 @@ mod tests {
                     rect.y + rect.height / 2.0,
                 )
             };
-            let bottom_card = sidebar_workspace_rect(sidebar, 4, scale);
+            let scene = SidebarContent::plain(count, sidebar, layout.sidebar_first, scale);
+            let bottom_card = *scene.rects.last().unwrap();
             assert_eq!(hit(bottom_card), HitTarget::SidebarWorkspace(49));
             assert_eq!(
                 hit(sidebar_workspace_close_rect(bottom_card, scale)),

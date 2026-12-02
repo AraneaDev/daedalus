@@ -47,7 +47,6 @@ const FALLBACK_PANE_ROWS: u16 = 36;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollTarget {
-    Sidebar,
     Presets,
     Settings,
     AgentBoard,
@@ -419,23 +418,17 @@ impl DaedalusApp {
         if let Some(list) = self.sidebar_list()
             && let Some(index) = list.rows.iter().position(|row| matches!(row,
                 SidebarRow::Workspace(i) if Some(self.state.workspaces[*i].id) == self.state.active_workspace_id))
-            && !list.visible.contains(&index)
         {
-            self.state.sidebar_first = index.min(list.max_first);
+            self.state.sidebar_scroll = list.reveal(index);
         }
     }
 
-    fn scroll_sidebar(
-        &mut self,
-        list: &daedalus_ui::sidebar_content::SidebarContent,
-        delta: isize,
-    ) {
-        self.state.sidebar_first = list
-            .visible
-            .start
-            .saturating_add_signed(delta)
-            .min(list.max_first);
-        self.request_redraw();
+    fn scroll_sidebar(&mut self, list: &daedalus_ui::sidebar_content::SidebarContent, offset: f32) {
+        let offset = offset.clamp(0., list.max_scroll);
+        if self.state.sidebar_scroll != offset {
+            self.state.sidebar_scroll = offset;
+            self.request_redraw();
+        }
     }
 
     fn toggle_sidebar_panel(&mut self, panel: daedalus_ui::sidebar_content::SidebarPanel) {
@@ -457,9 +450,8 @@ impl DaedalusApp {
                 .rows
                 .iter()
                 .position(|row| matches!(row, SidebarRow::Disclosure(kind, _) if *kind == panel))
-            && !list.visible.contains(&index)
         {
-            self.state.sidebar_first = index.min(list.max_first);
+            self.state.sidebar_scroll = list.reveal(index);
         }
         self.request_redraw();
     }
@@ -1326,15 +1318,15 @@ impl DaedalusApp {
                 sidebar.contains(self.pointer.position.0, self.pointer.position.1)
             })
         {
-            let metrics = daedalus_ui::layout::LayoutMetrics::for_scale(scale_factor);
-            let steps = self.wheel_scroll.steps(
-                ScrollTarget::Sidebar,
-                delta,
-                metrics.sidebar_row_height + metrics.sidebar_row_gap,
-            );
-            if steps != 0 {
-                self.scroll_sidebar(list, steps.saturating_neg());
-            }
+            use daedalus_ui::layout::{SIDEBAR_ROW_LOGICAL_GAP, SIDEBAR_ROW_LOGICAL_HEIGHT};
+            let distance = match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    y * (SIDEBAR_ROW_LOGICAL_HEIGHT + SIDEBAR_ROW_LOGICAL_GAP)
+                }
+                MouseScrollDelta::PixelDelta(position) => position.y as f32 / scale_factor,
+            };
+            self.wheel_scroll = WheelScroll::default();
+            self.scroll_sidebar(list, list.scroll_offset - distance);
             return;
         }
 
@@ -1480,8 +1472,8 @@ mod tests {
         assert_eq!(wheel.steps(pane, pixels(-30.0), 20.0), -1);
         assert_eq!(wheel.steps(pane, pixels(19.0), 20.0), 0);
         assert_eq!(wheel.steps(other, pixels(1.0), 20.0), 0);
-        assert_eq!(wheel.steps(ScrollTarget::Sidebar, pixels(60.0), 120.0), 0);
-        assert_eq!(wheel.steps(ScrollTarget::Sidebar, pixels(60.0), 120.0), 1);
+        assert_eq!(wheel.steps(ScrollTarget::Settings, pixels(60.0), 120.0), 0);
+        assert_eq!(wheel.steps(ScrollTarget::Settings, pixels(60.0), 120.0), 1);
 
         let stride = picker_row_stride(2.0);
         assert_eq!(

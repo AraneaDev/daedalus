@@ -33,7 +33,7 @@ impl SidebarCards {
             Arc::new(SidebarContent::for_workspaces(
                 &state.workspaces,
                 sidebar,
-                state.sidebar_first,
+                state.sidebar_scroll,
                 scale,
             ))
         });
@@ -46,6 +46,7 @@ impl SidebarCards {
                 cards.push(Card::new(
                     ws,
                     *rect,
+                    list.viewport.height,
                     list.locations.get(*index).and_then(Option::as_ref),
                     state,
                     scale,
@@ -140,6 +141,7 @@ impl Card {
     fn new(
         ws: &WorkspaceView,
         rect: Rect,
+        viewport_height: f32,
         location: Option<&WorkspaceLocation>,
         state: &AppState,
         s: f32,
@@ -158,7 +160,8 @@ impl Card {
         } else {
             workspace_card_height(ws)
         };
-        let show_location = rect.height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
+        let readable_height = rect.height.min(viewport_height);
+        let show_location = readable_height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
         let condensed_title = location
             .filter(|_| !show_location)
             .map(|location| format!("{} · {}", location.short_id, ws.name));
@@ -179,7 +182,7 @@ impl Card {
             condensed_title,
             dot,
             needs_reply: activity.agent == Some(AgentState::WaitingForApproval),
-            full: rect.height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
+            full: readable_height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
             title_width: (rect.right() - left - 32. * s).max(1.0),
             status: activity.label,
             status_width: (rect.width - 47. * s).max(1.0),
@@ -237,7 +240,7 @@ impl Card {
                 rect,
             });
         }
-        if rect.height < (SIDEBAR_ROW_LOGICAL_HEIGHT + WORKSPACE_PUBLISHER_BADGE_HEIGHT) * s {
+        if readable_height < (SIDEBAR_ROW_LOGICAL_HEIGHT + WORKSPACE_PUBLISHER_BADGE_HEIGHT) * s {
             return card;
         }
         let statuses = workspace_publisher_statuses(ws);

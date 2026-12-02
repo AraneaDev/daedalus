@@ -307,7 +307,6 @@ impl DaedalusApp {
                 pane.reserve_terminal_footer(scale_factor, metrics.cell);
             }
         }
-        layout.sidebar_first = self.state.sidebar_first;
         if let Some(sidebar) = layout.sidebar {
             use daedalus_ui::sidebar_content::{SidebarContent, SidebarPanel, SidebarRow};
             let recent = self
@@ -331,11 +330,12 @@ impl DaedalusApp {
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 if let SidebarRow::Workspace(index) = row {
                     let ws = &self.state.workspaces[*index];
-                    if self.state.sidebar_failed_runner(ws).is_some() {
-                        layout.failed_run_buttons.push((
-                            ws.id,
-                            daedalus_ui::layout::sidebar_failed_run_rect(*rect, scale_factor),
-                        ));
+                    if self.state.sidebar_failed_runner(ws).is_some()
+                        && let Some(bounds) =
+                            daedalus_ui::layout::sidebar_failed_run_rect(*rect, scale_factor)
+                                .intersection(list.viewport)
+                    {
+                        layout.failed_run_buttons.push((ws.id, bounds));
                     }
                 }
             }

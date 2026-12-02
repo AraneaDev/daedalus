@@ -45,7 +45,7 @@ pub fn collect_quads(
             layout.sidebar_content.as_ref(),
         )
     });
-    collect_prepared_quads(
+    let frame = collect_prepared_quads(
         state,
         layout,
         theme,
@@ -53,7 +53,14 @@ pub fn collect_quads(
         scale,
         cell_size,
         cards.as_ref(),
-    )
+    );
+    (frame.quads, frame.base_quad_count)
+}
+
+pub(super) struct PreparedQuads {
+    pub quads: Vec<QuadInstance>,
+    pub base_quad_count: u32,
+    pub sidebar_clip: Option<(std::ops::Range<u32>, Rect)>,
 }
 
 pub(super) fn collect_prepared_quads(
@@ -64,13 +71,25 @@ pub(super) fn collect_prepared_quads(
     s: f32,
     cell_size: (f32, f32),
     cards: Option<&SidebarCards>,
-) -> (Vec<QuadInstance>, u32) {
+) -> PreparedQuads {
     let border_w = s.round().max(1.0);
     let mut quads = Vec::with_capacity(256);
 
-    if let (Some(sidebar), Some(cards)) = (layout.sidebar, cards) {
-        collect_sidebar_quads(&mut quads, state, sidebar, theme, s, border_w, cards);
-    }
+    let sidebar_clip = layout.sidebar.zip(cards).and_then(|(sidebar, cards)| {
+        let rows = collect_sidebar_quads(&mut quads, state, sidebar, theme, s, border_w, cards);
+        let viewport = cards.list.viewport;
+        let partial = cards
+            .list
+            .rects
+            .first()
+            .is_some_and(|rect| rect.y < viewport.y)
+            || cards
+                .list
+                .rects
+                .last()
+                .is_some_and(|rect| rect.bottom() > viewport.bottom());
+        (!rows.is_empty() && partial).then_some((rows, viewport))
+    });
 
     if let Some(toggle) = layout.sidebar_toggle {
         quads.push(QuadInstance::new(toggle, theme.bg_sidebar));
@@ -441,7 +460,11 @@ pub(super) fn collect_prepared_quads(
             5. * s,
         );
     }
-    (quads, base_quad_count)
+    PreparedQuads {
+        quads,
+        base_quad_count,
+        sidebar_clip,
+    }
 }
 
 pub(super) fn collect_sidebar_quads(
@@ -452,7 +475,7 @@ pub(super) fn collect_sidebar_quads(
     s: f32,
     border_w: f32,
     cards: &SidebarCards,
-) {
+) -> std::ops::Range<u32> {
     quads.push(QuadInstance::new(sidebar, theme.bg_sidebar));
     // Right divider border
     quads.push(QuadInstance::from_xywh(
@@ -463,6 +486,7 @@ pub(super) fn collect_sidebar_quads(
         theme.border_unfocused,
     ));
 
+    let first_card_quad = quads.len() as u32;
     for (idx, card) in cards.indices.iter().copied().zip(&cards.cards) {
         let ws = &state.workspaces[idx];
         let row_rect = card.rect;
@@ -523,6 +547,7 @@ pub(super) fn collect_sidebar_quads(
             ));
         }
     }
+    let card_quads = first_card_quad..quads.len() as u32;
     if let Some((track, thumb)) = cards.list.scrollbar {
         paint_scrollbar(quads, track, thumb, theme, s);
     }
@@ -548,4 +573,5 @@ pub(super) fn collect_sidebar_quads(
             }
         }
     }
+    card_quads
 }

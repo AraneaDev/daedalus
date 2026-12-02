@@ -7651,6 +7651,10 @@ test("desktop browser workspace rail scrolls independently of the active termina
   const pane = await page.locator("#pane-id").textContent();
   const bounds = await rail.boundingBox();
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 24);
+  await page.mouse.wheel(0, 29);
+  await page.waitForFunction(() => document.getElementById("workspace-rail").scrollTop > 0);
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-workspace-rail-scrollbar-partial.png") });
   await page.mouse.wheel(0, 5000);
   await page.waitForFunction(() => {
     const rail = document.getElementById("workspace-rail");
@@ -7658,7 +7662,6 @@ test("desktop browser workspace rail scrolls independently of the active termina
   });
   assert.equal(await page.locator("#pane-id").textContent(), pane);
   assert(await page.getByRole("heading", { name: active.name, exact: true }).isVisible());
-  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (captures) await page.screenshot({ path: join(captures, "browser-workspace-rail-scrollbar.png") });
 });
 
