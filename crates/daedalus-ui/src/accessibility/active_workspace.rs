@@ -149,10 +149,11 @@ pub(super) fn append_active_workspace(
         let pane_layout = layout.and_then(|layout| layout.pane(state.focused_role));
         if let Some(pane_layout) = pane_layout {
             terminal.set_bounds(bounds(pane_layout.viewport));
-            if pane_layout.terminal_footer.is_some()
-                && let Some((cols, rows)) = pane.grid_dimensions()
-            {
-                description.push_str(&format!(". {cols} columns by {rows} rows"));
+            if pane_layout.terminal_footer.is_some() && pane.grid_dimensions().is_some() {
+                description.push_str(&format!(
+                    ". {} columns by {} rows",
+                    pane_layout.cols, pane_layout.rows
+                ));
             }
         }
         terminal.set_description(description);

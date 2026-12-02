@@ -234,25 +234,51 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
 }
 
 #[test]
-fn terminal_footer_shows_the_daemons_grid_dimensions() {
+fn terminal_footer_follows_viewport_capacity_independently_of_the_daemon_grid() {
+    use crate::layout::{LayoutInput, compute_layout};
+
     let mut frame = Frame::new();
-    let pane = frame
-        .layout
-        .panes
-        .iter_mut()
-        .find(|pane| pane.role == PaneRole::Agent)
-        .unwrap();
-    let cell = (8., 19.);
-    let before = pane.rows;
-    pane.reserve_terminal_footer(1., cell);
-    assert!(pane.rows < before);
-    let footer = pane.terminal_footer.unwrap();
-    assert!(pane.viewport.bottom() <= footer.y);
-    frame.labels(1200., 800.);
-    assert!(frame.renderer.chrome_items.iter().any(|item| {
-        item.buffer.lines[0].text() == "20 × 5"
-            && item.buffer.lines[0].attrs_list().defaults().weight == glyphon::Weight::NORMAL
-    }));
+    let cell = frame.renderer.cell_size();
+    let configure = |frame: &mut Frame, width, height| {
+        frame.layout = compute_layout(&LayoutInput {
+            window_w: width,
+            window_h: height,
+            scale_factor: 1.,
+            cell_w: cell.0,
+            cell_h: cell.1,
+            sidebar_override: Some(true),
+            has_top_banner: false,
+            zoomed: false,
+            focused_role: PaneRole::Agent,
+            runner_has_failure: false,
+        });
+        let pane = frame
+            .layout
+            .panes
+            .iter_mut()
+            .find(|pane| pane.role == PaneRole::Agent)
+            .unwrap();
+        let before = pane.rows;
+        pane.reserve_terminal_footer(1., cell);
+        assert!(pane.rows < before);
+        assert!(pane.viewport.bottom() <= pane.terminal_footer.unwrap().y);
+        format!("{} × {}", pane.cols, pane.rows)
+    };
+    let shows_capacity = |frame: &mut Frame, width, height, expected: &str| {
+        frame.labels(width, height);
+        assert!(
+            frame.renderer.chrome_items.iter().any(|item| {
+                item.buffer.lines[0].text() == expected
+                    && item.buffer.lines[0].attrs_list().defaults().weight
+                        == glyphon::Weight::NORMAL
+            }),
+            "expected visible pane capacity {expected}"
+        );
+    };
+    let expected = configure(&mut frame, 1200., 800.);
+    assert_ne!(expected, "20 × 5");
+    shows_capacity(&mut frame, 1200., 800., &expected);
+
     let pane_id = frame.state.pane_id_for_role(PaneRole::Agent).unwrap();
     frame
         .state
@@ -272,21 +298,11 @@ fn terminal_footer_shows_the_daemons_grid_dimensions() {
             insight: None,
             activity: None,
         });
-    frame.labels(1200., 800.);
-    assert!(
-        frame
-            .renderer
-            .chrome_items
-            .iter()
-            .any(|item| item.buffer.lines[0].text() == "76 × 14")
-    );
-    assert!(
-        !frame
-            .renderer
-            .chrome_items
-            .iter()
-            .any(|item| item.buffer.lines[0].text() == "20 × 5")
-    );
+    shows_capacity(&mut frame, 1200., 800., &expected);
+
+    let resized = configure(&mut frame, 1024., 640.);
+    assert_ne!(resized, expected);
+    shows_capacity(&mut frame, 1024., 640., &resized);
 }
 
 #[test]

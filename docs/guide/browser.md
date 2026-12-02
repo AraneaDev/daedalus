@@ -9,6 +9,7 @@ Open an existing or recent workspace, start a reviewed setup, or choose a new or
 worktree branch. The workbench shows individual launch outcomes so you can retry pending
 assignments. Use **Find** to search terminal output and scrollback. **Take control of size**
 lets your browser set the PTY dimensions. Other viewers can continue reading the same grid.
+Each pane footer shows how many columns and rows fit in its own visible area.
 Use **Older output** and **Live output** to move between scrollback and the live terminal.
 Use **Search commands** or **Ctrl/Cmd+K** to find actions.
 

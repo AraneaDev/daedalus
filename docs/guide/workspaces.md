@@ -43,7 +43,8 @@ to choose one and press Enter to start it.
 Open **Workspace settings → Workspace** to rename the workspace, set its preferred terminal
 layout, or adjust the Agent column width. Choose **Save** to share those settings through the
 daemon. The **Focus terminal** and **Split terminals** toolbar controls switch layouts while
-you work. Split view keeps Agent, Service, and Runner in separate slots.
+you work. Split view keeps Agent, Service, and Runner in separate slots. Each pane footer
+shows how many columns and rows fit in the visible pane at the current font size.
 
 Open **Preferences** to change the theme, terminal font size, or default agent for new
 workspaces on this client. Use **Open workspace details by default** and

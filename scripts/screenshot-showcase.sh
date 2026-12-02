@@ -454,6 +454,10 @@ capture_settings() {
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
 capture footer-widgets "${width}x60+0+$((height - 60))"
+xdotool windowsize --sync "$window" 1440 900
+capture desktop-terminal-capacity-wide 1440x900+0+0
+xdotool windowsize --sync "$window" 1200 760
+capture desktop-terminal-capacity-resized 1200x760+0+0
 xdotool windowsize --sync "$window" 1920 1080
 # Keep the fixture daemon's reply pending while the desktop renders the action state.
 kill -STOP "$daemon_pid"

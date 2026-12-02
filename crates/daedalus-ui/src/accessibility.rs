@@ -2025,6 +2025,73 @@ mod tests {
         assert_eq!(tree(&state), original);
     }
     #[test]
+    fn focused_terminal_describes_the_visible_panel_capacity() {
+        use daedalus_ui::layout::{LayoutInput, compute_layout};
+
+        let mut state = agent_workspace();
+        let pane_id = state.focused_pane_id().unwrap();
+        state
+            .panes
+            .get_mut(&pane_id)
+            .unwrap()
+            .apply_delta(daedalus_proto::GridDelta {
+                terminal_modes: Default::default(),
+                pane_id,
+                seq: 1,
+                cols: 24,
+                rows: 4,
+                cursor: Default::default(),
+                dirty_rows: Vec::new(),
+                history_generation: 0,
+                scrollback_len: None,
+                insight: None,
+                activity: None,
+            });
+        let (width, height) = (1000., 700.);
+        let cell = (8., 19.);
+        let mut layout = compute_layout(&LayoutInput {
+            window_w: width,
+            window_h: height,
+            scale_factor: 1.,
+            cell_w: cell.0,
+            cell_h: cell.1,
+            sidebar_override: Some(true),
+            has_top_banner: false,
+            zoomed: state.zoomed,
+            focused_role: state.focused_role,
+            runner_has_failure: false,
+        });
+        let pane = layout
+            .panes
+            .iter_mut()
+            .find(|pane| pane.role == state.focused_role)
+            .unwrap();
+        pane.reserve_terminal_footer(1., cell);
+        let capacity = format!("{} columns by {} rows", pane.cols, pane.rows);
+        assert_ne!(capacity, "24 columns by 4 rows");
+        let update = workbench_tree_with_layout(
+            &state,
+            width,
+            height,
+            1.,
+            &mut TerminalControls::default(),
+            None,
+            Some(&layout),
+        );
+        let terminal = &update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .unwrap()
+            .1;
+        assert_eq!(terminal.role(), Role::Terminal);
+        assert_eq!(
+            terminal.description(),
+            Some(format!("Busy. Agent waiting for approval. {capacity}").as_str())
+        );
+    }
+
+    #[test]
     fn focused_terminal_exposes_visible_output_and_scrollback() {
         use daedalus_proto::{Cell, GridRow};
 

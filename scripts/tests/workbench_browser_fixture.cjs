@@ -8080,6 +8080,7 @@ test("split layout and font preference survive a reload and passive panes stay p
     elements.map((element) => element.getAttribute("src")));
   const splitScript = scripts.indexOf("/workbench-split-layout.js");
   assert(splitScript > scripts.indexOf("/workbench.js") && splitScript < scripts.indexOf("/workbench-settings.js"));
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("heading", { name: userWorkspace.name }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
