@@ -140,6 +140,10 @@ function showSettingsSection(section) {
   browserSettings.section = section;
   for (const name of settingsTabs) byId("settings-" + name).hidden = name !== section;
   showSettingsDraft(section);
+  if (changed || !byId("settings").open) {
+    byId("settings-content").scrollTop = 0;
+    byId("settings").scrollTop = 0;
+  }
   byId("diagnostics-footer").hidden = section !== "diagnostics" && section !== "status-editor";
   byId("status-editor-back").hidden = section !== "status-editor";
   byId("status-editor-feedback").hidden = section !== "status-editor";
@@ -273,7 +277,7 @@ function openWidgetSettings(widgetId, origin) {
 on("settings", "keydown", (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !event.target.matches("button, summary")) return;
-  if (browserSettings.section !== "launch" && !currentWidgetSettingsView()) return;
+  if (!browserSettings.view || !isCurrentSettingsView(browserSettings.view)) return;
   const boundary = event.key === "Home" || event.key === "End";
   for (const area of [byId("settings-content"), event.currentTarget]) {
     if (getComputedStyle(area).overflowY !== "auto") continue;

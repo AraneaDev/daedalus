@@ -720,8 +720,10 @@
         </section>
       </section>
       <section id="settings-diagnostics" aria-labelledby="diagnostics-heading" hidden>
-        <h3 id="diagnostics-heading" class="dialog-icon" data-icon="activity">Diagnostics and activity</h3>
-        <p class="diagnostics-description">Daemon, session and attributed activity.</p>
+        <div class="settings-diagnostics-heading">
+          <h3 id="diagnostics-heading" class="dialog-icon" data-icon="activity">Diagnostics and activity</h3>
+          <p class="diagnostics-description">Daemon, session and attributed activity.</p>
+        </div>
         <div class="diagnostics-actions">
           <div class="diagnostics-tools">
             <span class="icon-control">
@@ -742,8 +744,10 @@
         <div id="diagnostic-results" role="region" aria-label="Diagnostics report" data-agent-action="session.inspect"></div>
       </section>
       <section id="settings-status-editor" aria-labelledby="status-editor-heading" hidden>
-        <h3 id="status-editor-heading" class="dialog-icon" data-icon="activity">Publish workspace status</h3>
-        <p class="diagnostics-description">Workspace status appears in navigation.</p>
+        <div class="settings-diagnostics-heading">
+          <h3 id="status-editor-heading" class="dialog-icon" data-icon="activity">Publish workspace status</h3>
+          <p class="diagnostics-description">Workspace status appears in navigation.</p>
+        </div>
         <form id="publish-status-form" class="workspace-status-form" aria-labelledby="external-status-heading" data-agent-action="status.publish">
           <h4 id="external-status-heading" class="dialog-icon" data-icon="activity">External status</h4>
           <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" value="desktop.manual" pattern=".*\S.*" required></div>

@@ -1361,21 +1361,47 @@ test("Workspace Diagnostics reaches recent activity through the Settings scrollb
       cursor: { ...fixture.cursor, sequence: index + 1 },
     }));
     state.daemonCursor = state.actionEvents.at(-1).cursor;
-  }, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 900, height: 420 });
   const dialog = await openDiagnostics(page);
   const report = dialog.getByRole("region", { name: "Diagnostics report", exact: true });
   const activity = report.getByRole("heading", { name: "Recent workspace activity", exact: true });
   const content = dialog.locator("#settings-content");
+  await activity.waitFor();
+  const heading = dialog.getByRole("heading", { name: "Diagnostics and activity", exact: true });
+  const guidance = dialog.getByText("Daemon, session and attributed activity.", { exact: true });
+  const footer = dialog.locator("#diagnostics-footer");
+  const headingBefore = await heading.boundingBox();
+  const guidanceBefore = await guidance.boundingBox();
+  const footerBefore = await footer.boundingBox();
   await activity.scrollIntoViewIfNeeded();
   await report.getByText("Approved task · Human (authenticated)", { exact: true }).waitFor();
   assert.notEqual(await page.getByTestId("workbench-status").getAttribute("data-error"), "true");
   assert(await content.evaluate((node) => node.scrollTop > 0));
+  assert.deepEqual(await heading.boundingBox(), headingBefore);
+  assert.deepEqual(await guidance.boundingBox(), guidanceBefore);
+  assert.deepEqual(await footer.boundingBox(), footerBefore);
+  const close = dialog.getByRole("button", { name: "Close", exact: true });
+  await close.press("Home");
+  assert.equal(await content.evaluate((node) => node.scrollTop), 0);
+  await close.press("End");
+  assert(await content.evaluate((node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 1));
+  const refresh = dialog.getByRole("button", { name: "Refresh diagnostics", exact: true });
+  await content.evaluate((area) => {
+    const control = area.querySelector("#diagnostics-refresh").getBoundingClientRect();
+    area.scrollTop += control.top - area.getBoundingClientRect().top;
+  });
+  await refresh.focus();
+  assert(await refresh.evaluate((control) => {
+    const rect = control.getBoundingClientRect();
+    return control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), "Keyboard focus should reveal a control under the pinned heading");
   assert(await dialog.getByRole("button", { name: "Diagnostics", exact: true }).isVisible());
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
-    await page.setViewportSize({ width: 1224, height: 740 });
+    await page.setViewportSize({ width: 816, height: 493 });
+    await content.evaluate((area) => { area.scrollTop = 0; });
     await activity.scrollIntoViewIfNeeded();
     assert(await content.evaluate((node) => node.scrollHeight > node.clientHeight));
     await page.screenshot({ path: join(capture, "browser-diagnostics-scroll.png") });
@@ -4636,9 +4662,12 @@ test("widget reports scroll from the settings header in compact viewports", asyn
     const close = settings.getByRole("button", { name: "Close", exact: true });
     await close.focus();
     await page.keyboard.press("Home");
+    const heading = settings.getByRole("heading", { name: "Custom widgets", exact: true });
+    const headingBefore = await heading.boundingBox();
     assert(await close.evaluate((node) => node.matches(":focus-visible")));
     await page.keyboard.press("PageDown");
     await page.waitForFunction((id) => document.getElementById(id).scrollTop > 0, scrollerId, { timeout: 5000 });
+    assert.deepEqual(await heading.boundingBox(), headingBefore);
     await page.keyboard.press("End");
     await page.waitForFunction((id) => {
       const area = document.getElementById(id);
