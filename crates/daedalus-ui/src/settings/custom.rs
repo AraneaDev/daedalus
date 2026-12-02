@@ -11,6 +11,7 @@ mod sharing;
 impl SettingsDialog {
     pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
         let detail_session = self.custom.detail_session();
+        let conflict = self.custom.widget_draft_conflicted();
         let widget_targets_changed = self.custom.state.as_ref().is_some_and(|previous| {
             previous
                 .document
@@ -20,7 +21,10 @@ impl SettingsDialog {
                 .ne(snapshot.document.widgets.iter().map(|widget| &widget.id))
         });
         self.custom.accept_snapshot(snapshot);
-        if widget_targets_changed || self.custom.detail_session() != detail_session {
+        if widget_targets_changed
+            || self.custom.detail_session() != detail_session
+            || conflict != self.custom.widget_draft_conflicted()
+        {
             // The same ordinal Settings control may now refer to a different widget or action.
             self.revision = self.revision.wrapping_add(1);
         }
@@ -48,7 +52,13 @@ impl SettingsDialog {
             return self.sharing_rows(pages);
         }
         if self.custom.draft.is_some() {
-            return self.definition_rows(pages);
+            let mut rows = self.definition_rows(pages);
+            if self.custom.widget_draft_conflicted() {
+                rows.last_mut()
+                    .expect("widget editor actions")
+                    .insert(0, CustomReloadDefinition);
+            }
+            return rows;
         }
         let mut rows = vec![pages, vec![CustomNew, CustomSharing]];
         if let Some(state) = &self.custom.state {
@@ -125,7 +135,8 @@ impl SettingsDialog {
         }
         match control {
             CustomNew => self.custom.state.is_some(),
-            CustomSave => !self.custom.is_saving_widget(),
+            CustomSave => !self.custom.is_saving_widget() && !self.custom.widget_draft_conflicted(),
+            CustomReloadDefinition => self.custom.widget_draft_conflicted(),
             SelectWidget(index) => self
                 .custom
                 .state
@@ -159,6 +170,17 @@ impl SettingsDialog {
             CustomActionNext => self.has_next_action_page(),
             _ => true,
         }
+    }
+
+    pub fn widget_recovery_hint(&self) -> Option<&'static str> {
+        if !self.is_custom_page() || !self.custom.widget_draft_conflicted() {
+            return None;
+        }
+        Some(if self.custom.saved_widget_for_draft().is_some() {
+            "Widget changed. Loading replaces this draft."
+        } else {
+            "Widget deleted. You can keep this as a new draft."
+        })
     }
 
     pub(super) fn custom_value(&self, control: Control) -> Option<&str> {
@@ -497,6 +519,7 @@ impl SettingsDialog {
             | CustomAdvanced
             | CustomDiscardDefinition
             | CustomApplyDefinition
+            | CustomReloadDefinition
             | CustomOutput
             | CustomPrimaryAction
             | CustomStyle

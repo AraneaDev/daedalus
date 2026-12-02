@@ -205,6 +205,13 @@ impl SettingsDialog {
             CustomAdvanced => "Advanced".into(),
             CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
+            CustomReloadDefinition => {
+                if self.custom.saved_widget_for_draft().is_some() {
+                    "Load current definition".into()
+                } else {
+                    "Keep as new widget".into()
+                }
+            }
             CustomSave if self.custom.is_saving_widget() => "Saving widget…".into(),
             CustomSave => "Save widget".into(),
             CustomSaveTemplate => "Save as template".into(),
@@ -345,6 +352,22 @@ impl SettingsDialog {
                 }
                 editor.advanced = false;
                 self.focus = CustomName;
+            }
+            CustomReloadDefinition => {
+                if let Some(loaded) = editor.reload_widget_draft() {
+                    if loaded {
+                        self.definition_scroll_line = None;
+                        self.focus = CustomName;
+                        self.select_all = true;
+                    } else {
+                        self.focus = match self.widget_editor_page() {
+                            Some(CustomAdvanced) => CustomDefinition,
+                            Some(CustomElements) => CustomElements,
+                            Some(CustomAppearance) => CustomAppearance,
+                            _ => CustomName,
+                        };
+                    }
+                }
             }
             CustomOutput => {
                 if let Some(draft) = &mut editor.draft {

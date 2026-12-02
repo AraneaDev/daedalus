@@ -1632,14 +1632,10 @@ fn changing_the_edited_widget_does_not_rebase_its_draft() {
     );
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::CustomSave);
-    assert!(
-        w.app
-            .state
-            .settings
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("changed while editing")
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    assert_eq!(
+        w.app.state.settings.widget_recovery_hint(),
+        Some("Widget changed. Loading replaces this draft.")
     );
     assert_eq!(
         w.app.state.settings.value(Control::CustomName),

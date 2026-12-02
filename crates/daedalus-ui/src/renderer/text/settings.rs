@@ -685,6 +685,7 @@ impl TextRenderer {
                 Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
+                Control::CustomReloadDefinition => Some(WorkbenchIcon::History),
                 Control::DiagnosticRefresh | Control::DiagnosticCopy => {
                     let icon = if c == Control::DiagnosticRefresh {
                         WorkbenchIcon::Refresh
@@ -729,7 +730,10 @@ impl TextRenderer {
                 .as_deref()
                 .or(forwarding.as_deref())
                 .unwrap_or_default()
-        } else if dialog.status_feedback().is_some() || dialog.preset_launch_feedback().is_some() {
+        } else if dialog.status_feedback().is_some()
+            || dialog.preset_launch_feedback().is_some()
+            || dialog.widget_recovery_hint().is_some()
+        {
             dialog.hint()
         } else if dialog.error.is_none() && state.widget_action_in_view() {
             crate::state::WIDGET_ACTION_PROGRESS
@@ -746,6 +750,7 @@ impl TextRenderer {
                 layout.hint,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
                 if dialog.error.is_some()
+                    || dialog.widget_recovery_hint().is_some()
                     || dialog
                         .status_feedback()
                         .or_else(|| dialog.preset_launch_feedback())

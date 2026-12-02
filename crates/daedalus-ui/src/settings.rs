@@ -155,6 +155,7 @@ pub enum Control {
     CustomDiscardDefinition,
     CustomDefinition,
     CustomApplyDefinition,
+    CustomReloadDefinition,
     CustomSave,
     CustomSaveTemplate,
     CustomPath,
@@ -590,11 +591,12 @@ impl SettingsDialog {
         if self.select_all && self.focus.field_label().is_some() {
             description.push_str(" All text selected.");
         }
-        let feedback = if self.is_saving() || self.error.is_some() {
-            Some(self.hint())
-        } else {
-            self.preset_launch_feedback().map(|(message, _)| message)
-        };
+        let feedback =
+            if self.is_saving() || self.error.is_some() || self.widget_recovery_hint().is_some() {
+                Some(self.hint())
+            } else {
+                self.preset_launch_feedback().map(|(message, _)| message)
+            };
         if let Some(message) = feedback {
             description.push(' ');
             description.push_str(message);
@@ -621,7 +623,11 @@ impl SettingsDialog {
             "Starting terminals…"
         } else if self.is_saving() {
             "Saving workspace settings…"
-        } else if let Some(error) = &self.error {
+        } else if let Some(error) = self
+            .error
+            .as_deref()
+            .or_else(|| self.widget_recovery_hint())
+        {
             error
         } else if let Some((message, _)) = self.status_feedback().or_else(|| {
             self.preset_launch_feedback()

@@ -226,6 +226,153 @@ fn widget_save_acknowledgement_keeps_later_edits_and_rebases_the_draft() {
 }
 
 #[test]
+fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft() {
+    use daedalus_proto::workbench::WidgetInstance;
+    for deleted in [false, true] {
+        let mut w = Workbench::new();
+        daemon_capabilities(&mut w, true);
+        let id = {
+            let ws = workspace("Widget conflict");
+            let id = ws.id;
+            w.app.state.set_workspaces(vec![ws]);
+            id
+        };
+        w.app
+            .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+        w.app.open_workspace_settings();
+        let (read, _) = command(&w);
+        let mut document = WorkspaceDocument::new("Widget conflict".into());
+        document.widgets.push(WidgetInstance {
+            id: "health".into(),
+            name: "Original widget".into(),
+            pinned: false,
+            template: None,
+            definition: Some(WidgetDefinition::default()),
+        });
+        if deleted {
+            let mut definition = WidgetDefinition::default();
+            definition.display.icon = Some("retained icon".into());
+            document.templates.push(WidgetTemplate {
+                id: "shared".into(),
+                name: "Shared".into(),
+                definition,
+            });
+            document.widgets[0].template = Some("shared".into());
+            document.widgets[0].definition = None;
+        }
+        reply(
+            &mut w,
+            id,
+            read,
+            ResponsePayload::Workbench(WorkbenchState {
+                revision: 3,
+                document: document.clone(),
+                repo_baseline: None,
+            }),
+        );
+        w.commands.try_iter().for_each(drop);
+        activate(&mut w, Control::CustomWidgetsPage);
+        activate(&mut w, Control::CustomEdit);
+        w.app
+            .state
+            .settings
+            .set_value(Control::CustomName, "Local draft");
+        activate(&mut w, Control::CustomSave);
+        let (operation, _) = command(&w);
+        if deleted {
+            document.widgets.clear();
+            document.templates.clear();
+        } else {
+            document.widgets[0].name = "Saved elsewhere".into();
+        }
+        reply(
+            &mut w,
+            id,
+            operation,
+            ResponsePayload::WorkbenchConflict(WorkbenchState {
+                revision: 4,
+                document,
+                repo_baseline: None,
+            }),
+        );
+        w.commands.try_iter().for_each(drop);
+        let settings = &mut w.app.state.settings;
+        assert_eq!(settings.value(Control::CustomName), Some("Local draft"));
+        let recovery = settings
+            .control_order()
+            .find(|control| {
+                settings.label(*control)
+                    == if deleted {
+                        "Keep as new widget"
+                    } else {
+                        "Load current definition"
+                    }
+            })
+            .expect("conflict offers explicit recovery");
+        let layout = settings.layout(settings.modal_rect(400., 600., 1.), 1.);
+        let rect = |control| {
+            layout
+                .controls
+                .iter()
+                .find(|(candidate, _)| *candidate == control)
+                .unwrap()
+                .1
+        };
+        assert!(rect(recovery).bottom() < rect(Control::CustomSave).y);
+        assert!(!settings.enabled(Control::CustomSave));
+        activate(&mut w, recovery);
+        let settings = &w.app.state.settings;
+        assert_eq!(settings.focus, Control::CustomName);
+        assert_eq!(
+            settings.value(Control::CustomName),
+            Some(if deleted {
+                "Local draft"
+            } else {
+                "Saved elsewhere"
+            })
+        );
+        assert!(!settings.control_order().any(|control| control == recovery));
+        activate(&mut w, Control::CustomSave);
+        let (
+            operation,
+            ClientMessage::UpdateWorkbench {
+                revision: 4,
+                document,
+                ..
+            },
+        ) = command(&w)
+        else {
+            panic!("expected next save to use the current revision");
+        };
+        let WorkbenchOperation::WidgetMutation { action, .. } = operation else {
+            panic!("expected typed widget write");
+        };
+        assert_eq!(
+            action.id(),
+            if deleted {
+                "widget.create"
+            } else {
+                "widget.update"
+            }
+        );
+        if deleted {
+            assert!(document.widgets[0].template.is_none());
+            assert_eq!(
+                document.widgets[0]
+                    .definition
+                    .as_ref()
+                    .unwrap()
+                    .display
+                    .icon
+                    .as_deref(),
+                Some("retained icon")
+            );
+        }
+        assert_eq!(document.widgets[0].id, "health");
+    }
+}
+
+#[test]
 fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);

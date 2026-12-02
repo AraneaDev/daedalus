@@ -95,10 +95,23 @@ impl SettingsDialog {
         } else {
             ROW
         };
-        let min_height =
-            section_y + SECTION_TITLE + GUIDANCE + 10. + preview_height + FOOTER + row_height;
-        let unit = dpi.min(modal.height / min_height).min(modal.width / 320.);
         let (actions, content) = content.split_last().expect("settings actions");
+        let (recovery, actions) =
+            if let [Control::CustomReloadDefinition, actions @ ..] = actions.as_slice() {
+                (true, actions)
+            } else {
+                (false, actions.as_slice())
+            };
+        let recovery_height = if recovery { ROW } else { 0. };
+        let min_height = section_y
+            + SECTION_TITLE
+            + GUIDANCE
+            + 10.
+            + preview_height
+            + FOOTER
+            + recovery_height
+            + row_height;
+        let unit = dpi.min(modal.height / min_height).min(modal.width / 320.);
         let title = Rect::new(
             modal.x + MARGIN * unit,
             modal.y,
@@ -124,7 +137,7 @@ impl SettingsDialog {
             .show_appearance_preview()
             .then(|| Rect::new(content_left, content_top, width, 38. * unit));
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
-        let footer_top = modal.bottom() - FOOTER * unit;
+        let footer_top = modal.bottom() - (FOOTER + recovery_height) * unit;
 
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
@@ -275,6 +288,17 @@ impl SettingsDialog {
         } else {
             width.min(160. * unit)
         };
+        if recovery {
+            let recovery_width = width.min(216. * unit);
+            push_row(
+                &mut controls,
+                &[Control::CustomReloadDefinition],
+                content_left + width - recovery_width,
+                modal.bottom() - (48. + recovery_height) * unit,
+                recovery_width,
+                unit,
+            );
+        }
         push_row(
             &mut controls,
             actions,

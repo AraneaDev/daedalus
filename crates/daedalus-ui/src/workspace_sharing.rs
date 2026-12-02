@@ -288,7 +288,7 @@ impl DaedalusApp {
         token: uuid::Uuid,
         response: Result<ResponsePayload, String>,
     ) {
-        let changed = "The widget changed. Reopen it to review the saved definition.";
+        let changed = "The workspace changed. Review the current widget before saving again.";
         let error = match response {
             Ok(ResponsePayload::Workbench(accepted)) => {
                 self.load_workbench(id, accepted.clone());
@@ -303,17 +303,13 @@ impl DaedalusApp {
                             false,
                         );
                     }
-                    Some(WidgetSaveOutcome::Closed(index)) => {
-                        if let Some(index) = index {
-                            self.state
-                                .settings
-                                .set_focus(daedalus_ui::settings::Control::SelectWidget(index));
-                        }
+                    Some(WidgetSaveOutcome::Closed(Some(index))) => {
+                        self.state
+                            .settings
+                            .set_focus(daedalus_ui::settings::Control::SelectWidget(index));
                     }
-                    Some(WidgetSaveOutcome::Changed) => {
-                        self.state.settings.error = Some(changed.into())
-                    }
-                    None => {}
+                    Some(WidgetSaveOutcome::Changed) => self.show_widget_save_error(changed),
+                    Some(WidgetSaveOutcome::Closed(None)) | None => {}
                 }
                 return;
             }
@@ -325,7 +321,20 @@ impl DaedalusApp {
             Err(error) => error,
         };
         if settings && self.state.settings.custom.cancel_widget_save(Some(token)) {
-            self.state.settings.error = Some(error);
+            self.show_widget_save_error(&error);
+        }
+    }
+
+    fn show_widget_save_error(&mut self, message: &str) {
+        use daedalus_ui::settings::Control;
+        let settings = &mut self.state.settings;
+        if let Some(hint) = settings.widget_recovery_hint() {
+            settings.error = Some(hint.into());
+            if settings.focus == Control::CustomSave {
+                settings.set_focus(Control::CustomReloadDefinition);
+            }
+        } else {
+            settings.error = Some(message.into());
         }
     }
 

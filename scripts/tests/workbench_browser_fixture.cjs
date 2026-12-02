@@ -9858,6 +9858,37 @@ for (const kind of ["new widget", "widget", "template"]) {
   });
 }
 
+test("widget conflict reloads the newest saved definition and focuses the name", async (t) => {
+  const { page, state, calls } = await start(t);
+  const old = { id: "health", name: "Original widget", pinned: false, definition: { display: { elements: [] } } };
+  state.settings.document.widgets = [old];
+  const snapshot = (revision, name) => ({ revision, document: { ...state.settings.document, widgets: [{ ...old, name }] } });
+  await page.route("**/api/v2/actions/widget.update", async (route) => {
+    state.settings = snapshot(4, "First external edit");
+    await route.fulfill({ json: { cursor: fixture.cursor, result: rpc("WorkbenchConflict", state.settings) } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit widget" });
+  const name = editor.getByLabel("Widget name");
+  await name.fill("Local draft");
+  await editor.getByRole("button", { name: "Save widget", exact: true }).click();
+  const reload = editor.getByRole("button", { name: "Load current definition", exact: true });
+  await reload.waitFor();
+  state.settings = snapshot(5, "Latest external edit");
+  await page.evaluate((snapshot) => recordSettings(workspaceId, snapshot), state.settings);
+  assert.equal(await name.inputValue(), "Local draft");
+  await reload.press("Enter");
+  assert.equal(await name.inputValue(), "Latest external edit");
+  assert(await name.evaluate((node) => node === document.activeElement));
+  await name.fill("Reviewed widget");
+  await editor.getByRole("button", { name: "Save widget", exact: true }).click();
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  assert.equal(calls.findLast(({ request }) => request.action === "widget.update").request.revision, 5);
+});
+
 test("widget controls edit, duplicate, move, refresh and remove a widget at its reviewed revision", async (t) => {
   const { page, calls, state } = await start(t);
   const definition = { sources: [], actions: [], rules: [], display: { elements: [] } };

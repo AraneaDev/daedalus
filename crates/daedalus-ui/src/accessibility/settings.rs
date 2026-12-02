@@ -90,7 +90,11 @@ pub(super) fn fields(
         dialog.push_child(guidance_id);
         nodes.push((guidance_id, guidance));
     }
-    if let Some(error) = &settings.error {
+    if let Some(error) = settings
+        .error
+        .as_deref()
+        .or_else(|| settings.widget_recovery_hint())
+    {
         let mut alert = named(Role::Alert, error);
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);

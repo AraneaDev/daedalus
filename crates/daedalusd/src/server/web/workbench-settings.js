@@ -1647,8 +1647,11 @@ on("widget-editor-reload", "click", () => {
       byId("widget-editor-status").textContent = templateReconnectMessage;
       return;
     }
+  } else {
+    const latest = cachedSettingsState(editorState.workspace);
+    if (latest && latest.revision >= conflict.revision) conflict = latest;
+    browserSettings.baseline = conflict;
   }
-  else browserSettings.baseline = conflict;
   const entries = editorKind === "template" ? conflict.templates : conflict.document.widgets;
   const item = entries.find(({ id }) => id === editorState.originalId);
   editorState = { ...editorState, item, existing: Boolean(item), revision: conflict.revision, conflict: null };
@@ -1663,7 +1666,14 @@ on("widget-editor-reload", "click", () => {
     void loadWidgetTemplateChoices(editorState);
   }
   byId("widget-editor-reload").hidden = true;
-  byId("widget-editor-status").textContent = item ? "Current definition loaded." : "The original definition is unavailable. Saving creates a new definition.";
+  const status = byId("widget-editor-status");
+  status.textContent = item ? "Current definition loaded." : "The original definition is unavailable. Saving creates a new definition.";
+  if (item) {
+    showWidgetEditorPage("definition");
+    byId("widget-name").focus();
+  } else {
+    status.focus();
+  }
 });
 
 function currentLibraryConnection() {
