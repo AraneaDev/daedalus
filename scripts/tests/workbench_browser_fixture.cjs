@@ -10129,6 +10129,32 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   assert.equal(actionCenters.length, 3);
   assert(Math.max(...actionCenters) - Math.min(...actionCenters) < 1, "compact board actions share one line when they fit");
   const details = board.getByRole("region", { name: "Task details", exact: true });
+  const criteria = details.locator("dd").filter({ hasText: "Check each deployment note" });
+  const verifyBriefWrapping = async () => {
+    const textEdges = await criteria.evaluate((definition) => {
+      const range = document.createRange();
+      range.selectNodeContents(definition);
+      const fragments = [...range.getClientRects()];
+      const first = fragments[0];
+      // Preserved whitespace can produce several fragments on the same line.
+      const second = fragments.find((fragment) => fragment.top > first.top + 1);
+      return {
+        label: definition.previousElementSibling.getBoundingClientRect().left,
+        first: first.left,
+        second: second?.left,
+        visibleWidth: definition.closest("dl").clientWidth,
+      };
+    });
+    assert(textEdges.first > textEdges.label + 30);
+    assert(Math.abs(textEdges.second - textEdges.label) < 1,
+      `continuation lines use the full brief width (${JSON.stringify(textEdges)})`);
+    assert(textEdges.visibleWidth > 290);
+  };
+  await verifyBriefWrapping();
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await verifyBriefWrapping();
+  await page.setViewportSize({ width: 376, height: 480 });
+  assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());
   const back = details.getByRole("button", { name: "Back to Tasks", exact: true });
   const approve = details.getByRole("button", { name: "Approve task", exact: true });
   assert((await approve.boundingBox()).y > 480);

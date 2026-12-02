@@ -2368,24 +2368,23 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   position: sticky; inset-block-start: 0; z-index: 1;
   background: var(--board-panel);
   display: grid; grid-template-columns: minmax(0, 1fr) min(112px, 50%);
-  align-items: center; gap: 4px; padding: 4px 0 4px 8px;
+  align-items: center; gap: 4px; padding-block: 4px;
 }
 :is(#board-detail-content, #board-result-content) :is(button, [tabindex]) {
   scroll-margin-block-start: 38px;
 }
-:is(#board-detail-content, #board-result-content) { padding-inline: 8px 0; }
-#board-detail-content .board-inspector-goal { margin-block: 0; font-size: 13px; }
-.board-inspector-goal::before { content: "Goal · "; }
-#board-detail-content :is(.board-inspector-goal, .board-brief) { color: var(--muted); }
-:is(#board-detail-content, #board-result-content) > :is(.board-inspector-goal, p:not(.sr-only)) { padding-block: 5px; }
+#board-detail-content .board-inspector-goal,
 :is(#board-detail-content, #board-result-content) .board-brief {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
-  gap: 0 4px; margin: 0;
+  margin-block: 0; color: var(--muted); font: 400 12px/21px system-ui, sans-serif;
 }
+.board-inspector-goal::before { content: "Goal · "; }
+:is(#board-detail-content, #board-result-content) > p:not(.sr-only) { padding-block: 5px; }
 :is(#board-detail-content, #board-result-content) .board-brief :is(dt, dd) {
-  padding-block: 5px; margin: 0; font-weight: 400;
+  display: inline; margin: 0; font: inherit;
 }
-:is(#board-detail-content, #board-result-content) .board-brief > dt::after { content: " ·"; }
+:is(#board-detail-content, #board-result-content) .board-brief dd { white-space: pre-wrap; }
+:is(#board-detail-content, #board-result-content) .board-brief dt::after { content: " · "; }
+:is(#board-detail-content, #board-result-content) .board-brief dd:has(> ul) { display: block; }
 #board-result-content > h3 { margin-block: 7px 0; }
 #board-result-content > button { width: 100%; }
 #board-detail-content > .controls {

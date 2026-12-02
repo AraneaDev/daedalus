@@ -579,18 +579,27 @@ function renderTasks(view) {
 function boardBrief(task, includeGoal = false, inspector = false) {
   const brief = element("dl");
   brief.className = "board-brief";
-  const pair = (label, value) => brief.append(element("dt", label), element("dd", value));
+  const pair = (label, value) => {
+    const term = element("dt", label);
+    const definition = element("dd");
+    definition.append(value);
+    if (inspector) {
+      const field = element("div");
+      field.append(term, definition);
+      brief.append(field);
+    } else {
+      brief.append(term, definition);
+    }
+  };
   if (includeGoal) pair("Goal", task.goal);
   pair("Done when", task.done_when);
-  const artifacts = element("dd");
   if (task.artifacts.length) {
     const list = element("ul");
     list.append(...task.artifacts.map((artifact) => element("li", artifact)));
-    artifacts.append(list);
+    pair("Artifacts", list);
   } else {
-    artifacts.textContent = "None";
+    pair("Artifacts", "None");
   }
-  brief.append(element("dt", "Artifacts"), artifacts);
   if (inspector) {
     pair("From", task.from + " to " + task.to);
   } else {
