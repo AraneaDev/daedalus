@@ -4501,6 +4501,12 @@ test("short widget reports respond to paging keys from the settings header", asy
     const close = settings.getByRole("button", { name: "Close", exact: true });
     const scroller = page.locator("#" + scrollerId);
     await close.focus();
+    await page.keyboard.press("Home");
+    assert(await close.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return node.matches(":focus-visible") && style.outlineStyle === "none" &&
+        style.borderTopWidth === "0px" && style.backgroundColor !== "rgba(0, 0, 0, 0)";
+    }));
     await page.keyboard.press("PageDown");
     await page.waitForFunction((id) => document.getElementById(id).scrollTop > 0, scrollerId, { timeout: 5000 });
     await page.keyboard.press("End");

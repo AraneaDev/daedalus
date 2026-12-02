@@ -293,11 +293,13 @@ impl OverlayQuads<'_> {
             }
             if control == Control::CloseSettings {
                 if state.settings.focus == control {
-                    quads.push(QuadInstance::new(rect, theme.text_muted).rounded(
-                        4. * unit,
-                        border_w,
-                        0.,
-                    ));
+                    quads.push(
+                        QuadInstance::new(rect, theme.text_primary.with_alpha(0.16)).rounded(
+                            4. * unit,
+                            0.,
+                            0.,
+                        ),
+                    );
                 }
                 continue;
             }
