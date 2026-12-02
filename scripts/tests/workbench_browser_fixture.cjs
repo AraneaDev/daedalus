@@ -5041,6 +5041,14 @@ test("settings and widget editor navigation and headings keep shared icons and v
   await page.setViewportSize({ width: 320, height: 720 });
   await settingsRail.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  assert.equal((await editor.boundingBox()).height, 696, "compact Widget Editor shell");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.screenshot({ path: join(capture, "browser-widget-frame-compact.png") });
+    await page.setViewportSize({ width: 320, height: 720 });
+  }
   await check(editor, widgetRail, widgetIcons);
   for (const [label, icon] of [["Back to Settings", "chevron-left"], ["Preview widget", "search"], ["Save widget", "save"]]) {
     const button = editor.getByRole("button", { name: label, exact: true });
@@ -5100,6 +5108,15 @@ test("Workspace settings stack labels on phones and align fields at wider widths
   await percent.waitFor();
   for (const [width, compact] of [[320, true], [1100, false]]) {
     await page.setViewportSize({ width, height: 640 });
+    const shell = await settings.boundingBox();
+    assert.equal(shell.height, 616, `Settings height at ${width}px`);
+    assert.equal(shell.y, 12, `Settings top at ${width}px`);
+    if (compact) {
+      const cancel = await settings.getByRole("button", { name: "Cancel", exact: true }).boundingBox();
+      const save = await settings.getByRole("button", { name: "Save shared settings", exact: true }).boundingBox();
+      assert.equal(save.width, cancel.width);
+      assert(Math.abs(shell.y + shell.height - (save.y + save.height) - 13) <= 1);
+    }
     const position = (field) => field.evaluate((input) => {
       const label = input.labels[0].getBoundingClientRect();
       const rect = input.getBoundingClientRect();

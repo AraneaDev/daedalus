@@ -234,7 +234,7 @@ impl TextRenderer {
             .and_then(|preview| dialog.appearance_sample(preview, scale));
         let mut output_actions = Vec::new();
         let mut navigation_icons = Vec::new();
-        let mut compact_navigation_labels = Vec::new();
+        let mut navigation_labels = Vec::new();
         let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
             if c == Control::CustomDetail(0) && layout.live_widget_preview.is_some() {
@@ -470,7 +470,7 @@ impl TextRenderer {
             }
             let selected = dialog.page_selected(c);
             if let Some(icon) = navigation_icon(c) {
-                let indent = 21. * scale;
+                let inset = if layout.rail.is_some() { 9. } else { 5. } * scale;
                 let color = if !dialog.enabled(c) {
                     theme.text_muted
                 } else if selected {
@@ -480,22 +480,10 @@ impl TextRenderer {
                 };
                 navigation_icons.push((
                     icon,
-                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                    Rect::new(r.x + inset, r.y, 14. * scale, r.height),
                     color,
                 ));
-                if layout.rail.is_none() && c.is_settings_navigation() {
-                    compact_navigation_labels.push((dialog.label(c), r, color));
-                    continue;
-                }
-                line(
-                    self,
-                    &dialog.label(c),
-                    Rect::new(r.x + indent, r.y, r.width - indent, r.height),
-                    CHROME_FONT_SIZE_LOGICAL,
-                    color,
-                    false,
-                    false,
-                );
+                navigation_labels.push((dialog.label(c), r, inset + 21. * scale, color));
                 continue;
             }
 
@@ -1058,13 +1046,14 @@ impl TextRenderer {
         for (icon, rect, color) in navigation_icons {
             self.modal_icon(icon, rect, 14. * scale, color);
         }
-        for (label, rect, color) in compact_navigation_labels {
+        let navigation_end_padding = if layout.rail.is_some() { 7. } else { 5. } * scale;
+        for (label, rect, inset, color) in navigation_labels {
             let line_height = 14. * scale;
             let spec = ChromeLineSpec {
                 text: &label,
-                left: rect.x + 32. * scale,
+                left: rect.x + inset,
                 top: rect.y,
-                max_w: rect.width - 43. * scale,
+                max_w: (rect.width - inset - navigation_end_padding).max(0.),
                 bounds: rect,
                 font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * scale / dpi,
                 line_height_logical: line_height / dpi,

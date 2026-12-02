@@ -392,12 +392,12 @@ impl OverlayQuads<'_> {
                     selection_background(theme)
                 } else if widget_choice {
                     theme.bg_pane
-                } else if layout.rail.is_none() || focused {
+                } else if focused {
                     theme.bg_header
                 } else {
                     Rgba::new(0., 0., 0., 0.)
                 };
-                let border = if layout.rail.is_none() && !widget_choice {
+                let border = if selected && layout.rail.is_none() && !widget_choice {
                     theme.border_unfocused
                 } else {
                     Rgba::new(0., 0., 0., 0.)

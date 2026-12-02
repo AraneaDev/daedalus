@@ -285,8 +285,14 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
         repo_baseline: None,
     });
     let check = |frame: &mut Frame, controls: &[(Control, WorkbenchIcon)]| {
-        for width in [320., 584., 640., 743., 1200.] {
-            let height = 460.;
+        for (width, height) in [
+            (320., 460.),
+            (320., 640.),
+            (584., 460.),
+            (640., 460.),
+            (743., 460.),
+            (1200., 460.),
+        ] {
             frame.labels(width, height);
             let settings = &frame.state.settings;
             let layout = settings.layout(settings.modal_rect(width, height, 1.), 1.);
@@ -313,6 +319,13 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
                             && item.left > glyph.left + glyph.width
                     })
                     .unwrap_or_else(|| panic!("missing label for {control:?} at width {width}"));
+                assert_eq!(
+                    label.buffer.metrics().font_size,
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL * layout.unit
+                );
+                if width == 320. && control == Control::AssignmentsPage {
+                    assert_eq!(label.buffer.layout_runs().count(), 1);
+                }
                 let last = label.buffer.layout_runs().last().unwrap();
                 assert!(
                     label

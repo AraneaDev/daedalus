@@ -1132,7 +1132,10 @@ dialog > header { padding-inline: var(--space-3); }
   .workspace-composer :is(summary, .checkbox) { min-height: 44px; }
   .workspace-composer summary { padding-block: 10px; }
 }
-#settings, #widget-editor { max-width: min(940px, calc(100vw - 24px)); border-radius: 6px; }
+#settings, #widget-editor {
+  --settings-shell-height: min(710px, calc(100dvh - 24px));
+  max-width: min(940px, calc(100vw - 24px)); border-radius: 6px;
+}
 #settings[open] { min-height: min(470px, calc(100dvh - 24px)); }
 #settings-content { min-width: 0; isolation: isolate; --settings-section-heading-space: 32px; }
 #settings-content:has(> :is(#settings-diagnostics, #settings-status-editor):not([hidden])) {
@@ -1344,11 +1347,22 @@ dialog > header { padding-inline: var(--space-3); }
 }
 #widget-preview-result { max-height: 20dvh; overflow: auto; overscroll-behavior: contain; }
 @media (max-width: 743px) and (min-height: 520px) {
-  #widget-editor[open] {
-    display: flex; flex-direction: column; max-height: calc(100dvh - 24px); overflow: hidden;
+  :is(#settings, #widget-editor)[open] {
+    display: flex; flex-direction: column; height: var(--settings-shell-height);
   }
-  #widget-editor > h2 { flex: none; }
-  #widget-form { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; }
+  #settings[open] > :not(#settings-content), #widget-editor > h2 { flex: none; }
+  #settings[open] #settings-content {
+    flex: 1 1 0; min-height: min(8rem, 24dvh); overflow: auto;
+    scrollbar-gutter: stable; overscroll-behavior: contain;
+    scroll-padding-block-start: var(--settings-section-heading-space);
+    --settings-section-heading-position: sticky;
+  }
+  #settings > :is(#settings-actions, #diagnostics-footer, #sharing-footer):not([hidden]) {
+    position: static; padding: var(--space-2) 0 0; border-top: 1px solid var(--line);
+  }
+  #settings-actions:not(:has(> #settings-save-launch:not([hidden]))) > button { flex: 1 1 0; }
+  #widget-editor[open] { overflow: hidden; }
+  #widget-form { flex: 1; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; }
   #widget-editor-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
   #widget-editor-footer { border-top: 1px solid var(--line); }
   #widget-editor-footer .dialog-actions { margin-top: var(--space-2); }
@@ -1359,7 +1373,7 @@ dialog > header { padding-inline: var(--space-3); }
 @media (min-width: 744px) {
   #settings[open] {
     display: grid; grid-template-columns: 186px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
-    column-gap: 18px; height: min(710px, calc(100dvh - 24px)); overflow: hidden;
+    column-gap: 18px; height: var(--settings-shell-height); overflow: hidden;
   }
   #settings > header { grid-column: 1 / -1; }
   #settings-sections { grid-row: 2 / span 3; margin: 0; }
@@ -1378,7 +1392,7 @@ dialog > header { padding-inline: var(--space-3); }
   #settings-actions { grid-area: 4 / 2; padding-top: var(--space-2); border-top: 1px solid var(--line); }
   #settings-actions button { flex: 1 1 0; }
   #widget-editor[open] {
-    display: flex; flex-direction: column; height: min(710px, calc(100dvh - 24px)); overflow: hidden;
+    display: flex; flex-direction: column; height: var(--settings-shell-height); overflow: hidden;
   }
   #widget-editor > h2 { flex: none; }
   #widget-form {
