@@ -181,9 +181,12 @@
             <h1 id="board-heading" aria-describedby="board-workspace" tabindex="-1">Agent Board</h1>
             <p id="board-workspace" hidden></p>
             <select id="board-workspace-select" aria-label="Switch workspace" hidden></select>
+            <button id="board-draft-controls" class="dialog-icon dialog-icon-only" type="button" data-icon="chevron-down"
+              title="Board controls" aria-label="Board controls" aria-expanded="false"
+              aria-controls="board-context board-guidance board-sections" hidden></button>
             <button id="back-to-terminals" type="button">Back to terminals</button>
           </div>
-          <div class="board-context-row">
+          <div id="board-context" class="board-context-row">
             <p id="board-lead"></p>
             <p id="board-approval"></p>
             <div id="board-header-actions" class="controls">

@@ -2104,6 +2104,13 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 .board-header, #board-destinations > section { display: grid; gap: 4px; }
 .board-heading-row { display: flex; align-items: center; gap: 8px; min-height: 29px; }
 .board-heading-row h1 { flex: 1; padding-inline-start: 9px; }
+#agent-board #board-draft-controls { padding: 0; min-height: 36px; }
+#agent-board:has(#board-draft-controls:not([hidden])[aria-expanded="false"]) :is(#board-context, #board-guidance, #board-sections) {
+  display: none;
+}
+@media (max-width: 780px), (pointer: coarse) {
+  #agent-board #board-draft-controls { min-height: 44px; }
+}
 #board-workspace-select { max-width: min(32%, 15rem); }
 #back-to-terminals { min-width: 139px; }
 .board-context-row {
@@ -2320,6 +2327,12 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 @media (max-width: 460px) {
   .board-heading-row:has(#board-workspace-select:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .board-heading-row:has(#board-workspace-select:not([hidden])):has(#board-draft-controls:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .board-heading-row:has(#board-draft-controls:not([hidden])) { gap: 4px; }
+  .board-heading-row:has(#board-draft-controls:not([hidden])) h1 { font-size: 16px; }
+  .board-heading-row:has(#board-draft-controls:not([hidden])) #back-to-terminals { min-width: 0; }
   #board-workspace-select { grid-row: 2; grid-column: 1 / -1; max-width: 100%; }
   #board-header-actions .primary { min-width: 0; }
   #board-sections button[data-board-section]::before { display: none; }

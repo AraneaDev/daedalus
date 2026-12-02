@@ -187,6 +187,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     else boardStatus(message);
   };
   if (view.requireCheck) {
+    setBoardDraftControls(true);
     status("Refresh board and check the latest state before submitting.");
     return;
   }
@@ -271,7 +272,10 @@ async function writeBoard(view, action, fields, success, operation = null) {
     }
   } finally {
     view.writing = false;
-    if (isCurrentBoard(view)) byId("agent-board").removeAttribute("aria-busy");
+    if (isCurrentBoard(view)) {
+      if (view.requireCheck) setBoardDraftControls(true);
+      byId("agent-board").removeAttribute("aria-busy");
+    }
   }
 }
 
@@ -500,6 +504,15 @@ function boardBrief(task, includeGoal = false, inspector = false) {
   if (inspector) pair("From", task.from + " to " + task.to);
   return brief;
 }
+function setBoardDraftControls(expanded) {
+  const button = byId("board-draft-controls");
+  button.setAttribute("aria-expanded", String(expanded));
+  button.dataset.icon = expanded ? "chevron-up" : "chevron-down";
+}
+on("board-draft-controls", "click", (event) => {
+  setBoardDraftControls(event.currentTarget.getAttribute("aria-expanded") !== "true");
+});
+
 function updateBoardPanel() {
   const content = byId("board-content");
   if (!byId("board-operation").hidden) {
@@ -510,6 +523,7 @@ function updateBoardPanel() {
   } else {
     delete content.dataset.panel;
   }
+  byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
 }
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
@@ -735,6 +749,7 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   byId("board-detail").hidden = true;
   byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = false;
+  setBoardDraftControls(!!view.requireCheck);
   updateBoardPanel();
   renderGoalEntry(view);
   updateBoardOperationOptions(view);

@@ -39,6 +39,9 @@ On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifac
 message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show
 more lines in the focused field. **Enter** submits the draft.
 
+In the browser, open **Board controls** in a task draft to refresh the board or switch
+sections. Switching sections discards unsaved changes in the open draft.
+
 Add artifact references one per line. Desktop also accepts a single-line comma-separated
 list. Add a line break to keep a comma inside a single reference.
 

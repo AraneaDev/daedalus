@@ -8817,7 +8817,18 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   await draft.getByLabel("Done when").fill("Confirm response");
   await draft.getByRole("button", { name: "Propose task", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "agent.dispatch"));
-  await board.getByLabel("Switch workspace").selectOption(nextWorkspace.id);
+  const workspaceSelect = board.getByLabel("Switch workspace");
+  await workspaceSelect.scrollIntoViewIfNeeded();
+  const controls = board.getByRole("button", { name: "Board controls", exact: true });
+  assert.equal(await controls.getAttribute("aria-expanded"), "false");
+  assert(await workspaceSelect.evaluate((select) => {
+    const rect = select.getBoundingClientRect();
+    const toggle = document.getElementById("board-draft-controls").getBoundingClientRect();
+    return rect.top >= toggle.bottom && select.contains(
+      document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+    );
+  }));
+  await workspaceSelect.selectOption(nextWorkspace.id);
   await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, "Other workspace");
   assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).getAttribute("aria-current"), "true");
   const writeResponse = page.waitForResponse((response) => response.url().endsWith("/agent.dispatch"));
@@ -8911,6 +8922,10 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   const draft = board.getByRole("region", { name: "Propose task", exact: true });
   assert(!(await board.locator("#board-timeline-list").isVisible()));
   await draft.getByText(/Awaiting access/).waitFor();
+  const navigation = board.getByRole("navigation", { name: "Agent Board destinations", exact: true });
+  assert(!(await navigation.isVisible()), "the draft opens without competing board navigation");
+  const controls = board.getByRole("button", { name: "Board controls", exact: true });
+  assert.equal(await controls.getAttribute("aria-expanded"), "false");
   assert.equal(await draft.getByLabel("Goal").inputValue(), "");
   const valueLeft = async (label) => (await draft.getByLabel(label).boundingBox()).x;
   const recipientColumn = await valueLeft("Recipient");
@@ -8936,8 +8951,22 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   }
 
   await draft.getByLabel("Goal").fill("Restore access");
+  await controls.press("Enter");
+  await navigation.waitFor();
+  assert.equal(await controls.getAttribute("aria-expanded"), "true");
+  const boardTitle = board.getByRole("heading", { name: "Agent Board", exact: true });
+  assert((await boardTitle.boundingBox()).height < 30, "the phone title stays on one line");
+  const controlBounds = await controls.boundingBox();
+  assert(controlBounds.width >= 44 && controlBounds.height >= 44);
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  assert.equal(await draft.getByLabel("Goal").inputValue(), "Restore access");
+  await controls.press("Enter");
+  assert(!(await navigation.isVisible()));
+  assert(await controls.evaluate((node) => node === document.activeElement));
   await page.keyboard.press("Escape");
   await details.waitFor();
+  await navigation.waitFor();
+  assert(!(await controls.isVisible()));
   assert(await followupAction.evaluate((node) => node === document.activeElement));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
