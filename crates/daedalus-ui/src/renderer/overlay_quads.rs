@@ -157,7 +157,14 @@ impl OverlayQuads<'_> {
         let (screen_w, screen_h) = screen;
         let modal = crate::setup_review::modal_rect(screen_w, screen_h, s);
         let scale = s.min(modal.width / 400.).min(modal.height / 405.);
-        push_modal_frame(quads, modal, screen, theme, border_w, 38. * scale);
+        push_modal_frame(
+            quads,
+            modal,
+            screen,
+            theme,
+            border_w,
+            crate::layout::MODAL_HEADER_HEIGHT * scale,
+        );
         for (control, rect) in state.setup_review.controls(modal) {
             if control == crate::setup_review::Control::Tool
                 && !state.setup_review.busy
@@ -189,7 +196,7 @@ impl OverlayQuads<'_> {
         let (screen_w, screen_h) = screen;
         let form = &state.workspace_form;
         let modal = form.modal_rect(screen_w, screen_h, s);
-        let heading = form.title_rect(modal).height * 0.9;
+        let heading = form.title_rect(modal).height;
         push_modal_frame(quads, modal, screen, theme, border_w, heading);
         for (control, rect) in form.controls(modal) {
             use crate::workspace_form::Control as Field;

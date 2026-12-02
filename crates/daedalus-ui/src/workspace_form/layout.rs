@@ -105,7 +105,11 @@ impl WorkspaceForm {
     }
 
     pub fn title_rect(&self, modal: Rect) -> Rect {
-        relative_rect(self.form_area(modal), 0.04, 0.02, 0.92, 0.17)
+        let form = self.form_area(modal);
+        Rect {
+            height: crate::layout::MODAL_HEADER_HEIGHT * form.height / FORM_HEIGHT,
+            ..modal
+        }
     }
 
     /// The band that holds the "Recent projects" heading, when the list is shown.

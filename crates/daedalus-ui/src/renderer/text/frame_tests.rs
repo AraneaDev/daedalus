@@ -124,6 +124,119 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 }
 
 #[test]
+fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
+    use crate::layout::overlays::{
+        WORKTREE_HEADER_LOGICAL_HEIGHT, worktree_content_scale, worktree_modal_rect,
+    };
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    let (width, height) = (1000., 700.);
+    let assert_title = |frame: &mut Frame,
+                        label: &str,
+                        icon: WorkbenchIcon,
+                        modal: Rect,
+                        header_height: f32,
+                        unit: f32| {
+        frame.labels(width, height);
+        let title = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == label)
+            .expect("visible title");
+        let glyph = frame
+            .renderer
+            .modal_glyphs
+            .iter()
+            .find(|glyph| glyph.id == icon as u16)
+            .expect("visible title icon");
+        let expected_left = modal.x + 13. * unit;
+        let expected_middle = modal.y + header_height / 2.;
+        assert!(
+            (glyph.left - expected_left).abs() <= 0.5,
+            "{label} icon inset"
+        );
+        assert!(
+            (glyph.top + glyph.height / 2. - expected_middle).abs() <= 0.5,
+            "{label} icon center"
+        );
+        let middle = title.top + title.buffer.metrics().line_height / 2.;
+        assert!(
+            (middle - expected_middle).abs() <= 0.5,
+            "{label} title center"
+        );
+        assert!(
+            (title.left - glyph.left - glyph.width - 7. * unit).abs() <= 0.5,
+            "{label} icon gap"
+        );
+    };
+
+    frame.state.settings.begin(vec![]);
+    let modal = frame.state.settings.modal_rect(width, height, 1.);
+    let layout = frame.state.settings.layout(modal, 1.);
+    assert_title(
+        &mut frame,
+        "Workspace settings",
+        WorkbenchIcon::Settings,
+        modal,
+        layout.title.height,
+        layout.unit,
+    );
+    frame.state.settings.open = false;
+
+    frame
+        .state
+        .workspace_form
+        .begin(std::path::Path::new("/repo"));
+    let form = &frame.state.workspace_form;
+    let modal = form.modal_rect(width, height, 1.);
+    assert_title(
+        &mut frame,
+        "New workspace",
+        WorkbenchIcon::Folder,
+        modal,
+        38.,
+        1.,
+    );
+    frame.state.workspace_form.open = false;
+
+    frame.state.setup_review.begin(
+        "Demo".into(),
+        "/repo".into(),
+        daedalus_proto::SetupInspection {
+            commands: vec![],
+            available: vec!["sh".into()],
+            host: "local".into(),
+            platform: "linux".into(),
+            dependency_install: None,
+        },
+    );
+    let modal = crate::setup_review::modal_rect(width, height, 1.);
+    assert_title(
+        &mut frame,
+        "Review setup",
+        WorkbenchIcon::Clipboard,
+        modal,
+        38.,
+        1.,
+    );
+    frame.state.setup_review.open = false;
+
+    frame.state.worktree_modal.open();
+    let modal = worktree_modal_rect(width, height, 1.);
+    let unit = worktree_content_scale(modal, 1.);
+    assert_title(
+        &mut frame,
+        "New Git Worktree",
+        WorkbenchIcon::Branch,
+        modal,
+        (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.) * unit,
+        unit,
+    );
+}
+
+#[test]
 fn settings_navigation_draws_shared_icons_before_its_labels() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
     use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};

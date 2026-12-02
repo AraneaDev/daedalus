@@ -91,6 +91,7 @@ pub fn relative_rect(parent: Rect, x: f32, y: f32, width: f32, height: f32) -> R
     )
 }
 
+pub(crate) const MODAL_HEADER_HEIGHT: f32 = 38.;
 pub(crate) const BUTTON_HEIGHT: f32 = 29.;
 pub(crate) const FIELD_HEIGHT: f32 = 34.;
 

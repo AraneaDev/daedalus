@@ -54,13 +54,13 @@ impl TextRenderer {
         let area = form.form_area(modal);
         let scale = dpi.min(area.height / 236.0).min(modal.width / 330.0);
         let glyph_width = self.cell_w * (14.0 * scale) / (self.font_size_logical * dpi);
-        let title = form.title_rect(modal);
-        let title_indent = 21.0 * scale;
-        self.modal_icon(
+        self.push_dialog_title(
+            form.heading(),
             WorkbenchIcon::Folder,
-            Rect::new(title.x + 4.0 * scale, title.y, 14.0 * scale, title.height),
-            14.0 * scale,
+            form.title_rect(modal),
+            scale,
             theme.text_primary,
+            0.,
         );
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
             let inset = 4.0 * scale;
@@ -81,18 +81,6 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        line(
-            form.heading(),
-            Rect {
-                x: title.x + title_indent,
-                width: (title.width - title_indent).max(0.0),
-                ..title
-            },
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-            theme.text_primary,
-            false,
-            false,
-        );
         let mut recent_heading = form.recent_heading(modal);
         let mut actions = Vec::new();
         let mut recent_icons = Vec::new();

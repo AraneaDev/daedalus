@@ -16,13 +16,16 @@ impl TextRenderer {
         let modal = modal_rect(w, h, dpi);
         let scale = dpi.min(modal.width / 400.).min(modal.height / 405.);
         let glyph = self.cell_w / (self.font_size_logical * dpi);
-        let title = region(modal, 0.035, 0.012, 0.93, 0.072);
-        let title_indent = 21. * scale;
-        self.modal_icon(
+        self.push_dialog_title(
+            "Review setup",
             WorkbenchIcon::Clipboard,
-            Rect::new(title.x + 6. * scale, title.y, 14. * scale, title.height),
-            14. * scale,
+            Rect {
+                height: crate::layout::MODAL_HEADER_HEIGHT * scale,
+                ..modal
+            },
+            scale,
             theme.text_primary,
+            0.,
         );
         let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
             let inset = 6. * scale;
@@ -46,19 +49,6 @@ impl TextRenderer {
                 self.push_modal_line(spec);
             }
         };
-        line(
-            "Review setup",
-            Rect::new(
-                title.x + title_indent,
-                title.y,
-                title.width - title_indent,
-                title.height,
-            ),
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-            theme.text_primary,
-            false,
-            false,
-        );
         line(
             &format!(
                 "{} · {} · {}",

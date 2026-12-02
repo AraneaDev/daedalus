@@ -40,16 +40,6 @@ impl TextRenderer {
         let widget_editor = dialog.widget_editor_page().is_some();
         let runner_output = dialog.is_runner_output();
         let output = dialog.is_standalone_output();
-        let title = if widget_editor {
-            Rect {
-                x: layout.title.x - 16. * scale,
-                width: layout.title.width + 16. * scale,
-                ..layout.title
-            }
-        } else {
-            layout.title
-        };
-        let title_icon = Rect::new(title.x + 11.0 * scale, title.y, 14.0 * scale, title.height);
         let icon = if runner_output {
             WorkbenchIcon::Warning
         } else if output {
@@ -57,13 +47,22 @@ impl TextRenderer {
         } else {
             WorkbenchIcon::Settings
         };
-        self.modal_icon(icon, title_icon, 14.0 * scale, theme.text_primary);
-        let title_indent = 21. * scale;
         let title_end = if (output && !runner_output) || dialog.has_header_close() {
-            32. * scale
+            modal.right() - layout.title.right() + 32. * scale
         } else {
             0.
         };
+        self.push_dialog_title(
+            dialog.dialog_title(),
+            icon,
+            Rect {
+                height: layout.title.height,
+                ..modal
+            },
+            scale,
+            theme.text_primary,
+            title_end,
+        );
         let glyph_width =
             self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
         let line =
@@ -95,19 +94,6 @@ impl TextRenderer {
                     renderer.push_modal_line(spec);
                 }
             };
-        line(
-            self,
-            dialog.dialog_title(),
-            Rect {
-                x: title.x + title_indent,
-                width: (title.width - title_indent - title_end).max(0.0),
-                ..title
-            },
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-            theme.text_primary,
-            false,
-            false,
-        );
         let section = layout.section;
         let position = dialog.position_label();
         let count_width = if position.is_empty() {
