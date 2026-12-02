@@ -601,7 +601,10 @@ impl DaedalusApp {
                                 panel.first = 0;
                             }
                         }
-                        Err(error) => editor.error = Some(error),
+                        Err(error) => {
+                            editor.error = Some(error);
+                            panel.first = usize::MAX;
+                        }
                     }
                 }
             }

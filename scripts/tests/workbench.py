@@ -796,7 +796,7 @@ def exercise_agent_board(ui, cli):
         edit("Goal", goal)
         edit("Done when", "checks pass")
         edit("Artifacts (comma-separated)", "report")
-        ui.click_control("Submit")
+        ui.click_control(action)
         return until(
             f"recorded task {goal}",
             lambda: next(
@@ -914,16 +914,13 @@ def exercise_agent_board(ui, cli):
     ui.screen.sync()
     ui.wait_control("Next")
 
-    def next_or_submit():
-        # The final page can replace Next with Submit between accessibility reads.
-        return True if ui.find("Submit") else ui.control_center("Next")
-
+    until("the pinned proposal action", lambda: ui.control_center("Propose task"))
     for _ in range(12):
-        target = until("the next page or Submit", next_or_submit)
-        if target is True:
+        if ui.find("Artifacts (comma-separated)"):
             break
-        ui.click(*target)
-    ui.wait_control("Submit")
+        ui.click_control("Next")
+    ui.wait_control("Artifacts (comma-separated)")
+    until("the proposal action after scrolling", lambda: ui.control_center("Propose task"))
     ui.key("Escape")
     ui.window.configure(height=original_height)
     ui.screen.sync()

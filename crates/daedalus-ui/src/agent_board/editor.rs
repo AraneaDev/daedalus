@@ -321,7 +321,9 @@ impl Editor {
             },
             EditorKind::Dispatch => Request::Dispatch {
                 from: self.required(Field::From)?,
-                to: self.required(Field::To)?,
+                to: self
+                    .required(Field::To)
+                    .map_err(|_| "Choose an online recipient.".to_owned())?,
                 goal: self.required(Field::Goal)?,
                 done_when: self.required(Field::DoneWhen)?,
                 artifacts: self.original_artifacts.clone().unwrap_or_else(|| {

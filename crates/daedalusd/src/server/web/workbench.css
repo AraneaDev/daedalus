@@ -2219,7 +2219,17 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-detail-content button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 #board-detail-content button[data-agent-action="agent.approve"] { text-align: start; }
 #board-operation { padding-block-start: 4px; }
-#board-operation-form > .controls { margin-block-start: var(--space-3); }
+#board-operation-form .board-operation-footer {
+  position: sticky; inset-block-end: 0; z-index: 1;
+  background: var(--board-panel); border-block-start: 1px solid var(--line);
+  padding-block: 4px; margin-block-start: var(--space-3);
+}
+.board-operation-footer .controls { justify-content: flex-end; gap: 4px; }
+main:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
+@media (max-width: 780px) {
+  html:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
+  #agent-board .board-operation-footer button { min-height: 44px; }
+}
 #agent-board button:is(.approve-action, [data-agent-action="agent.approve"]) { min-height: 44px; }
 button:is([data-agent-action="agent.approve"], .approve-action, #client-local-approve) {
   border-color: transparent; background: transparent;

@@ -255,7 +255,9 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
     let submit = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Submit"))
+        .find(|(_, node)| {
+            node.label() == Some("Propose task") && node.supports_action(AccessAction::Click)
+        })
         .unwrap()
         .0;
     let submit_request = ActionRequest {
@@ -1543,10 +1545,26 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
             .iter()
             .any(|item| item.action == Some(Action::Page(1)))
     );
+    let action_bounds = |layout: &daedalus_ui::agent_board::BoardLayout, action| {
+        layout
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+            .unwrap()
+            .rect
+    };
+    let submit = action_bounds(&first, Action::Submit);
+    let cancel = action_bounds(&first, Action::CancelEdit);
     let mut reached = Vec::new();
     for page in 0..=first.max_first {
         w.app.state.agent_board.first = page;
-        for item in layout(&w.app.state, bounds, 2.).items {
+        let current = layout(&w.app.state, bounds, 2.);
+        assert_eq!(action_bounds(&current, Action::Submit), submit);
+        assert_eq!(action_bounds(&current, Action::CancelEdit), cancel);
+        for item in current.items {
+            if !matches!(item.action, Some(Action::Submit | Action::CancelEdit)) {
+                assert!(item.rect.bottom() <= submit.y);
+            }
             assert!(item.rect.bottom() <= bounds.bottom());
             reached.extend(item.action);
         }
@@ -1556,6 +1574,15 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         daedalus_proto::agent_bus::Outcome::Blocked
     )));
     assert!(reached.contains(&Action::Submit));
+    w.app.state.agent_board.first = 0;
+    w.app.activate_agent_board(Action::Submit);
+    let invalid = layout(&w.app.state, bounds, 2.);
+    assert!(
+        invalid
+            .items
+            .iter()
+            .any(|item| item.label.contains("result"))
+    );
 }
 
 #[test]

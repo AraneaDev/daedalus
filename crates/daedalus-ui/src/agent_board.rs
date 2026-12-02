@@ -874,7 +874,12 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
     rows
 }
 
-fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -> Rows {
+fn editor_rows(
+    editor: &Editor,
+    state: &AppState,
+    board: &Board,
+    width: usize,
+) -> (Rows, Vec<Cell>) {
     let mut rows = vec![vec![label(
         if editor.kind == EditorKind::Dispatch {
             submit_label(board.mode)
@@ -883,15 +888,14 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
         },
         Appearance::Title,
     )]];
-    let cancel_label = if editor.goal_parent.is_some() {
+    let cancel_label = if editor.goal_parent.is_some() || editor.kind == EditorKind::Dispatch {
         "Back"
     } else {
         "Cancel"
     };
     if state.agent_board.editor_submitting() {
         rows.push(vec![label("Submitting changes…", Appearance::Muted)]);
-        rows.push(vec![button(cancel_label, Action::CancelEdit)]);
-        return rows;
+        return (rows, vec![button(cancel_label, Action::CancelEdit)]);
     }
     if let Some(task) = &editor.brief {
         brief(&mut rows, task, width);
@@ -987,13 +991,17 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
         && !state.agent_board.needs_review
         && state.agent_board.pending.is_none()
     {
-        actions.push(control("Submit", Action::Submit, Appearance::Primary));
+        let label = if editor.kind == EditorKind::Dispatch {
+            submit_label(board.mode)
+        } else {
+            "Submit"
+        };
+        actions.push(control(label, Action::Submit, Appearance::Primary));
     }
-    rows.push(actions);
     if let Some(error) = &editor.error {
         append_wrapped(&mut rows, error, width);
     }
-    rows
+    (rows, actions)
 }
 
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
@@ -1007,7 +1015,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let gap = 24. * scale;
     let list_span = (w - gap) * 0.53;
     let inspector_span = w - gap - list_span;
-    let row_height = (32. * scale).min((bounds.height - pad * 2.) / 3.).max(1.);
+    let minimum_rows = if panel
+        .editor
+        .as_ref()
+        .is_some_and(|editor| !editor.kind.is_plan())
+    {
+        4.
+    } else {
+        3.
+    };
+    let row_height = (32. * scale)
+        .min((bounds.height - pad * 2.) / minimum_rows)
+        .max(1.);
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
     let mut items = Vec::new();
     let mut push = |line: Vec<Cell>, row: usize, left: f32, span: f32| {
@@ -1044,6 +1063,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     );
     let mut rows = Vec::new();
     let mut details = None;
+    let mut editor_actions = None;
     let mut top = 1;
     let current = panel.workspace == state.active_workspace_id;
     let plan_page = if current && panel.plans_supported {
@@ -1159,7 +1179,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }]);
         }
         if let Some(editor) = &panel.editor {
-            rows.extend(editor_rows(editor, state, snapshot, width));
+            let (body, actions) = editor_rows(editor, state, snapshot, width);
+            rows.extend(body);
+            if capacity >= 4 {
+                editor_actions = Some(actions);
+            } else {
+                rows.push(actions);
+            }
         } else {
             if panel.details.is_none() || wide {
                 rows.extend(match panel.tab {
@@ -1218,7 +1244,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         )]);
     }
     let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
-    let mut visible = capacity.saturating_sub(top).max(1);
+    let reserved = top + usize::from(editor_actions.is_some());
+    let mut visible = capacity.saturating_sub(reserved).max(1);
     let paging = len > visible && visible > 1;
     if paging {
         visible -= 1;
@@ -1259,6 +1286,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             label("", Appearance::Muted)
         };
         push(vec![previous, next], top + visible, x, w.min(280. * scale));
+    }
+    if let Some(actions) = editor_actions {
+        let span = (160. * scale * actions.len() as f32).min(w);
+        push(actions, capacity - 1, x + w - span, span);
     }
     BoardLayout {
         bounds,

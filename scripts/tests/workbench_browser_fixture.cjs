@@ -8889,6 +8889,23 @@ test("Agent Board Activity retains a blocked result after the original brief exp
   assert(!(await board.locator("#board-timeline-list").isVisible()));
   await draft.getByText(/Awaiting access/).waitFor();
   assert.equal(await draft.getByLabel("Goal").inputValue(), "");
+  const draftHeading = draft.getByRole("heading", { name: "Propose task", exact: true });
+  const submit = draft.getByRole("button", { name: "Propose task", exact: true });
+  const back = draft.getByRole("button", { name: "Back", exact: true });
+  const isReachable = (control) => control.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight &&
+      node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  });
+  for (const width of [1100, 320]) {
+    await page.setViewportSize({ width, height: 360 });
+    await draftHeading.scrollIntoViewIfNeeded();
+    assert(await isReachable(submit), `proposal action is visible at ${width}px`);
+    assert(await isReachable(back), `Back is visible at ${width}px`);
+    await draft.getByLabel(/Artifact references/).focus();
+    assert(await isReachable(submit), `proposal action stays visible after moving focus at ${width}px`);
+  }
+
   await draft.getByLabel("Goal").fill("Restore access");
   await page.keyboard.press("Escape");
   await details.waitFor();
