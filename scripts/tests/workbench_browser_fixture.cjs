@@ -10118,7 +10118,14 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const opener = board.getByRole("button", { name: task.goal, exact: true });
   await opener.waitFor();
-  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  assert.equal((await refresh.innerText()).trim(), "", "compact Refresh uses the icon");
+  assert.equal(await refresh.getAttribute("title"), "Refresh board");
+  await refresh.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert(await refresh.evaluate((button) => button.matches(":focus-visible")));
+  assert.equal(await refresh.evaluate((button) => getComputedStyle(button, "::after").content), '"Refresh board"');
+  await refresh.click();
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   await opener.click();
   const actionCenters = await board.locator("#board-header-actions button:visible").evaluateAll((buttons) =>
@@ -10152,6 +10159,7 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   };
   await verifyBriefWrapping();
   await page.setViewportSize({ width: 1040, height: 680 });
+  assert.equal((await refresh.innerText()).trim(), "Refresh board");
   await verifyBriefWrapping();
   await page.setViewportSize({ width: 376, height: 480 });
   assert(await details.getByRole("listitem").filter({ hasText: "tests/report.txt" }).isVisible());

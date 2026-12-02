@@ -2639,6 +2639,14 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-sections button[data-board-section]::before { display: none; }
 }
 @media (max-width: 400px) {
+  #agent-board #reload-board { position: relative; inline-size: 44px; padding-inline: 0; justify-content: center; }
+  #reload-board > span { display: none; }
+  #reload-board:focus-visible::after {
+    content: attr(aria-label); position: absolute; z-index: 3;
+    inset-block-start: calc(100% + var(--space-1)); inset-inline-start: 0;
+    padding: var(--space-1) var(--space-2); white-space: nowrap; pointer-events: none;
+    color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  }
   #board-sections { grid-template-columns: 1fr 1.3fr 1fr 1fr; }
   #board-sections button[data-board-section] { padding-inline: 1px; font-size: 12px; }
 }

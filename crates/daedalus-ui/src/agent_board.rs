@@ -159,7 +159,7 @@ pub struct AgentBoard {
     pub tab: Tab,
     pub list_offset: f32,
     pub focused: Option<Action>,
-    pub hovered_approval: Option<Action>,
+    pub hovered_action: Option<Action>,
     pub attention_return: Option<AttentionTarget>,
     pub snapshot: Option<Board>,
     pub pending: Option<Uuid>,
@@ -401,6 +401,10 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn refresh_icon_only(&self, scale: f32) -> bool {
+        self.action == Some(Action::CheckBoard) && self.rect.width < 60. * scale
+    }
+
     pub fn visible_rect(&self) -> Rect {
         self.clip.map_or(self.rect, |clip| {
             self.rect
@@ -1893,6 +1897,8 @@ pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
+    let compact = bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
+    let refresh_span = if compact { 44. + BOARD_ITEM_GAP } else { 134. } * scale;
     let current = panel.workspace == state.active_workspace_id;
     let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
     let current_workspace = state
@@ -2031,8 +2037,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         } else {
             span
         };
-        let more_participants_space =
-            navigation && bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
+        let more_participants_space = navigation && compact;
         let extra = if more_participants_space { 0.3 } else { 0. };
         let trailing_width = match line.as_slice() {
             [_, (_, _, Some(Action::GoToParticipants))] => Some(setup_button_width(span, scale)),
@@ -2054,15 +2059,22 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             _ => None,
         }
         .map(|width| width.min(span / 2.));
+        let refresh_column = match line.as_slice() {
+            [(_, _, Some(Action::CheckBoard))] if compact => refresh_span.min(span),
+            [(_, _, Some(Action::CheckBoard)), _, ..] if compact => refresh_span.min(span / 2.),
+            _ => 0.,
+        };
+        let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
-            _ => span / (line.len().max(1) as f32 + extra),
+            _ => (span - refresh_column) / (other_columns.max(1) as f32 + extra),
         };
         let mut offset = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
             let width = match trailing_width {
                 Some(trailing) if index == 0 => span - trailing,
                 Some(trailing) => trailing,
+                None if index == 0 && refresh_column > 0. => refresh_column,
                 None if action == Some(Action::Tab(Tab::Participants)) => cell_width * (1. + extra),
                 None => cell_width,
             };
@@ -2102,11 +2114,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         && (panel.details.is_none() || wide || compact_details);
     let header_refresh = show_refresh && !context_refresh;
     let stacked_refresh = header_refresh && w < 460. * scale && capacity >= 7;
-    let refresh_span = if header_refresh && !stacked_refresh {
+    let inline_refresh_span = if header_refresh && !stacked_refresh {
         if w < 460. * scale {
-            (40. * scale).min(w * 0.22)
+            (if compact { refresh_span } else { 40. * scale }).min(w * 0.22)
         } else {
-            134. * scale
+            refresh_span
         }
     } else {
         0.
@@ -2114,7 +2126,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let back_span = (144. * scale).min(w * 0.55);
     // Leave room for an editor heading, field, and footer when stacking the header.
     let stacked_picker = current_workspace.is_some() && w < 520. * scale && capacity >= 5;
-    let title_space = (w - back_span - refresh_span).max(0.);
+    let title_space = (w - back_span - inline_refresh_span).max(0.);
     let picker_span = if current_workspace.is_some() && !stacked_picker {
         (w * 0.32).min(240. * scale).min(title_space * 0.55)
     } else {
@@ -2138,7 +2150,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     );
     let (picker_row, picker_left, picker_width) = if stacked_picker {
         let start = if stacked_refresh {
-            w.min(134. * scale)
+            w.min(refresh_span)
         } else {
             0.
         };
@@ -2146,7 +2158,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     } else {
         (
             0,
-            x + w - back_span - refresh_span - picker_span,
+            x + w - back_span - inline_refresh_span - picker_span,
             picker_span,
         )
     };
@@ -2162,9 +2174,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     }
     if header_refresh {
         let (row, left, span) = if stacked_refresh {
-            (1, x, w.min(134. * scale))
+            (1, x, w.min(refresh_span))
         } else {
-            (0, x + w - back_span - refresh_span, refresh_span)
+            (
+                0,
+                x + w - back_span - inline_refresh_span,
+                inline_refresh_span,
+            )
         };
         push(
             vec![button("Refresh board", Action::CheckBoard)],
@@ -2315,7 +2331,13 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         });
         let actions = status.split_off(2);
         let narrow_context = bounds.width <= 630. * scale;
-        let actions_span = 134. * scale * actions.len() as f32;
+        let actions_span: f32 = actions
+            .iter()
+            .map(|(_, _, action)| match action {
+                Some(Action::CheckBoard) => refresh_span,
+                _ => 134. * scale,
+            })
+            .sum();
         let stacked_actions =
             !actions.is_empty() && (narrow_context || w < 380. * scale + actions_span);
         let context_fits = roomy_context

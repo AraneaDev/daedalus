@@ -97,7 +97,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .app
         .move_pointer(approve.right() - 2., approve.y + 2., Some(metrics));
     assert_eq!(
-        workbench.app.state.agent_board.hovered_approval,
+        workbench.app.state.agent_board.hovered_action,
         Some(Action::Approve(task.id))
     );
     assert_eq!(
@@ -106,7 +106,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         "hover changes only the label"
     );
     workbench.app.leave_pointer();
-    assert_eq!(workbench.app.state.agent_board.hovered_approval, None);
+    assert_eq!(workbench.app.state.agent_board.hovered_action, None);
 
     workbench.app.focus_agent_board(Action::Approve(task.id));
     let focused = collect_quads(&workbench.app);
@@ -2827,6 +2827,12 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
         let scroll = board.inspector_scroll.as_ref().unwrap();
         assert!(scroll.viewport.height >= 32.);
         assert!(scroll.scrollbar.is_some());
+        let refresh = board
+            .items
+            .iter()
+            .find(|item| item.action == Some(Action::CheckBoard))
+            .expect("compact board keeps Refresh available");
+        assert!(refresh.rect.width <= 44., "the icon uses a compact button");
         for tab in [Tab::Tasks, Tab::Participants, Tab::Inbox, Tab::Activity] {
             let item = board
                 .items
@@ -2858,8 +2864,59 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
         );
     }
 
+    let metrics = ViewportMetrics {
+        size: (376, 480).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let refresh = w
+        .app
+        .layout_for(metrics)
+        .agent_board
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.action == Some(Action::CheckBoard))
+        .unwrap();
+    w.app
+        .move_pointer(refresh.rect.x + 10., refresh.rect.y + 10., Some(metrics));
+    assert_eq!(
+        w.app.state.agent_board.hovered_action,
+        Some(Action::CheckBoard)
+    );
+    w.app.leave_pointer();
+    assert_eq!(w.app.state.agent_board.hovered_action, None);
+    let has_refresh_tooltip = |app: &DaedalusApp| {
+        daedalus_ui::renderer::collect_quads(
+            &app.state,
+            &app.layout_for(metrics),
+            &daedalus_ui::theme::Theme::dark(),
+            376.,
+            480.,
+            1.,
+            metrics.cell,
+        )
+        .0
+        .iter()
+        .any(|quad| {
+            quad.rect[1] == refresh.rect.bottom() + 2.
+                && quad.rect[2] > refresh.rect.width
+                && quad.rect[3] == 25.
+        })
+    };
+    assert!(!has_refresh_tooltip(&w.app));
+    w.app.focus_agent_board(Action::CheckBoard);
+    assert!(
+        has_refresh_tooltip(&w.app),
+        "keyboard focus shows the icon's label"
+    );
+
     let section = Action::Tab(Tab::Participants);
     w.app.focus_agent_board(section.clone());
+    assert!(
+        !has_refresh_tooltip(&w.app),
+        "moving focus dismisses the label"
+    );
     w.app.activate_agent_board(section.clone());
     assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
     assert_eq!(w.app.state.agent_board.focused, Some(section));

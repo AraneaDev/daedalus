@@ -67,7 +67,7 @@ struct PaintedSettingsControls {
 struct PointerHit {
     divider: Option<Divider>,
     target: HitTarget,
-    approval: Option<Action>,
+    board_hover: Option<Action>,
     over_board_action: bool,
     workspace_control: Option<WorkspaceControl>,
     viewport_available: bool,
@@ -437,7 +437,7 @@ impl DaedalusApp {
     pub(super) fn leave_pointer(&mut self) {
         self.pointer.inside_window = false;
         self.update_link_hover(None);
-        self.update_approval_hover(None);
+        self.update_board_action_hover(None);
         self.update_workspace_control_hover(None);
         self.update_sidebar_sharing_hover(false);
         self.update_terminal_tool_hover(None);
@@ -496,9 +496,9 @@ impl DaedalusApp {
         }
     }
 
-    fn update_approval_hover(&mut self, action: Option<Action>) {
-        if self.state.agent_board.hovered_approval != action {
-            self.state.agent_board.hovered_approval = action;
+    fn update_board_action_hover(&mut self, action: Option<Action>) {
+        if self.state.agent_board.hovered_action != action {
+            self.state.agent_board.hovered_action = action;
             self.request_redraw();
         }
     }
@@ -526,8 +526,11 @@ impl DaedalusApp {
             .as_ref()
             .filter(|_| viewport_available)
             .and_then(|board| board.action_at(x, y));
-        let approval = board_action
-            .filter(|item| item.appearance == Appearance::Approval)
+        let board_hover = board_action
+            .filter(|item| {
+                item.appearance == Appearance::Approval
+                    || item.refresh_icon_only(metrics.scale_factor)
+            })
             .and_then(|item| item.action.clone());
         let workspace_control = layout
             .workspace_toolbar(metrics.scale_factor)
@@ -542,7 +545,7 @@ impl DaedalusApp {
         PointerHit {
             divider,
             target,
-            approval,
+            board_hover,
             over_board_action: board_action.is_some(),
             workspace_control,
             viewport_available,
@@ -563,7 +566,7 @@ impl DaedalusApp {
             None
         };
         self.update_link_hover(url);
-        self.update_approval_hover(hit.approval);
+        self.update_board_action_hover(hit.board_hover);
         self.update_workspace_control_hover(hit.workspace_control);
         self.update_sidebar_sharing_hover(
             hit.viewport_available && matches!(hit.target, HitTarget::SidebarSharing(_)),

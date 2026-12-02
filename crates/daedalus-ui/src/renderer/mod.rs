@@ -278,7 +278,7 @@ fn approval_style(
     Some(ApprovalStyle {
         rect: Rect::new(hit.x, hit.y + (hit.height - height) / 2., width, height),
         focused: state.agent_board.focused.as_ref() == Some(action),
-        hovered: state.agent_board.hovered_approval.as_ref() == Some(action),
+        hovered: state.agent_board.hovered_action.as_ref() == Some(action),
     })
 }
 
@@ -301,6 +301,7 @@ fn chrome_tooltip(
     if state.has_input_overlay() {
         return None;
     }
+    let refresh = Some(crate::agent_board::Action::CheckBoard);
     let (label, button, header) = if let Some(tool) = state.hovered_terminal_tool {
         let (_, button) = layout
             .terminal_tools
@@ -318,6 +319,18 @@ fn chrome_tooltip(
             "Sharing",
             button,
             Rect::new(sidebar.x, button.y, sidebar.width, button.height),
+        )
+    } else if state.agent_board.hovered_action == refresh || state.agent_board.focused == refresh {
+        let board = layout.agent_board.as_ref()?;
+        let button = board
+            .items
+            .iter()
+            .find(|item| item.refresh_icon_only(scale))?
+            .visible_rect();
+        (
+            "Refresh board",
+            button,
+            Rect::new(board.bounds.x, button.y, board.bounds.width, button.height),
         )
     } else {
         let control = state.hovered_workspace_control?;

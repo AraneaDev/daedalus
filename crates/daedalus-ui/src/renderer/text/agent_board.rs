@@ -155,9 +155,14 @@ impl TextRenderer {
             | Appearance::BoardFeedback { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
             _ => font * 1.35,
         };
+        let compact_header_action = board_width <= COMPACT_NAVIGATION_WIDTH * s
+            && matches!(
+                item.action,
+                Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
+            );
         let padding = if compact_navigation {
             2.
-        } else if is_navigation {
+        } else if is_navigation || compact_header_action {
             4.
         } else if matches!(item.action, Some(Action::Attention(_)))
             || item.appearance == Appearance::DisabledAttention
@@ -276,7 +281,7 @@ impl TextRenderer {
                 WorkbenchIcon::Refresh,
                 true,
             ),
-            Some(Action::CheckBoard) if rect.width < 60. * s => {
+            Some(Action::CheckBoard) if item.refresh_icon_only(s) => {
                 let size = (14. * s).min(rect.width).min(rect.height);
                 self.workspace_glyph(
                     WorkbenchIcon::Refresh,
@@ -937,6 +942,70 @@ mod tests {
             ]
         );
         assert_eq!(renderer.chrome_items.len(), 4);
+    }
+
+    #[test]
+    fn compact_board_keeps_the_shared_icons_and_primary_labels() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            564,
+            720,
+            1.5,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let state = AppState::new();
+        for (width, label, action, appearance) in [
+            (44., "Refresh board", Action::CheckBoard, Appearance::Button),
+            (
+                130.,
+                "Propose task",
+                Action::Edit(EditorKind::Dispatch),
+                Appearance::Primary,
+            ),
+            (
+                130.,
+                "New goal",
+                Action::Plan(PlanAction::NewGoal),
+                Appearance::Primary,
+            ),
+        ] {
+            renderer.board_label(
+                &Item {
+                    clip: None,
+                    rect: Rect::new(0., 0., width * 1.5, 29. * 1.5),
+                    label: label.into(),
+                    description: None,
+                    appearance,
+                    action: Some(action),
+                },
+                &state,
+                &theme,
+                564.,
+            );
+        }
+        assert_eq!(
+            renderer
+                .toolbar_glyphs
+                .iter()
+                .map(|glyph| glyph.id)
+                .collect::<Vec<_>>(),
+            [
+                WorkbenchIcon::Refresh as u16,
+                WorkbenchIcon::Forward as u16,
+                WorkbenchIcon::Add as u16
+            ]
+        );
+        let labels: Vec<_> = renderer
+            .chrome_items
+            .iter()
+            .map(|item| item.buffer.layout_runs().next().unwrap().text)
+            .collect();
+        assert_eq!(labels, ["Propose task", "New goal"]);
     }
 
     #[test]
