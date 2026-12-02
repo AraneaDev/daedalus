@@ -138,6 +138,9 @@ pub(super) fn append(
                 child.set_disabled();
                 child.set_description(blocker.message());
             }
+            if let Some(recipient) = item.task_recipient(&state.agent_board) {
+                child.set_description(format!("To {recipient}"));
+            }
             if let Some(action) = &item.action {
                 if *action == Action::CheckBoard
                     && (!state.agent_board.can_refresh_board()

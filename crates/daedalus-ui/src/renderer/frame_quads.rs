@@ -229,7 +229,7 @@ pub(super) fn collect_prepared_quads(
                 if selected {
                     theme.border_focused.with_alpha(0.12)
                 } else {
-                    theme.text_primary.with_alpha(0.035)
+                    theme.bg_header
                 },
                 theme.text_muted.with_alpha(if focused { 1.0 } else { 0.0 }),
             ),

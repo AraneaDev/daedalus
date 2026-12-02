@@ -9510,6 +9510,54 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
   assert.deepEqual(errors, []);
 });
 
+test("Agent Board task rows identify recipients when goals match", async (t) => {
+  const { page, state } = await start(t);
+  await page.emulateMedia({ colorScheme: "dark" });
+  const goal = "Review deployment notes";
+  const participants = ["reviewer", "lead"];
+  state.board.participants = participants.map((name, i) => ({
+    name, pane: i ? secondPane : fixture.pane, online: true,
+  }));
+  state.board.orchestrator = "lead";
+  state.board.proposals = participants.map((to, i) => ({
+    id: i ? "88888888-8888-4888-8888-888888888888" : "99999999-9999-4999-8999-999999999999",
+    from: "lead", to, goal, done_when: "Check " + to + " notes", artifacts: [], claimed: false,
+  }));
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const taskList = board.locator("#board-task-list");
+  const cards = taskList.locator(".board-task-card");
+  await cards.last().waitFor();
+  assert.equal(await cards.count(), participants.length);
+  for (const [i, name] of participants.entries()) {
+    const card = cards.nth(i);
+    const row = card.getByRole("button", { name: goal, exact: true });
+    const recipient = card.getByText("To " + name, { exact: true });
+    const [bounds, title, metadata] = await Promise.all([
+      row.boundingBox(), row.getByText(goal, { exact: true }).boundingBox(), recipient.boundingBox(),
+    ]);
+    assert(bounds && title && metadata && metadata.width > 10);
+    assert(title.x + title.width < metadata.x);
+    assert(metadata.x > bounds.x && metadata.x + metadata.width <= Math.min(320, bounds.x + bounds.width));
+    assert(metadata.y >= bounds.y && metadata.y + metadata.height <= bounds.y + bounds.height);
+    assert.equal(await row.evaluate((node) =>
+      document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "To " + name);
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await board.screenshot({ path: join(capture, "browser-agent-board-task-recipients.png") });
+    await page.setViewportSize({ width: 320, height: 900 });
+  }
+  await cards.last().getByRole("button", { name: goal, exact: true }).press("Enter");
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByText("Check lead notes", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  assert(await cards.last().getByRole("button", { name: goal, exact: true }).evaluate((node) =>
+    node === document.activeElement));
+});
+
 test("Agent Board keeps focus across changes and rejects stale approval and cancellation", async (t) => {
   const { page, calls, state } = await start(t);
   const task = {
@@ -9526,7 +9574,7 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   state.board.proposals.push({ ...task, id: "99999999-9999-4999-8999-999999999999", goal: "A new proposal" });
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await board.getByRole("button", { name: "A new proposal", exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  assert(await inspect.evaluate((node) => node === document.activeElement));
   const retained = state.board.proposals.pop();
   await board.getByRole("button", { name: "A new proposal", exact: true }).focus();
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
@@ -9554,7 +9602,7 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   const [card, panel] = await Promise.all([inspect.boundingBox(), details.boundingBox()]);
   assert(card.x < panel.x, "wide task details share the row with the list");
   await page.keyboard.press("Escape");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), task.goal);
+  assert(await inspect.evaluate((node) => node === document.activeElement));
   await inspect.click();
   state.agentBeforeRequest = (request) => {
     if (request.action === "agent.approve") state.board.proposals = state.board.proposals.filter(({ id }) => id !== task.id);

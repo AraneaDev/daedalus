@@ -290,8 +290,40 @@ impl TextRenderer {
                     self.push_chrome_line(spec);
                 }
             }
-            Some(Action::TaskDetails(_) | Action::Filter(_) | Action::SelectParticipant(..))
-            | None => self.push_chrome_line(spec),
+            Some(Action::TaskDetails(_)) => {
+                let caption = item
+                    .task_recipient(&state.agent_board)
+                    .map(|recipient| format!("To {recipient}"));
+                if let Some(caption) = caption.as_deref()
+                    && let Some(mut label) = self.build_chrome_item(
+                        ChromeLineSpec {
+                            text: caption,
+                            max_w: (rect.width * 0.36).min(150. * s).max(1.),
+                            font_size_logical: 12.,
+                            color: theme.text_muted,
+                            ..spec
+                        },
+                        false,
+                    )
+                {
+                    let width = label
+                        .buffer
+                        .layout_runs()
+                        .next()
+                        .map_or(0., |run| run.line_w);
+                    label.left = rect.right() - padding - width;
+                    self.push_chrome_line(ChromeLineSpec {
+                        max_w: (label.left - spec.left - padding).max(1.),
+                        ..spec
+                    });
+                    self.chrome_items.push(label);
+                } else {
+                    self.push_chrome_line(spec);
+                }
+            }
+            Some(Action::Filter(_) | Action::SelectParticipant(..)) | None => {
+                self.push_chrome_line(spec)
+            }
             Some(_) => self.push_chrome_button(spec),
         }
     }

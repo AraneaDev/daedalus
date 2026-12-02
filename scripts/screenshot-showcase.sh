@@ -480,6 +480,15 @@ settings_control "Participant filter · All participants" activate
 settings_control "reviewer" activate
 settings_control "Participant filter · reviewer" focused
 capture agent-board-task-filter 1560x820+0+0
+settings_control "Participant filter · reviewer" activate
+settings_control "All participants" activate
+"$bin/daedalus-ctl" agent dispatch lead reviewer "Review deployment notes" \
+    --done-when "Check reviewer notes" --workspace "$workspace" >/dev/null
+"$bin/daedalus-ctl" agent dispatch lead lead "Review deployment notes" \
+    --done-when "Check lead notes" --workspace "$workspace" >/dev/null
+settings_control "Refresh board" activate
+settings_control "Review deployment notes"
+capture agent-board-task-recipients 1560x820+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

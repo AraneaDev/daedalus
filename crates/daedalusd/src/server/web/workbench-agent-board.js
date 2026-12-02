@@ -498,11 +498,17 @@ function renderTasks(view) {
       card.className = "board-task-card";
       card.dataset.focusGroup = task.id;
       const inspect = button(task.goal, () => showTaskDetails(view, task.id));
+      inspect.setAttribute("aria-label", task.goal);
       inspect.setAttribute("aria-controls", "board-detail");
       if (view.details === task.id) inspect.setAttribute("aria-current", "true");
-      const participant = element("p", "To " + task.to);
-      participant.className = "sr-only";
-      card.append(inspect, participant);
+      const goal = element("span", task.goal);
+      goal.className = "board-task-goal";
+      const participant = element("span", "To " + task.to);
+      participant.id = "task-recipient-" + task.id;
+      participant.className = "board-task-recipient";
+      inspect.setAttribute("aria-describedby", participant.id);
+      inspect.replaceChildren(goal, participant);
+      card.append(inspect);
       group.append(card);
     }
     return group;

@@ -2302,6 +2302,71 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
+fn task_rows_expose_descriptions_for_identical_goals() {
+    let mut w = Workbench::new();
+    let ws = workspace("Duplicate task goals");
+    let id = ws.id;
+    let proposals = ["reviewer", "lead"].map(|to| Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: to.into(),
+        goal: "Review deployment notes".into(),
+        done_when: format!("Check {to} notes"),
+        artifacts: Vec::new(),
+        claimed: false,
+    });
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: proposals.to_vec(),
+            ..Default::default()
+        },
+    );
+    for (width, height) in [(320, 900), (1100, 660)] {
+        let layout = w.app.layout_for(ViewportMetrics {
+            size: (width, height).into(),
+            scale_factor: 1.,
+            cell: (8., 18.),
+        });
+        let tree = accessibility::workbench_tree_with_layout(
+            &w.app.state,
+            width as f32,
+            height as f32,
+            1.,
+            &mut accessibility::TerminalControls::default(),
+            None,
+            Some(&layout),
+        );
+        let descriptions = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == accesskit::Role::Button
+                    && node.label() == Some("Review deployment notes")
+            })
+            .map(|(_, node)| node.description())
+            .collect::<Vec<_>>();
+        assert_eq!(descriptions, [Some("To reviewer"), Some("To lead")]);
+    }
+
+    w.app
+        .activate_agent_board(Action::TaskDetails(proposals[1].id));
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "Done when · Check lead notes")
+    );
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::TaskDetails(proposals[1].id))
+    );
+}
+
+#[test]
 fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::Tab;

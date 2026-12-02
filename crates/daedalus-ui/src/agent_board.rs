@@ -400,6 +400,15 @@ pub struct Item {
     pub action: Option<Action>,
 }
 
+impl Item {
+    pub fn task_recipient<'a>(&self, panel: &'a AgentBoard) -> Option<&'a str> {
+        let Some(Action::TaskDetails(id)) = self.action else {
+            return None;
+        };
+        task(panel.snapshot.as_ref()?, id).map(|task| task.to.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoardLayout {
     pub bounds: Rect,

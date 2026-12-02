@@ -2287,8 +2287,14 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 .board-count { margin-inline-start: .25em; }
 .board-task-card { min-width: 0; }
 #agent-board .board-task-card > button {
-  display: block; width: 100%; text-align: start; padding-inline: 9px;
-  background: var(--chrome-highlight); border: 0; border-radius: var(--radius);
+  display: flex; align-items: center; justify-content: space-between; gap: 9px;
+  width: 100%; text-align: start; padding-inline: 9px;
+  background: var(--header); border: 0; border-radius: var(--radius);
+}
+.board-task-goal { min-width: 0; }
+.board-task-recipient {
+  flex: 0 0 auto; max-width: min(36%, 150px); color: var(--muted); font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 #agent-board .board-task-card > button:is(:hover, [aria-current="true"]) {
   background: var(--board-active); color: var(--accent);
