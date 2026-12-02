@@ -1,5 +1,6 @@
 use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
 use crate::state::AgentPreset;
+use daedalus_proto::workbench::CommandOutput;
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
@@ -17,12 +18,53 @@ const AGENT_STATES: [AgentState; 4] = [
     AgentState::Error,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetOutputChoice {
+    ExitStatus,
+    Text,
+    Json,
+    WidgetResult,
+}
+
+impl WidgetOutputChoice {
+    const ALL: [Self; 4] = [Self::ExitStatus, Self::Text, Self::Json, Self::WidgetResult];
+
+    pub(super) fn from_output(output: &CommandOutput) -> Self {
+        match output {
+            CommandOutput::ExitStatus => Self::ExitStatus,
+            CommandOutput::Text { .. } => Self::Text,
+            CommandOutput::Json => Self::Json,
+            CommandOutput::WidgetResult => Self::WidgetResult,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::ExitStatus => "Exit status",
+            Self::Text => "Text",
+            Self::Json => "JSON",
+            Self::WidgetResult => "Widget result",
+        }
+    }
+
+    pub(super) fn output(self) -> CommandOutput {
+        match self {
+            Self::ExitStatus => CommandOutput::ExitStatus,
+            Self::Text => CommandOutput::Text { contains: None },
+            Self::Json => CommandOutput::Json,
+            Self::WidgetResult => CommandOutput::WidgetResult,
+        }
+    }
+}
+
 impl Control {
     pub fn picker(self) -> Option<Self> {
         Some(match self {
             Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
             Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
             Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::CustomOutput | Self::ChooseWidgetOutput(_) => Self::CustomOutput,
+            Self::CustomPrimaryAction | Self::ChooseWidgetAction(_) => Self::CustomPrimaryAction,
             Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
             Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
                 Self::PaneWidgetVisibility(role)
@@ -44,6 +86,9 @@ impl SettingsDialog {
         self.open_picker.filter(|control| match control {
             Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
             Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+            Control::CustomOutput | Control::CustomPrimaryAction => {
+                self.widget_editor_page() == Some(Control::CustomEditorDefinition)
+            }
             Control::PaneWidgetVisibility(_)
             | Control::ServicePreset
             | Control::RunnerPreset
@@ -87,6 +132,21 @@ impl SettingsDialog {
             .into_iter()
             .map(Control::ChoosePreferenceAgent)
             .collect(),
+            Control::CustomOutput => WidgetOutputChoice::ALL
+                .into_iter()
+                .map(Control::ChooseWidgetOutput)
+                .collect(),
+            Control::CustomPrimaryAction => {
+                let action_count = self
+                    .custom
+                    .draft
+                    .as_ref()
+                    .map_or(0, |draft| draft.available_actions().len());
+                std::iter::once(None)
+                    .chain((0..action_count).map(Some))
+                    .map(Control::ChooseWidgetAction)
+                    .collect()
+            }
             Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
                 .into_iter()
                 .map(Control::ChooseRole)
@@ -162,6 +222,22 @@ impl SettingsDialog {
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseWidgetOutput(choice) => self
+                .custom
+                .draft
+                .as_ref()
+                .is_some_and(|draft| WidgetOutputChoice::from_output(&draft.output) == choice),
+            Control::ChooseWidgetAction(index) => self.custom.draft.as_ref().is_some_and(|draft| {
+                let current = draft.definition.display.primary_action.as_deref();
+                if let Some(index) = index {
+                    draft
+                        .available_actions()
+                        .get(index)
+                        .is_some_and(|action| Some(action.id.as_str()) == current)
+                } else {
+                    current.is_none()
+                }
+            }),
             Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
             Control::ChoosePaneWidgetVisibility(role, value) => {
                 self.pane_widget_visibility(role) == value

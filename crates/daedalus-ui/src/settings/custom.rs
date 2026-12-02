@@ -188,10 +188,20 @@ impl SettingsDialog {
             CustomEdit | CustomInspect | CustomDuplicate | CustomRemove | CustomExportTemplate => {
                 self.custom.selected().is_some()
             }
-            CustomPrimaryAction => self.custom.draft.as_ref().is_some_and(|draft| {
-                draft.definition.display.primary_action.is_some()
-                    || !draft.available_actions().is_empty()
-            }),
+            CustomOutput | CustomPrimaryAction => {
+                self.widget_editor_page() == Some(CustomEditorDefinition)
+            }
+            ChooseWidgetOutput(_) | ChooseWidgetAction(None) => {
+                self.picker_trigger() == control.picker()
+            }
+            ChooseWidgetAction(Some(index)) => {
+                self.picker_trigger() == Some(CustomPrimaryAction)
+                    && self
+                        .custom
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| index < draft.available_actions().len())
+            }
             CustomPin => self.custom.draft.is_some() || self.custom.selected().is_some(),
             CustomMove => self.custom.selected_index().is_some_and(|index| index > 0),
             CustomMoveLater => self.custom.state.as_ref().is_some_and(|state| {
@@ -600,7 +610,9 @@ impl SettingsDialog {
             | CustomApplyDefinition
             | CustomReloadDefinition
             | CustomOutput
+            | ChooseWidgetOutput(_)
             | CustomPrimaryAction
+            | ChooseWidgetAction(_)
             | CustomStyle
             | StyleChoice(_)
             | DensityChoice(_)

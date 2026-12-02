@@ -18,6 +18,7 @@ pub(crate) use argument_text::{
 mod assignments;
 pub use assignments::PresetExecutable;
 mod choices;
+pub use choices::WidgetOutputChoice;
 mod custom;
 mod diagnostics;
 mod preset_launch;
@@ -143,11 +144,13 @@ pub enum Control {
     CustomArguments,
     CustomInterval,
     CustomOutput,
+    ChooseWidgetOutput(WidgetOutputChoice),
     CustomPublish,
     CustomSummary,
     CustomDetails,
     CustomUrl,
     CustomPrimaryAction,
+    ChooseWidgetAction(Option<usize>),
     CustomStyle,
     CustomEditorDefinition,
     StyleChoice(WidgetStyle),

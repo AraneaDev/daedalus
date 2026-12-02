@@ -694,6 +694,10 @@ capture_settings widget-templates 852
 settings_control "New template" activate
 settings_control "Save template"
 capture_settings template-editor 852
+settings_control "Output · Exit status" activate
+settings_control "Exit status"
+capture_settings template-output-menu 852
+settings_control "Output · Exit status" activate
 settings_control "Back to Settings" activate
 settings_control "Custom widgets" activate
 xdotool windowsize --sync "$window" 600 960

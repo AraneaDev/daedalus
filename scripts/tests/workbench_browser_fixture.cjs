@@ -5160,6 +5160,7 @@ test("widget Elements can add by type and jump to the same draft after reorderin
 test("widget Definition edits common sources and Appearance previews locally", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 350, height: 780 });
+  await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();

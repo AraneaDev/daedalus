@@ -199,16 +199,6 @@ impl WidgetDraft {
             .map(|action| action.label)
     }
 
-    pub(crate) fn cycle_primary_action(&mut self) {
-        let actions = self.available_actions();
-        let current = self.definition.display.primary_action.as_deref();
-        let next = actions
-            .iter()
-            .position(|action| Some(action.id.as_str()) == current)
-            .map_or(0, |index| index + 1);
-        self.definition.display.primary_action = actions.get(next).map(|action| action.id.clone());
-    }
-
     pub(super) fn build_for_document(
         &self,
         document: &WorkspaceDocument,

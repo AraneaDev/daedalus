@@ -1,9 +1,9 @@
 use super::{Control, SettingsAction, SettingsDialog};
+use crate::settings::WidgetOutputChoice;
 use crate::widget_editor::AppearanceInputError;
 use Control::*;
 use daedalus_proto::workbench::{
-    CommandOutput, WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
-    WidgetTemplate,
+    WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface, WidgetTemplate,
 };
 use daedalus_proto::{ClientMessage, WorkspaceId};
 
@@ -63,18 +63,11 @@ impl SettingsDialog {
             vec![CustomExecutable, CustomPublish],
             vec![CustomArguments],
             vec![CustomInterval, CustomOutput],
-            vec![CustomSummary],
-            vec![CustomDetails],
-            vec![CustomUrl],
         ]);
-        if self
-            .custom
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.elements.is_empty())
-        {
-            rows.push(vec![CustomPrimaryAction]);
-        }
+        self.append_picker_options(&mut rows, CustomOutput);
+        rows.extend([vec![CustomSummary], vec![CustomDetails], vec![CustomUrl]]);
+        rows.push(vec![CustomPrimaryAction]);
+        self.append_picker_options(&mut rows, CustomPrimaryAction);
         if self.template_edit.is_none() {
             rows.push(vec![CustomSaveTemplate]);
         }
@@ -118,14 +111,14 @@ impl SettingsDialog {
                     .unwrap_or("Blank")
             ),
             CustomOutput => format!(
-                "Output · {} ↻",
-                match draft.map(|draft| &draft.output) {
-                    Some(CommandOutput::Text { .. }) => "Text",
-                    Some(CommandOutput::Json) => "JSON",
-                    Some(CommandOutput::WidgetResult) => "Widget result",
-                    _ => "Exit status",
-                }
+                "Output · {}",
+                draft
+                    .map_or(WidgetOutputChoice::ExitStatus, |draft| {
+                        WidgetOutputChoice::from_output(&draft.output)
+                    })
+                    .label()
             ),
+            ChooseWidgetOutput(choice) => choice.label().into(),
             CustomEditorDefinition => "Definition".into(),
             CustomPreview => "Preview widget".into(),
             StyleChoice(style) => match style {
@@ -199,11 +192,15 @@ impl SettingsDialog {
                 }
             ),
             CustomPrimaryAction => format!(
-                "On click · {} ↻",
+                "On click · {}",
                 draft
                     .and_then(|draft| draft.primary_action_label())
                     .unwrap_or_else(|| "View details".into())
             ),
+            ChooseWidgetAction(None) => "View details".into(),
+            ChooseWidgetAction(Some(index)) => {
+                draft?.available_actions().into_iter().nth(index)?.label
+            }
             CustomAdvanced => "Advanced".into(),
             CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
@@ -336,10 +333,18 @@ impl SettingsDialog {
                     };
                 }
             }
-            CustomPrimaryAction => {
+            CustomOutput | CustomPrimaryAction => self.toggle_picker(control),
+            ChooseWidgetAction(index) => {
                 if let Some(draft) = &mut editor.draft {
-                    draft.cycle_primary_action();
+                    draft.definition.display.primary_action = index.and_then(|index| {
+                        draft
+                            .available_actions()
+                            .into_iter()
+                            .nth(index)
+                            .map(|action| action.id)
+                    });
                 }
+                self.finish_picker_choice(CustomPrimaryAction);
             }
             CustomAdvanced => {
                 if let Some(draft) = &mut editor.draft {
@@ -391,16 +396,14 @@ impl SettingsDialog {
                     }
                 }
             }
-            CustomOutput => {
-                if let Some(draft) = &mut editor.draft {
+            ChooseWidgetOutput(choice) => {
+                if let Some(draft) = &mut editor.draft
+                    && WidgetOutputChoice::from_output(&draft.output) != choice
+                {
                     draft.change_source = true;
-                    draft.output = match draft.output {
-                        CommandOutput::ExitStatus => CommandOutput::Text { contains: None },
-                        CommandOutput::Text { .. } => CommandOutput::Json,
-                        CommandOutput::Json => CommandOutput::WidgetResult,
-                        CommandOutput::WidgetResult => CommandOutput::ExitStatus,
-                    };
+                    draft.output = choice.output();
                 }
+                self.finish_picker_choice(CustomOutput);
             }
             CustomPreview => {
                 let widget = editor

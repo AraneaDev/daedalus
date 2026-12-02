@@ -657,11 +657,13 @@ impl TextRenderer {
             );
             let aligned_preferences =
                 matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
+            let aligned_widget = matches!(c, Control::CustomOutput | Control::CustomPrimaryAction);
             let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
             if (pane_caption.is_some()
                 || aligned_assignment
                 || aligned_status
-                || aligned_preferences)
+                || aligned_preferences
+                || aligned_widget)
                 && let Some((caption, value)) = label.split_once(" · ")
             {
                 let caption_width = if stacked_caption.is_some() {
@@ -672,6 +674,8 @@ impl TextRenderer {
                     status_caption_width
                 } else if aligned_preferences {
                     preference_caption_width
+                } else if aligned_widget {
+                    (160. * scale).min(r.width * 0.48)
                 } else {
                     pane_widget_caption_width
                 };

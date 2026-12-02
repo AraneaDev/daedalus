@@ -24,10 +24,11 @@ mod widget_viewport;
 #[test]
 fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     use daedalus_proto::workbench::{
-        WidgetAction, WidgetResult, WidgetSource, WorkbenchState, WorkspaceDocument,
+        CommandOutput, WidgetAction, WidgetResult, WidgetSource, WorkbenchState, WorkspaceDocument,
     };
     use daedalus_proto::{ClientMessage, ResponsePayload, StatusLevel};
     use daedalus_ui::settings::Control;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
 
     let mut workbench = Workbench::new();
     let workspace = workspace("Widget editor");
@@ -55,15 +56,71 @@ fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
     settings.set_value(Control::CustomArguments, r#"["ready"]"#);
     settings.set_value(Control::CustomInterval, "5");
     settings.activate(Control::CustomOutput);
+    assert_eq!(settings.picker_expanded(Control::CustomOutput), Some(true));
+    assert_eq!(
+        settings.label(Control::CustomOutput),
+        "Output · Exit status"
+    );
+    let menu = settings.layout(settings.modal_rect(1224., 852., 1.5), 1.5);
+    let output = menu
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomOutput)
+        .unwrap()
+        .1;
+    let choices: Vec<_> = menu
+        .controls
+        .iter()
+        .filter(|(control, _)| matches!(control, Control::ChooseWidgetOutput(_)))
+        .collect();
+    assert_eq!(
+        settings
+            .control_order()
+            .filter(|control| matches!(control, Control::ChooseWidgetOutput(_)))
+            .count(),
+        4
+    );
+    assert!(!choices.is_empty());
+    for (_, rect) in choices {
+        assert_eq!(rect.x, output.x);
+        assert_eq!(rect.width, output.width);
+    }
+    let key = |settings: &mut daedalus_ui::settings::SettingsDialog, key| {
+        settings.key(&Key::Named(key), ModifiersState::empty())
+    };
+    key(settings, NamedKey::Escape);
+    assert_eq!(settings.picker_expanded(Control::CustomOutput), Some(false));
+    assert_eq!(
+        settings.label(Control::CustomOutput),
+        "Output · Exit status"
+    );
+    key(settings, NamedKey::Enter);
+    key(settings, NamedKey::ArrowDown);
+    assert_eq!(settings.label(settings.focus), "Exit status");
+    key(settings, NamedKey::ArrowDown);
+    assert_eq!(settings.label(settings.focus), "Text");
+    key(settings, NamedKey::Enter);
+    assert_eq!(settings.picker_expanded(Control::CustomOutput), Some(false));
+    assert_eq!(settings.focus, Control::CustomOutput);
     settings.set_value(Control::CustomSummary, "main:text");
     let url = "https://example.invalid/health";
     settings.set_value(Control::CustomUrl, url);
     settings.activate(Control::CustomPrimaryAction);
+    assert_eq!(
+        settings.picker_expanded(Control::CustomPrimaryAction),
+        Some(true)
+    );
+    let open = settings
+        .control_order()
+        .find(|&choice| settings.label(choice) == "Open link")
+        .expect("Open link action choice");
+    settings.activate(open);
+    assert_eq!(settings.focus, Control::CustomPrimaryAction);
     settings.activate(Control::CustomStyle);
     assert_eq!(settings.label(Control::CustomStyle), "Style · Button ↻");
     assert_eq!(
         settings.label(Control::CustomPrimaryAction),
-        "On click · Open link ↻"
+        "On click · Open link"
     );
     let preview = settings.activate(Control::CustomPreview);
     workbench.app.handle_settings_action(preview);
@@ -77,8 +134,10 @@ fn widget_editor_builds_previews_and_saves_a_daemon_definition() {
         panic!("expected a widget definition")
     };
     assert!(
-        matches!(&definition.sources[0].source, WidgetSource::Command { command, refresh, .. }
-            if command.argv == ["printf", "ready"] && refresh.interval_seconds == Some(5))
+        matches!(&definition.sources[0].source, WidgetSource::Command { command, refresh, output }
+            if command.argv == ["printf", "ready"]
+                && refresh.interval_seconds == Some(5)
+                && *output == CommandOutput::Text { contains: None })
     );
     assert_eq!(
         definition.actions[0].action,

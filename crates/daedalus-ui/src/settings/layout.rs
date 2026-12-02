@@ -321,7 +321,12 @@ impl SettingsDialog {
             (None, actions.as_slice())
         };
         let recovery_height = if recovery.is_some() { ROW } else { 0. };
-        let show_preference_option = self.is_preferences_page() && self.picker_trigger().is_some();
+        let picker = self.picker_trigger();
+        let show_first_picker_option = (self.is_preferences_page() && picker.is_some())
+            || matches!(
+                picker,
+                Some(Control::CustomOutput | Control::CustomPrimaryAction)
+            );
         let min_rail_height = if wide {
             header
                 + 2. * MARGIN
@@ -342,7 +347,7 @@ impl SettingsDialog {
             + FOOTER
             + recovery_height
             + row_height
-            + if show_preference_option { ROW } else { 0. };
+            + if show_first_picker_option { ROW } else { 0. };
         let unit = dpi
             .min(modal.height / min_height.max(min_rail_height))
             .min(modal.width / 320.);
@@ -570,7 +575,7 @@ impl SettingsDialog {
             .position(|row| row.controls.contains(&self.focus))
         {
             let mut required_end = row + 1;
-            if show_preference_option
+            if show_first_picker_option
                 && body_rows.get(required_end).is_some_and(|row| {
                     row.controls.first().and_then(|control| control.picker()) == Some(self.focus)
                 })
@@ -755,7 +760,20 @@ impl SettingsDialog {
                 } else {
                     row_width
                 };
-                push_row(&mut controls, row, content_left, y, row_width, unit);
+                let inset =
+                    if !stack_widget_source && matches!(row, [Control::ChooseWidgetOutput(_)]) {
+                        (row_width + 7. * unit) * 0.5
+                    } else {
+                        0.
+                    };
+                push_row(
+                    &mut controls,
+                    row,
+                    content_left + inset,
+                    y,
+                    row_width - inset,
+                    unit,
+                );
             }
         }
         let actions_width = if self.template_edit.is_some() {
@@ -1063,7 +1081,9 @@ impl SettingsDialog {
                 trigger @ (Control::Role
                 | Control::ExecutablePreset
                 | Control::PreferenceTheme
-                | Control::PreferenceAgent),
+                | Control::PreferenceAgent
+                | Control::CustomOutput
+                | Control::CustomPrimaryAction),
             ) = self.picker_trigger()
                 && let Some((control, _)) = visible
                     .iter()
