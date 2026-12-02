@@ -1,6 +1,7 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
 use crate::agent_board::{
-    Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT, BOARD_TEXT_INSET,
+    Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
+    BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_TEXT_INSET,
     COMPACT_NAVIGATION_WIDTH, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT, INBOX_META_SIZE,
     Item, Tab,
 };
@@ -84,6 +85,7 @@ impl TextRenderer {
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
             Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
+            Appearance::Explanation => (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false),
             Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
@@ -103,6 +105,7 @@ impl TextRenderer {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
             Appearance::Context => BOARD_CONTEXT_LINE_HEIGHT,
+            Appearance::Explanation => BOARD_EXPLANATION_LINE_HEIGHT,
             _ => font * 1.35,
         };
         let padding = if compact_navigation {
@@ -209,7 +212,11 @@ impl TextRenderer {
             Some(Action::RefreshInbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
-            None if item.appearance == Appearance::Context => {
+            None if matches!(
+                item.appearance,
+                Appearance::Context | Appearance::Explanation
+            ) =>
+            {
                 let spec = ChromeLineSpec {
                     top: rect.y + 3. * s,
                     ..spec
@@ -636,6 +643,38 @@ mod tests {
                 .iter()
                 .all(|line| line.line_w <= context.rect.width - 18.)
         );
+    }
+
+    #[test]
+    fn participant_explanation_wraps_at_word_boundaries() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            320,
+            100,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let state = AppState::new();
+        let explanation = Item {
+            rect: Rect::new(0., 0., 300., 40.),
+            label: "Finish or cancel this participant’s assignments before removing them.".into(),
+            appearance: Appearance::Explanation,
+            action: None,
+        };
+        renderer.board_label(&explanation, &state, &theme, 320.);
+        let lines: Vec<_> = renderer.chrome_items[0].buffer.layout_runs().collect();
+        assert_eq!(lines.len(), 2);
+        let end = lines[0].glyphs.last().unwrap().end;
+        assert!(
+            explanation.label[..end].ends_with(char::is_whitespace)
+                || explanation.label[end..].starts_with(char::is_whitespace)
+        );
+        assert_eq!(lines[1].glyphs.last().unwrap().end, explanation.label.len());
     }
 
     #[test]

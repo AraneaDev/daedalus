@@ -257,6 +257,7 @@ pub enum Appearance {
     EditorFeedback,
     Section,
     Context,
+    Explanation,
     InboxMeta,
     MessageBody,
     Card,
@@ -590,7 +591,7 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
 
 const PARTICIPANT_ACTION_SPAN: f32 = 152.;
 
-fn participants_rows(state: &AppState, board: &Board, width: usize, columns: usize) -> Rows {
+fn participants_rows(state: &AppState, board: &Board, columns: usize) -> Rows {
     let active_goal = state
         .agent_board
         .plans
@@ -687,7 +688,7 @@ fn participants_rows(state: &AppState, board: &Board, width: usize, columns: usi
             rows.push(actions.drain(..actions.len().min(columns)).collect());
         }
         if let Some(reason) = removal_blocker {
-            append_wrapped_as(&mut rows, reason, width, Appearance::Muted);
+            rows.push(vec![label(reason, Appearance::Explanation)]);
         }
     }
     rows
@@ -779,6 +780,8 @@ fn event_rows(
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
+pub(crate) const BOARD_EXPLANATION_FONT_SIZE: f32 = 12.;
+pub(crate) const BOARD_EXPLANATION_LINE_HEIGHT: f32 = 16.;
 pub(crate) const INBOX_META_SIZE: f32 = 12.;
 pub(crate) const INBOX_META_LINE_HEIGHT: f32 = 16.;
 const BOARD_ITEM_GAP: f32 = 4.;
@@ -787,10 +790,11 @@ struct BoardLabelLayout {
     fonts: FontSystem,
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, InboxLabel>,
-    context: Option<ContextLabel>,
+    context: Option<WrappedLabel>,
+    explanations: HashMap<String, Option<WrappedLabel>>,
 }
 
-struct ContextLabel {
+struct WrappedLabel {
     text: String,
     width: f32,
     scale: f32,
@@ -808,28 +812,37 @@ thread_local! {
         geometry: None,
         labels: HashMap::new(),
         context: None,
+        explanations: HashMap::new(),
     });
 }
 
-fn context_label_lines(text: &str, width: f32, scale: f32) -> usize {
+fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearance) -> usize {
     use glyphon::cosmic_text::Wrap;
 
     BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
-        if let Some(context) = &layout.context
-            && context.text == text
-            && context.width == width
-            && context.scale == scale
-        {
-            return context.lines;
-        }
-        let fonts = &mut layout.fonts;
-        let mut buffer = Buffer::new(
+        let BoardLabelLayout {
             fonts,
-            Metrics::new(
-                BOARD_CONTEXT_FONT_SIZE * scale,
-                BOARD_CONTEXT_LINE_HEIGHT * scale,
-            ),
-        );
+            context,
+            explanations,
+            ..
+        } = layout;
+        let (cached, font, line_height) = if appearance == Appearance::Context {
+            (context, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT)
+        } else {
+            (
+                explanations.entry(text.into()).or_default(),
+                BOARD_EXPLANATION_FONT_SIZE,
+                BOARD_EXPLANATION_LINE_HEIGHT,
+            )
+        };
+        if let Some(label) = cached
+            && label.text == text
+            && label.width == width
+            && label.scale == scale
+        {
+            return label.lines;
+        }
+        let mut buffer = Buffer::new(fonts, Metrics::new(font * scale, line_height * scale));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(width.max(1.)), None);
         buffer.set_text(
@@ -840,7 +853,7 @@ fn context_label_lines(text: &str, width: f32, scale: f32) -> usize {
         );
         buffer.shape_until_scroll(fonts, false);
         let lines = buffer.layout_runs().count().max(1);
-        layout.context = Some(ContextLabel {
+        *cached = Some(WrappedLabel {
             text: text.into(),
             width,
             scale,
@@ -1386,15 +1399,20 @@ fn paging_controls(first: usize, max_first: usize) -> Vec<Cell> {
         .collect()
 }
 
-fn inbox_row_height(line: &[Cell], standard: f32, scale: f32) -> f32 {
+fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
     match line {
         [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
         [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
+        [(text, Appearance::Explanation, None)] => {
+            let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+            let lines = wrapped_label_lines(text, available, scale, Appearance::Explanation);
+            (lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT + 8.) * scale
+        }
         _ => standard,
     }
 }
 
-fn inbox_page(
+fn board_body_page(
     offsets: &[f32],
     height: f32,
     pager_height: f32,
@@ -1651,7 +1669,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             };
             let lead_span = status_span - policy_span;
             let text_width = lead_span - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
-            let lines = context_label_lines(&status[0].0, text_width, scale);
+            let lines = wrapped_label_lines(&status[0].0, text_width, scale, Appearance::Context);
             let required = (lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale;
             let downstream = 3 + usize::from(stacked_actions);
             let limit = capacity.saturating_sub(top + downstream).max(1) as f32 * row_height;
@@ -1724,7 +1742,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     }
                     Tab::Participants => {
                         let columns = (w / (PARTICIPANT_ACTION_SPAN * scale)).floor().max(1.);
-                        participants_rows(state, snapshot, width, columns as usize)
+                        participants_rows(state, snapshot, columns as usize)
                     }
                     Tab::Inbox => {
                         let span = if wide && panel.details.is_some() {
@@ -1781,19 +1799,52 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .max(1.) as usize;
     let body_y = row_y(top);
     let body_height = bounds.bottom() - pad - body_y;
-    if panel.tab == Tab::Inbox
+    let body_span = |line: &[Cell], span: f32| {
+        if panel.tab == Tab::Participants
+            && panel.editor.is_none()
+            && panel.plans.view.is_none()
+            && matches!(
+                line.first().and_then(|cell| cell.2.as_ref()),
+                Some(
+                    Action::Mode(_)
+                        | Action::Request(Request::List)
+                        | Action::Inbox(_)
+                        | Action::ParticipantTasks(_)
+                        | Action::Lead(_)
+                        | Action::Focus(_)
+                        | Action::Edit(EditorKind::Reconnect(_))
+                        | Action::Request(Request::Leave { .. })
+                )
+            )
+        {
+            span.min(line.len() as f32 * PARTICIPANT_ACTION_SPAN * scale)
+        } else {
+            span
+        }
+    };
+    let body_row_height = |line: &[Cell]| {
+        board_body_row_height(line, row_height, scale, w).min(body_height - row_height)
+    };
+    if matches!(panel.tab, Tab::Inbox | Tab::Participants)
         && panel.editor.is_none()
         && panel.plans.view.is_none()
         && details.is_none()
         && body_height >= row_height * 2.
-        && rows
-            .iter()
-            .any(|line| inbox_row_height(line, row_height, scale) < row_height)
+        && rows.iter().any(|line| {
+            matches!(
+                line.as_slice(),
+                [(
+                    _,
+                    Appearance::MessageBody | Appearance::InboxMeta | Appearance::Explanation,
+                    None
+                )]
+            )
+        })
     {
         let mut offsets = Vec::with_capacity(rows.len() + 1);
         offsets.push(0.);
         for line in &rows {
-            offsets.push(offsets.last().unwrap() + inbox_row_height(line, row_height, scale));
+            offsets.push(offsets.last().unwrap() + body_row_height(line));
         }
         let focused = panel
             .focus_anchors_page()
@@ -1805,11 +1856,18 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             })
             .flatten();
         let (page, max_first, paging) =
-            inbox_page(&offsets, body_height, row_height, panel.first, focused);
+            board_body_page(&offsets, body_height, row_height, panel.first, focused);
         let first = page.start;
         for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
-            let height = inbox_row_height(&line, row_height, scale);
-            push(line, body_y + offsets[index] - offsets[first], height, x, w);
+            let height = offsets[index + 1] - offsets[index];
+            let span = body_span(&line, w);
+            push(
+                line,
+                body_y + offsets[index] - offsets[first],
+                height,
+                x,
+                span,
+            );
         }
         if paging {
             push(
@@ -1867,26 +1925,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     }
     let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
-        let span = if panel.tab == Tab::Participants
-            && panel.editor.is_none()
-            && panel.plans.view.is_none()
-            && matches!(
-                line.first().and_then(|cell| cell.2.as_ref()),
-                Some(
-                    Action::Mode(_)
-                        | Action::Request(Request::List)
-                        | Action::Inbox(_)
-                        | Action::ParticipantTasks(_)
-                        | Action::Lead(_)
-                        | Action::Focus(_)
-                        | Action::Edit(EditorKind::Reconnect(_))
-                        | Action::Request(Request::Leave { .. })
-                )
-            ) {
-            span.min(line.len() as f32 * PARTICIPANT_ACTION_SPAN * scale)
-        } else {
-            span
-        };
+        let span = body_span(&line, span);
         push(line, row_y(top + index), row_height, x, span);
     }
     let inspector = details.map(|details| {

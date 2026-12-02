@@ -722,6 +722,21 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
 
     click(&mut w.app, "Participants");
+    let narrow = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 480., 1140.),
+        1.5,
+    );
+    let reason = "Finish or cancel this participant’s assignments before removing them.";
+    assert_eq!(
+        narrow
+            .items
+            .iter()
+            .filter(|item| item.label == reason)
+            .count(),
+        2
+    );
+
     click(&mut w.app, "Refresh participants");
     let UiCommand::AgentBoard {
         workspace_id,
