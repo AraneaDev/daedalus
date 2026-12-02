@@ -344,8 +344,7 @@ fn bounds(rect: Rect) -> accesskit::Rect {
     }
 }
 
-// The Linux adapter exposes EditableText when the input contains a TextRun.
-fn text_run(text: &str) -> Node {
+fn text_character_lengths(text: &str) -> Vec<u8> {
     let mut lengths = Vec::new();
     for grapheme in text.graphemes(true) {
         if let Ok(length) = u8::try_from(grapheme.len()) {
@@ -356,9 +355,14 @@ fn text_run(text: &str) -> Node {
             lengths.extend(grapheme.chars().map(|ch| ch.len_utf8() as u8));
         }
     }
+    lengths
+}
+
+// The Linux adapter exposes EditableText when the input contains a TextRun.
+fn text_run(text: &str) -> Node {
     let mut run = Node::new(Role::TextRun);
     run.set_value(text);
-    run.set_character_lengths(lengths);
+    run.set_character_lengths(text_character_lengths(text));
     run
 }
 
@@ -2020,6 +2024,106 @@ mod tests {
         state.worktree_modal.close();
         assert_eq!(tree(&state), original);
     }
+    #[test]
+    fn focused_terminal_exposes_visible_output_and_scrollback() {
+        use daedalus_proto::{Cell, GridRow};
+
+        let mut state = agent_workspace();
+        let pane_id = state.focused_pane_id().unwrap();
+        let row = |index, abs_row, text: &str, wraps| GridRow {
+            row_index: index,
+            abs_row,
+            wraps,
+            wrap_column: None,
+            links: Vec::new(),
+            cells: vec![Cell {
+                text: text.into(),
+                ..Default::default()
+            }],
+        };
+        let pane = state.panes.get_mut(&pane_id).unwrap();
+        pane.viewport_rows = vec![
+            row(0, 40, "Build ", true),
+            row(1, 41, "ready", false),
+            row(2, 42, "次の行", false),
+        ];
+        pane.scrolled_rows = Some(vec![row(0, 20, "Earlier output", false)]);
+        let output = |state: &AppState| {
+            let update = tree(state);
+            let terminal = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .unwrap();
+            assert_eq!(terminal.1.role(), Role::Terminal);
+            assert!(!terminal.1.supports_action(Action::SetValue));
+            terminal
+                .1
+                .children()
+                .iter()
+                .map(|child| {
+                    let run = &update.nodes.iter().find(|(id, _)| id == child).unwrap().1;
+                    assert_eq!(run.role(), Role::TextRun);
+                    run.value().unwrap()
+                })
+                .collect::<String>()
+        };
+        assert_eq!(output(&state), "Build ready\n次の行");
+        let words = tree(&state).nodes.into_iter().find_map(|(_, run)| {
+            (run.value() == Some("Build ready\n")).then(|| run.word_starts().to_vec())
+        });
+        assert_eq!(words, Some(vec![0, 6]));
+
+        let pane = state.panes.get_mut(&pane_id).unwrap();
+        pane.summary.cols = 1;
+        pane.viewport_rows[0].cells.push(Cell {
+            text: "offscreen".into(),
+            ..Default::default()
+        });
+        pane.viewport_rows[1].cells.push(Cell {
+            text: "also offscreen".into(),
+            ..Default::default()
+        });
+        assert_eq!(output(&state), "Build\nready\n次の行");
+
+        state.panes.get_mut(&pane_id).unwrap().scroll_offset = 1;
+        assert_eq!(output(&state), "Earlier output");
+        let long = format!("{} alpha beta", "x".repeat(256));
+        state.panes.get_mut(&pane_id).unwrap().scrolled_rows = Some(vec![row(0, 20, &long, false)]);
+        assert_eq!(output(&state), long);
+        let update = tree(&state);
+        let last_run = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value() == Some("x alpha beta"))
+            .unwrap();
+        assert_eq!(last_run.1.word_starts(), &[2, 8]);
+        assert!(last_run.1.previous_on_line().is_some());
+
+        state.panes.get_mut(&pane_id).unwrap().scrolled_rows = None;
+        let blank = tree(&state);
+        let terminal = &blank
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == blank.focus)
+            .unwrap()
+            .1;
+        assert_eq!(terminal.children().len(), 1);
+        assert!(blank.nodes.iter().any(|(id, node)| {
+            *id == terminal.children()[0]
+                && node.role() == Role::TextRun
+                && node.value() == Some("")
+        }));
+
+        state.worktree_modal.open();
+        assert!(
+            tree(&state)
+                .nodes
+                .iter()
+                .all(|(_, node)| node.role() != Role::Terminal)
+        );
+    }
+
     #[test]
     fn terminal_actions_preserve_identity_and_follow_same_role_focus_after_close() {
         let mut state = agent_workspace();

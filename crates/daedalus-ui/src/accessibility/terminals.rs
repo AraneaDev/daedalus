@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
 use super::{
@@ -40,6 +41,7 @@ pub(crate) struct TerminalControls {
     terminal_tools: Option<(WorkspaceId, PaneId, NodeId)>,
     image_tab: Option<(uuid::Uuid, NodeId)>,
     panes: HashMap<PaneId, u64>,
+    terminal_text_runs: Option<(NodeId, Vec<NodeId>)>,
     widgets: HashMap<(WorkspaceId, String), NodeId>,
     widget_cells: HashMap<WidgetCellId, NodeId>,
     more_widgets: Option<(WorkspaceId, NodeId)>,
@@ -53,7 +55,76 @@ pub(super) fn next_control_group(serial: &mut u64) -> NodeId {
     NodeId((1 << 61) + *serial * 8)
 }
 
+fn append_text_line(line: &str, mut append: impl FnMut(Node)) {
+    let lengths = super::text_character_lengths(line);
+    if lengths.is_empty() {
+        append(super::text_run(""));
+        return;
+    }
+    let mut words = line
+        .unicode_word_indices()
+        .map(|(start, _)| start)
+        .peekable();
+    let mut byte_offset = 0;
+    // AccessKit stores word starts as u8 indices within a run.
+    for lengths in lengths.chunks(usize::from(u8::MAX)) {
+        let start = byte_offset;
+        let mut word_starts = Vec::new();
+        for (index, &length) in lengths.iter().enumerate() {
+            let end = byte_offset + usize::from(length);
+            while let Some(word) = words.next_if(|&word| word < end) {
+                if word == byte_offset {
+                    word_starts.push(index as u8);
+                }
+            }
+            byte_offset = end;
+        }
+        let mut run = Node::new(Role::TextRun);
+        run.set_value(&line[start..byte_offset]);
+        run.set_character_lengths(lengths.to_vec());
+        run.set_word_starts(word_starts);
+        append(run);
+    }
+}
+
 impl TerminalControls {
+    pub(super) fn append_terminal_text(
+        &mut self,
+        terminal_id: NodeId,
+        terminal: &mut Node,
+        text: &str,
+        nodes: &mut Vec<(NodeId, Node)>,
+    ) {
+        let (owner, ids) = self
+            .terminal_text_runs
+            .get_or_insert_with(|| (terminal_id, Vec::new()));
+        if *owner != terminal_id {
+            *owner = terminal_id;
+            ids.clear();
+        }
+        let lines = text
+            .split_inclusive('\n')
+            .chain(text.is_empty().then_some(""));
+        let mut index = 0;
+        for line in lines {
+            let first_run = nodes.len();
+            append_text_line(line, |mut run| {
+                if index == ids.len() {
+                    ids.push(next_control_group(&mut self.serial));
+                }
+                let id = ids[index];
+                index += 1;
+                if nodes.len() > first_run {
+                    let (previous_id, previous) = nodes.last_mut().expect("previous text run");
+                    previous.set_next_on_line(id);
+                    run.set_previous_on_line(*previous_id);
+                }
+                terminal.push_child(id);
+                nodes.push((id, run));
+            });
+        }
+    }
+
     pub(crate) fn register_recap(
         &mut self,
         state: &AppState,

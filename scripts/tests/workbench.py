@@ -602,9 +602,18 @@ def exercise(binaries, scratch, screen):
 
 def exercise_keyboard(ui):
     terminal = "Coding agent, Agent pane in orbit"
-    ui.wait_focus(terminal)
+    terminal_node = ui.wait_focus(terminal)
     ui.type_text("paritymarker")
     ui.key("Return")
+    until(
+        "terminal output exposed as accessible text",
+        lambda: (
+            "paritymarker"
+            in ui.a11y.call(
+                terminal_node, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1"
+            )
+        ),
+    )
 
     ui.key("Control_L", "k")
     ui.wait_control("Command palette")
