@@ -5,8 +5,193 @@ use daedalus_proto::workbench::{
     WidgetResult, WidgetSnapshot, WorkbenchState, WorkspaceDocument,
 };
 use daedalus_proto::{ClientMessage, ResponsePayload, StatusLevel};
-use daedalus_ui::layout::{CARGO_BAR_LOGICAL_HEIGHT, HitTarget, Rect, hit_test};
+use daedalus_ui::layout::{
+    CARGO_BAR_LOGICAL_HEIGHT, HitTarget, Rect, TerminalTool, WorkspaceLayout, hit_test,
+};
 use daedalus_ui::settings::Control;
+
+#[test]
+fn terminal_header_tools_have_live_targets_and_keep_terminal_space() {
+    let mut workbench = Workbench::new();
+    let workspace = workspace("Build");
+    workbench.app.state.set_workspaces(vec![workspace]);
+    workbench.app.state.zoomed = true;
+    let metrics = ViewportMetrics {
+        size: (1120, 720).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = workbench.app.layout_for(metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &workbench.app.state,
+        1120.,
+        720.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (id, find) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Find"))
+        .unwrap();
+    let rect = find.bounds().unwrap();
+    assert!(
+        layout
+            .named_tabs
+            .iter()
+            .all(|tab| f64::from(tab.rect.right()) <= rect.x0)
+    );
+    let request = ActionRequest {
+        action: Action::Click,
+        target_node: *id,
+        target_tree: TreeId::ROOT,
+        data: None,
+    };
+    let target = controls
+        .action_with_layout(&workbench.app.state, &request, || Some(layout))
+        .unwrap();
+    workbench.app.activate_session(target);
+    assert!(workbench.app.state.search.is_some());
+    workbench.app.state.close_search();
+    let narrow = workbench.app.layout_for(ViewportMetrics {
+        size: (245, 720).into(),
+        ..metrics
+    });
+    assert!(
+        narrow
+            .terminal_tools
+            .iter()
+            .any(|(tool, _)| *tool == TerminalTool::Actions)
+    );
+    assert!(narrow.terminal_tools.len() < 4);
+    workbench
+        .app
+        .activate_session(HitTarget::TerminalTool(TerminalTool::Actions));
+    assert!(
+        workbench
+            .app
+            .state
+            .action_palette
+            .is_terminal_actions_picker()
+    );
+    workbench.app.confirm_workspace_action();
+    assert!(workbench.app.state.search.is_some());
+    workbench.app.state.close_search();
+    workbench
+        .app
+        .activate_session(HitTarget::TerminalTool(TerminalTool::Actions));
+    workbench.app.state.focus_clicked_pane(PaneRole::Runner);
+    workbench.app.confirm_workspace_action();
+    assert!(workbench.app.state.search.is_none());
+    assert!(
+        controls
+            .action_with_layout(&workbench.app.state, &request, || {
+                Some(workbench.app.layout_for(metrics))
+            })
+            .is_none()
+    );
+}
+
+#[test]
+fn agent_header_is_an_accessible_button_even_for_an_empty_split_slot() {
+    let mut workbench = Workbench::new();
+    let mut workspace = workspace("Build");
+    workspace.panes.retain(|pane| pane.role != PaneRole::Agent);
+    workbench.app.state.set_workspaces(vec![workspace]);
+    workbench.app.state.focused_role = PaneRole::Runner;
+    workbench.app.state.zoomed = false;
+    let metrics = ViewportMetrics {
+        size: (1120, 720).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = workbench.app.layout_for(metrics);
+    let pill = layout.pane(PaneRole::Agent).unwrap().action_pill.unwrap();
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &workbench.app.state,
+        1120.,
+        720.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (id, button) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Add agent"))
+        .unwrap();
+    assert_eq!(button.bounds().unwrap().x0, f64::from(pill.x));
+    let request = ActionRequest {
+        action: Action::Click,
+        target_node: *id,
+        target_tree: TreeId::ROOT,
+        data: None,
+    };
+    let target = controls
+        .action_with_layout(&workbench.app.state, &request, || Some(layout))
+        .unwrap();
+    assert_eq!(target, HitTarget::PaneHeaderAction(PaneRole::Agent));
+    workbench.app.state.zoomed = true;
+    assert_eq!(
+        controls.action_with_layout(&workbench.app.state, &request, || {
+            Some(workbench.app.layout_for(metrics))
+        }),
+        None
+    );
+    workbench.app.state.zoomed = false;
+    workbench.app.activate_session(target);
+    assert_eq!(workbench.app.state.focused_role, PaneRole::Agent);
+    assert!(workbench.app.state.picker.open);
+}
+
+#[test]
+fn focused_runner_summary_adds_details_beyond_the_visible_failed_tab() {
+    let mut workbench = Workbench::new();
+    let mut workspace = workspace("Build");
+    let runner = &mut workspace.panes[2];
+    runner.status = PaneStatus::Exited { code: Some(9) };
+    let runner = runner.id;
+    workbench.app.state.set_workspaces(vec![workspace]);
+    workbench.app.state.zoomed = true;
+    let metrics = ViewportMetrics {
+        size: (1120, 720).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let draws_runner_summary = |layout: &WorkspaceLayout| {
+        layout
+            .insight_rows
+            .iter()
+            .any(|(role, _)| *role == PaneRole::Runner)
+    };
+    let layout = workbench.app.layout_for(metrics);
+    assert!(
+        layout
+            .named_tabs
+            .iter()
+            .any(|tab| tab.kind.session() == Some(runner))
+    );
+    assert!(!draws_runner_summary(&layout));
+
+    let pane = workbench.app.state.panes.get_mut(&runner).unwrap();
+    pane.insight = Some(daedalus_proto::RunnerInsight {
+        failed: 2,
+        ..Default::default()
+    });
+    assert!(draws_runner_summary(&workbench.app.layout_for(metrics)));
+    workbench.app.state.panes.get_mut(&runner).unwrap().insight =
+        Some(daedalus_proto::RunnerInsight {
+            phase: "Failed".into(),
+            diagnostic: Some("Two tests failed".into()),
+            ..Default::default()
+        });
+    assert!(draws_runner_summary(&workbench.app.layout_for(metrics)));
+}
 
 fn widgets(pinned: &[bool]) -> WorkbenchState {
     let mut document = WorkspaceDocument::new("Widgets".into());
@@ -94,7 +279,6 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
     let ws = workspace("Widget button");
     let id = ws.id;
     let agent = ws.panes[0].id;
-    let original_runner = ws.panes[2].id;
     let mut runner = ws.panes[2].clone();
     runner.id = daedalus_proto::PaneId::new();
     w.app.state.set_workspaces(vec![ws]);
@@ -128,9 +312,11 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
             },
         )
         .unwrap();
-    w.app.activate_session(target);
-
     for index in 0..2 {
+        if index == 1 {
+            // Accessibility can initiate a new action once the first reply arrives.
+            w.app.activate_session(target);
+        }
         let UiCommand::Workbench {
             request, operation, ..
         } = w.command()
@@ -148,11 +334,14 @@ fn widget_button_activates_from_the_bottom_bar_and_accessibility_tree() {
                 WidgetActionResult::RunnerStarted(runner.clone()),
             )),
         );
+        assert!(w.app.state.panes.contains_key(&runner.id));
+        assert_eq!(
+            w.app.state.pane_id_for_role(PaneRole::Runner),
+            Some(runner.id)
+        );
         if index == 0 {
-            assert!(w.app.state.panes.contains_key(&runner.id));
-            assert_eq!(
-                w.app.state.pane_id_for_role(PaneRole::Runner),
-                Some(original_runner)
+            assert!(
+                matches!(w.command(), UiCommand::RequestSnapshot { pane_id } if pane_id == runner.id)
             );
         }
     }
@@ -243,6 +432,14 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     );
     assert!(!w.app.state.settings.open);
 
+    assert!(w.app.state.widget_action_in_view());
+    w.app.activate_session(HitTarget::WidgetElementAction {
+        widget: 0,
+        element: 1,
+    });
+    assert!(w.commands.try_recv().is_err());
+    assert!(w.app.state.toast.is_none());
+    w.app.state.show_toast("An unrelated notice", false);
     w.app.handle_daemon_event(UiEvent::Workbench {
         workspace_id: id,
         operation,
@@ -255,6 +452,11 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
             }),
         ))),
     });
+    assert!(w.app.state.pending_widget_action.is_none());
+    assert_eq!(
+        w.app.state.toast.as_ref().map(|toast| toast.0.as_str()),
+        Some("An unrelated notice")
+    );
     let settings = &mut w.app.state.settings;
     assert!(settings.custom.showing_details);
     assert!(settings.custom.action_output);
@@ -276,6 +478,123 @@ fn inline_widget_button_sends_its_named_action_and_group_click_opens_details() {
     assert_eq!(w.app.state.settings.dialog_title(), "Workspace settings");
     assert!(w.commands.try_iter().all(|command| !matches!(command,
         UiCommand::Workbench { request, .. } if matches!(*request, ClientMessage::ActivateWidget { .. }))));
+}
+
+#[test]
+fn closing_widget_output_restores_the_exact_footer_action_without_stealing_terminal_input() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget focus return");
+    let workspace_id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let mut state = widgets(&[true]);
+    let definition = state.document.widgets[0].definition.as_mut().unwrap();
+    definition.actions[0].action = WidgetAction::Diff;
+    definition.display.elements = vec![
+        WidgetElement::Button {
+            action: "terminal".into()
+        };
+        2
+    ];
+    w.app.state.workbench = Some((workspace_id, state));
+    let viewport = metrics(1000, 700, 1);
+    let target = HitTarget::WidgetElementAction {
+        widget: 0,
+        element: 1,
+    };
+    let enter = winit::keyboard::KeyCode::Enter.into();
+    let enter_key = Key::Named(NamedKey::Enter);
+    w.app.activate_session(target);
+    let finish = |w: &mut Workbench| {
+        let UiCommand::Workbench { operation, .. } = w.command() else {
+            panic!("expected a widget action");
+        };
+        w.app.workbench_response(
+            workspace_id,
+            operation,
+            Ok(ResponsePayload::WidgetAction(WidgetActionResult::Output(
+                WidgetResult {
+                    label: "Checks completed".into(),
+                    level: StatusLevel::Ok,
+                    details: vec![("Output".into(), "Checked".into())],
+                    element_values: Default::default(),
+                },
+            ))),
+        );
+        assert_eq!(w.app.state.settings.dialog_title(), "Widget output");
+    };
+    finish(&mut w);
+    w.app.key_pressed(enter, &enter_key, None, false);
+    let layout = w.app.layout_for(viewport);
+    let (focused, rect) = w.app.state.widget_focus_target(&layout).unwrap();
+    assert_eq!(focused, target);
+    assert_eq!(rect, layout.widget_row(Some(0)).unwrap().cells[1].bounds);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1000.,
+        700.,
+        1.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(focused.1.role(), Role::Button);
+    assert_eq!(
+        focused.1.bounds(),
+        Some(accesskit::Rect {
+            x0: rect.x.into(),
+            y0: rect.y.into(),
+            x1: rect.right().into(),
+            y1: rect.bottom().into()
+        })
+    );
+    let overflow = daedalus_ui::layout::WorkspaceLayout {
+        widget_buttons: vec![(None, rect)],
+        ..Default::default()
+    };
+    assert_eq!(
+        w.app.state.widget_focus_target(&overflow),
+        Some((HitTarget::CustomWidget(None), rect))
+    );
+    assert!(
+        w.app
+            .handle_output_opener_key(Some(viewport), enter, &enter_key, true)
+    );
+    assert!(w.commands.try_recv().is_err());
+    w.app.key_repeats.release(enter);
+    assert!(
+        w.app
+            .handle_output_opener_key(Some(viewport), enter, &enter_key, false)
+    );
+    finish(&mut w);
+    w.app.key_pressed(
+        winit::keyboard::KeyCode::Escape.into(),
+        &Key::Named(NamedKey::Escape),
+        None,
+        false,
+    );
+    assert_eq!(
+        w.app
+            .state
+            .widget_focus_target(&w.app.layout_for(viewport))
+            .unwrap()
+            .0,
+        target
+    );
+    w.app.key_pressed(
+        winit::keyboard::KeyCode::Tab.into(),
+        &Key::Named(NamedKey::Tab),
+        None,
+        false,
+    );
+    assert!(w.app.state.focused_output_opener.is_none());
+    assert!(
+        matches!(w.command(), UiCommand::SendInput { pane_id, data } if pane_id == pane && data == b"\t")
+    );
 }
 
 #[test]
@@ -369,7 +688,48 @@ fn delayed_footer_output_does_not_open_the_revised_widget() {
     assert!(!w.app.state.settings.open);
     assert!(!w.app.state.settings.custom.action_output);
     assert!(matches!(&w.app.state.toast, Some((message, false, _))
-        if message == "Earlier action completed"));
+        if message == "OK · Earlier action completed"));
+}
+
+#[test]
+fn footer_widget_summaries_announce_severity_without_opening_a_dialog() {
+    let mut w = Workbench::new();
+    let ws = workspace("Widget summary");
+    let id = ws.id;
+    let focused = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut state = widgets(&[true]);
+    let definition = state.document.widgets[0].definition.as_mut().unwrap();
+    definition.display.primary_action = Some(definition.actions[0].id.clone());
+    w.app.state.workbench = Some((id, state));
+    for (level, prefix, error) in [
+        (StatusLevel::Info, "Status", false),
+        (StatusLevel::Ok, "OK", false),
+        (StatusLevel::Warn, "Warning", false),
+        (StatusLevel::Error, "Error", true),
+    ] {
+        w.app.activate_widget(Some(0));
+        let UiCommand::Workbench { operation, .. } = w.command() else {
+            panic!("expected a widget action");
+        };
+        w.app.workbench_response(
+            id,
+            operation,
+            Ok(ResponsePayload::WidgetAction(WidgetActionResult::Output(
+                WidgetResult {
+                    label: "Checks completed".into(),
+                    level,
+                    details: Vec::new(),
+                    element_values: Default::default(),
+                },
+            ))),
+        );
+        assert_eq!(w.app.state.toast_widget_level, Some(level));
+        assert!(matches!(&w.app.state.toast, Some((message, is_error, _))
+            if message == &format!("{prefix} · Checks completed") && *is_error == error));
+        assert_eq!(w.app.state.focused_pane_id(), Some(focused));
+        assert!(!w.app.state.settings.open);
+    }
 }
 
 #[test]

@@ -55,7 +55,9 @@ impl AvailabilityFixture {
                 last_exit_code: None,
                 has_failure_trace: false,
                 agent_state: None,
+                tab_activity: None,
                 launch_preset: None,
+                session_name: None,
                 default_shell_fallback: None,
             },
             move || {

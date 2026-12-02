@@ -1188,7 +1188,9 @@ mod tests {
             cwd: Some(PathBuf::from("/tmp/wt1")),
             last_exit_code: None,
             has_failure_trace: false,
+            tab_activity: None,
             launch_preset: None,
+            session_name: None,
             default_shell_fallback: None,
             agent_state: Some(AgentState::Thinking),
         };
@@ -1321,7 +1323,24 @@ mod tests {
         let pane_bytes = rmp_serde::to_vec_named(&legacy_pane).unwrap();
         let mut decoded_pane: PaneSummary = rmp_serde::from_slice(&pane_bytes).unwrap();
         assert_eq!(decoded_pane.agent_state, None);
+        assert_eq!(decoded_pane.tab_activity, None);
         assert_eq!(decoded_pane.default_shell_fallback, None);
+        assert_eq!(decoded_pane.session_name, None);
+        assert!(
+            serde_json::to_value(&decoded_pane)
+                .unwrap()
+                .get("session_name")
+                .is_none()
+        );
+        decoded_pane.session_name = Some("Coding Agent".into());
+        decoded_pane.tab_activity = Some(types::PaneTabActivity {
+            attention_seq: 6,
+            working_frame: Some('◐'),
+        });
+        assert_eq!(
+            serde_json::to_value(&decoded_pane).unwrap()["tab_activity"],
+            serde_json::json!({"attention_seq": 6, "working_frame": "◐"})
+        );
         decoded_pane.default_shell_fallback = Some("command unavailable".into());
         let pane_bytes = rmp_serde::to_vec_named(&decoded_pane).unwrap();
         let legacy_reader: LegacyPaneSummary = rmp_serde::from_slice(&pane_bytes).unwrap();

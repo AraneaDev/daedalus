@@ -117,12 +117,30 @@ pub struct PaneRect {
     pub outer: Rect,
     pub header: Rect,
     pub viewport: Rect,
+    pub terminal_footer: Option<Rect>,
+    pub has_split_tabs: bool,
     pub action_pill: Option<Rect>,
+    pub terminal_tools_bounds: Option<Rect>,
     pub cols: u16,
     pub rows: u16,
 }
 
 impl PaneRect {
+    pub fn reserve_terminal_footer(&mut self, scale: f32, cell: (f32, f32)) {
+        let height = 26. * scale;
+        if self.outer.width < 80. * scale || self.viewport.height < height + 2. * cell.1 {
+            return;
+        }
+        self.terminal_footer = Some(Rect::new(
+            self.outer.x,
+            self.outer.bottom() - height,
+            self.outer.width,
+            height,
+        ));
+        self.viewport.height -= height;
+        (self.cols, self.rows) = cell_grid_size(self.viewport, cell.0, cell.1);
+    }
+
     /// The tab row shares horizontal space with an inline action. A wrapped action
     /// sits below this row and leaves its full width available for navigation.
     pub fn tab_strip(&self, scale: f32) -> Rect {
@@ -133,10 +151,33 @@ impl PaneRect {
         {
             strip.width = (pill.x - strip.x).max(0.);
         }
+        if let Some(tools) = self.terminal_tools_bounds {
+            strip.width = (tools.x - strip.x).max(0.);
+        }
         strip
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalTool {
+    Find,
+    Older,
+    Live,
+    Actions,
+    TakeSize,
+}
+
+impl TerminalTool {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Find => "Find",
+            Self::Older => "Older output",
+            Self::Live => "Live output",
+            Self::Actions => "Terminal actions",
+            Self::TakeSize => "Take control of size",
+        }
+    }
+}
 pub(crate) fn tab_label_padding(tab: Rect, scale: f32) -> f32 {
     (TAB_LABEL_PADDING * scale).min(tab.width * 0.14)
 }
@@ -204,6 +245,12 @@ pub struct NamedTab {
     pub rect: Rect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageTabLayout {
+    pub rect: Rect,
+    pub close: Rect,
+}
+
 /// Computed rectangles for the sidebar, optional top banner, and visible semantic panes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkspaceLayout {
@@ -213,6 +260,8 @@ pub struct WorkspaceLayout {
     pub compact_recap: Option<Rect>,
     pub close_tab: Option<(PaneId, Rect)>,
     pub named_tabs: Vec<NamedTab>,
+    pub preview_tab: Option<ImageTabLayout>,
+    pub terminal_tools: Vec<(TerminalTool, Rect)>,
     pub stacked: bool,
     pub run_tests_button: Option<Rect>,
     pub launch_button: Option<Rect>,
@@ -223,6 +272,7 @@ pub struct WorkspaceLayout {
     pub widget_buttons: Vec<(Option<usize>, Rect)>,
     pub widget_rows: Vec<footer::WidgetFooterRow>,
     pub failed_run_buttons: Vec<(WorkspaceId, Rect)>,
+    pub sidebar_sharing: Option<(WorkspaceId, Rect)>,
     pub sidebar_first: usize,
     pub sidebar_content: Option<std::sync::Arc<crate::sidebar_content::SidebarContent>>,
     pub sidebar_toggle: Option<Rect>,
@@ -264,36 +314,88 @@ pub fn persistence_notice_rect(available: Rect, scale: f32, warning: &str) -> Re
 }
 
 impl WorkspaceLayout {
-    pub fn preview_button(&self, state: &crate::state::AppState, scale: f32) -> Option<Rect> {
-        if state.search.is_some() || self.preview_panel(state, scale).is_some() {
-            return None;
+    pub fn set_terminal_tools(
+        &mut self,
+        role: PaneRole,
+        tools: &[TerminalTool],
+        badge_width: f32,
+        scale: f32,
+    ) {
+        let Some(pane) = self.panes.iter_mut().find(|pane| pane.role == role) else {
+            return;
+        };
+        let row = pane.tab_strip(scale);
+        let width = 24. * scale;
+        let pitch = 26. * scale;
+        let edge = row.right() - 4. * scale;
+        let room = edge - row.x;
+        let capacity = ((room - 64. * scale) / pitch).max(0.) as usize;
+        let capacity = if badge_width > 0. {
+            capacity.min(((room - 88. * scale - badge_width) / pitch).max(1.) as usize)
+        } else {
+            capacity
+        };
+        let tools: &[TerminalTool] = if capacity >= tools.len() {
+            tools
+        } else if capacity >= 2 {
+            &[TerminalTool::Find, TerminalTool::Actions]
+        } else if capacity == 1 {
+            &[TerminalTool::Actions]
+        } else {
+            return;
+        };
+        if tools.is_empty() || row.height < 18. * scale {
+            return;
         }
-        state.selected_png_path()?;
-        let view = self.pane(state.focused_role)?.viewport;
-        let width = (114. * scale).min(view.width);
-        Some(Rect::new(
-            view.right() - width,
-            view.y,
-            width,
-            (23. * scale).min(view.height),
-        ))
+        let height = (26. * scale).min(row.height);
+        let left = edge - tools.len() as f32 * pitch;
+        let top = row.y + (row.height - height) / 2.;
+        pane.terminal_tools_bounds = Some(Rect::new(left, top, edge - left, height));
+        self.terminal_tools = tools
+            .iter()
+            .enumerate()
+            .map(|(index, tool)| {
+                (
+                    *tool,
+                    Rect::new(left + index as f32 * pitch, top, width, height),
+                )
+            })
+            .collect();
     }
 
-    pub fn preview_panel(&self, state: &crate::state::AppState, scale: f32) -> Option<Rect> {
-        let (id, image) = state.image_preview.as_ref()?;
-        if state.focused_pane_id() != Some(*id) || state.search.is_some() {
+    pub fn preview_panel(&self, state: &crate::state::AppState) -> Option<Rect> {
+        if !state.image_preview_selected() {
             return None;
         }
-        let view = self.pane(state.focused_role)?.viewport;
-        let width = (320. * scale).min(view.width * 0.45);
-        let height =
-            (width - 8. * scale).max(0.) * image.height as f32 / image.width as f32 + 28. * scale;
-        Some(Rect::new(
-            view.right() - width,
-            view.y,
-            width,
-            height.min(view.height),
-        ))
+        self.pane(state.focused_role).map(|pane| {
+            let view = pane.viewport;
+            let bottom = pane
+                .terminal_footer
+                .map_or(view.bottom(), |footer| footer.bottom());
+            Rect {
+                height: bottom - view.y,
+                ..view
+            }
+        })
+    }
+
+    pub fn place_preview_tab(&mut self, role: PaneRole, badge: Option<Rect>, scale: f32) {
+        let Some(pane) = self.pane(role) else { return };
+        let strip = pane.tab_strip(scale);
+        let right = badge.map_or(strip.right(), |badge| {
+            strip.right().min(badge.x - 4. * scale)
+        });
+        let room = right - strip.x;
+        let width = (room * 0.45)
+            .clamp(40. * scale, 168. * scale)
+            .min(room - 29. * scale);
+        if width < 30. * scale {
+            return;
+        }
+        let rect = Rect::new(right - width, strip.y, width, strip.height);
+        let close_width = (24. * scale).min((width * 0.42).max(15. * scale));
+        let close = Rect::new(rect.right() - close_width, rect.y, close_width, rect.height);
+        self.preview_tab = Some(ImageTabLayout { rect, close });
     }
 
     pub fn reserve_insights(&mut self, roles: &[PaneRole], scale: f32, cell_h: f32) {
@@ -380,8 +482,30 @@ impl WorkspaceLayout {
             return;
         };
         let right = self.rail_action_edge(header, scale);
-        let width = (76. * scale).min((right - header.x) * 0.7);
+        let width = (72. * scale).min((right - header.x) * 0.7);
         self.launch_button = Some(Rect::new(right - width, header.y, width, header.height));
+    }
+
+    pub fn workspace_disclosure(&self, scale: f32) -> Option<Rect> {
+        let mut header = self.sidebar_toggle?;
+        let arrows = self.sidebar_content.as_ref().and_then(|list| list.arrows);
+        let right = arrows.map_or(header.right(), |(up, _)| up.x);
+        let settings = self
+            .workspace_toolbar(scale)
+            .is_none()
+            .then(|| settings_button(header, arrows, scale));
+        let right = [
+            self.layout_button,
+            self.launch_button,
+            self.run_tests_button,
+            settings,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|rect| rect.x)
+        .fold(right, f32::min);
+        header.width = (right - header.x).max(0.);
+        Some(header)
     }
 
     fn rail_action_edge(&self, header: Rect, scale: f32) -> f32 {
@@ -417,7 +541,11 @@ impl WorkspaceLayout {
         let Some(header) = self.sidebar_toggle else {
             return;
         };
-        let width = 68. * scale;
+        let width = if self.workspace_toolbar(scale).is_some() {
+            64.
+        } else {
+            68.
+        } * scale;
         let right = self
             .launch_button
             .map_or_else(|| self.rail_action_edge(header, scale), |launch| launch.x);
@@ -440,9 +568,40 @@ impl WorkspaceLayout {
         let [pane] = self.panes.as_slice() else {
             return;
         };
-        let strip = pane.tab_strip(scale);
+        self.place_named_tabs(pane.tab_strip(scale), entries, focused, false, scale);
+    }
+
+    pub fn set_split_named_tabs(
+        &mut self,
+        role: PaneRole,
+        entries: &[(PaneId, String)],
+        focused: Option<PaneId>,
+        badge: Option<Rect>,
+        scale: f32,
+    ) {
+        let Some(index) = self.panes.iter().position(|pane| pane.role == role) else {
+            return;
+        };
+        let mut strip = self.panes[index].tab_strip(scale);
+        if let Some(badge) = badge {
+            strip.width = strip.width.min((badge.x - strip.x - 4. * scale).max(0.));
+        }
+        self.place_named_tabs(strip, entries, focused, true, scale);
+        self.panes[index].has_split_tabs = !self.named_tabs.is_empty();
+    }
+
+    fn place_named_tabs(
+        &mut self,
+        strip: Rect,
+        entries: &[(PaneId, String)],
+        focused: Option<PaneId>,
+        split: bool,
+        scale: f32,
+    ) {
         let left = strip.x + 3. * scale;
-        let right = strip.right();
+        let right = self
+            .preview_tab
+            .map_or(strip.right(), |tab| tab.rect.x - 3. * scale);
         let available = (right - left).max(0.);
         if entries.is_empty() || available < 1. {
             return;
@@ -455,7 +614,7 @@ impl WorkspaceLayout {
             compact,
             mut spare,
             selected_extra,
-        } = named_tab_page(entries, focused, available, scale);
+        } = named_tab_page(entries, focused, available, split, scale);
         let mut x = left;
         let mut push = |kind, label: String, w| {
             self.named_tabs.push(NamedTab {
@@ -491,7 +650,13 @@ impl WorkspaceLayout {
                 arrow_width,
             );
         }
-        if let Some(id) = focused
+        if let Some(tab) = &mut self.preview_tab {
+            let left = (x + 3. * scale).min(tab.rect.x);
+            tab.close.x -= tab.rect.x - left;
+            tab.rect.x = left;
+        }
+        if !split
+            && let Some(id) = focused
             && let Some(tab) = self
                 .named_tabs
                 .iter()
@@ -594,9 +759,12 @@ fn named_tab_page(
     entries: &[(PaneId, String)],
     focused: Option<PaneId>,
     available: f32,
+    split: bool,
     scale: f32,
 ) -> NamedTabPage {
-    let capacity = ((available / (100. * scale)).floor() as usize)
+    let minimum = if split { 76. } else { 100. };
+    let preferred = if split { 96. } else { 148. };
+    let capacity = ((available / (minimum * scale)).floor() as usize)
         .max(3)
         .min(entries.len());
     let index = entries
@@ -611,12 +779,13 @@ fn named_tab_page(
     let width = if compact {
         (available - 2. * compact_arrow_width) / visible as f32
     } else {
-        (available / capacity as f32).min(148. * scale)
+        (available / capacity as f32).min(preferred * scale)
     };
     // Keep the selected tab readable first, then fit longer labels into any spare width.
     let spare = (available - width * capacity as f32).max(0.);
     let selected_extra = if !overflow && focused == Some(entries[index].0) {
-        preferred_tab_extra(&entries[index].1, TAB_CLOSE_LOGICAL_WIDTH, width, scale).min(spare)
+        let close = if split { 0. } else { TAB_CLOSE_LOGICAL_WIDTH };
+        preferred_tab_extra(&entries[index].1, close, width, scale).min(spare)
     } else {
         0.
     };
@@ -702,13 +871,15 @@ pub enum HitTarget {
     WorkspaceSettings,
     SidebarPageUp,
     SidebarPageDown,
+    SidebarPanel(crate::sidebar_content::SidebarPanel),
     SidebarWorkspace(usize),
     SidebarWorkspaceClose(usize),
     SidebarFailedRun(WorkspaceId),
     SidebarNewWorkspace,
     SidebarNewWorktree,
+    SidebarSharing(WorkspaceId),
     RunTests,
-    OpenSessions,
+    OpenWorkspaceActions,
     OpenCommands,
     OpenAgentBoard,
     ToggleTheme,
@@ -718,7 +889,10 @@ pub enum HitTarget {
     SessionTab(PaneRole),
     SelectSession(PaneId),
     CloseSession(PaneId),
+    SelectImageTab,
+    CloseImageTab,
     PaneHeaderAction(PaneRole),
+    TerminalTool(TerminalTool),
     PaneViewport { role: PaneRole, col: u16, row: u16 },
     PaneHeader(PaneRole),
     None,
@@ -765,11 +939,13 @@ fn build_pane_rect(
     } else {
         metrics.header_height
     };
-    let narrow = zoomed && outer.width < 420. * metrics.scale_factor;
+    let narrow = outer.width < 420. * metrics.scale_factor;
     let wrap_action = narrow
         && pill_logical_w.is_some()
-        && outer.width < 200. * metrics.scale_factor
-        && outer.height >= header_row_height * 3.;
+        && outer.width < (if zoomed { 200. } else { 280. }) * metrics.scale_factor
+        && outer.height
+            >= (header_row_height * 3.)
+                .max(header_row_height * 2. + 2. * metrics.viewport_pad + cell_h);
     let header_rows = if wrap_action { 2. } else { 1. };
     let header_h = (header_row_height * header_rows).min(outer.height.max(0.0));
     let header = Rect::new(outer.x, outer.y, outer.width.max(0.0), header_h);
@@ -811,7 +987,10 @@ fn build_pane_rect(
         outer,
         header,
         viewport,
+        terminal_footer: None,
+        has_split_tabs: false,
         action_pill,
+        terminal_tools_bounds: None,
         cols,
         rows,
     }
@@ -1062,20 +1241,12 @@ fn resolve_workbench_canvas(input: &LayoutInput, metrics: &LayoutMetrics) -> Wor
             let required_width = (window_w * window_h * (2.0 / 3.0) / terminal_h).ceil();
             w = w.min((window_w - required_width - 2.0 * metrics.viewport_pad).max(0.0));
         }
-        (
-            Some(Rect::new(
-                if input.zoomed { window_w - w } else { 0. },
-                0.0,
-                w,
-                window_h,
-            )),
-            w,
-        )
+        (Some(Rect::new(0.0, 0.0, w, window_h)), w)
     } else {
         (None, 0.0)
     };
 
-    let canvas_x = if input.zoomed { 0. } else { sidebar_w };
+    let canvas_x = sidebar_w;
     let canvas_w = (window_w - sidebar_w).max(0.0);
 
     let sidebar_toggle = (window_w > 0.0 && window_h > 0.0).then(|| {
@@ -1210,6 +1381,8 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         compact_recap: canvas.compact_recap,
         close_tab: None,
         named_tabs: Vec::new(),
+        preview_tab: None,
+        terminal_tools: Vec::new(),
         sidebar_toggle: canvas.sidebar_toggle,
         run_tests_button: None,
         launch_button: None,
@@ -1217,6 +1390,7 @@ pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> Workspa
         cargo_bar: None,
         cargo_presets: [true; 2],
         failed_run_buttons: Vec::new(),
+        sidebar_sharing: None,
         sidebar_first: 0,
         sidebar_content: None,
         stacked: canvas.stacked,
@@ -1296,7 +1470,7 @@ pub fn sidebar_workspace_rect(sidebar: Rect, index: usize, scale_factor: f32) ->
 pub fn sidebar_failed_run_rect(card: Rect, scale_factor: f32) -> Rect {
     let s = LayoutMetrics::for_scale(scale_factor).scale_factor;
     let right = (card.right() - 32.0 * s).max(card.x);
-    let left = (right - 78.0 * s).max(card.x);
+    let left = (right - 54.0 * s).max(card.x);
     let top = (card.y + 3.0 * s).min(card.bottom());
     Rect::new(left, top, right - left, (card.bottom() - top).min(22.0 * s))
 }
@@ -1367,6 +1541,14 @@ pub fn hit_test(
     y: f32,
 ) -> HitTarget {
     let point = (x, y);
+    if let Some(tab) = layout.preview_tab {
+        if tab.close.contains(x, y) {
+            return HitTarget::CloseImageTab;
+        }
+        if tab.rect.contains(x, y) {
+            return HitTarget::SelectImageTab;
+        }
+    }
     if let Some(target) = footer_target(layout, scale_factor, point) {
         return target;
     }
@@ -1385,9 +1567,7 @@ pub fn hit_test(
             SidebarContent::plain(workspace_count, rect, layout.sidebar_first, scale_factor)
         });
     let list = layout.sidebar_content.as_deref().or(fallback.as_ref());
-    if let Some(target) =
-        workbench_controls_target(layout, list, workspace_count, scale_factor, point)
-    {
+    if let Some(target) = workbench_controls_target(layout, list, scale_factor, point) {
         return target;
     }
     if layout.sidebar.is_some_and(|sidebar| sidebar.contains(x, y)) {
@@ -1452,7 +1632,6 @@ fn footer_target(
 fn workbench_controls_target(
     layout: &WorkspaceLayout,
     list: Option<&SidebarContent>,
-    workspace_count: usize,
     scale_factor: f32,
     (x, y): (f32, f32),
 ) -> Option<HitTarget> {
@@ -1474,7 +1653,7 @@ fn workbench_controls_target(
         .launch_button
         .is_some_and(|button| button.contains(x, y))
     {
-        return Some(HitTarget::OpenSessions);
+        return Some(HitTarget::OpenWorkspaceActions);
     }
     if layout
         .run_tests_button
@@ -1482,8 +1661,7 @@ fn workbench_controls_target(
     {
         return Some(HitTarget::RunTests);
     }
-    if workspace_count > 0
-        && layout.workspace_toolbar(scale_factor).is_none()
+    if layout.workspace_toolbar(scale_factor).is_none()
         && layout.sidebar_toggle.is_some_and(|rect| {
             settings_button(rect, list.and_then(|l| l.arrows), scale_factor).contains(x, y)
         })
@@ -1513,6 +1691,11 @@ fn sidebar_target(
         return HitTarget::SidebarFailedRun(workspace);
     }
     for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
+        if let SidebarRow::Disclosure(panel, _) = row
+            && rect.contains(x, y)
+        {
+            return HitTarget::SidebarPanel(*panel);
+        }
         if let SidebarRow::Workspace(i) = row
             && rect.contains(x, y)
         {
@@ -1527,6 +1710,11 @@ fn sidebar_target(
     }
     if list.new_worktree.contains(x, y) {
         return HitTarget::SidebarNewWorktree;
+    }
+    if let Some((workspace, rect)) = layout.sidebar_sharing
+        && rect.contains(x, y)
+    {
+        return HitTarget::SidebarSharing(workspace);
     }
     HitTarget::None
 }
@@ -1546,6 +1734,13 @@ fn pane_target(
         && pill.contains(x, y)
     {
         return Some(HitTarget::PaneHeaderAction(pane.role));
+    }
+    if let Some((tool, _)) = layout
+        .terminal_tools
+        .iter()
+        .find(|(_, rect)| rect.contains(x, y))
+    {
+        return Some(HitTarget::TerminalTool(*tool));
     }
     if let Some((id, rect)) = layout.close_tab
         && rect.contains(x, y)
@@ -1934,8 +2129,33 @@ mod tests {
         assert_eq!(layout.panes.len(), 1);
         let pane = &layout.panes[0];
         assert_eq!(pane.role, PaneRole::Runner);
-        assert_eq!(pane.outer, Rect::new(0.0, 0.0, 1000.0, 800.0));
+        assert_eq!(pane.outer, Rect::new(240.0, 0.0, 1000.0, 800.0));
         assert!(pane.action_pill.is_some());
+    }
+
+    #[test]
+    fn workspace_rail_stays_on_the_left_in_focus_and_split() {
+        for scale in [1., 2.] {
+            for zoomed in [false, true] {
+                let layout = compute_layout(&LayoutInput {
+                    window_w: 1280. * scale,
+                    window_h: 800. * scale,
+                    scale_factor: scale,
+                    zoomed,
+                    ..default_input()
+                });
+                let rail = layout.sidebar.unwrap();
+                assert_eq!(rail, Rect::new(0., 0., 240. * scale, 800. * scale));
+                assert!(layout.panes.iter().all(|pane| pane.outer.x >= rail.right()));
+                let header = layout.sidebar_toggle.unwrap();
+                assert_eq!(header.x, rail.x);
+                assert_eq!(header.width, rail.width);
+                assert_eq!(
+                    hit_test(&layout, 1, scale, 8., 16., 12. * scale, 16. * scale),
+                    HitTarget::ToggleSidebar
+                );
+            }
+        }
     }
 
     #[test]
@@ -1997,7 +2217,7 @@ mod tests {
             let layout = compute_layout(&input);
             let sidebar = layout.sidebar.unwrap();
             assert_eq!(sidebar.width, SIDEBAR_LOGICAL_WIDTH * scale);
-            assert_eq!(layout.panes[0].outer.right(), sidebar.x);
+            assert_eq!(layout.panes[0].outer.x, sidebar.right());
             let list = crate::sidebar_content::SidebarContent::plain(10, sidebar, 0, scale);
             let settings = settings_button(layout.sidebar_toggle.unwrap(), list.arrows, scale);
             assert_eq!(settings.width, 64. * scale);

@@ -17,6 +17,68 @@ fn click(app: &mut DaedalusApp, at: Rect) {
 }
 
 #[test]
+fn workspace_sidebar_disclosures_share_bounds_and_profile_defaults() {
+    use accesskit::Role;
+    use daedalus_ui::settings::Control;
+    use daedalus_ui::sidebar_content::SidebarPanel;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Orbit panels");
+    let folder = format!("Folder · {}", workspace.root_dir.display());
+    w.app.state.set_workspaces(vec![workspace]);
+    w.app.state.sidebar_override = Some(true);
+    let layout = w.app.layout_for(metrics());
+    let list = layout.sidebar_content.as_ref().unwrap();
+    let details = list.rows[list.visible.clone()]
+        .iter()
+        .zip(&list.rects)
+        .find_map(|(row, rect)| {
+            matches!(row, SidebarRow::Disclosure(SidebarPanel::Details, false)).then_some(*rect)
+        })
+        .unwrap();
+    click(&mut w.app, details);
+    let layout = w.app.layout_for(metrics());
+    assert!(layout.sidebar_content.as_ref().unwrap().rows.iter().any(|row|
+        matches!(row, SidebarRow::PanelLine(SidebarPanel::Details, line, _) if line == &folder)));
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1200.,
+        500.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button
+                && node.label() == Some("Workspace details")
+                && node.is_expanded() == Some(true))
+    );
+    assert!(
+        !w.app
+            .preferences
+            .sidebar_panel_default(SidebarPanel::Details)
+    );
+    w.app.open_workspace_settings();
+    let action = w.app.state.settings.activate(Control::PreferencesPage);
+    w.app.handle_settings_action(action);
+    let action = w
+        .app
+        .state
+        .settings
+        .activate(Control::PreferenceSidebarPanel(SidebarPanel::RecentActions));
+    w.app.handle_settings_action(action);
+    assert!(w.app.state.sidebar_panels[SidebarPanel::RecentActions.index()]);
+    assert!(
+        w.app
+            .preferences
+            .sidebar_panel_default(SidebarPanel::RecentActions)
+    );
+}
+
+#[test]
 fn sidebar_paging_and_card_controls_target_the_visible_workspace() {
     let mut workbench = Workbench::new();
     let app = &mut workbench.app;
@@ -56,7 +118,6 @@ fn sidebar_paging_and_card_controls_target_the_visible_workspace() {
 fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     let mut workbench = Workbench::new();
     let ws = workspace("Search and preview");
-    let agent = ws.panes[0].id;
     workbench.app.state.set_workspaces(vec![ws]);
     workbench.app.state.sidebar_override = Some(true);
     workbench.app.handle_ui_action(UiAction::ToggleSearch);
@@ -68,19 +129,22 @@ fn pointer_routes_search_and_preview_controls_to_the_active_pane() {
     assert!(app.state.search.as_ref().unwrap().case_sensitive);
     app.state.close_search();
 
-    app.state.image_preview = Some((
-        agent,
-        daedalus_proto::rpc::ImagePreview {
+    app.state.image_preview = Some(daedalus_ui::state::WorkspaceImageTab {
+        id: uuid::Uuid::new_v4(),
+        workspace: app.state.active_workspace_id.unwrap(),
+        path: "image.png".into(),
+        image: daedalus_proto::rpc::ImagePreview {
             width: 1,
             height: 1,
             rgba: vec![0; 4],
         },
-    ));
-    let preview = app
-        .layout_for(metrics())
-        .preview_panel(&app.state, 1.)
-        .unwrap();
+        selected: true,
+    });
+    let preview = app.layout_for(metrics()).preview_panel(&app.state).unwrap();
     click(app, preview);
+    assert!(app.state.image_preview_selected());
+    let close = app.layout_for(metrics()).preview_tab.unwrap().close;
+    click(app, close);
     assert!(app.state.image_preview.is_none());
 
     let agent_header = app
@@ -160,6 +224,89 @@ fn pointer_switches_layout_and_focus_and_releases_resized_divider() {
         .header;
     click(app, header);
     assert_eq!(app.state.focused_role, PaneRole::Service);
+}
+
+#[test]
+fn split_divider_focus_survives_stacking_and_cancels_the_old_drag() {
+    use daedalus_ui::layout::Divider;
+
+    let mut workbench = Workbench::new();
+    let app = &mut workbench.app;
+    app.state
+        .set_workspaces(vec![workspace("Resize split controls")]);
+    app.state.zoomed = false;
+    let wide = app.layout_for(metrics());
+    let column = wide
+        .dividers(1.)
+        .into_iter()
+        .find(|handle| handle.divider == Divider::Column)
+        .unwrap();
+    let y = column.bounds.y + column.bounds.height / 2.;
+    let initial = app.pointer.splits.fraction(Divider::Column);
+    app.move_pointer(column.center, y, Some(metrics()));
+    app.click_at(metrics());
+    app.move_pointer(column.center + 80., y, Some(metrics()));
+    assert!(app.pointer.dragging_divider());
+    assert!(app.pointer.splits.fraction(Divider::Column) > initial);
+
+    let stacked = app.layout_for(ViewportMetrics {
+        size: (320, 550).into(),
+        ..metrics()
+    });
+    assert!(stacked.stacked);
+    app.reconcile_dividers(&stacked);
+    assert_eq!(app.state.focused_divider, Some(Divider::UpperRow));
+    assert_eq!(app.pointer.splits.fraction(Divider::Column), initial);
+    assert!(!app.pointer.dragging_divider());
+    app.focus_divider(Some(Divider::LowerRow));
+    app.reconcile_dividers(&wide);
+    assert_eq!(app.state.focused_divider, Some(Divider::RightRow));
+}
+
+#[test]
+fn shared_layout_and_workspace_changes_retire_an_old_divider_drag() {
+    use daedalus_proto::ResponsePayload;
+    use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+    use daedalus_ui::layout::Divider;
+
+    let mut workbench = Workbench::new();
+    let app = &mut workbench.app;
+    let first = workspace("Dragged workspace");
+    let second = workspace("Other workspace");
+    app.state
+        .set_workspaces(vec![first.clone(), second.clone()]);
+    app.state.workbench_capable = true;
+    app.state.zoomed = false;
+    let begin = |app: &mut DaedalusApp| {
+        let layout = app.layout_for(metrics());
+        let handle = layout.dividers(1.)[0];
+        let y = handle.bounds.y + handle.bounds.height / 2.;
+        app.move_pointer(handle.center, y, Some(metrics()));
+        app.click_at(metrics());
+        app.move_pointer(handle.center + 80., y, Some(metrics()));
+        assert!(app.pointer.dragging_divider());
+    };
+    begin(app);
+    let mut document = WorkspaceDocument::new(first.name.clone());
+    document.layout.split_view = true;
+    document.layout.splits.insert("column".into(), 330);
+    app.handle_daemon_event(UiEvent::Workbench {
+        workspace_id: first.id,
+        operation: WorkbenchOperation::Read,
+        response: Box::new(Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        }))),
+    });
+    assert!(!app.pointer.dragging_divider());
+    assert_eq!(app.pointer.splits.fraction(Divider::Column), 0.33);
+    begin(app);
+    app.handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![second.clone()]));
+    assert_eq!(app.state.active_workspace_id, Some(second.id));
+    app.handle_left_mouse_up();
+    assert!(!app.pointer.dragging_divider());
+    assert!(!app.layout_saves.contains_key(&second.id));
 }
 
 #[test]
@@ -250,7 +397,10 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
 
 #[test]
 fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolbar() {
-    use daedalus_ui::{layout::WorkspaceControl, theme::ThemeName};
+    use daedalus_ui::{
+        layout::WorkspaceControl,
+        theme::{ThemeName, ThemePreference},
+    };
 
     let mut workbench = Workbench::new();
     let app = &mut workbench.app;
@@ -262,7 +412,10 @@ fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolba
     assert_eq!(app.state.palette_len(), 1);
     app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert_eq!(app.ui_config.theme, ThemeName::DaedalusLight);
-    assert_eq!(app.preferences.theme(), Some(ThemeName::DaedalusLight));
+    assert_eq!(
+        app.preferences.theme(),
+        Some(ThemePreference::Preset(ThemeName::DaedalusLight))
+    );
 
     app.next_theme();
     assert_eq!(app.ui_config.theme, ThemeName::CatppuccinMocha);
@@ -275,5 +428,8 @@ fn standard_theme_switch_is_available_without_workspace_and_persists_from_toolba
     assert_eq!(control.label(&app.state), "Switch to dark theme");
     click(app, toolbar.rect(control));
     assert_eq!(app.ui_config.theme, ThemeName::DaedalusDark);
-    assert_eq!(app.preferences.theme(), Some(ThemeName::DaedalusDark));
+    assert_eq!(
+        app.preferences.theme(),
+        Some(ThemePreference::Preset(ThemeName::DaedalusDark))
+    );
 }

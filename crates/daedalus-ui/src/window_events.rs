@@ -73,7 +73,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         ));
         window.set_ime_allowed(true);
 
-        let theme = Theme::from_preset(self.ui_config.theme);
+        self.system_theme = window.theme();
+        let theme_name = self.theme_preference.resolve(self.system_theme);
+        self.ui_config.theme = theme_name;
+        self.state.settings.diagnostics.theme = theme_name;
+        let theme = Theme::from_preset(theme_name);
         let renderer = match GpuRenderer::new(
             Arc::clone(&window),
             theme,
@@ -91,7 +95,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         let sink = Arc::new(EventLoopProxySink {
             proxy: proxy.clone(),
             active_workspace: Arc::clone(&self.bridge_active_workspace),
+            default_agent: Arc::clone(&self.bridge_default_agent),
         });
+        #[cfg(target_os = "linux")]
+        super::preferences::portal::watch_system_theme(proxy.clone());
         let bridge = DaemonBridge::start(self.config.clone(), sink);
 
         window.set_visible(true);
@@ -106,6 +113,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
         let event = match event {
             AppEvent::Daemon(event) => event,
+            #[cfg(target_os = "linux")]
+            AppEvent::SystemTheme(theme) => {
+                self.follow_system_theme(theme);
+                return;
+            }
             AppEvent::Accessibility(event) => {
                 if self
                     .window
@@ -221,6 +233,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     {
                         renderer.resize(size.width, size.height, window.scale_factor() as f32);
                     }
+                    self.sync_divider_layout();
                     self.reveal_active_workspace();
                     self.schedule_resize_flush();
                     self.request_redraw();
@@ -238,6 +251,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     }
                 }
                 if resized {
+                    self.sync_divider_layout();
                     self.reveal_active_workspace();
                     self.schedule_resize_flush();
                     self.request_redraw();
@@ -246,6 +260,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             WindowEvent::ModifiersChanged(new_mods) => {
                 self.modifiers = new_mods.state();
             }
+            WindowEvent::ThemeChanged(theme) => self.follow_system_theme(Some(theme)),
             WindowEvent::Occluded(hidden) => {
                 self.occluded = hidden;
                 self.sync_history_visit();
@@ -358,6 +373,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 }
                 if presented {
                     self.record_painted_widget_footer(&layout);
+                    self.record_painted_settings_controls(metrics);
                     self.pointer.painted_agent_board = self
                         .state
                         .active_workspace_id
@@ -387,6 +403,8 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 .received(token, Err("Daemon unavailable.".into()));
         }
 
+        let now = Instant::now();
+        self.expire_toast_if_due(now);
         let overlay = self.state.active_overlay();
         let layout =
             if self.accessibility_active && matches!(overlay, None | Some(ActiveOverlay::Search)) {
@@ -428,16 +446,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 });
             }
         }
-        let now = Instant::now();
-        self.expire_toast_if_due(now);
         self.flush_due_resizes(false);
         self.retry_due_snapshots(now);
 
-        let toast_deadline = self
-            .state
-            .toast
-            .as_ref()
-            .map(|(_, _, created_at)| *created_at + TOAST_TTL);
+        let toast_deadline = self.state.workspace_toast_deadline(TOAST_TTL);
 
         let next_deadline = match (self.pending_resize_flush_at, toast_deadline) {
             (Some(a), Some(b)) => Some(a.min(b)),

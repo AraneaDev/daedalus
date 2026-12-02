@@ -1,6 +1,11 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
-use crate::agent_board::{Action, Appearance, Item, Tab};
+use crate::agent_board::{
+    Action, Appearance, BOARD_TEXT_INSET, Editor, EditorKind, Field, INBOX_META_LINE_HEIGHT,
+    INBOX_META_SIZE, Item, Tab,
+};
+use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
+use daedalus_proto::agent_bus::Outcome;
 use std::sync::LazyLock;
 
 const TAB_ICON_SIZE: f32 = 12.;
@@ -41,6 +46,17 @@ fn tab_icon(tab: Tab) -> &'static [[u8; 4]] {
     &TAB_ICONS[index]
 }
 
+fn editor_icons(kind: &EditorKind) -> Option<(WorkbenchIcon, WorkbenchIcon)> {
+    use WorkbenchIcon::{Add, Forward, Output, Refresh, Save};
+    match kind {
+        EditorKind::Dispatch | EditorKind::Message => Some((Forward, Forward)),
+        EditorKind::Finish { .. } => Some((Output, Save)),
+        EditorKind::Join(_) => Some((Add, Add)),
+        EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => Some((Refresh, Refresh)),
+        _ => None,
+    }
+}
+
 impl TextRenderer {
     pub(super) fn build_agent_board_items(
         &mut self,
@@ -62,8 +78,13 @@ impl TextRenderer {
         let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
+            Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
-            Appearance::Muted => (12., theme.text_muted, false),
+            Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
+            Appearance::Button if item.action == Some(Action::CheckBoard) => {
+                (13., theme.text_muted, false)
+            }
+            Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
                 (13., theme.border_focused, false)
             }
@@ -72,8 +93,12 @@ impl TextRenderer {
             }
             _ => (13., theme.text_primary, false),
         };
-        let line = font * 1.35;
-        let padding = 9. * s;
+        let line = match item.appearance {
+            Appearance::MessageBody => 18.,
+            Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
+            _ => font * 1.35,
+        };
+        let padding = BOARD_TEXT_INSET * s;
         let spec = ChromeLineSpec {
             text: &item.label,
             left: rect.x + padding,
@@ -85,10 +110,230 @@ impl TextRenderer {
             color: fg,
             bold,
         };
+        if let Some((heading, submit)) = state
+            .agent_board
+            .editor
+            .as_ref()
+            .and_then(|editor| editor_icons(&editor.kind))
+        {
+            let decoration = match item.action {
+                None if item.appearance == Appearance::EditorTitle => Some((heading, false)),
+                Some(Action::SetOutcome(Outcome::Completed)) => Some((WorkbenchIcon::Check, true)),
+                Some(Action::SetOutcome(Outcome::Blocked)) => Some((WorkbenchIcon::Warning, true)),
+                Some(Action::Submit) => Some((submit, true)),
+                Some(Action::CancelEdit) => {
+                    let icon = if item.label == "Cancel" {
+                        WorkbenchIcon::Close
+                    } else {
+                        WorkbenchIcon::ChevronLeft
+                    };
+                    Some((icon, true))
+                }
+                _ => None,
+            };
+            if let Some((icon, centered)) = decoration {
+                self.board_editor_label(spec, icon, centered);
+                return;
+            }
+        }
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
-            Some(Action::TaskDetails(_)) | None => self.push_chrome_line(spec),
+            Some(Action::CheckBoard) if rect.width < 60. * s => {
+                let size = (14. * s).min(rect.width).min(rect.height);
+                self.workspace_glyph(
+                    WorkbenchIcon::Refresh,
+                    rect.x + (rect.width - size) / 2.,
+                    rect.y + (rect.height - size) / 2.,
+                    size,
+                    fg,
+                );
+            }
+            Some(Action::CheckBoard) => {
+                self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
+            }
+            Some(Action::Edit(EditorKind::Message)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
+            }
+            Some(Action::Inbox(_)) => {
+                self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
+            }
+            Some(Action::RefreshInbox(_)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
+            }
+            None if item.appearance == Appearance::MessageBody => {
+                if let Some(item) =
+                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
+                {
+                    self.chrome_items.push(item);
+                }
+            }
+            Some(Action::ParticipantPicker(field, _)) => {
+                let expanded = state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.open_participant_picker == Some(field));
+                let icon = if expanded {
+                    WorkbenchIcon::ChevronUp
+                } else {
+                    WorkbenchIcon::ChevronDown
+                };
+                let size = (14. * s).min(rect.height);
+                self.workspace_glyph(
+                    icon,
+                    rect.right() - padding - size,
+                    rect.y + (rect.height - size) / 2.,
+                    size,
+                    theme.text_muted,
+                );
+                let caption = field.picker_label();
+                let (_, value) = item
+                    .label
+                    .split_once(" · ")
+                    .unwrap_or((caption, &item.label));
+                self.board_field_text(spec, caption, value, size + padding, theme);
+            }
+            Some(Action::Field(field, session)) => {
+                if let Some(editor) = state
+                    .agent_board
+                    .editor
+                    .as_ref()
+                    .filter(|editor| editor.session == session)
+                {
+                    if field.is_multiline() {
+                        self.board_multiline_field(spec, field, editor, theme);
+                    } else {
+                        self.board_field_text(spec, field.label(), editor.value(field), 0., theme);
+                    }
+                } else {
+                    self.push_chrome_line(spec);
+                }
+            }
+            Some(Action::TaskDetails(_) | Action::SelectParticipant(..)) | None => {
+                self.push_chrome_line(spec)
+            }
             Some(_) => self.push_chrome_button(spec),
+        }
+    }
+
+    fn board_editor_label(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        icon: WorkbenchIcon,
+        centered: bool,
+    ) {
+        let Some(mut item) = self.build_chrome_item(spec, centered) else {
+            return;
+        };
+        let scale = self.scale_factor;
+        let size = 14. * scale;
+        let span = size + 7. * scale;
+        let text_width = item
+            .buffer
+            .layout_runs()
+            .next()
+            .map_or(0., |run| run.line_w);
+        if text_width > 0. && text_width + span <= spec.max_w && size <= spec.bounds.height {
+            let left = item.left - if centered { span / 2. } else { 0. };
+            self.workspace_glyph(
+                icon,
+                left,
+                spec.bounds.y + (spec.bounds.height - size) / 2.,
+                size,
+                spec.color,
+            );
+            item.left = left + span;
+        }
+        self.chrome_items.push(item);
+    }
+
+    fn board_field_text(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        caption: &str,
+        value: &str,
+        trailing_space: f32,
+        theme: &Theme,
+    ) {
+        let spec = self.board_field_value_spec(spec, caption, trailing_space, theme);
+        if !value.is_empty() {
+            self.push_chrome_line(ChromeLineSpec {
+                text: value,
+                ..spec
+            });
+        }
+    }
+
+    fn board_field_value_spec<'a>(
+        &mut self,
+        spec: ChromeLineSpec<'a>,
+        caption: &str,
+        trailing_space: f32,
+        theme: &Theme,
+    ) -> ChromeLineSpec<'a> {
+        let scale = self.scale_factor;
+        let caption_width = (190. * scale).min(spec.max_w * 0.50);
+        self.push_chrome_line(ChromeLineSpec {
+            text: caption,
+            max_w: (caption_width - 12. * scale).max(1.),
+            font_size_logical: 12.,
+            color: theme.text_muted,
+            ..spec
+        });
+        ChromeLineSpec {
+            left: spec.left + caption_width,
+            max_w: (spec.max_w - caption_width - trailing_space).max(1.),
+            ..spec
+        }
+    }
+
+    fn board_multiline_field(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        field: Field,
+        editor: &Editor,
+        theme: &Theme,
+    ) {
+        let value = editor.value(field);
+        let caption = if field == Field::Artifacts {
+            "Artifact references"
+        } else {
+            field.label()
+        };
+        if !value.contains('\n') {
+            self.board_field_text(spec, caption, value, 0., theme);
+            return;
+        }
+        let lines: Vec<_> = value.split('\n').collect();
+        let count = lines.len();
+        let end = count
+            .saturating_sub(editor.preview_lines_from_end(field))
+            .max(1);
+        let scale = self.scale_factor;
+        let line_height = 14. * scale;
+        let visible = ((spec.bounds.height / line_height).floor() as usize).clamp(1, 2);
+        let caption = if count > visible {
+            let short_label = if field == Field::Artifacts {
+                "Artifacts"
+            } else {
+                caption
+            };
+            format!("{short_label} · {end}/{count}")
+        } else {
+            caption.into()
+        };
+        let spec = self.board_field_value_spec(spec, &caption, 0., theme);
+        let shown = &lines[end.saturating_sub(visible)..end];
+        let top =
+            spec.bounds.y + ((spec.bounds.height - shown.len() as f32 * line_height) / 2.).max(0.);
+        for (index, line) in shown.iter().enumerate() {
+            self.push_chrome_line(ChromeLineSpec {
+                text: line.trim_end_matches('\r'),
+                top: top + index as f32 * line_height,
+                font_size_logical: 12.,
+                line_height_logical: 14.,
+                ..spec
+            });
         }
     }
 
@@ -138,6 +383,165 @@ impl TextRenderer {
 mod tests {
     use super::*;
     use crate::layout::Rect;
+
+    #[test]
+    fn agent_board_draft_values_align_with_the_recipient_picker() {
+        use crate::agent_board::EditorKind;
+        use daedalus_proto::agent_bus::Board;
+
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            500,
+            300,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        let mut draft = Editor::new(EditorKind::Dispatch, &Board::default());
+        draft.set_value(
+            Field::Goal,
+            "Verify workspace checks\nCollect logs\nPost the report".into(),
+        );
+        draft.scroll_lines(Field::Goal, true);
+        draft.set_value(Field::DoneWhen, "The release checks pass".into());
+        draft.set_value(Field::Artifacts, "report.txt\nnotes.md".into());
+        let session = draft.session;
+        state.agent_board.editor = Some(draft);
+        for width in [1100., 430.] {
+            renderer.chrome_items.clear();
+            for (index, (label, action, appearance)) in [
+                (
+                    "Recipient · worker",
+                    Action::ParticipantPicker(Field::To, session),
+                    Appearance::Button,
+                ),
+                (
+                    "Goal · Verify workspace checks",
+                    Action::Field(Field::Goal, session),
+                    Appearance::Input,
+                ),
+                (
+                    "Done when · The release checks pass",
+                    Action::Field(Field::DoneWhen, session),
+                    Appearance::Input,
+                ),
+                (
+                    "Artifact references, one per line · report.txt",
+                    Action::Field(Field::Artifacts, session),
+                    Appearance::Input,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                renderer.board_label(
+                    &Item {
+                        rect: Rect::new(8., index as f32 * 32., width, 29.),
+                        label: label.into(),
+                        appearance,
+                        action: Some(action),
+                    },
+                    &state,
+                    &theme,
+                );
+            }
+            let text = |value| {
+                renderer
+                    .chrome_items
+                    .iter()
+                    .find(|item| item.buffer.lines[0].text() == value)
+                    .unwrap_or_else(|| panic!("missing separate draft text for {value}"))
+            };
+            let recipient = text("worker");
+            let goal = text("Verify workspace checks");
+            let done = text("The release checks pass");
+            assert_eq!(recipient.left, goal.left);
+            assert_eq!(recipient.left, done.left);
+            assert_eq!(goal.left, text("Collect logs").left);
+            assert!(goal.top < text("Collect logs").top);
+            assert_eq!(recipient.left, text("report.txt").left);
+            assert_eq!(recipient.left, text("notes.md").left);
+            assert_eq!(
+                text("Artifact references").default_color,
+                theme.text_muted.to_glyphon_color()
+            );
+            assert_eq!(
+                text("Goal · 2/3").default_color,
+                theme.text_muted.to_glyphon_color()
+            );
+            assert_eq!(goal.default_color, theme.text_primary.to_glyphon_color());
+        }
+    }
+
+    #[test]
+    fn report_heading_and_footer_draw_shared_icons_when_the_labels_fit() {
+        use daedalus_proto::agent_bus::Board;
+
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            500,
+            300,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        state.agent_board.editor = Some(Editor::new(
+            EditorKind::Finish {
+                name: "worker".into(),
+                task: uuid::Uuid::new_v4(),
+            },
+            &Board::default(),
+        ));
+        let mut label = |width, text: &str, action, appearance| {
+            renderer.board_label(
+                &Item {
+                    rect: Rect::new(8., 0., width, 29.),
+                    label: text.into(),
+                    appearance,
+                    action,
+                },
+                &state,
+                &theme,
+            );
+        };
+        label(160., "Report result", None, Appearance::EditorTitle);
+        label(160., "Back", Some(Action::CancelEdit), Appearance::Button);
+        label(
+            172.,
+            "Save task outcome",
+            Some(Action::Submit),
+            Appearance::Primary,
+        );
+        label(
+            50.,
+            "Save task outcome",
+            Some(Action::Submit),
+            Appearance::Primary,
+        );
+        assert_eq!(
+            renderer
+                .toolbar_glyphs
+                .iter()
+                .map(|glyph| glyph.id)
+                .collect::<Vec<_>>(),
+            [
+                WorkbenchIcon::Output as u16,
+                WorkbenchIcon::ChevronLeft as u16,
+                WorkbenchIcon::Save as u16
+            ]
+        );
+        assert_eq!(renderer.chrome_items.len(), 4);
+    }
 
     #[test]
     fn agent_board_tab_centers_muted_glyph_with_label_and_hides_it_when_space_is_tight() {

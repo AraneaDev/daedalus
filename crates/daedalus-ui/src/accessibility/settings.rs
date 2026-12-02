@@ -1,4 +1,4 @@
-use super::{bounds, editable_field, named};
+use super::{bounds, editable_field, editable_multiline_field, named};
 use accesskit::{
     Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
 };
@@ -20,12 +20,13 @@ fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
 }
 
 pub(super) fn fields(
-    settings: &SettingsDialog,
+    state: &AppState,
     dialog: &mut Node,
     nodes: &mut Vec<(NodeId, Node)>,
     modal: Rect,
     scale: f32,
 ) -> NodeId {
+    let settings = &state.settings;
     dialog.set_bounds(bounds(modal));
     let layout = settings.layout(modal, scale);
     let nav_id = id(settings, 124);
@@ -47,6 +48,9 @@ pub(super) fn fields(
     let heading = settings.heading();
     if !heading.is_empty() {
         let mut heading = named(Role::Heading, heading);
+        if settings.is_assignments_page() {
+            heading.set_description(settings.position_label());
+        }
         heading.set_bounds(bounds(layout.section));
         dialog.push_child(heading_id);
         nodes.push((heading_id, heading));
@@ -58,13 +62,58 @@ pub(super) fn fields(
         dialog.push_child(guidance_id);
         nodes.push((guidance_id, guidance));
     }
-    if let Some(error) = &settings.error {
+    if let Some(error) = settings
+        .error
+        .as_deref()
+        .or_else(|| settings.widget_recovery_hint())
+    {
         let mut alert = named(Role::Alert, error);
         alert.set_live(Live::Assertive);
         dialog.push_child(error_id);
         nodes.push((error_id, alert));
+    } else if let Some((message, failed)) = settings
+        .status_feedback()
+        .or_else(|| settings.preset_launch_feedback())
+        .or_else(|| {
+            settings
+                .widget_save_feedback()
+                .map(|feedback| (feedback, false))
+        })
+        .or_else(|| {
+            settings
+                .workspace_settings_feedback()
+                .map(|message| (message, false))
+        })
+    {
+        let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
+        status.set_live(if failed {
+            Live::Assertive
+        } else {
+            Live::Polite
+        });
+        status.set_bounds(bounds(layout.hint));
+        dialog.push_child(error_id);
+        nodes.push((error_id, status));
+    } else if let Some(message) = state.runner_forwarding_hint() {
+        let mut status = named(Role::Status, message);
+        status.set_live(Live::Polite);
+        status.set_bounds(bounds(layout.hint));
+        dialog.push_child(error_id);
+        nodes.push((error_id, status));
     }
+    let mut groups: Vec<_> = layout
+        .pane_widget_groups
+        .into_iter()
+        .map(|section| {
+            let group = section.group;
+            let mut node = named(Role::Group, group.label());
+            node.set_bounds(bounds(section.bounds));
+            (group, id(settings, 117 + group as u64), node)
+        })
+        .collect();
     let controls = layout.controls;
+    // Multiline arguments use their own run IDs to leave the settings control offsets intact.
+    let mut next_argument_run_id = 1u64 << 63;
     for &(control, rect) in &controls {
         let index = settings
             .control_order()
@@ -73,21 +122,53 @@ pub(super) fn fields(
 
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
-        let mut node = match control {
-            _ if settings.is_output_heading(control) => {
+        let mut node = match settings.checkbox_checked(control) {
+            _ if settings.is_output_heading(control)
+                || matches!(control, Control::DiagnosticHeading(_))
+                || control.status_heading().is_some() =>
+            {
                 named(Role::Heading, settings.label(control))
             }
             _ if settings.is_import_review_text(control) => {
                 named(Role::Label, settings.label(control))
+            }
+            _ if control == Control::StatusNoAgents => {
+                let mut status = named(Role::Status, settings.label(control));
+                status.set_live(Live::Polite);
+                status
             }
             _ if read_only => {
                 let mut text = Node::new(Role::Label);
                 text.set_value(settings.label(control));
                 text
             }
-            field if field.field_label().is_some() => {
-                let label = field.field_label().unwrap();
-                let mut field = if enabled {
+            Some(checked) => {
+                let mut checkbox = named(Role::CheckBox, settings.label(control));
+                checkbox.set_toggled(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+                if enabled {
+                    checkbox.add_action(Action::Click);
+                }
+                checkbox
+            }
+            None if control.field_label().is_some() => {
+                let label = control.field_label().unwrap();
+                let mut field = if control.is_multiline_field() {
+                    if enabled {
+                        editable_multiline_field(
+                            &label,
+                            settings.value(control).unwrap_or_default(),
+                            settings.selection(control),
+                            &mut next_argument_run_id,
+                            nodes,
+                        )
+                    } else {
+                        named(Role::MultilineTextInput, label)
+                    }
+                } else if enabled {
                     editable_field(
                         &label,
                         settings.value(control).unwrap_or_default(),
@@ -106,7 +187,6 @@ pub(super) fn fields(
             }
             _ => {
                 let label = match control {
-                    Control::DropArgument(i) => format!("Remove argument {}", i + 1),
                     Control::PreviousArguments => "Previous arguments".into(),
                     Control::NextArguments => "Next arguments".into(),
                     Control::Prev => "Previous assignment".into(),
@@ -115,13 +195,29 @@ pub(super) fn fields(
                     Control::Agy => "Add Agy".into(),
                     Control::Claude => "Add Claude".into(),
                     Control::Codex => "Add Codex".into(),
+                    Control::Launch => "Save and launch selected".into(),
                     _ => settings.label(control),
                 };
                 let mut button = named(Role::Button, label);
+                if control == Control::Launch {
+                    button.set_described_by(vec![guidance_id]);
+                }
+                if let Some(expanded) = settings.picker_expanded(control) {
+                    button.set_expanded(expanded);
+                }
+                if let Some(selected) = settings.picker_option_selected(control) {
+                    button.set_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    });
+                }
                 if control.is_widget_editor_navigation()
                     || matches!(
                         control,
                         Control::DiagnosticsPage
+                            | Control::WorkspacePage
+                            | Control::PreferencesPage
                             | Control::AssignmentsPage
                             | Control::WidgetsPage
                             | Control::CustomWidgetsPage
@@ -154,11 +250,25 @@ pub(super) fn fields(
         let node_id = id(settings, index as u64);
         if control.is_settings_navigation() {
             navigation.push_child(node_id);
+        } else if let Some(group) = control.pane_widget_group()
+            && let Some((_, group_id, parent)) = groups
+                .iter_mut()
+                .find(|(candidate, _, _)| *candidate == group)
+        {
+            if parent.children().is_empty() {
+                dialog.push_child(*group_id);
+            }
+            parent.push_child(node_id);
         } else {
             dialog.push_child(node_id);
         }
         nodes.push((node_id, node));
     }
+    nodes.extend(
+        groups
+            .into_iter()
+            .map(|(_, group_id, node)| (group_id, node)),
+    );
     if !settings.is_standalone_output() {
         nodes.push((nav_id, navigation));
     }
@@ -224,6 +334,265 @@ mod tests {
     fn click(state: &mut AppState, control: Control) -> Option<SettingsAction> {
         let req = request(&state.settings, control, Action::Click, None);
         settings_action(state, &req)
+    }
+
+    #[test]
+    fn pane_widget_groups_expose_matching_controls_and_picker_options() {
+        use daedalus_proto::PaneRole;
+        use daedalus_ui::settings::PaneWidgetPreset;
+
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.cargo_shortcuts_available = true;
+        click(&mut state, Control::WidgetsPage);
+        click(&mut state, Control::ServicePreset);
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let group = |name| {
+            &tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Group && node.label() == Some(name))
+                .unwrap()
+                .1
+        };
+        let contains = |group_name, control| {
+            group(group_name)
+                .children()
+                .contains(&control_id(&state.settings, control))
+        };
+        assert!(contains("Cargo shortcuts", Control::CargoTestShortcut));
+        assert!(contains("Service", Control::ServicePreset));
+        assert!(contains(
+            "Service",
+            Control::ChoosePaneWidgetPreset(PaneRole::Service, PaneWidgetPreset::Command)
+        ));
+        assert!(!contains("Service", Control::RunnerPreset));
+        assert!(contains("Runner", Control::RunnerPreset));
+    }
+
+    #[test]
+    fn runner_detail_picker_announces_expansion_and_the_current_choice() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::WidgetsPage);
+        state.settings.widgets.runner.show_warnings = Some(false);
+        click(&mut state, Control::RunnerWarnings);
+        let option = Control::ChooseRunnerWarnings(Some(false));
+        state.settings.set_focus(option);
+        let tree = crate::accessibility::tree(&state, 440., 620., 1.);
+        let node = |control| {
+            let id = control_id(&state.settings, control);
+            &tree
+                .nodes
+                .iter()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1
+        };
+        let trigger = node(Control::RunnerWarnings);
+        let selected = node(option);
+        let group = &tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Group && node.label() == Some("Runner"))
+            .unwrap()
+            .1;
+        assert_eq!(trigger.is_expanded(), Some(true));
+        assert_eq!(selected.label(), Some("Hide"));
+        assert_eq!(selected.toggled(), Some(Toggled::True));
+        assert!(
+            group
+                .children()
+                .contains(&control_id(&state.settings, option))
+        );
+        assert_eq!(tree.focus, control_id(&state.settings, option));
+        assert!(selected.bounds().unwrap().y1 <= node(Control::Save).bounds().unwrap().y0);
+    }
+
+    #[test]
+    fn arguments_expose_preserved_multiline_text_runs_to_accessibility() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddArgument);
+        set(&mut state, Control::Argument(0), "one\r\n二\n");
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let field_id = control_id(&state.settings, Control::Argument(0));
+        let field = &tree.nodes.iter().find(|(id, _)| *id == field_id).unwrap().1;
+        assert_eq!(field.role(), Role::MultilineTextInput);
+        assert!(!field.is_required());
+        let runs: Vec<_> = field
+            .children()
+            .iter()
+            .map(|id| {
+                &tree
+                    .nodes
+                    .iter()
+                    .find(|(candidate, _)| candidate == id)
+                    .unwrap()
+                    .1
+            })
+            .collect();
+        assert_eq!(
+            runs.iter()
+                .map(|node| node.value().unwrap())
+                .collect::<Vec<_>>(),
+            ["one\r\n", "二\n", ""]
+        );
+        assert_eq!(
+            field.text_selection().unwrap().focus.node,
+            field.children()[2]
+        );
+        assert_eq!(field.text_selection().unwrap().focus.character_index, 0);
+        let Some(SettingsAction::Save(entries)) = click(&mut state, Control::Save) else {
+            panic!("expected Save");
+        };
+        assert_eq!(entries[0].argv, ["claude", "one\r\n二\n"]);
+    }
+
+    #[test]
+    fn advanced_widget_definition_exposes_real_accessible_lines() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.custom_supported = true;
+        state.settings.widget_workspace = Some(daedalus_proto::WorkspaceId::new());
+        state.settings.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        state.settings.open_custom_page();
+        click(&mut state, Control::CustomNew);
+        click(&mut state, Control::CustomAdvanced);
+        set(
+            &mut state,
+            Control::CustomDefinition,
+            "{\r\n  \"rules\": []\n}\n",
+        );
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let node = |id| {
+            &tree
+                .nodes
+                .iter()
+                .find(|(candidate, _)| id == *candidate)
+                .unwrap()
+                .1
+        };
+        let field = node(control_id(&state.settings, Control::CustomDefinition));
+        assert_eq!(field.role(), Role::MultilineTextInput);
+        assert_eq!(
+            field
+                .children()
+                .iter()
+                .map(|id| node(*id).value().unwrap())
+                .collect::<Vec<_>>(),
+            ["{\r\n", "  \"rules\": []\n", "}\n", ""]
+        );
+        assert_eq!(
+            field.text_selection().unwrap().focus.node,
+            field.children()[3]
+        );
+    }
+
+    #[test]
+    fn executable_preset_exposes_current_choice_and_rejects_stale_accessibility_actions() {
+        use daedalus_ui::settings::PresetExecutable;
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::Claude);
+        click(&mut state, Control::ExecutablePreset);
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let node = |control| {
+            let id = control_id(&state.settings, control);
+            &tree
+                .nodes
+                .iter()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1
+        };
+        assert_eq!(node(Control::ExecutablePreset).is_expanded(), Some(true));
+        assert_eq!(
+            node(Control::ChooseExecutablePreset(PresetExecutable::Claude)).toggled(),
+            Some(Toggled::True)
+        );
+        let stale = request(
+            &state.settings,
+            Control::ChooseExecutablePreset(PresetExecutable::Cargo),
+            Action::Click,
+            None,
+        );
+        click(&mut state, Control::ExecutablePreset);
+        assert!(settings_action(&mut state, &stale).is_none());
+        assert_eq!(state.settings.value(Control::Executable), Some("claude"));
+    }
+
+    #[test]
+    fn successful_preset_launch_announces_confirmation_and_focuses_the_preset() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::Claude);
+        let workspace = daedalus_proto::WorkspaceId::new();
+        let launch = state.settings.start_preset_launch(workspace);
+        assert!(
+            state
+                .settings
+                .finish_preset_launch(workspace, launch, Ok(Vec::new()))
+        );
+        let tree = crate::accessibility::tree(&state, 1024., 760., 1.);
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Status
+                && node.label() == Some("Shared settings saved and selected terminals started.")
+                && node.live() == Some(Live::Polite)
+        }));
+        assert_eq!(
+            tree.focus,
+            control_id(&state.settings, Control::SelectAssignment(0))
+        );
+    }
+
+    #[test]
+    fn pane_widget_settings_expose_close_and_stable_cargo_checkboxes() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.cargo_shortcuts_available = true;
+        click(&mut state, Control::WidgetsPage);
+        for checked in [true, false] {
+            let tree = crate::accessibility::tree(&state, 1024., 760., 1.);
+            let close = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Close"))
+                .unwrap();
+            let (_, toggle) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::CheckBox && node.label() == Some("Show Cargo Test")
+                })
+                .unwrap();
+            assert!(close.1.bounds().unwrap().y0 < toggle.bounds().unwrap().y0);
+            assert_eq!(
+                toggle.toggled(),
+                Some(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            );
+            assert!(click(&mut state, Control::CargoTestShortcut).is_some());
+            let close = ActionRequest {
+                target_node: close.0,
+                target_tree: TreeId::ROOT,
+                action: Action::Click,
+                data: None,
+            };
+            assert!(matches!(
+                settings_action(&mut state, &close),
+                Some(SettingsAction::Cancel)
+            ));
+        }
     }
 
     fn set(state: &mut AppState, control: Control, value: &str) {
@@ -328,6 +697,69 @@ mod tests {
             }
         }
         assert!(click(&mut state, Control::Launch).is_none());
+    }
+
+    #[test]
+    fn launch_preset_heading_describes_position_and_removal_focuses_the_remaining_preset() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        let check_heading = |state: &AppState, position, focus| {
+            let tree = crate::accessibility::tree(state, 320., 480., 1.);
+            let (_, heading) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Heading)
+                .unwrap();
+            assert_eq!(heading.label(), Some("Launch presets"));
+            assert_eq!(heading.description(), Some(position));
+            assert_eq!(tree.focus, control_id(&state.settings, focus));
+        };
+        check_heading(&state, "No assignments", Control::Add);
+        click(&mut state, Control::Codex);
+        check_heading(&state, "1 of 1", Control::Name);
+        click(&mut state, Control::Claude);
+        check_heading(&state, "2 of 2", Control::Name);
+        click(&mut state, Control::SelectAssignment(0));
+        click(&mut state, Control::Remove);
+        check_heading(&state, "1 of 1", Control::SelectAssignment(0));
+        click(&mut state, Control::Remove);
+        check_heading(&state, "No assignments", Control::Add);
+    }
+
+    #[test]
+    fn launch_preset_navigation_wraps_and_keeps_keyboard_focus() {
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        for _ in 0..4 {
+            click(&mut state, Control::Codex);
+        }
+        let tree = crate::accessibility::tree(&state, 320., 480., 1.);
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            matches!(
+                node.label(),
+                Some("Previous assignment" | "Next assignment")
+            )
+        }));
+        click(&mut state, Control::Agy);
+        for (control, label, position) in [
+            (Control::Next, "Next assignment", "1 of 5"),
+            (Control::Prev, "Previous assignment", "5 of 5"),
+        ] {
+            state.settings.set_focus(control);
+            state
+                .settings
+                .key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+            assert_eq!(state.settings.position_label(), position);
+            let tree = crate::accessibility::tree(&state, 320., 480., 1.);
+            assert_eq!(tree.focus, control_id(&state.settings, control));
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(id, node)| { *id == tree.focus && node.label() == Some(label) })
+            );
+        }
     }
 
     #[test]
@@ -436,7 +868,7 @@ mod tests {
         else {
             panic!("expected launch");
         };
-        assert_eq!(entries[0].id, selected);
+        assert_eq!(selected, [entries[0].id.clone()]);
         assert_eq!(entries[0].name, "日本語");
         assert_eq!(entries[0].argv, ["printf", "test"]);
     }

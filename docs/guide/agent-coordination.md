@@ -1,9 +1,9 @@
 # Agent coordination
 
-Open **Agent Board** in the web or desktop workbench. On desktop, **Ctrl+Shift+G** opens
-it from a terminal. In **Participants**, register an available Agent terminal and select an online
-orchestrator. In **Tasks**, review proposals, queued work, and active claims. Direct dispatch queues
-work for the recipient to claim.
+Open **Agent Board** from the toolbar or **Workspace settings** in either client. On desktop,
+**Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. In **Participants**,
+register an available Agent terminal and select an online orchestrator. In **Tasks**, review
+proposals, queued work, and active claims. Direct dispatch queues work for the recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
 create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you
@@ -30,6 +30,27 @@ New dispatches require approval by default. Use the board to review a proposal, 
 to put the task in the participant's queue or reject it with `agent reject TASK_UUID`. To queue
 new dispatches immediately, set `agent approval-mode auto-start`. Set `agent approval-mode
 require-approval` to switch back. Existing proposals remain pending until explicitly decided.
+
+Use **Recipient** in the task draft to choose an online participant. On desktop, press
+**Down** on the picker to open it, use the arrow keys to choose a participant, and press
+**Enter** to confirm. The expanded picker also has a **To** field for typing a name.
+
+In **Send a message**, **From** offers online participants and starts with the orchestrator
+when online. If the sender goes offline while you write, choose another sender to send the
+same draft. **Recipient** includes all registered participants, including offline participants,
+and starts with the open inbox. **Inbox** remembers which participant you opened for each
+workspace and uses the first registered participant if that choice is unavailable.
+On desktop, expand either picker to type a name in **From** or **To**.
+
+On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifact list,
+message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show
+more lines in the focused field. **Enter** submits the draft.
+
+In the browser, open **Board controls** in a task draft to refresh the board or switch
+sections. Switching sections discards unsaved changes in the open draft.
+
+Add artifact references one per line. Desktop also accepts a single-line comma-separated
+list. Add a line break to keep a comma inside a single reference.
 
 Give the coding agent its participant name and workspace ID so it can claim work from its
 pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,

@@ -26,7 +26,7 @@ impl TextRenderer {
                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                 line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
                 color: theme.border_focused,
-                bold: true,
+                bold: false,
             });
         }
         for &(index, bounds) in &layout.widget_buttons {

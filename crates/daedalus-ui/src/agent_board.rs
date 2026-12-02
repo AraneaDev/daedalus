@@ -1,6 +1,8 @@
 use crate::{layout::Rect, state::AppState};
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventKind, Outcome, Request, Task};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
+use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+use std::cell::RefCell;
 use std::{
     collections::HashMap,
     sync::{
@@ -46,7 +48,8 @@ pub enum Action {
     Field(Field, Uuid),
     SetField(Field, Uuid, String),
     SetOutcome(Outcome),
-    SelectRecipient(String),
+    ParticipantPicker(Field, Uuid),
+    SelectParticipant(Field, Uuid, String),
     Submit,
     CancelEdit,
     Inbox(String),
@@ -141,6 +144,7 @@ pub struct AgentBoard {
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
     pub inbox_member: Option<String>,
+    pub inbox_load_pending: bool,
     pub inbox_selections: HashMap<WorkspaceId, String>,
     pub inboxes: HashMap<String, Inbox>,
     pub timeline: Vec<Event>,
@@ -154,17 +158,74 @@ pub struct AgentBoard {
     pub confirmed: bool,
     pub needs_review: bool,
     pub checking: bool,
+    pub refresh_queued: bool,
+    pub activity_refresh_pending: bool,
     pub details: Option<Details>,
     pub filter: Option<String>,
 }
 
 impl AgentBoard {
+    pub fn can_refresh_board(&self) -> bool {
+        (self.supported || self.plans_supported)
+            && !self.checking
+            && !self.refresh_queued
+            && !self.active_request.as_ref().is_some_and(is_write)
+            && !self.deferred.as_ref().is_some_and(is_write)
+            && !self.plans.busy()
+            && (self.supported || self.plans.pending.is_none())
+    }
+
+    pub fn select_default_inbox(&mut self) -> bool {
+        if self.tab != Tab::Inbox || self.inbox_member.is_some() {
+            return false;
+        }
+        self.inbox_member = self
+            .snapshot
+            .as_ref()
+            .and_then(|board| board.participants.first())
+            .map(|member| member.name.clone());
+        self.inbox_member.is_some()
+    }
+
+    pub fn inbox_request(&self) -> Option<Request> {
+        let name = self.inbox_member.as_ref()?;
+        Some(Request::Inbox {
+            name: name.clone(),
+            after: self.inboxes.get(name).map_or(0, |inbox| inbox.cursor),
+        })
+    }
+
+    pub fn schedule_inbox_read(&mut self) -> Option<Request> {
+        let request = self.inbox_request()?;
+        self.inbox_load_pending = true;
+        self.pending.is_none().then_some(request)
+    }
+
+    pub fn focus_anchors_page(&self) -> bool {
+        matches!(
+            self.focused,
+            Some(Action::Attention(_) | Action::Inbox(_) | Action::RefreshInbox(_))
+        )
+    }
+
     pub fn editor_submitting(&self) -> bool {
         self.pending.is_some()
             && self
                 .editor
                 .as_ref()
                 .is_some_and(|editor| self.submitted_editor == Some(editor.session))
+    }
+
+    pub fn editor_feedback(&self) -> Option<(&str, bool)> {
+        let editor = self
+            .editor
+            .as_ref()
+            .filter(|editor| !editor.kind.is_plan())?;
+        if self.editor_submitting() {
+            Some(("Submitting changes…", false))
+        } else {
+            editor.error.as_deref().map(|message| (message, true))
+        }
     }
 
     pub fn restore_goal_draft(&mut self, workspace: Option<WorkspaceId>) -> bool {
@@ -190,8 +251,12 @@ impl AgentBoard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appearance {
     Title,
+    EditorTitle,
     Muted,
+    EditorFeedback,
     Section,
+    InboxMeta,
+    MessageBody,
     Card,
     Task { selected: bool },
     Button,
@@ -213,6 +278,7 @@ pub struct Item {
 pub struct BoardLayout {
     pub bounds: Rect,
     pub inspector: Option<Rect>,
+    pub editor_footer: Option<Rect>,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
     pub first: usize,
@@ -317,12 +383,16 @@ fn submit_label(mode: ApprovalMode) -> &'static str {
 }
 
 fn append_wrapped(rows: &mut Rows, text: &str, width: usize) {
+    append_wrapped_as(rows, text, width, Appearance::Muted);
+}
+
+fn append_wrapped_as(rows: &mut Rows, text: &str, width: usize, appearance: Appearance) {
     let mut line = String::new();
     let mut columns = 0;
     for part in text.graphemes(true) {
         let part_width = part.width();
         if part.contains('\n') || columns + part_width > width && !line.is_empty() {
-            rows.push(vec![label(std::mem::take(&mut line), Appearance::Muted)]);
+            rows.push(vec![label(std::mem::take(&mut line), appearance)]);
             columns = 0;
         }
         if !part.contains('\n') {
@@ -331,7 +401,7 @@ fn append_wrapped(rows: &mut Rows, text: &str, width: usize) {
         }
     }
     if !line.is_empty() {
-        rows.push(vec![label(line, Appearance::Muted)]);
+        rows.push(vec![label(line, appearance)]);
     }
 }
 
@@ -675,11 +745,149 @@ fn event_rows(
     }
 }
 
-fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
+pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
+pub(crate) const INBOX_META_SIZE: f32 = 12.;
+pub(crate) const INBOX_META_LINE_HEIGHT: f32 = 16.;
+const BOARD_ITEM_GAP: f32 = 4.;
+
+struct InboxLabelLayout {
+    fonts: FontSystem,
+    geometry: Option<(f32, f32)>,
+    labels: HashMap<String, InboxLabel>,
+}
+
+struct InboxLabel {
+    lines: Vec<String>,
+    seen: bool,
+}
+
+thread_local! {
+    static INBOX_LABEL_LAYOUT: RefCell<InboxLabelLayout> = RefCell::new(InboxLabelLayout {
+        fonts: FontSystem::new(),
+        geometry: None,
+        labels: HashMap::new(),
+    });
+}
+
+fn inbox_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32) -> Vec<String> {
+    use glyphon::cosmic_text::{LineIter, Wrap};
+
+    let mut buffer = Buffer::new(
+        fonts,
+        Metrics::new(INBOX_META_SIZE * scale, INBOX_META_LINE_HEIGHT * scale),
+    );
+    let attrs = Attrs::new().family(Family::SansSerif);
+    buffer.set_wrap(Wrap::None);
+    let mut fits = |candidate: &str| {
+        buffer.set_text(candidate, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(fonts, false);
+        buffer.layout_runs().all(|run| run.line_w <= width)
+    };
+
+    let mut lines = Vec::new();
+    for (range, _) in LineIter::new(text) {
+        let authored = &text[range];
+        if authored.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let ends: Vec<_> = authored
+            .grapheme_indices(true)
+            .skip(1)
+            .map(|(index, _)| index)
+            .chain(std::iter::once(authored.len()))
+            .collect();
+        let mut start = 0;
+        let mut remaining = ends.as_slice();
+        while !remaining.is_empty() {
+            // Search near the visible line before probing longer prefixes.
+            let mut probe = 32.min(remaining.len());
+            let mut known_fit = 0;
+            while fits(&authored[start..remaining[probe - 1]]) {
+                known_fit = probe;
+                if probe == remaining.len() {
+                    break;
+                }
+                probe = (probe * 2).min(remaining.len());
+            }
+            let fitting = known_fit
+                + remaining[known_fit..probe].partition_point(|end| fits(&authored[start..*end]));
+            let last = remaining[fitting.saturating_sub(1)];
+            let word_end = (last < authored.len())
+                .then(|| {
+                    authored[start..last]
+                        .grapheme_indices(true)
+                        .rev()
+                        .find(|(_, grapheme)| grapheme.chars().all(char::is_whitespace))
+                        .map(|(index, grapheme)| start + index + grapheme.len())
+                        .filter(|&end| {
+                            !authored[start..end].trim().is_empty() && fits(&authored[start..end])
+                        })
+                })
+                .flatten();
+            let end = word_end.unwrap_or(last);
+            lines.push(authored[start..end].to_owned());
+            remaining = &remaining[remaining.partition_point(|offset| *offset <= end)..];
+            start = end;
+        }
+    }
+    if text.is_empty() || text.ends_with(['\r', '\n']) {
+        lines.push(String::new());
+    }
+    lines
+}
+
+impl InboxLabelLayout {
+    fn append(&mut self, rows: &mut Rows, text: String, width: f32, scale: f32) {
+        let cached = match self.labels.entry(text) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let lines = inbox_label_lines(&mut self.fonts, entry.key(), width, scale);
+                entry.insert(InboxLabel { lines, seen: false })
+            }
+        };
+        cached.seen = true;
+        rows.extend(
+            cached
+                .lines
+                .iter()
+                .map(|line| vec![label(line, Appearance::InboxMeta)]),
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn inbox_label_wrap_keeps_all_source_characters() {
+    let mut fonts = FontSystem::new();
+    let width = 112.;
+    let text = format!(
+        "Queued · Review the build\r\n\n  Verify\tthe logs\r{} שלום 🌏",
+        "W".repeat(96)
+    );
+    let lines = inbox_label_lines(&mut fonts, &text, width, 1.);
+    assert!(lines.iter().any(String::is_empty));
+    assert!(lines.iter().any(|line| line.starts_with("  Verify")));
+    assert_eq!(lines.concat(), text.replace(['\r', '\n'], ""));
+    for line in &lines {
+        assert_eq!(
+            inbox_label_lines(&mut fonts, line, width, 1.),
+            std::slice::from_ref(line)
+        );
+    }
+}
+
+fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale: f32) -> Rows {
+    if board.participants.is_empty() {
+        return vec![vec![label(
+            "No participants are registered.",
+            Appearance::Muted,
+        )]];
+    }
     let mut rows = Vec::new();
-    if board.participants.len() > 1 && board.participants.iter().any(|member| member.online) {
+    if board.participants.iter().any(|member| member.online) {
         rows.push(vec![button(
-            "Send message",
+            "Send a message",
             Action::Edit(EditorKind::Message),
         )]);
     }
@@ -704,25 +912,56 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
             button("Refresh inbox", Action::RefreshInbox(name.clone())),
         ]);
         if let Some(inbox) = panel.inboxes.get(name) {
-            if inbox.gap {
-                rows.push(vec![label(
-                    "Older inbox entries are unavailable.",
-                    Appearance::Muted,
-                )]);
-            }
-            event_rows(&mut rows, inbox.events.iter().rev().cloned(), width, false);
-            rows.extend(
-                inbox
-                    .tasks
-                    .iter()
-                    .map(|task| vec![label(&task.goal, Appearance::Muted)]),
-            );
-            if inbox.events.is_empty() && inbox.tasks.is_empty() {
-                rows.push(vec![label(
-                    "No messages or tasks in this inbox.",
-                    Appearance::Muted,
-                )]);
-            }
+            let count = inbox.events.len();
+            let summary = if inbox.gap {
+                "Older inbox entries are unavailable.".into()
+            } else if count == 0 && inbox.tasks.is_empty() {
+                "No messages or tasks in this inbox.".into()
+            } else if count == 1 {
+                "1 message".into()
+            } else {
+                format!("{count} messages")
+            };
+            rows.push(vec![label(summary, Appearance::InboxMeta)]);
+            let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
+            INBOX_LABEL_LAYOUT.with_borrow_mut(|layout| {
+                let geometry = Some((label_width, scale));
+                if layout.geometry != geometry {
+                    layout.geometry = geometry;
+                    layout.labels.clear();
+                }
+                let message_columns = (width * 7 / 9).max(1);
+                for task in &inbox.tasks {
+                    let status = if task.claimed {
+                        "In progress"
+                    } else {
+                        "Queued"
+                    };
+                    layout.append(
+                        &mut rows,
+                        format!("{status} · {}", task.goal),
+                        label_width,
+                        scale,
+                    );
+                }
+                for event in inbox.events.iter().rev() {
+                    if let EventKind::Message { from, to, text } = &event.kind {
+                        layout.append(&mut rows, format!("{from} → {to}"), label_width, scale);
+                        append_wrapped_as(
+                            &mut rows,
+                            text,
+                            message_columns,
+                            Appearance::MessageBody,
+                        );
+                    } else {
+                        event_rows(&mut rows, std::iter::once(event.clone()), width, false);
+                    }
+                }
+                // Keep measurements for the current Inbox, including retained authors.
+                layout
+                    .labels
+                    .retain(|_, cached| std::mem::take(&mut cached.seen));
+            });
         } else {
             rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
         }
@@ -874,24 +1113,49 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
     rows
 }
 
-fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -> Rows {
-    let mut rows = vec![vec![label(
-        if editor.kind == EditorKind::Dispatch {
-            submit_label(board.mode)
-        } else {
-            editor.kind.title()
-        },
-        Appearance::Title,
-    )]];
-    let cancel_label = if editor.goal_parent.is_some() {
+fn append_participant_choices(rows: &mut Rows, editor: &Editor, board: &Board, field: Field) {
+    for member in editor.kind.participants(field, board) {
+        rows.push(vec![control(
+            member.name.clone(),
+            Action::SelectParticipant(field, editor.session, member.name.clone()),
+            if editor.value(field) == member.name {
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            },
+        )]);
+    }
+}
+
+fn editor_rows(
+    editor: &Editor,
+    state: &AppState,
+    board: &Board,
+    width: usize,
+) -> (Rows, Vec<Cell>) {
+    let title = match editor.kind {
+        EditorKind::Dispatch => submit_label(board.mode),
+        EditorKind::Join(_) if editor.goal_parent.is_some() => "Add existing terminal",
+        _ => editor.kind.title(),
+    };
+    let mut rows = vec![vec![label(title, Appearance::EditorTitle)]];
+    let cancel_label = if editor.goal_parent.is_some()
+        || matches!(
+            editor.kind,
+            EditorKind::Dispatch
+                | EditorKind::Finish { .. }
+                | EditorKind::Message
+                | EditorKind::Reconnect(_)
+                | EditorKind::Rebind { .. }
+        ) {
         "Back"
     } else {
         "Cancel"
     };
-    if state.agent_board.editor_submitting() {
-        rows.push(vec![label("Submitting changes…", Appearance::Muted)]);
-        rows.push(vec![button(cancel_label, Action::CancelEdit)]);
-        return rows;
+    let feedback = state.agent_board.editor_feedback();
+    if let Some((message, false)) = feedback {
+        rows.push(vec![label(message, Appearance::EditorFeedback)]);
+        return (rows, vec![button(cancel_label, Action::CancelEdit)]);
     }
     if let Some(task) = &editor.brief {
         brief(&mut rows, task, width);
@@ -933,26 +1197,40 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
             &format!("From · {}", editor.value(Field::From)),
             width,
         );
-        let recipients: Vec<_> = board
-            .participants
-            .iter()
-            .filter(|member| member.online)
-            .map(|member| {
-                control(
-                    format!("Recipient · {}", member.name),
-                    Action::SelectRecipient(member.name.clone()),
-                    if editor.value(Field::To) == member.name {
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
-                    },
-                )
-            })
-            .collect();
-        rows.extend(recipients.chunks(2).map(<[Cell]>::to_vec));
     }
-    for field in editor.fields() {
-        let value = editor.value(*field);
+    for &field in editor.fields() {
+        let picker = editor.kind.has_participant_picker(field);
+        if picker {
+            let name = editor.value(field);
+            let dispatch = editor.kind == EditorKind::Dispatch;
+            let selection = if name.is_empty() {
+                match (field, dispatch) {
+                    (Field::From, _) => "Choose a sender",
+                    (_, true) => "Choose an online recipient",
+                    _ => "Choose a recipient",
+                }
+                .into()
+            } else if editor
+                .kind
+                .participants(field, board)
+                .any(|member| member.name == name)
+            {
+                name.to_owned()
+            } else {
+                format!("{name} · unavailable")
+            };
+            rows.push(vec![button(
+                format!("{} · {selection}", field.picker_label()),
+                Action::ParticipantPicker(field, editor.session),
+            )]);
+            if editor.open_participant_picker != Some(field) {
+                continue;
+            }
+            if dispatch {
+                append_participant_choices(&mut rows, editor, board, field);
+            }
+        }
+        let value = editor.value(field);
         let text = if value.is_empty() {
             field.label().into()
         } else {
@@ -960,9 +1238,12 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
         };
         rows.push(vec![control(
             text,
-            Action::Field(*field, editor.session),
+            Action::Field(field, editor.session),
             Appearance::Input,
         )]);
+        if picker && editor.kind == EditorKind::Message {
+            append_participant_choices(&mut rows, editor, board, field);
+        }
     }
     if matches!(editor.kind, EditorKind::Finish { .. }) {
         rows.push(
@@ -987,13 +1268,72 @@ fn editor_rows(editor: &Editor, state: &AppState, board: &Board, width: usize) -
         && !state.agent_board.needs_review
         && state.agent_board.pending.is_none()
     {
-        actions.push(control("Submit", Action::Submit, Appearance::Primary));
+        let label = match editor.kind {
+            EditorKind::Dispatch => submit_label(board.mode),
+            EditorKind::Finish { .. } => "Save task outcome",
+            EditorKind::Message => "Send message",
+            EditorKind::Join(_) | EditorKind::Rebind { .. } => editor.kind.title(),
+            _ => "Submit",
+        };
+        actions.push(control(label, Action::Submit, Appearance::Primary));
     }
-    rows.push(actions);
-    if let Some(error) = &editor.error {
-        append_wrapped(&mut rows, error, width);
+    if let Some((message, true)) = feedback {
+        append_wrapped_as(&mut rows, message, width, Appearance::EditorFeedback);
     }
-    rows
+    (rows, actions)
+}
+
+fn paging_controls(first: usize, max_first: usize) -> Vec<Cell> {
+    [(first > 0, "Previous", -1), (first < max_first, "Next", 1)]
+        .into_iter()
+        .map(|(enabled, title, direction)| {
+            if enabled {
+                button(title, Action::Page(direction))
+            } else {
+                label("", Appearance::Muted)
+            }
+        })
+        .collect()
+}
+
+fn inbox_row_height(line: &[Cell], standard: f32, scale: f32) -> f32 {
+    match line {
+        [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
+        [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
+        _ => standard,
+    }
+}
+
+fn inbox_page(
+    offsets: &[f32],
+    height: f32,
+    pager_height: f32,
+    requested_first: usize,
+    focused: Option<usize>,
+) -> (std::ops::Range<usize>, usize, bool) {
+    let len = offsets.len() - 1;
+    let total = offsets[len];
+    let paging = total > height;
+    if !paging {
+        return (0..len, 0, false);
+    }
+
+    let budget = height - pager_height;
+    let epsilon = 0.001;
+    let start_for_end = |end: usize| {
+        let minimum = offsets[end] - budget - epsilon;
+        offsets.partition_point(|offset| *offset < minimum)
+    };
+    let max_first = start_for_end(len).min(len - 1);
+    let mut first = requested_first.min(max_first);
+    if let Some(row) = focused {
+        first = first
+            .clamp(start_for_end(row + 1).min(row), row)
+            .min(max_first);
+    }
+    let limit = offsets[first] + budget + epsilon;
+    let end = (offsets.partition_point(|offset| *offset <= limit) - 1).max(first + 1);
+    (first..end, max_first, paging)
 }
 
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
@@ -1007,17 +1347,47 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let gap = 24. * scale;
     let list_span = (w - gap) * 0.53;
     let inspector_span = w - gap - list_span;
-    let row_height = (32. * scale).min((bounds.height - pad * 2.) / 3.).max(1.);
+    let minimum_rows = if panel
+        .editor
+        .as_ref()
+        .is_some_and(|editor| !editor.kind.is_plan())
+    {
+        4.
+    } else {
+        3.
+    };
+    let row_height = (32. * scale)
+        .min((bounds.height - pad * 2.) / minimum_rows)
+        .max(1.);
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
     let mut items = Vec::new();
-    let mut push = |line: Vec<Cell>, row: usize, left: f32, span: f32| {
-        let cell_width = span / line.len().max(1) as f32;
+    let row_y = |row: usize| bounds.y + pad + row as f32 * row_height;
+    let mut push = |line: Vec<Cell>, y: f32, height: f32, left: f32, span: f32| {
+        let trailing_width = match line.as_slice() {
+            [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
+            [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
+            _ => None,
+        }
+        .map(|width| width.min(span / 2.));
+        let cell_width = match line.as_slice() {
+            [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
+            _ => span / line.len().max(1) as f32,
+        };
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
+            let (offset, width) = match trailing_width {
+                Some(trailing) if index == 0 => (0., span - trailing),
+                Some(trailing) => (span - trailing, trailing),
+                None => (index as f32 * cell_width, cell_width),
+            };
             let rect = Rect::new(
-                left + index as f32 * cell_width,
-                bounds.y + pad + row as f32 * row_height,
-                (cell_width - 4. * scale).max(0.),
-                row_height - 3. * scale,
+                left + offset,
+                y,
+                (width - BOARD_ITEM_GAP * scale).max(0.),
+                if height < row_height {
+                    height
+                } else {
+                    height - 3. * scale
+                },
             );
             if !label.is_empty() && rect.bottom() <= bounds.bottom() && rect.width > 0. {
                 items.push(Item {
@@ -1029,23 +1399,59 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
         }
     };
+    let current = panel.workspace == state.active_workspace_id;
+    let show_refresh = current && (panel.supported || panel.plans_supported);
+    let context_refresh = show_refresh
+        && capacity >= 7
+        && panel.supported
+        && panel.snapshot.is_some()
+        && panel.editor.is_none()
+        && panel.plans.view.is_none()
+        && (panel.details.is_none() || wide);
+    let header_refresh = show_refresh && !context_refresh;
+    let stacked_refresh = header_refresh && w < 460. * scale && capacity >= 7;
+    let refresh_span = if header_refresh && !stacked_refresh {
+        if w < 460. * scale {
+            (40. * scale).min(w * 0.22)
+        } else {
+            134. * scale
+        }
+    } else {
+        0.
+    };
     let back_span = (144. * scale).min(w * 0.55);
     push(
         vec![button("Back to terminals", Action::Toggle)],
-        0,
+        row_y(0),
+        row_height,
         x + w - back_span,
         back_span,
     );
     push(
         vec![label("Agent Board", Appearance::Title)],
-        0,
+        row_y(0),
+        row_height,
         x,
-        w - back_span,
+        w - back_span - refresh_span,
     );
+    if header_refresh {
+        let (row, left, span) = if stacked_refresh {
+            (1, x, w.min(134. * scale))
+        } else {
+            (0, x + w - back_span - refresh_span, refresh_span)
+        };
+        push(
+            vec![button("Refresh board", Action::CheckBoard)],
+            row_y(row),
+            row_height,
+            left,
+            span,
+        );
+    }
     let mut rows = Vec::new();
     let mut details = None;
-    let mut top = 1;
-    let current = panel.workspace == state.active_workspace_id;
+    let mut editor_actions = None;
+    let mut top = if stacked_refresh { 2 } else { 1 };
     let plan_page = if current && panel.plans_supported {
         if let Some(editor) = &panel.editor {
             editor
@@ -1064,7 +1470,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     };
     if let Some((header, plan_rows)) = plan_page {
         if capacity >= 4 {
-            push(header, top, x, w);
+            push(header, row_y(top), row_height, x, w);
             top += 1;
         } else {
             rows.push(header);
@@ -1090,6 +1496,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             label(lead, Appearance::Section),
             label(policy_label(snapshot.mode), Appearance::Muted),
         ];
+        if context_refresh {
+            status.push(button("Refresh board", Action::CheckBoard));
+        }
         if lead_online {
             status.push(control(
                 submit_label(snapshot.mode),
@@ -1124,19 +1533,26 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         })
         .collect();
         let actions = status.split_off(2);
-        let compact_status = w < 630. * scale && !actions.is_empty();
+        let compact_status =
+            !actions.is_empty() && w < (380. + 134. * actions.len() as f32) * scale;
         if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
             let actions_span = 134. * scale * actions.len() as f32;
             if compact_status {
-                push(status, top, x, w);
+                push(status, row_y(top), row_height, x, w);
                 top += 1;
-                push(actions, top, x, actions_span.min(w));
+                push(actions, row_y(top), row_height, x, actions_span.min(w));
             } else {
-                push(status, top, x, w - actions_span);
-                push(actions, top, x + w - actions_span, actions_span);
+                push(status, row_y(top), row_height, x, w - actions_span);
+                push(
+                    actions,
+                    row_y(top),
+                    row_height,
+                    x + w - actions_span,
+                    actions_span,
+                );
             }
             top += 1;
-            push(navigation, top, x, w.min(504. * scale));
+            push(navigation, row_y(top), row_height, x, w.min(504. * scale));
             top += 1;
         } else if panel.editor.is_none() && panel.details.is_none() {
             rows.push(navigation);
@@ -1151,15 +1567,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         if let Some(notice) = &panel.notice {
             append_wrapped(&mut rows, notice, width);
         }
-        if panel.needs_review {
-            rows.push(vec![if panel.pending.is_none() {
-                button("Refresh board", Action::CheckBoard)
-            } else {
-                label("Refreshing board…", Appearance::Muted)
-            }]);
+        if panel.checking || panel.refresh_queued {
+            rows.push(vec![label("Refreshing board…", Appearance::Muted)]);
         }
         if let Some(editor) = &panel.editor {
-            rows.extend(editor_rows(editor, state, snapshot, width));
+            let (body, actions) = editor_rows(editor, state, snapshot, width);
+            rows.extend(body);
+            if capacity >= 4 {
+                editor_actions = Some(actions);
+            } else {
+                rows.push(actions);
+            }
         } else {
             if panel.details.is_none() || wide {
                 rows.extend(match panel.tab {
@@ -1177,7 +1595,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         tasks
                     }
                     Tab::Participants => participants_rows(state, snapshot),
-                    Tab::Inbox => inbox_rows(panel, snapshot, width),
+                    Tab::Inbox => {
+                        let span = if wide && panel.details.is_some() {
+                            list_span
+                        } else {
+                            w
+                        };
+                        inbox_rows(panel, snapshot, text_columns(span), span, scale)
+                    }
                     Tab::Activity => activity_rows(
                         panel,
                         snapshot,
@@ -1209,7 +1634,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
     } else {
         rows.push(vec![label(
-            panel.error.as_deref().unwrap_or(if panel.supported {
+            panel.error.as_deref().unwrap_or(if panel.checking {
+                "Refreshing board…"
+            } else if panel.supported {
                 "Loading workspace participants…"
             } else {
                 "Update the daemon to use the Agent Board."
@@ -1217,30 +1644,100 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             Appearance::Muted,
         )]);
     }
+    let body_y = row_y(top);
+    let body_height = bounds.bottom() - pad - body_y;
+    if panel.tab == Tab::Inbox
+        && panel.editor.is_none()
+        && panel.plans.view.is_none()
+        && details.is_none()
+        && body_height >= row_height * 2.
+        && rows
+            .iter()
+            .any(|line| inbox_row_height(line, row_height, scale) < row_height)
+    {
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        offsets.push(0.);
+        for line in &rows {
+            offsets.push(offsets.last().unwrap() + inbox_row_height(line, row_height, scale));
+        }
+        let focused = panel
+            .focus_anchors_page()
+            .then(|| {
+                rows.iter().position(|line| {
+                    line.iter()
+                        .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
+                })
+            })
+            .flatten();
+        let (page, max_first, paging) =
+            inbox_page(&offsets, body_height, row_height, panel.first, focused);
+        let first = page.start;
+        for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
+            let height = inbox_row_height(&line, row_height, scale);
+            push(line, body_y + offsets[index] - offsets[first], height, x, w);
+        }
+        if paging {
+            push(
+                paging_controls(first, max_first),
+                body_y + body_height - row_height,
+                row_height,
+                x,
+                w.min(280. * scale),
+            );
+        }
+        return BoardLayout {
+            bounds,
+            inspector: None,
+            editor_footer: None,
+            editor_session: None,
+            items,
+            first,
+            max_first,
+        };
+    }
     let len = rows.len().max(details.as_ref().map_or(0, Vec::len));
-    let mut visible = capacity.saturating_sub(top).max(1);
+    let reserved = top + usize::from(editor_actions.is_some());
+    let mut visible = capacity.saturating_sub(reserved).max(1);
     let paging = len > visible && visible > 1;
     if paging {
         visible -= 1;
     }
     let max_first = len.saturating_sub(visible);
     let mut first = panel.first.min(max_first);
-    if matches!(panel.focused, Some(Action::Attention(_)))
+    let expanded_picker = panel
+        .editor
+        .as_ref()
+        .and_then(|editor| editor.open_participant_picker);
+    let manual_picker_field_focused = matches!(
+        panel.focused, Some(Action::Field(field, _)) if Some(field) == expanded_picker
+    );
+    if (panel.focus_anchors_page()
+        || manual_picker_field_focused
+        || matches!(
+            panel.focused,
+            Some(Action::ParticipantPicker(..) | Action::SelectParticipant(..))
+        ))
         && let Some(row) = rows.iter().position(|line| {
             line.iter()
                 .any(|cell| cell.2.as_ref() == panel.focused.as_ref())
         })
     {
-        first = first.clamp(row.saturating_sub(visible - 1), row);
+        let show_next = matches!(
+            panel.focused, Some(Action::ParticipantPicker(field, _)) if Some(field) == expanded_picker
+        );
+        first = first.clamp(
+            row.saturating_sub(visible.saturating_sub(1 + usize::from(show_next))),
+            row,
+        );
     }
     let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
-        push(line, top + index, x, span);
+        push(line, row_y(top + index), row_height, x, span);
     }
     let inspector = details.map(|details| {
         let left = x + list_span + gap;
         for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
-            push(line, top + index, left, inspector_span);
+            push(line, row_y(top + index), row_height, left, inspector_span);
         }
         let y = bounds.y + pad + top as f32 * row_height;
         let height = (len.saturating_sub(first).min(visible) as f32 * row_height)
@@ -1248,21 +1745,42 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         Rect::new(left - 8. * scale, y, inspector_span + 8. * scale, height)
     });
     if paging {
-        let previous = if first > 0 {
-            button("Previous", Action::Page(-1))
-        } else {
-            label("", Appearance::Muted)
-        };
-        let next = if first < max_first {
-            button("Next", Action::Page(1))
-        } else {
-            label("", Appearance::Muted)
-        };
-        push(vec![previous, next], top + visible, x, w.min(280. * scale));
+        push(
+            paging_controls(first, max_first),
+            row_y(top + visible),
+            row_height,
+            x,
+            w.min(280. * scale),
+        );
     }
+    let editor_footer = editor_actions.map(|actions| {
+        let back_width = 88.;
+        let submit_width = 176.;
+        let desired = back_width + if actions.len() > 1 { submit_width } else { 0. };
+        let fit = scale.min(w / desired);
+        let row = capacity - 1;
+        let mut left = x + w - desired * fit;
+        for cell in actions {
+            let span = if cell.2 == Some(Action::Submit) {
+                submit_width
+            } else {
+                back_width
+            } * fit;
+            push(vec![cell], row_y(row), row_height, left, span);
+            left += span;
+        }
+        let y = bounds.y + pad + row as f32 * row_height - 1.5 * scale;
+        Rect::new(
+            x,
+            y,
+            (w - 4. * scale).max(0.),
+            (bounds.bottom() - pad - y).max(0.),
+        )
+    });
     BoardLayout {
         bounds,
         inspector,
+        editor_footer,
         items,
         first,
         max_first,

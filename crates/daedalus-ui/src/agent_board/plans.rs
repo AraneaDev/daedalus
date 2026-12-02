@@ -677,9 +677,6 @@ pub(super) fn editor_rows(state: &AppState, editor: &Editor, width: usize) -> (V
     let mut submit = None;
     match &editor.kind {
         EditorKind::NewGoal => {
-            if panel.needs_review && panel.pending.is_none() {
-                list.control("Refresh board", Action::CheckBoard, Appearance::Button);
-            }
             if let Some(snapshot) = &panel.snapshot {
                 let terminals: Vec<_> = eligible_panes(state, snapshot, None).collect();
                 for &pane in &terminals {

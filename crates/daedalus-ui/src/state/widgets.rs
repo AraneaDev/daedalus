@@ -1,8 +1,105 @@
-use super::AppState;
+use super::{AppState, OutputOpener};
 use crate::assignments::CargoPreset;
-use daedalus_proto::{PaneRole, PaneStatus, WidgetConfig};
+use crate::layout::{HitTarget, Rect, WorkspaceLayout, footer::WidgetFooterCellKind};
+use daedalus_proto::{PaneRole, PaneStatus, WidgetConfig, WorkspaceId, workbench::NamedAction};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WidgetActionOrigin {
+    workspace: WorkspaceId,
+    widget: String,
+    element: Option<usize>,
+    action: NamedAction,
+}
+
+fn footer_action(
+    definition: &daedalus_proto::workbench::WidgetDefinition,
+    element: Option<usize>,
+) -> Option<&NamedAction> {
+    match element {
+        Some(index) => definition.element_action(index),
+        None if definition.display.elements.is_empty() => definition.primary_action(),
+        None => None,
+    }
+}
 
 impl AppState {
+    pub fn widget_action_origin(
+        &self,
+        widget: usize,
+        element: Option<usize>,
+    ) -> Option<WidgetActionOrigin> {
+        let (workspace, state) = self.workbench.as_ref()?;
+        if self.active_workspace_id != Some(*workspace) {
+            return None;
+        }
+        let instance = state
+            .document
+            .widgets
+            .get(widget)
+            .filter(|instance| instance.pinned)?;
+        let action = footer_action(state.document.widget_definition(instance)?, element)?;
+        Some(WidgetActionOrigin {
+            workspace: *workspace,
+            widget: instance.id.clone(),
+            element,
+            action: action.clone(),
+        })
+    }
+
+    pub fn widget_focus_target(&self, layout: &WorkspaceLayout) -> Option<(HitTarget, Rect)> {
+        let OutputOpener::Widget(origin) = self.focused_output_opener.as_ref()? else {
+            return None;
+        };
+        let (workspace, state) = self.workbench.as_ref()?;
+        if self.has_input_overlay()
+            || crate::agent_board::is_visible(self)
+            || self.connection != super::ConnectionState::Connected
+            || self.active_workspace_id != Some(origin.workspace)
+            || *workspace != origin.workspace
+            || state.revision == 0
+        {
+            return None;
+        }
+        let (widget, instance) = state
+            .document
+            .widgets
+            .iter()
+            .enumerate()
+            .find(|(_, instance)| instance.id == origin.widget && instance.pinned)?;
+        if footer_action(state.document.widget_definition(instance)?, origin.element)?
+            != &origin.action
+        {
+            return None;
+        }
+        let button = layout
+            .widget_buttons
+            .iter()
+            .find(|(index, _)| *index == Some(widget));
+        if let Some((_, rect)) = button {
+            match origin.element {
+                None => return Some((HitTarget::CustomWidget(Some(widget)), *rect)),
+                Some(element) => {
+                    if let Some(cell) = layout
+                        .widget_row(Some(widget))
+                        .and_then(|row| row.cells.get(element))
+                        && cell.kind == WidgetFooterCellKind::Button
+                    {
+                        return Some((
+                            HitTarget::WidgetElementAction { widget, element },
+                            cell.bounds,
+                        ));
+                    }
+                    return None;
+                }
+            }
+        }
+        layout
+            .widget_buttons
+            .iter()
+            .find(|(index, _)| index.is_none())
+            .map(|(_, rect)| (HitTarget::CustomWidget(None), *rect))
+    }
+
     pub fn has_widget_source(&self, role: PaneRole) -> bool {
         matches!(role, PaneRole::Service | PaneRole::Runner)
             && (self.pane_for_role(role).is_some()
@@ -36,15 +133,17 @@ impl AppState {
         [overrides, defaults].into_iter().flatten()
     }
 
-    pub fn legacy_cargo_shortcuts_available(&self) -> bool {
-        !self.workbench_capable
-            && self
-                .active_workspace()
-                .is_some_and(|ws| ws.project.tools.iter().any(|tool| tool == "Cargo"))
+    pub fn cargo_shortcuts_available(&self) -> bool {
+        self.active_workspace().is_some_and(|ws| {
+            ws.project
+                .tools
+                .iter()
+                .any(|tool| tool.eq_ignore_ascii_case("cargo"))
+        })
     }
 
     pub fn cargo_preset_visible(&self, preset: CargoPreset) -> bool {
-        self.legacy_cargo_shortcuts_available()
+        self.cargo_shortcuts_available()
             && !self
                 .active_workspace_id
                 .and_then(|id| self.workspace_widgets.get(&id))
@@ -81,10 +180,7 @@ impl AppState {
         let name = configs
             .clone()
             .find_map(|c| c.label.as_deref().filter(|s| !s.trim().is_empty()))
-            .or_else(|| {
-                pane.and_then(|pane| self.session_names.get(&pane.summary.id))
-                    .map(String::as_str)
-            })
+            .or_else(|| pane.and_then(|pane| self.session_name(pane.summary.id)))
             .or_else(|| {
                 pane.and_then(|pane| pane.cargo_preset)
                     .map(crate::assignments::CargoPreset::label)
@@ -183,5 +279,36 @@ impl AppState {
             text.push_str(" · View failure ›");
         }
         Some(text)
+    }
+
+    pub fn runner_summary_duplicates_tab(
+        &self,
+        pane: daedalus_proto::PaneId,
+        tab_label: &str,
+    ) -> bool {
+        let role = PaneRole::Runner;
+        if self
+            .widget_configs(role)
+            .any(|config| config != &WidgetConfig::default())
+            || self
+                .active_workspace_id
+                .and_then(|id| self.workspace_widgets.get(&id))
+                .is_some_and(|widgets| widgets.runner_enabled == Some(true))
+        {
+            return false;
+        }
+        let Some(runner) = self
+            .pane_for_role(role)
+            .filter(|runner| runner.summary.id == pane)
+        else {
+            return false;
+        };
+        let status = runner.summary.status;
+        if !matches!(status, PaneStatus::Exited { code: Some(code) } if code != 0) {
+            return false;
+        }
+        self.focused_widget_label(role)
+            .and_then(|label| label.strip_suffix(" · Failed").map(str::to_owned))
+            .is_some_and(|name| super::terminal_title(name, status) == tab_label)
     }
 }

@@ -1,4 +1,4 @@
-use super::{QuadInstance, Rect, Rgba, Theme, push_rect_border};
+use super::{QuadInstance, Rect, Rgba, Theme};
 use daedalus_proto::rpc::ImagePreview;
 
 pub(super) fn draw(
@@ -7,15 +7,15 @@ pub(super) fn draw(
     image: &ImagePreview,
     theme: &Theme,
     s: f32,
-    border_w: f32,
 ) {
     quads.push(QuadInstance::new(panel, theme.bg_sidebar));
-    let inset = 4. * s;
-    let header = 24. * s;
+    let inset = 8. * s;
     let pixel = ((panel.width - 2. * inset) / image.width as f32)
-        .min((panel.height - header - inset) / image.height as f32);
+        .min((panel.height - 2. * inset) / image.height as f32)
+        .min(2. * s);
     if pixel > 0. {
         let left = panel.x + (panel.width - pixel * image.width as f32) / 2.;
+        let top = panel.y + (panel.height - pixel * image.height as f32) / 2.;
         for (y, row) in image
             .rgba
             .chunks_exact(image.width as usize * 4)
@@ -31,7 +31,7 @@ pub(super) fn draw(
                 }
                 quads.push(QuadInstance::from_xywh(
                     left + start as f32 * pixel,
-                    panel.y + header + y as f32 * pixel,
+                    top + y as f32 * pixel,
                     (x - start) as f32 * pixel,
                     pixel,
                     Rgba::from_rgba_u8(color[0], color[1], color[2], color[3]),
@@ -39,5 +39,4 @@ pub(super) fn draw(
             }
         }
     }
-    push_rect_border(quads, panel, border_w, theme.border_unfocused);
 }

@@ -1,5 +1,5 @@
 use crate::agent_board::Tab;
-use crate::theme::ThemeName;
+use crate::{config::clamp_font_size, state::AgentPreset, theme::ThemePreference};
 use daedalus_proto::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,6 +29,7 @@ pub struct WorkspaceViewPreferences {
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
     pub board_tab: Tab,
+    pub board_inbox: Option<String>,
     pub search_case: bool,
 }
 
@@ -53,12 +54,53 @@ impl ViewPreferences {
         write(&self.workspaces.join(format!("{id}.json")), view)
     }
 
-    pub fn theme(&self) -> Option<ThemeName> {
-        ThemeName::from_name(&read::<String>(&self.profile.join("theme.json"))?)
+    pub fn theme(&self) -> Option<ThemePreference> {
+        ThemePreference::from_name(&read::<String>(&self.profile.join("theme.json"))?)
     }
 
-    pub fn save_theme(&self, theme: ThemeName) -> Result<(), String> {
+    pub fn save_theme(&self, theme: ThemePreference) -> Result<(), String> {
         write(&self.profile.join("theme.json"), &theme.as_str())
+    }
+
+    pub fn default_agent(&self) -> Option<AgentPreset> {
+        AgentPreset::from_cli_name(&read::<String>(&self.profile.join("default-agent.json"))?)
+    }
+
+    pub fn save_default_agent(&self, preset: AgentPreset) -> Result<(), String> {
+        write(
+            &self.profile.join("default-agent.json"),
+            &preset.short_name(),
+        )
+    }
+
+    pub fn terminal_font_size(&self) -> Option<f32> {
+        read::<f32>(&self.profile.join("terminal-font.json"))
+            .filter(|value| value.is_finite())
+            .map(clamp_font_size)
+    }
+
+    pub fn save_terminal_font_size(&self, size: f32) -> Result<(), String> {
+        write(&self.profile.join("terminal-font.json"), &size)
+    }
+
+    pub fn sidebar_panel_default(&self, panel: crate::sidebar_content::SidebarPanel) -> bool {
+        read(&self.sidebar_panel_path(panel)).unwrap_or_default()
+    }
+
+    pub fn save_sidebar_panel_default(
+        &self,
+        panel: crate::sidebar_content::SidebarPanel,
+        open: bool,
+    ) -> Result<(), String> {
+        write(&self.sidebar_panel_path(panel), &open)
+    }
+
+    fn sidebar_panel_path(&self, panel: crate::sidebar_content::SidebarPanel) -> PathBuf {
+        use crate::sidebar_content::SidebarPanel;
+        self.profile.join(match panel {
+            SidebarPanel::Details => "open-workspace-details.json",
+            SidebarPanel::RecentActions => "open-recent-actions.json",
+        })
     }
 }
 
@@ -99,6 +141,7 @@ mod tests {
             sidebar: Some(false),
             board: Some(true),
             board_tab: Tab::Inbox,
+            board_inbox: Some("reviewer".into()),
             search_case: true,
         };
         a.save_workspace(id, &view).unwrap();
@@ -111,7 +154,17 @@ mod tests {
             WorkspaceViewPreferences::default()
         );
         assert_eq!(b.workspace(id), WorkspaceViewPreferences::default());
-        a.save_theme(ThemeName::DaedalusLight).unwrap();
-        assert_eq!(b.theme(), Some(ThemeName::DaedalusLight));
+        let theme = ThemePreference::Preset(crate::theme::ThemeName::DaedalusLight);
+        a.save_theme(theme).unwrap();
+        a.save_default_agent(AgentPreset::Claude).unwrap();
+        a.save_terminal_font_size(15.5).unwrap();
+        assert_eq!(b.theme(), Some(theme));
+        assert_eq!(b.default_agent(), Some(AgentPreset::Claude));
+        assert_eq!(b.terminal_font_size(), Some(15.5));
+        let other_profile =
+            ViewPreferences::new(&dir.path().join("other.toml"), Path::new("ssh://a"));
+        assert_eq!(other_profile.theme(), None);
+        assert_eq!(other_profile.default_agent(), None);
+        assert_eq!(other_profile.terminal_font_size(), None);
     }
 }

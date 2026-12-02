@@ -1,20 +1,24 @@
-use daedalus_proto::{AgentState, PaneRole, PaneStatus};
+use daedalus_proto::AgentState;
 
 use super::{
     agent_state_badge, external_status_color, format_docker_health, format_external_source_tag,
     sidebar_branch_badge_rect, sidebar_docker_pill_rect, sidebar_external_badge_rect,
-    status_dot_color, visible_external_statuses, workspace_branch_badge,
+    status_dot_color, workspace_branch_badge,
 };
 use crate::layout::{Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect};
-use crate::sidebar_content::{SidebarContent, SidebarRow};
+use crate::sidebar_content::{
+    SidebarContent, SidebarRow, WORKSPACE_LOCATION_HEIGHT, WORKSPACE_PUBLISHER_BADGE_HEIGHT,
+    WorkspaceLocation, workspace_card_height, workspace_publisher_statuses, workspace_rail_status,
+};
 use crate::state::{AppState, WorkspaceView};
 use crate::theme::{Rgba, Theme};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 pub(super) struct SidebarCards {
     pub list: Arc<SidebarContent>,
     pub indices: Vec<usize>,
     pub cards: Vec<Card>,
+    pub recap: Vec<crate::recap::RecapEntry>,
 }
 
 impl SidebarCards {
@@ -39,19 +43,72 @@ impl SidebarCards {
             if let SidebarRow::Workspace(index) = row {
                 let ws = &state.workspaces[*index];
                 indices.push(*index);
-                cards.push(Card::new(ws, *rect, state, scale, theme));
+                cards.push(Card::new(
+                    ws,
+                    *rect,
+                    list.locations.get(*index).and_then(Option::as_ref),
+                    state,
+                    scale,
+                    theme,
+                ));
             }
         }
         Self {
             list,
             indices,
             cards,
+            recap: state
+                .active_workspace()
+                .map_or_else(Vec::new, |workspace| state.recap_rows(workspace)),
+        }
+    }
+}
+
+pub(super) struct SidebarSections {
+    pub services_top: Option<f32>,
+    pub recap_top: Option<f32>,
+    pub divider: Option<f32>,
+    pub recap_divider: Option<f32>,
+}
+
+impl SidebarSections {
+    pub fn new(
+        workspace: &WorkspaceView,
+        sidebar: Rect,
+        actions_bottom: f32,
+        recap_entries: usize,
+        scale: f32,
+    ) -> Self {
+        let line = super::text::CHROME_SUB_LINE_HEIGHT_LOGICAL * scale;
+        let section_top = actions_bottom + 10. * scale;
+        let available = sidebar.bottom() - section_top;
+        let observations = workspace.containers.len() + workspace.bound_ports.len();
+        let gap = 6. * scale;
+        let show_services = if observations == 0 {
+            available >= (2 + 1 + recap_entries.max(1)) as f32 * line + gap
+        } else {
+            available >= line
+        };
+        let services_height = (1 + observations.max(1)) as f32 * line;
+        let recap_start = if show_services {
+            section_top + services_height + gap
+        } else {
+            section_top
+        };
+        let show_recap = recap_start + 2. * line <= sidebar.bottom();
+        Self {
+            services_top: show_services.then_some(section_top),
+            recap_top: show_recap.then_some(recap_start),
+            divider: (show_services || show_recap).then_some(actions_bottom + 3. * scale),
+            recap_divider: (show_services && show_recap).then_some(recap_start - 3. * scale),
         }
     }
 }
 
 pub(super) struct Card {
     pub rect: Rect,
+    pub location: Option<(Rect, String)>,
+    pub condensed_title: Option<String>,
     pub dot: Rgba,
     pub needs_reply: bool,
     pub full: bool,
@@ -80,72 +137,69 @@ pub(super) struct Badge {
 }
 
 impl Card {
-    fn new(ws: &WorkspaceView, rect: Rect, state: &AppState, s: f32, theme: &Theme) -> Self {
-        let agent = state.workspace_agent_state(ws);
-        let panes = |role| state.workspace_panes(ws).rev().find(|p| p.role == role);
-        let agent_status = panes(PaneRole::Agent).map(|p| p.status);
-        let (label, dot) = match agent {
-            Some(AgentState::WaitingForApproval) => ("Needs reply", theme.status_busy),
-            Some(agent) => agent_state_badge(agent, theme),
-            None => {
-                let label = match agent_status {
-                    Some(PaneStatus::Starting) => "Starting",
-                    Some(PaneStatus::Idle) => "Idle",
-                    Some(PaneStatus::Busy) => "Busy",
-                    Some(PaneStatus::Exited { .. }) => "Exited",
-                    None => "No Agent terminal",
-                };
-                let dot =
-                    agent_status.map_or(theme.text_muted, |status| status_dot_color(status, theme));
-                (label, dot)
-            }
+    fn new(
+        ws: &WorkspaceView,
+        rect: Rect,
+        location: Option<&WorkspaceLocation>,
+        state: &AppState,
+        s: f32,
+        theme: &Theme,
+    ) -> Self {
+        let activity = workspace_rail_status(state, ws);
+        let dot = match activity.agent {
+            Some(AgentState::WaitingForApproval) => theme.status_busy,
+            Some(agent) => agent_state_badge(agent, theme).1,
+            None => activity
+                .terminal
+                .map_or(theme.text_muted, |status| status_dot_color(status, theme)),
         };
-        let ports = ws
-            .bound_ports
-            .iter()
-            .map(|port| port.host_port)
-            .collect::<BTreeSet<_>>()
-            .len();
-        let status = match ports {
-            0 => label.to_owned(),
-            1 => format!("{label} · 1 port"),
-            n => format!("{label} · {n} ports"),
+        let location_top = if ws.external_statuses.is_empty() {
+            workspace_card_height(ws) - 4.
+        } else {
+            workspace_card_height(ws)
         };
+        let show_location = rect.height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
+        let condensed_title = location
+            .filter(|_| !show_location)
+            .map(|location| format!("{} · {}", location.short_id, ws.name));
+        let location = location.filter(|_| show_location).map(|location| {
+            let left = rect.x + 29. * s;
+            let bounds = Rect::new(
+                left,
+                rect.y + location_top * s,
+                (rect.right() - left - 6. * s).max(0.),
+                WORKSPACE_LOCATION_HEIGHT * s,
+            );
+            (bounds, location.text.clone())
+        });
         let left = rect.x + 29. * s;
         let mut card = Self {
             rect,
+            location,
+            condensed_title,
             dot,
-            needs_reply: agent == Some(AgentState::WaitingForApproval),
+            needs_reply: activity.agent == Some(AgentState::WaitingForApproval),
             full: rect.height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
             title_width: (rect.right() - left - 32. * s).max(1.0),
-            status,
+            status: activity.label,
             status_width: (rect.width - 47. * s).max(1.0),
             badges: Vec::new(),
         };
         let runner_badge = if state.sidebar_runner_passed(ws) {
-            Some((
-                BadgeKind::Runner,
-                "Passed",
-                theme.status_ok,
-                Rect::new(rect.right() - 80. * s, rect.y + 5. * s, 46. * s, 18. * s),
-            ))
+            Some((BadgeKind::Runner, "Passed", theme.status_ok))
         } else {
-            state.failed_runner(ws).map(|_| {
-                (
-                    BadgeKind::FailedRun,
-                    "Failed →",
-                    theme.bg_pane,
-                    sidebar_failed_run_rect(rect, s),
-                )
-            })
+            state
+                .sidebar_failed_runner(ws)
+                .map(|_| (BadgeKind::FailedRun, "Failed →", theme.status_err))
         };
-        if let Some((kind, label, color, bounds)) = runner_badge {
+        if let Some((kind, label, color)) = runner_badge {
+            let bounds = sidebar_failed_run_rect(rect, s);
             card.title_width = (bounds.x - left - 4.0 * s).max(1.0);
             card.badges.push(Badge {
                 kind,
                 label: label.into(),
                 color,
-                bold: true,
+                bold: false,
                 border: color.with_alpha(0.65),
                 rect: bounds,
             });
@@ -183,17 +237,17 @@ impl Card {
                 rect,
             });
         }
-        if rect.height < crate::sidebar_content::workspace_card_height(ws) * s {
+        if rect.height < (SIDEBAR_ROW_LOGICAL_HEIGHT + WORKSPACE_PUBLISHER_BADGE_HEIGHT) * s {
             return card;
         }
-        let statuses = visible_external_statuses(ws);
+        let statuses = workspace_publisher_statuses(ws);
         for (i, ext) in statuses.iter().enumerate() {
             let color = external_status_color(ext.level, theme);
             card.badges.push(Badge {
                 kind: BadgeKind::External,
                 label: format!("{} {}", format_external_source_tag(&ext.source), ext.label),
                 color,
-                bold: true,
+                bold: false,
                 border: color.with_alpha(0.65),
                 rect: sidebar_external_badge_rect(rect, i, statuses.len(), s),
             });

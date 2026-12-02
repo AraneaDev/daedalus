@@ -2,10 +2,10 @@
 
 ## Pane summaries
 
-The focused agent view shows service and runner summaries below the terminal. Select a summary to
-open its terminal. When Cargo reports a diagnostic, **View failure** reveals it in place and keeps
-the agent selected. In split view the same information appears in the pane header. Recognized Codex
-and Claude sessions have distinct tab marks alongside their session names.
+The focused Agent view shows service and runner summaries below the terminal. In Split view the
+Service and Runner each have a pane. Terminal tabs show session names and available status
+indicators. On desktop, select a summary to open its terminal. When Cargo reports a diagnostic,
+**View failure** in the desktop summary reveals it while keeping the Agent selected.
 
 Add the **Cargo Test** or **Cargo Check** templates in **Settings → Custom widgets** to run
 Cargo from the bottom bar. Use **Unpin** to hide a widget from the bar. To save an editable
@@ -34,26 +34,31 @@ summaries accumulate across crates. Final status follows command completion. The
 includes an observed workspace port when available. Choose `command` for process status alone.
 
 Open **Settings → Pane widgets** to add or remove a service or runner widget, choose presets,
-set labels, and control runner duration and warnings. **Save widgets** saves the overrides to
-the daemon for this workspace. Older daemons use local settings. Default values and blank
-labels inherit the project configuration.
+and set labels. **Show duration** and **Show warnings** offer **Project default**, **Show**, and
+**Hide** in both apps. On desktop, Left and Right step through the values while a closed picker
+has focus. Choose **Save widgets** on desktop or **Save** in the browser to save the overrides
+for this workspace. Older daemons use local settings. Default values and blank labels inherit
+the project configuration.
 Removing a widget leaves its terminal running.
-When the desktop app connects to an older daemon without custom widget support,
-**Hide Cargo Test** and **Hide Cargo Check** control the built-in shortcuts for eligible
-Cargo workspaces. Use the corresponding **Show** control to restore a hidden shortcut.
+For Cargo workspaces, the workbench footer shows **Cargo Test** and **Cargo Check**
+alongside pinned widgets. Use the shortcut controls on **Pane widgets** to show or hide
+each action for the workspace. On current daemons, both apps use the same Cargo command
+and save these preferences to the workspace.
 When an agent asks for input, its workspace is highlighted in amber with a **Needs reply** badge.
 
 ## Create custom widgets
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
 editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
-Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Run test**
+Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
 Use **On click** in the widget editor to choose between opening details and running
 an action directly from the bottom bar. Open **View widget details** in Custom widgets
 to inspect status and other actions for a button widget. The Cargo Test and Cargo Check
 templates start a runner terminal when clicked.
-**View diff** opens the Git patch in an output dialog with page controls for longer results.
+An action on the bottom bar shows a short status notice or opens **Widget output** for a
+detailed result, such as a Git patch. Scroll or page through longer output. In **Custom widgets**,
+action results appear in the widget details.
 
 Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
@@ -61,13 +66,15 @@ Choose the click action separately. **Save as template** saves the style, source
 actions together for reuse.
 
 Set an icon, a `#RRGGBB` accent, density, preferred width, surface, or status presentation.
-The appearance editor shows a local sample as you edit. **Run test** evaluates live data.
+The appearance editor shows a local sample as you edit. **Preview widget** evaluates live data.
 A preferred width is measured in logical pixels and can shrink with the bottom bar. The accent
 styles borders and controls.
 Status presentation applies to standalone LEDs and Status elements. They use the theme's
 status colors and keep their text available to assistive technology in light-only mode.
 
-Use **Elements** in the widget editor to build an ordered row from these parts.
+Use **Elements** in the widget editor to build an ordered row. Add the type you need,
+then use **Previous element** and **Next element** to move through the row. The browser also
+offers **Show all elements** for editing several elements from one view.
 
 | Element | What it shows |
 | --- | --- |
@@ -77,12 +84,15 @@ Use **Elements** in the widget editor to build an ordered row from these parts.
 | Progress | A source value against a positive maximum |
 | Button | A named action you can run directly |
 
-When the row needs more space than the bottom bar has, open the widget to see its elements
-and run its actions in **Custom widgets**. Templates store the row in `display.elements`.
+When the row needs more space than the bottom bar has, choose a compact widget shortcut or
+**More widgets** to see its elements and run its actions in **Custom widgets**. Templates store
+the row in `display.elements`.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
 The **Advanced** editor accepts the full widget definition, including multiple
-sources, highlight rules, icons, and actions. Set `display.style` to `badge`, `button`,
+sources, highlight rules, icons, and actions. In the browser, choose **Edit full definition**
+to work in one JSON document. Choose **Apply draft** to bring JSON changes into the widget
+editor, then save the widget. Set `display.style` to `badge`, `button`,
 or `led` and `display.primary_action` to a named action ID. Set `run_in_runner` on a
 command action to run its arguments in a terminal.
 
@@ -108,7 +118,7 @@ setup and future updates to teammates. Preview an import before applying it. Rep
 updates retain local changes and offer a choice when the same field changed on
 both sides. Live terminals stay open.
 
-The CLI and desktop save workbench changes through the daemon. Reopening the UI
+The CLI, desktop, and browser save workbench changes through the daemon. Reopening the UI
 or restarting the daemon restores settings for saved workspace registrations.
 Explicitly closing a workspace removes the registration. Export its configuration
 first if you want to use it after registering that directory again. Save the
@@ -232,6 +242,7 @@ statuses = ["build", "test"]
 
 Publish to a row using the provider ID and status key joined by a dot. Clearing a result returns
 that row to **No report**. A plain external badge can still be published without a declaration.
+Open **Workspace details** in the rail to see the workspace’s reported checks.
 
 ```sh
 daedalus-ctl status publish --source ci.build --dir . --level ok --label "Passed"

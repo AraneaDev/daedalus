@@ -1,32 +1,56 @@
 use crate::{
     assignments::Assignment, widget_editor::WidgetEditor, workspace_widgets::WorkspaceWidgets,
 };
+use crate::{state::AgentPreset, theme::ThemePreference};
 use daedalus_proto::workbench::{
     WidgetDensity, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
-use daedalus_proto::{PaneId, ProjectSetupBaseline, WorkspaceId};
+use daedalus_proto::{
+    AgentState, PaneId, PaneRole, ProjectSetupBaseline, StatusLevel, WorkspaceId,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+mod argument_text;
+pub use argument_text::argument_line_ranges;
+pub(crate) use argument_text::{
+    ARGUMENT_FIELD_HEIGHT, ARGUMENT_LINE_HEIGHT, DEFINITION_CAPTION_HEIGHT,
+};
 mod assignments;
+pub use assignments::PresetExecutable;
+mod choices;
 mod custom;
 mod diagnostics;
+mod preset_launch;
+pub use diagnostics::DiagnosticSection;
 mod layout;
-pub use layout::SettingsLayout;
+pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
 mod pane_widgets;
+pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
+mod preferences;
+mod workspace;
+pub use preferences::ProfilePreferences;
 
 #[derive(Debug)]
 pub enum SettingsAction {
     None,
     Cancel,
     Save(Vec<Assignment>),
-    Launch(Vec<Assignment>, String),
+    Launch(Vec<Assignment>, Vec<String>),
+    RetryPresetLaunch,
     SaveWidgets(WorkspaceWidgets),
+    SaveWorkspace,
+    ReloadWorkspace,
     InspectWidget(usize),
     OpenAgents,
     RefreshDiagnostics,
     CopyDiagnostics,
     ForwardRunnerFailure(WorkspaceId, PaneId),
     NextTheme,
+    SetPreferenceTheme(ThemePreference),
+    SetPreferenceAgent(AgentPreset),
+    SetPreferenceFont(f32),
+    SetSidebarPanelDefault(crate::sidebar_content::SidebarPanel, bool),
+    ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {
         operation: crate::bridge::WorkbenchOperation,
         request: Box<daedalus_proto::ClientMessage>,
@@ -41,6 +65,19 @@ pub(crate) enum OutputRow<'a> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Control {
+    WorkspacePage,
+    WorkspaceName,
+    WorkspaceSplit,
+    WorkspaceSplitWidth,
+    WorkspaceLoadCurrent,
+    PreferencesPage,
+    PreferenceTheme,
+    ChoosePreferenceTheme(ThemePreference),
+    PreferenceAgent,
+    ChoosePreferenceAgent(AgentPreset),
+    PreferenceFont,
+    ApplyPreferenceFont,
+    PreferenceSidebarPanel(crate::sidebar_content::SidebarPanel),
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
@@ -49,17 +86,30 @@ pub enum Control {
     DiagnosticRefresh,
     DiagnosticCopy,
     DiagnosticTheme,
+    DiagnosticHeading(usize),
     DiagnosticLine(usize),
     DiagnosticPrev,
     DiagnosticNext,
     StatusPage,
+    StatusBack,
+    StatusExternalHeading,
+    StatusAgentHeading,
+    StatusSourcesHeading,
+    StatusNoAgents,
+    StatusSourcesEmpty,
+    StatusAgentPane,
+    ChooseStatusAgent(usize),
+    ClearListedStatus(usize),
+    ClearAllStatusSources,
     StatusSource,
     StatusLabel,
     StatusDetail,
     StatusLevelChoice,
+    ChooseStatusLevel(StatusLevel),
     PublishStatus,
     ClearStatus,
     AgentStateChoice,
+    ChooseAgentState(AgentState),
     SetAgentStatus,
     SelectAssignment(usize),
     SelectWidget(usize),
@@ -128,6 +178,7 @@ pub enum Control {
     CustomDiscardDefinition,
     CustomDefinition,
     CustomApplyDefinition,
+    CustomReloadDefinition,
     CustomSave,
     CustomSaveTemplate,
     CustomPath,
@@ -142,12 +193,18 @@ pub enum Control {
     CustomResolveIncoming,
     ServiceWidget,
     RunnerWidget,
+    PaneWidgetVisibility(PaneRole),
+    ChoosePaneWidgetVisibility(PaneRole, Option<bool>),
     ServicePreset,
     ServiceLabel,
     RunnerPreset,
+    ChoosePaneWidgetPreset(PaneRole, PaneWidgetPreset),
+    CustomPaneWidgetPreset(PaneRole),
     RunnerLabel,
     RunnerDuration,
+    ChooseRunnerDuration(Option<bool>),
     RunnerWarnings,
+    ChooseRunnerWarnings(Option<bool>),
     CargoTestShortcut,
     CargoCheckShortcut,
     Prev,
@@ -160,12 +217,21 @@ pub enum Control {
     #[default]
     Name,
     Role,
+    ChooseRole(PaneRole),
+    LaunchAfterSaving,
+    PresetLaunchFailure(usize),
+    PreviousLaunchFailures,
+    NextLaunchFailures,
+    RetryPresetLaunch,
     Executable,
+    ExecutablePreset,
+    ChooseExecutablePreset(PresetExecutable),
     Argument(usize),
     DropArgument(usize),
     AddArgument,
     PreviousArguments,
     NextArguments,
+    CloseSettings,
     Cancel,
     Save,
     Launch,
@@ -178,7 +244,13 @@ impl Control {
     pub fn is_settings_navigation(self) -> bool {
         matches!(
             self,
-            AssignmentsPage | WidgetsPage | CustomWidgetsPage | AgentDispatch | DiagnosticsPage
+            WorkspacePage
+                | PreferencesPage
+                | AssignmentsPage
+                | WidgetsPage
+                | CustomWidgetsPage
+                | AgentDispatch
+                | DiagnosticsPage
         ) || self.is_widget_editor_navigation()
     }
 
@@ -192,16 +264,38 @@ impl Control {
     pub(crate) fn primary(self) -> bool {
         matches!(
             self,
-            Save | CustomSave | CustomApplyImport | CustomApplyDefinition | ForwardOutput
+            Save | CustomSave
+                | CustomApplyImport
+                | CustomApplyDefinition
+                | ForwardOutput
+                | ApplyPreferenceFont
         )
     }
+    pub fn status_heading(self) -> Option<&'static str> {
+        match self {
+            Self::StatusExternalHeading => Some("External status"),
+            Self::StatusAgentHeading => Some("Agent state"),
+            Self::StatusSourcesHeading => Some("External statuses"),
+            _ => None,
+        }
+    }
+
+    pub fn is_multiline_field(self) -> bool {
+        matches!(self, Self::Argument(_) | Self::CustomDefinition)
+    }
+
     pub fn field_label(self) -> Option<String> {
         Some(match self {
+            WorkspaceName => "Workspace name".into(),
+            WorkspaceSplitWidth => "Agent column width (%)".into(),
+            PreferenceFont => "Terminal font size".into(),
             Name => "Name".into(),
             Executable => "Executable".into(),
             Argument(i) => format!("Argument {}", i + 1),
             ServiceLabel => "Service label".into(),
             RunnerLabel => "Runner label".into(),
+            CustomPaneWidgetPreset(PaneRole::Service) => "Service custom preset".into(),
+            CustomPaneWidgetPreset(PaneRole::Runner) => "Runner custom preset".into(),
             CustomName => "Widget name".into(),
             CustomExecutable => "Executable".into(),
             CustomArguments => "Arguments (JSON)".into(),
@@ -221,9 +315,9 @@ impl Control {
             CustomPath => "TOML file path".into(),
             CustomRoot => "New workspace folder (optional, on daemon host)".into(),
             CustomDefinition => "Widget definition (JSON)".into(),
-            StatusSource => "Status source".into(),
-            StatusLabel => "Status label".into(),
-            StatusDetail => "Detail (optional)".into(),
+            StatusSource => "Source".into(),
+            StatusLabel => "Label".into(),
+            StatusDetail => "Detail".into(),
             _ => return None,
         })
     }
@@ -231,6 +325,8 @@ impl Control {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Page {
+    Workspace,
+    Preferences,
     #[default]
     Assignments,
     PaneWidgets,
@@ -245,7 +341,7 @@ static NEXT_SAVE_REQUEST: AtomicU64 = AtomicU64::new(1);
 struct PendingSave {
     request_id: u64,
     workspace_id: WorkspaceId,
-    launch: Option<Assignment>,
+    launch: Vec<Assignment>,
     assignments: Vec<Assignment>,
 }
 
@@ -254,17 +350,26 @@ pub struct SettingsDialog {
     pub open: bool,
     standalone_output: Option<&'static str>,
     output_runner: Option<PaneId>,
+    pub output_opener: Option<crate::state::OutputOpener>,
     pub error: Option<String>,
     pending_save: Option<PendingSave>,
+    preset_launch: preset_launch::PresetLaunch,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
+    workspace_draft: workspace::WorkspaceDraft,
+    pub profile_preferences: ProfilePreferences,
+    local_preferences_only: bool,
+    pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
+    open_picker: Option<Control>,
     pub custom_supported: bool,
     pub custom: WidgetEditor,
     pub diagnostics: diagnostics::Diagnostics,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
+    custom_pane_presets: std::collections::HashMap<PaneRole, pane_widgets::CustomPresetDraft>,
     pub widget_workspace: Option<WorkspaceId>,
     pub setup_baseline: ProjectSetupBaseline,
+    initial_preset_defaults: Vec<Assignment>,
     pub widgets_saved: bool,
     automatic_service_widget: bool,
     automatic_runner_widget: bool,
@@ -274,6 +379,7 @@ pub struct SettingsDialog {
     pub invalid_field: Option<Control>,
     revision: u64,
     first_row: usize,
+    definition_scroll_line: Option<usize>,
     select_all: bool,
     // Byte offset from the end keeps the caret at the end when switching fields.
     from_end: usize,
@@ -281,7 +387,10 @@ pub struct SettingsDialog {
 
 impl SettingsDialog {
     pub fn is_saving(&self) -> bool {
-        self.pending_save.is_some() || self.pending_pane_widgets.is_some()
+        self.pending_save.is_some()
+            || self.pending_pane_widgets.is_some()
+            || self.workspace_draft.pending.is_some()
+            || self.preset_launch.pending.is_some()
     }
 
     pub fn start_pane_widget_save(&mut self, workspace_id: WorkspaceId) -> u64 {
@@ -312,7 +421,7 @@ impl SettingsDialog {
     pub fn start_save(
         &mut self,
         workspace_id: WorkspaceId,
-        launch: Option<Assignment>,
+        launch: Vec<Assignment>,
         assignments: Vec<Assignment>,
     ) -> u64 {
         let request_id = NEXT_SAVE_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -331,16 +440,29 @@ impl SettingsDialog {
         workspace_id: WorkspaceId,
         request_id: u64,
         saved: bool,
-    ) -> Option<Option<Assignment>> {
+    ) -> Option<Vec<Assignment>> {
         let pending = self.pending_save.as_ref()?;
         if pending.workspace_id != workspace_id || pending.request_id != request_id {
             return None;
         }
         let pending = self.pending_save.take()?;
         if saved {
-            self.setup_baseline.assignments = Some(pending.assignments);
+            self.adopt_saved_assignments(pending.assignments, !pending.launch.is_empty());
         }
         Some(pending.launch)
+    }
+
+    pub fn adopt_saved_assignments(&mut self, assignments: Vec<Assignment>, launching: bool) {
+        let previous = self
+            .setup_baseline
+            .assignments
+            .as_deref()
+            .unwrap_or(&self.initial_preset_defaults);
+        if launching || previous != assignments.as_slice() {
+            self.clear_launch_marks();
+        }
+        self.setup_baseline.assignments = Some(assignments);
+        self.initial_preset_defaults.clear();
     }
 
     pub fn fail_pending_save(&mut self, message: String) {
@@ -378,12 +500,33 @@ impl SettingsDialog {
                 CustomAdvanced,
             ]);
         }
-        let mut pages = vec![AssignmentsPage, WidgetsPage];
+        if self.local_preferences_only {
+            return self.preference_rows(vec![PreferencesPage]);
+        }
+        let mut pages = Vec::new();
+        if self.custom_supported {
+            pages.push(WorkspacePage);
+        }
+        pages.extend([AssignmentsPage, WidgetsPage]);
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
-        pages.extend([DiagnosticsPage, AgentDispatch]);
+        pages.extend([DiagnosticsPage, PreferencesPage, AgentDispatch]);
         match self.page {
+            Page::Preferences => self.preference_rows(pages),
+            Page::Workspace => {
+                let mut actions = vec![Cancel, Save];
+                if self.workspace_draft.conflict {
+                    actions.insert(0, WorkspaceLoadCurrent);
+                }
+                vec![
+                    pages,
+                    vec![WorkspaceName],
+                    vec![WorkspaceSplit],
+                    vec![WorkspaceSplitWidth],
+                    actions,
+                ]
+            }
             Page::Assignments => self.assignment_rows(pages),
             Page::PaneWidgets => self.pane_widget_rows(pages),
             Page::CustomWidgets => self.custom_rows(pages),
@@ -394,6 +537,18 @@ impl SettingsDialog {
 
     pub(crate) fn is_pane_widgets_page(&self) -> bool {
         self.page == Page::PaneWidgets
+    }
+
+    pub(crate) fn is_workspace_page(&self) -> bool {
+        self.page == Page::Workspace
+    }
+
+    pub fn is_assignments_page(&self) -> bool {
+        self.page == Page::Assignments
+    }
+
+    pub fn is_status_page(&self) -> bool {
+        self.page == Page::Status
     }
 
     pub fn is_diagnostics_page(&self) -> bool {
@@ -409,11 +564,18 @@ impl SettingsDialog {
     }
 
     pub fn is_read_only_text(&self, control: Control) -> bool {
-        matches!(control, DiagnosticLine(_))
+        matches!(
+            control,
+            DiagnosticHeading(_)
+                | DiagnosticLine(_)
+                | StatusNoAgents
+                | StatusSourcesEmpty
+                | PresetLaunchFailure(_)
+        ) || control.status_heading().is_some()
             || self.is_import_review_text(control)
             || (self.is_custom_page()
                 && self.custom.showing_details
-                && matches!(control, CustomDetail(index) if self.is_standalone_output() || self.is_composed_detail(index)))
+                && matches!(control, CustomDetail(index) if self.output_row(index).is_some() || self.is_composed_detail(index)))
     }
 
     pub fn open_custom_page(&mut self) {
@@ -421,14 +583,38 @@ impl SettingsDialog {
     }
 
     pub fn control_order(&self) -> impl Iterator<Item = Control> + use<> {
-        self.rows().into_iter().flatten()
+        self.has_header_close()
+            .then_some(CloseSettings)
+            .into_iter()
+            .chain(self.rows().into_iter().flatten())
+    }
+
+    pub(crate) fn has_header_close(&self) -> bool {
+        !self.is_standalone_output() && self.widget_editor_page().is_none()
     }
 
     pub fn begin(&mut self, entries: Vec<Assignment>) {
+        self.begin_with_setup_baseline(entries, ProjectSetupBaseline::default());
+    }
+
+    pub fn begin_with_setup_baseline(
+        &mut self,
+        entries: Vec<Assignment>,
+        setup_baseline: ProjectSetupBaseline,
+    ) {
+        self.detach_status_feedback();
+        let initial_preset_defaults = if setup_baseline.assignments.is_none() {
+            entries.clone()
+        } else {
+            Vec::new()
+        };
         *self = Self {
             open: true,
             revision: self.revision.wrapping_add(1),
             assignments: assignments::AssignmentPage::new(entries),
+            setup_baseline,
+            initial_preset_defaults,
+            pending_status: self.pending_status.take(),
             ..Default::default()
         };
         if self.assignments.is_empty() {
@@ -437,6 +623,9 @@ impl SettingsDialog {
     }
 
     pub fn label(&self, c: Control) -> String {
+        if let Some(label) = self.preference_label(c) {
+            return label;
+        }
         if c == ForwardOutput {
             return "Forward failure".into();
         }
@@ -459,9 +648,18 @@ impl SettingsDialog {
             return label;
         }
         match c {
+            WorkspacePage => "Workspace".into(),
+            WorkspaceName | WorkspaceSplitWidth => format!(
+                "{}   {}",
+                c.field_label().unwrap_or_default(),
+                self.value(c).unwrap_or_default()
+            ),
+            WorkspaceSplit => "Split terminal view".into(),
+            WorkspaceLoadCurrent => "Load current settings".into(),
             AssignmentsPage => "Launch presets".into(),
             WidgetsPage => "Pane widgets".into(),
-            AgentDispatch => "Agent dispatch".into(),
+            AgentDispatch => "Agent Board".into(),
+            CloseSettings => "Close".into(),
             Cancel => "Cancel".into(),
             Save => "Save".into(),
             _ => String::new(),
@@ -473,11 +671,16 @@ impl SettingsDialog {
         if self.select_all && self.focus.field_label().is_some() {
             description.push_str(" All text selected.");
         }
-        if self.is_saving() {
-            description.push_str(" Saving workspace settings.");
-        } else if let Some(error) = &self.error {
+        let feedback =
+            if self.is_saving() || self.error.is_some() || self.widget_recovery_hint().is_some() {
+                Some(self.hint())
+            } else {
+                self.widget_save_feedback()
+                    .or_else(|| self.preset_launch_feedback().map(|(message, _)| message))
+            };
+        if let Some(message) = feedback {
             description.push(' ');
-            description.push_str(error);
+            description.push_str(message);
         }
         description
     }
@@ -497,10 +700,23 @@ impl SettingsDialog {
     }
 
     pub(crate) fn hint(&self) -> &str {
-        if self.is_saving() {
+        if self.preset_launch.pending.is_some() {
+            "Starting terminals…"
+        } else if self.is_saving() {
             "Saving workspace settings…"
-        } else if let Some(error) = &self.error {
+        } else if let Some(error) = self
+            .error
+            .as_deref()
+            .or_else(|| self.widget_recovery_hint())
+        {
             error
+        } else if let Some((message, _)) = self.status_feedback().or_else(|| {
+            self.preset_launch_feedback()
+                .filter(|(_, failed)| *failed || !self.select_all || !self.field_has_text())
+        }) {
+            message
+        } else if let Some(message) = self.widget_save_feedback() {
+            message
         } else if self.is_custom_page() && self.custom.is_reviewing_import() {
             "Reviewing workspace configuration…"
         } else if self.is_custom_page()
@@ -516,7 +732,7 @@ impl SettingsDialog {
         } else if self.is_pane_widgets_page() && self.widgets_saved {
             "Widget settings saved"
         } else {
-            ""
+            self.workspace_settings_feedback().unwrap_or_default()
         }
     }
 
@@ -525,7 +741,7 @@ impl SettingsDialog {
             .is_some_and(|value| !value.is_empty())
     }
 
-    pub(crate) fn position_label(&self) -> String {
+    pub fn position_label(&self) -> String {
         if self.is_custom_page() && (self.custom.sharing || self.is_standalone_output()) {
             let pages = self.detail_line_count().div_ceil(self.detail_page_size());
             if pages > 1 {
@@ -539,7 +755,7 @@ impl SettingsDialog {
             && !draft.elements.is_empty()
         {
             format!("{} of {}", index + 1, draft.elements.len())
-        } else if self.is_pane_widgets_page() || self.is_custom_page() {
+        } else if self.page != Page::Assignments {
             String::new()
         } else if self.assignments.is_empty() {
             "No assignments".into()
@@ -596,6 +812,10 @@ impl SettingsDialog {
             }
         } else if self.is_pane_widgets_page() {
             "Pane widgets".into()
+        } else if self.is_workspace_page() {
+            "Workspace".into()
+        } else if self.is_preferences_page() {
+            "Preferences".into()
         } else {
             "Launch presets".into()
         }
@@ -660,6 +880,34 @@ impl SettingsDialog {
         self.focus = Cancel;
     }
 
+    pub(crate) fn is_runner_output(&self) -> bool {
+        self.output_runner.is_some()
+    }
+
+    pub(crate) fn runner_output_source(&self) -> Option<(WorkspaceId, PaneId)> {
+        Some((self.widget_workspace?, self.output_runner?))
+    }
+
+    pub(crate) fn widget_output_level(&self) -> Option<daedalus_proto::StatusLevel> {
+        if self.is_standalone_output() && !self.is_runner_output() {
+            self.custom.preview.as_ref().map(|result| result.level)
+        } else {
+            None
+        }
+    }
+
+    pub fn inline_widget_output(&self) -> Option<&daedalus_proto::workbench::WidgetResult> {
+        if self.is_custom_page()
+            && self.custom.showing_details
+            && self.custom.action_output
+            && !self.is_standalone_output()
+        {
+            self.custom.preview.as_ref()
+        } else {
+            None
+        }
+    }
+
     pub fn open_runner_failure(
         &mut self,
         workspace: WorkspaceId,
@@ -703,7 +951,7 @@ impl SettingsDialog {
     pub fn guidance(&self) -> [&'static str; 2] {
         if self.is_standalone_output() {
             return if self.custom.action_output {
-                ["", ""]
+                ["Scroll with arrow or page keys.", ""]
             } else {
                 [
                     "The widget changed. Run the action again for current output.",
@@ -712,9 +960,22 @@ impl SettingsDialog {
             };
         }
         match self.page {
+            Page::Preferences if self.profile_preferences.agent_override.is_some() => [
+                "This session uses the --agent override.",
+                "The saved default applies on a future launch.",
+            ],
+            Page::Preferences => ["", ""],
+            Page::Workspace => ["", ""],
+            Page::Assignments if self.assignments.is_empty() => {
+                ["Add a command or agent preset.", ""]
+            }
             Page::Assignments => [
-                "Save commands for this workspace.",
-                "Save & launch starts this preset.",
+                "Save & launch starts marked presets,",
+                "or the open preset if none are marked.",
+            ],
+            Page::PaneWidgets if self.cargo_shortcuts_available => [
+                "Shortcuts appear in Cargo workspaces.",
+                "Save to apply. Defaults inherit.",
             ],
             Page::PaneWidgets => [
                 "Set Service and Runner pane badges.",
@@ -726,7 +987,7 @@ impl SettingsDialog {
             ],
             Page::Status => [
                 "Workspace status appears in navigation.",
-                "Agent status targets the current Agent pane.",
+                "Agent status updates the selected Agent terminal.",
             ],
             Page::CustomWidgets if self.custom.sharing => [
                 "Import or export this workspace.",
@@ -765,6 +1026,9 @@ impl SettingsDialog {
         if self.is_saving() {
             return false;
         }
+        if c == CloseSettings {
+            return self.has_header_close();
+        }
         if self.is_standalone_output() {
             if c == ForwardOutput {
                 return self.output_runner.is_some();
@@ -774,7 +1038,30 @@ impl SettingsDialog {
             }
         }
         if c.is_settings_navigation() {
-            return c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
+            return (c != WorkspacePage || self.custom_supported)
+                && (!self.local_preferences_only || c == PreferencesPage)
+                && c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
+        }
+        if self.is_preferences_page() {
+            return match c {
+                PreferenceTheme | PreferenceAgent | PreferenceFont | ApplyPreferenceFont => true,
+                PreferenceSidebarPanel(_) => true,
+                ChoosePreferenceTheme(_) | ChoosePreferenceAgent(_) => {
+                    self.picker_trigger() == c.picker()
+                }
+                _ => false,
+            };
+        }
+        if self.is_workspace_page() {
+            return match c {
+                WorkspaceLoadCurrent => self.workspace_draft.conflict,
+                WorkspaceName | WorkspaceSplit | WorkspaceSplitWidth => {
+                    self.workspace_draft.ready()
+                }
+                Save => self.workspace_draft.ready() && !self.workspace_draft.conflict,
+                Cancel => true,
+                _ => false,
+            };
         }
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_enabled(c);
@@ -794,6 +1081,17 @@ impl SettingsDialog {
             return None;
         }
         match self.page {
+            Page::Preferences => {
+                (self.focus == PreferenceFont).then_some(&mut self.profile_preferences.font_size)
+            }
+            Page::Workspace => {
+                self.workspace_draft.saved = false;
+                match self.focus {
+                    WorkspaceName => Some(&mut self.workspace_draft.name),
+                    WorkspaceSplitWidth => Some(&mut self.workspace_draft.width),
+                    _ => None,
+                }
+            }
             Page::Assignments => self.assignment_field(),
             Page::PaneWidgets => self.pane_widget_field(),
             Page::CustomWidgets => self.custom_field(),
@@ -802,6 +1100,9 @@ impl SettingsDialog {
     }
 
     pub fn insert_text(&mut self, text: &str) {
+        if self.focus == CustomDefinition {
+            self.definition_scroll_line = None;
+        }
         let replace = self.select_all;
         let from_end = self.from_end;
         if let Some(field) = self.field() {
@@ -813,6 +1114,9 @@ impl SettingsDialog {
             self.from_end = field.len() - caret - text.len();
             self.select_all = false;
             self.error = None;
+            if self.is_assignments_page() {
+                self.clear_preset_launch_success();
+            }
         }
     }
 
@@ -837,6 +1141,16 @@ impl SettingsDialog {
     }
 
     pub fn value(&self, control: Control) -> Option<&str> {
+        if self.is_preferences_page() {
+            return (control == PreferenceFont).then_some(&self.profile_preferences.font_size);
+        }
+        if self.is_workspace_page() {
+            return match control {
+                WorkspaceName => Some(&self.workspace_draft.name),
+                WorkspaceSplitWidth => Some(&self.workspace_draft.width),
+                _ => None,
+            };
+        }
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_value(control);
         }
@@ -864,6 +1178,7 @@ impl SettingsDialog {
 
     pub fn set_focus(&mut self, control: Control) {
         if self.enabled(control) && self.focus != control {
+            self.dismiss_picker_outside(control);
             self.focus = control;
             self.from_end = 0;
             self.select_all = control.field_label().is_some();
@@ -871,9 +1186,12 @@ impl SettingsDialog {
     }
 
     pub fn set_value(&mut self, control: Control, value: &str) {
+        let multiline = control.is_multiline_field();
         if self.enabled(control)
             && self.value(control).is_some()
-            && !value.chars().any(char::is_control)
+            && !value
+                .chars()
+                .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\r' | '\n' | '\t')))
         {
             self.set_focus(control);
             self.select_all = true;
@@ -891,6 +1209,9 @@ impl SettingsDialog {
         let previous_dialog_page = self.page;
         let previous_editor_page = self.widget_editor_page();
         let action = self.apply_control(control);
+        if previous_dialog_page == Page::Status && self.page != Page::Status {
+            self.detach_status_feedback();
+        }
         if previous_dialog_page != self.page
             || previous_editor_page != self.widget_editor_page()
             || (self.is_standalone_output()
@@ -910,7 +1231,12 @@ impl SettingsDialog {
             || self.is_custom_page()
             || matches!(
                 control,
-                AddArgument | DropArgument(_) | ServiceWidget | RunnerWidget
+                AddArgument
+                    | DropArgument(_)
+                    | ServiceWidget
+                    | RunnerWidget
+                    | PreviousLaunchFailures
+                    | NextLaunchFailures
             )
         {
             // Ignore queued platform actions addressed to a previous set of rows.
@@ -920,6 +1246,10 @@ impl SettingsDialog {
     }
 
     fn apply_control(&mut self, c: Control) -> SettingsAction {
+        if c == CustomBack && self.guard_definition_exit() {
+            return SettingsAction::None;
+        }
+        self.dismiss_picker_outside(c);
         self.focus = c;
         self.from_end = 0;
         self.select_all = false;
@@ -929,6 +1259,8 @@ impl SettingsDialog {
             return self.select_widget_editor_page(c);
         }
         match c {
+            WorkspacePage => self.page = Page::Workspace,
+            PreferencesPage => self.page = Page::Preferences,
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
@@ -937,8 +1269,17 @@ impl SettingsDialog {
                 self.page = Page::Diagnostics;
                 return SettingsAction::RefreshDiagnostics;
             }
-            StatusPage => self.page = Page::Status,
-            Cancel => return SettingsAction::Cancel,
+            StatusPage => {
+                self.detach_status_feedback();
+                self.page = Page::Status;
+                self.focus = StatusSource;
+            }
+            StatusBack => {
+                self.page = Page::Diagnostics;
+                self.focus = StatusPage;
+                return SettingsAction::RefreshDiagnostics;
+            }
+            CloseSettings | Cancel => return SettingsAction::Cancel,
             ForwardOutput => {
                 return match (self.widget_workspace, self.output_runner) {
                     (Some(workspace), Some(runner)) => {
@@ -949,6 +1290,17 @@ impl SettingsDialog {
             }
             _ => {
                 return match self.page {
+                    Page::Preferences => self.preference_control(c),
+                    Page::Workspace => match c {
+                        WorkspaceSplit => {
+                            self.workspace_draft.split = !self.workspace_draft.split;
+                            self.workspace_draft.saved = false;
+                            SettingsAction::None
+                        }
+                        WorkspaceLoadCurrent => SettingsAction::ReloadWorkspace,
+                        Save => SettingsAction::SaveWorkspace,
+                        _ => SettingsAction::None,
+                    },
                     Page::Assignments => self.apply_assignment_control(c),
                     Page::PaneWidgets => self.apply_pane_widget_control(c),
                     Page::CustomWidgets => self.apply_custom_control(c),
@@ -959,11 +1311,13 @@ impl SettingsDialog {
         SettingsAction::None
     }
 
-    fn page_control(&self) -> Control {
+    pub(crate) fn page_control(&self) -> Control {
         if let Some(page) = self.widget_editor_page() {
             return page;
         }
         match self.page {
+            Page::Preferences => PreferencesPage,
+            Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
             Page::CustomWidgets => CustomWidgetsPage,
@@ -983,9 +1337,12 @@ impl SettingsDialog {
         self.first_row = layout.first_row;
         layout
             .controls
-            .into_iter()
+            .iter()
+            .chain(&layout.field_captions)
             .find(|(_, r)| r.contains(x, y))
-            .map_or(SettingsAction::None, |(c, _)| self.activate(c))
+            .map(|(control, _)| *control)
+            .or_else(|| self.picker_trigger())
+            .map_or(SettingsAction::None, |control| self.activate(control))
     }
 
     pub fn key(&mut self, key: &Key, mods: ModifiersState) -> SettingsAction {
@@ -993,8 +1350,43 @@ impl SettingsDialog {
             return SettingsAction::None;
         }
         match key {
-            Key::Named(NamedKey::Escape) => return SettingsAction::Cancel,
+            Key::Named(NamedKey::Escape) => {
+                if let Some(trigger) = self.picker_trigger() {
+                    return self.activate(trigger);
+                }
+                if self.guard_definition_exit() {
+                    return SettingsAction::None;
+                }
+                return SettingsAction::Cancel;
+            }
+            Key::Named(NamedKey::Enter) if self.focus.is_multiline_field() => {
+                self.insert_text("\n");
+            }
+            Key::Named(NamedKey::Enter)
+                if self.is_workspace_page()
+                    && matches!(self.focus, WorkspaceName | WorkspaceSplitWidth) =>
+            {
+                return self.activate(Save);
+            }
+            Key::Named(NamedKey::Enter)
+                if self.is_preferences_page() && self.focus == PreferenceFont =>
+            {
+                return self.activate(ApplyPreferenceFont);
+            }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
+            Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
+                if self.picker_trigger().is_some() =>
+            {
+                self.focus_picker_option(*direction == NamedKey::ArrowDown);
+            }
+            Key::Named(
+                direction @ (NamedKey::ArrowDown
+                | NamedKey::ArrowUp
+                | NamedKey::Home
+                | NamedKey::End),
+            ) if self.focus.is_multiline_field() && !mods.control_key() && !mods.super_key() => {
+                self.move_multiline_caret(*direction);
+            }
             Key::Named(NamedKey::Tab) => {
                 let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
                 let i = enabled.iter().position(|&c| c == self.focus).unwrap_or(0);
@@ -1003,8 +1395,22 @@ impl SettingsDialog {
                 } else {
                     1
                 }) % enabled.len()];
+                self.dismiss_picker_outside(self.focus);
                 self.select_all = self.focus.field_label().is_some();
                 self.from_end = 0;
+            }
+            Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
+                if self.focus == CustomDefinition =>
+            {
+                self.move_multiline_caret(*direction);
+            }
+            Key::Named(direction @ (NamedKey::ArrowLeft | NamedKey::ArrowRight))
+                if self.is_pane_widgets_page()
+                    && matches!(self.focus, RunnerDuration | RunnerWarnings)
+                    && self.picker_trigger().is_none()
+                    && mods.is_empty() =>
+            {
+                self.step_runner_detail(*direction == NamedKey::ArrowRight);
             }
             Key::Named(
                 key @ (NamedKey::ArrowLeft
@@ -1016,13 +1422,25 @@ impl SettingsDialog {
             ) => {
                 let from_end = self.from_end;
                 let all = self.select_all;
+                let multiline = self.focus.is_multiline_field();
+                if self.focus == CustomDefinition {
+                    self.definition_scroll_line = None;
+                }
                 if let Some(field) = self.field() {
                     let caret = field.len() - from_end;
-                    let prev = field[..caret]
-                        .char_indices()
-                        .next_back()
-                        .map_or(0, |(i, _)| i);
-                    let next = caret + field[caret..].chars().next().map_or(0, char::len_utf8);
+                    let prev = if multiline && field[..caret].ends_with("\r\n") {
+                        caret - 2
+                    } else {
+                        field[..caret]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(i, _)| i)
+                    };
+                    let next = if multiline && field[caret..].starts_with("\r\n") {
+                        caret + 2
+                    } else {
+                        caret + field[caret..].chars().next().map_or(0, char::len_utf8)
+                    };
                     let new_caret = match key {
                         NamedKey::ArrowLeft if all => 0,
                         NamedKey::ArrowRight if all => field.len(),
@@ -1044,6 +1462,11 @@ impl SettingsDialog {
                         }
                     };
                     self.from_end = field.len() - new_caret;
+                    if matches!(key, NamedKey::Delete | NamedKey::Backspace)
+                        && self.is_assignments_page()
+                    {
+                        self.clear_preset_launch_success();
+                    }
                 }
                 self.select_all = false;
             }
@@ -1056,6 +1479,7 @@ impl SettingsDialog {
                     "a" => self.select_all = true,
                     "s" => {
                         let save = match self.page {
+                            Page::Preferences => ApplyPreferenceFont,
                             Page::CustomWidgets if self.custom.advanced => CustomApplyDefinition,
                             Page::CustomWidgets if self.custom.draft.is_some() => CustomSave,
                             Page::CustomWidgets => return SettingsAction::None,
@@ -1155,6 +1579,137 @@ mod tests {
     }
 
     #[test]
+    fn advanced_widget_definition_edits_multiple_lines_and_returns_to_invalid_json() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        dialog.activate(CustomNew);
+        dialog.activate(CustomAdvanced);
+        assert!(dialog.value(CustomDefinition).unwrap().starts_with("{\n"));
+        let layout = dialog.layout(dialog.modal_rect(940., 710., 1.), 1.);
+        let panel = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == CustomDefinition)
+            .unwrap()
+            .1;
+        assert!(panel.height >= 240.);
+        assert!(panel.bottom() < layout.hint.y);
+        dialog.activate(CustomAppearance);
+        assert!(
+            dialog.page_selected(CustomAppearance),
+            "unchanged JSON should allow switching"
+        );
+        dialog.activate(CustomAdvanced);
+
+        dialog.set_value(
+            CustomDefinition,
+            "{\r\n  \"display\": {\n    \"icon\": \"二\"\n  }\n}",
+        );
+        let raw = dialog.value(CustomDefinition).unwrap().to_owned();
+        assert!(raw.contains("\r\n"));
+        let key = |dialog: &mut SettingsDialog, key, mods| dialog.key(&Key::Named(key), mods);
+        key(&mut dialog, NamedKey::Home, ModifiersState::CONTROL);
+        key(&mut dialog, NamedKey::ArrowDown, ModifiersState::empty());
+        assert_eq!(dialog.selection(CustomDefinition), 3..3);
+        key(&mut dialog, NamedKey::End, ModifiersState::empty());
+        key(&mut dialog, NamedKey::Enter, ModifiersState::empty());
+        assert!(
+            dialog
+                .value(CustomDefinition)
+                .unwrap()
+                .contains("{\n\n    \"icon\"")
+        );
+        let lines = (1..=28)
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        dialog.set_value(CustomDefinition, &lines);
+        key(&mut dialog, NamedKey::Home, ModifiersState::CONTROL);
+        let before_scroll = dialog.selection(CustomDefinition);
+        dialog.scroll_at(-4, 940., 710., 1.);
+        assert_eq!(dialog.selection(CustomDefinition), before_scroll);
+        assert!(
+            dialog.multiline_display_lines(CustomDefinition, 60, panel.height)[0]
+                .contains("line 5")
+        );
+        key(&mut dialog, NamedKey::ArrowDown, ModifiersState::empty());
+        assert!(
+            dialog.multiline_display_lines(CustomDefinition, 60, panel.height)[0]
+                .contains("line 1")
+        );
+        dialog.set_value(CustomDefinition, "{\n  invalid");
+        let before = dialog.value(CustomDefinition).unwrap().to_owned();
+        assert!(matches!(
+            key(&mut dialog, NamedKey::Escape, ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        dialog.activate(CustomBack);
+        assert!(dialog.page_selected(CustomAdvanced));
+        assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
+
+        dialog.activate(CustomApplyDefinition);
+        assert_eq!(dialog.focus, CustomDefinition);
+        assert_eq!(dialog.invalid_field, Some(CustomDefinition));
+        assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
+        dialog.set_value(CustomDefinition, &raw);
+        dialog.activate(CustomApplyDefinition);
+        assert!(dialog.page_selected(CustomEditorDefinition));
+        assert_eq!(dialog.value(CustomIcon), Some("二"));
+    }
+
+    #[test]
+    fn short_launch_preset_pickers_keep_options_open_when_scrolled() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.activate(Claude);
+        let (width, height, dpi) = (320., 435., 1.);
+        let modal = dialog.modal_rect(width, height, dpi);
+        for trigger in [Role, ExecutablePreset] {
+            dialog.set_focus(trigger);
+            let layout = dialog.layout(modal, dpi);
+            let (_, rect) = layout
+                .controls
+                .iter()
+                .find(|(control, _)| *control == trigger)
+                .unwrap();
+            dialog.click(
+                rect.x + rect.width * 0.5,
+                rect.y + rect.height * 0.5,
+                width,
+                height,
+                dpi,
+            );
+            assert_eq!(dialog.picker_expanded(trigger), Some(true));
+            dialog.scroll_at(-1, width, height, dpi);
+            let layout = dialog.layout(modal, dpi);
+            let (_, option) = layout
+                .controls
+                .iter()
+                .find(|(control, _)| *control != trigger && control.picker() == Some(trigger))
+                .unwrap_or_else(|| panic!("scroll closed {trigger:?}"));
+            dialog.click(
+                option.x + option.width * 0.5,
+                option.y + option.height * 0.5,
+                width,
+                height,
+                dpi,
+            );
+            assert_eq!(dialog.picker_expanded(trigger), Some(false));
+        }
+    }
+
+    #[test]
     fn settings_keeps_navigation_and_header_positions_across_pages() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(Vec::new());
@@ -1167,9 +1722,23 @@ mod tests {
                 .filter(|(control, _)| control.is_settings_navigation())
                 .collect::<Vec<_>>()
         };
-        for (w, h, dpi) in [(1050., 780., 1.), (470., 600., 1.)] {
+        for (w, h, dpi) in [
+            (320., 460., 1.),
+            (470., 600., 1.),
+            (584., 640., 1.),
+            (743., 640., 1.),
+            (744., 640., 1.),
+            (1050., 780., 1.),
+            (1280., 920., 2.),
+        ] {
             dialog.activate(AssignmentsPage);
             let original = dialog.layout(dialog.modal_rect(w, h, dpi), dpi);
+            let (_, close) = original
+                .controls
+                .iter()
+                .find(|(control, _)| *control == CloseSettings)
+                .copied()
+                .unwrap();
             for tab in [WidgetsPage, CustomWidgetsPage] {
                 let (_, bounds) = nav(&original)
                     .into_iter()
@@ -1189,13 +1758,28 @@ mod tests {
                 assert_eq!(layout.section, original.section);
                 assert_eq!(nav(&layout), nav(&original));
                 assert!(layout.controls.iter().all(|(control, rect)| {
-                    if control.is_settings_navigation() {
+                    if *control == CloseSettings {
+                        *rect == close
+                            && rect.y >= layout.title.y
+                            && rect.bottom() <= layout.title.bottom()
+                            && rect.right() == layout.title.right()
+                    } else if control.is_settings_navigation() {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
                     } else {
                         rect.y >= layout.guidance.bottom()
                     }
                 }));
             }
+            assert!(matches!(
+                dialog.click(
+                    close.x + close.width / 2.,
+                    close.y + close.height / 2.,
+                    w,
+                    h,
+                    dpi
+                ),
+                SettingsAction::Cancel
+            ));
         }
     }
 
@@ -1211,6 +1795,125 @@ mod tests {
             assert!(dialog.label(control).starts_with("Remove "));
             assert!(bounds.width >= 170. * layout.unit);
         }
+    }
+
+    #[test]
+    fn short_standalone_output_has_a_keyboard_scroll_route() {
+        let (width, height, dpi) = (375., 320., 1.);
+        let mut dialog = SettingsDialog::default();
+        dialog.open_runner_failure(
+            WorkspaceId::new(),
+            daedalus_proto::FailureTrace {
+                pane_id: PaneId::new(),
+                command: None,
+                exit_code: 9,
+                cwd: None,
+                output: (1..=15)
+                    .map(|row| format!("Output line {row}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                captured_at_ms: 0,
+                git_branch: None,
+                git_diff_stat: None,
+            },
+        );
+        let modal = dialog.modal_rect(width, height, dpi);
+        let start = dialog.layout(modal, dpi);
+        assert!(start.scrollbar.is_some());
+        assert!(start.guidance.height > 0.);
+        assert!(
+            !dialog
+                .control_order()
+                .any(|control| control == CustomDetailNext)
+        );
+        let last_line = CustomDetail(16);
+        let last_line_visible = |layout: &SettingsLayout| {
+            layout
+                .controls
+                .iter()
+                .any(|(control, _)| *control == last_line)
+        };
+        assert!(!last_line_visible(&start));
+        let footer = |layout: &SettingsLayout| {
+            layout
+                .controls
+                .iter()
+                .find(|(control, _)| *control == ForwardOutput)
+                .unwrap()
+                .1
+        };
+        dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        assert_eq!(dialog.focus, ForwardOutput);
+        let press = |dialog: &mut SettingsDialog, key| {
+            assert!(dialog.scroll_output_key(&Key::Named(key), width, height, dpi));
+        };
+        press(&mut dialog, NamedKey::PageDown);
+        assert!(dialog.first_row > 1);
+        press(&mut dialog, NamedKey::End);
+        let end = dialog.layout(modal, dpi);
+        assert!(last_line_visible(&end));
+        assert_eq!(footer(&start), footer(&end));
+        assert_eq!(dialog.focus, ForwardOutput);
+        press(&mut dialog, NamedKey::PageUp);
+        assert!(!last_line_visible(&dialog.layout(modal, dpi)));
+        press(&mut dialog, NamedKey::Home);
+        press(&mut dialog, NamedKey::ArrowDown);
+        assert_eq!(dialog.first_row, 1);
+        dialog.scroll_at(1, width, height, dpi);
+        assert_eq!(dialog.first_row, 0);
+        let forward = footer(&start);
+        assert!(matches!(
+            dialog.click(forward.x + 1., forward.y + 1., width, height, dpi),
+            SettingsAction::ForwardRunnerFailure(_, _)
+        ));
+    }
+
+    #[test]
+    fn compact_pane_widget_groups_stack_controls_and_keep_save_visible() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(WidgetsPage);
+        let modal = dialog.modal_rect(440., 620., 1.);
+        let initial = dialog.layout(modal, 1.);
+        let rect = |layout: &SettingsLayout, control| {
+            layout
+                .controls
+                .iter()
+                .find(|(c, _)| *c == control)
+                .unwrap()
+                .1
+        };
+        let service_heading = initial
+            .pane_widget_groups
+            .iter()
+            .find(|group| group.group == PaneWidgetGroup::Service)
+            .unwrap()
+            .heading
+            .unwrap();
+        let visibility = rect(
+            &initial,
+            PaneWidgetVisibility(daedalus_proto::PaneRole::Service),
+        );
+        let preset = rect(&initial, ServicePreset);
+        assert!(service_heading.bottom() <= visibility.y);
+        assert!(visibility.bottom() <= preset.y);
+        assert_eq!(visibility.x, preset.x);
+
+        dialog.set_focus(RunnerWarnings);
+        let end = dialog.layout(modal, 1.);
+        let warnings = rect(&end, RunnerWarnings);
+        let save = rect(&end, Save);
+        assert!(warnings.bottom() <= save.y);
+        assert_eq!(save, rect(&initial, Save));
+
+        dialog.activate(RunnerWarnings);
+        let expanded = dialog.layout(modal, 1.);
+        let first = rect(&expanded, ChooseRunnerWarnings(None));
+        let last = rect(&expanded, ChooseRunnerWarnings(Some(false)));
+        assert!(rect(&expanded, RunnerWarnings).bottom() <= first.y);
+        assert!(first.bottom() <= last.y);
+        assert!(last.bottom() <= save.y);
+        assert_eq!(rect(&expanded, Save), save);
     }
 
     #[test]
@@ -1316,7 +2019,180 @@ mod tests {
         assert_eq!(entries[0].role, PaneRole::Runner);
         assert_eq!(entries[0].argv, ["cargo", "check", "--all-targets"]);
         assert_eq!(entries[0].id, saved.id);
-        assert_eq!(id, saved.id);
+        assert_eq!(id, [saved.id]);
+    }
+
+    #[test]
+    fn failed_launches_offer_a_focused_retry_in_launch_presets() {
+        let mut dialog = SettingsDialog::default();
+        let entry = crate::assignments::CargoPreset::Check.assignment();
+        let workspace = WorkspaceId::new();
+        dialog.begin(vec![entry.clone()]);
+        assert!(!dialog.enabled(RetryPresetLaunch));
+        let request = dialog.start_preset_launch(workspace);
+        assert!(dialog.is_saving());
+        assert_eq!(dialog.hint(), "Starting terminals…");
+        assert!(!dialog.finish_preset_launch(workspace, request + 1, Ok(Vec::new())));
+        assert!(dialog.finish_preset_launch(
+            workspace,
+            request,
+            Ok(vec![(entry.clone(), "Executable missing".into())])
+        ));
+        assert!(dialog.open);
+        assert_eq!(dialog.focus, RetryPresetLaunch);
+        assert!(dialog.enabled(RetryPresetLaunch));
+        assert_eq!(dialog.failed_presets(), vec![entry]);
+        assert!(
+            dialog
+                .label(PresetLaunchFailure(0))
+                .contains("Executable missing")
+        );
+        let layout = dialog.layout(dialog.modal_rect(550., 420., 1.), 1.);
+        let (_, retry_rect) = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == RetryPresetLaunch)
+            .expect("focus keeps Retry visible at this window size");
+        assert!(retry_rect.width <= 192. * layout.unit);
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            SettingsAction::RetryPresetLaunch
+        ));
+
+        let request = dialog.start_preset_launch(workspace);
+        dialog.fail_uncertain_preset_launch();
+        assert_eq!(dialog.focus, Cancel);
+        assert!(!dialog.enabled(RetryPresetLaunch));
+        assert!(!dialog.finish_preset_launch(workspace, request, Ok(Vec::new())));
+        assert!(dialog.hint().contains("Check which terminals started"));
+    }
+
+    #[test]
+    fn successful_preset_launch_keeps_the_editor_open_with_safe_focus() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(Claude);
+        dialog.activate(Codex);
+        dialog.activate(SelectAssignment(0));
+        dialog.activate(Launch);
+        let workspace = WorkspaceId::new();
+        let launch = dialog.start_preset_launch(workspace);
+        assert!(dialog.finish_preset_launch(workspace, launch, Ok(Vec::new())));
+        assert!(dialog.open);
+        assert_eq!(dialog.value(Name), Some("claude"));
+        assert_eq!(dialog.focus, SelectAssignment(0));
+        assert!(!dialog.enabled(RetryPresetLaunch));
+        assert_eq!(
+            dialog.preset_launch_feedback(),
+            Some((
+                "Shared settings saved and selected terminals started.",
+                false
+            ))
+        );
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        assert!(dialog.open);
+        dialog.activate(Name);
+        assert!(dialog.hint().contains("All text selected"));
+        dialog.insert_text("Post-launch edit");
+        assert_eq!(dialog.preset_launch_feedback(), None);
+    }
+
+    #[test]
+    fn plain_preset_save_preserves_unchanged_marks_and_clears_an_old_retry() {
+        let saved = crate::assignments::CargoPreset::Check.assignment();
+        let workspace = WorkspaceId::new();
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(vec![saved.clone()]);
+        dialog.activate(LaunchAfterSaving);
+        dialog.adopt_saved_assignments(vec![saved.clone()], false);
+        assert_eq!(dialog.checkbox_checked(LaunchAfterSaving), Some(true));
+
+        let request = dialog.start_preset_launch(workspace);
+        assert!(dialog.finish_preset_launch(
+            workspace,
+            request,
+            Ok(vec![(saved.clone(), "Executable missing".into())])
+        ));
+        assert!(dialog.enabled(RetryPresetLaunch));
+        let request = dialog.start_save(workspace, Vec::new(), vec![saved.clone()]);
+        assert_eq!(
+            dialog.finish_save(workspace, request, true),
+            Some(Vec::new())
+        );
+        dialog.confirm_preset_save();
+        assert_eq!(dialog.focus, SelectAssignment(0));
+        assert_eq!(
+            dialog.preset_launch_feedback(),
+            Some(("Shared settings saved.", false))
+        );
+        assert_eq!(dialog.checkbox_checked(LaunchAfterSaving), Some(true));
+        assert!(!dialog.enabled(RetryPresetLaunch));
+
+        dialog.set_value(Name, "Next edit");
+        let SettingsAction::Save(changed) = dialog.activate(Save) else {
+            panic!("expected save")
+        };
+        let request = dialog.start_save(workspace, Vec::new(), changed.clone());
+        assert_eq!(
+            dialog.finish_save(workspace, request, true),
+            Some(Vec::new())
+        );
+        dialog.confirm_preset_save();
+        assert_eq!(dialog.value(Name), Some("Next edit"));
+        assert_eq!(dialog.setup_baseline.assignments, Some(changed));
+        assert_eq!(dialog.checkbox_checked(LaunchAfterSaving), Some(false));
+
+        dialog.begin(Vec::new());
+        dialog.confirm_preset_save();
+        assert_eq!(dialog.focus, AssignmentsPage);
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        assert!(dialog.open);
+    }
+
+    #[test]
+    fn launch_presets_keep_marks_by_draft_until_removed_or_reopened() {
+        let kinds = [Claude, Agy, Codex];
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        for preset in kinds {
+            dialog.activate(preset);
+        }
+        let mark = LaunchAfterSaving;
+        assert!(dialog.control_order().any(|control| control == mark));
+        assert_eq!(dialog.checkbox_checked(mark), Some(false));
+        dialog.activate(SelectAssignment(1));
+        dialog.set_focus(mark);
+        dialog.key(&Key::Named(NamedKey::Space), ModifiersState::empty());
+        dialog.activate(SelectAssignment(0));
+        dialog.activate(mark);
+        dialog.activate(SelectAssignment(2));
+        let SettingsAction::Save(saved) = dialog.activate(Save) else {
+            panic!("plain Save must never launch a marked preset");
+        };
+        let SettingsAction::Launch(_, planned) = dialog.activate(Launch) else {
+            panic!("expected a launch plan");
+        };
+        assert_eq!(planned, [saved[0].id.as_str(), saved[1].id.as_str()]);
+
+        dialog.activate(SelectAssignment(0));
+        assert_eq!(dialog.checkbox_checked(mark), Some(true));
+        dialog.activate(Remove);
+        let SettingsAction::Launch(_, planned) = dialog.activate(Launch) else {
+            panic!("expected the remaining mark to survive removal");
+        };
+        assert_eq!(planned, [saved[1].id.as_str()]);
+        dialog.begin(saved.clone());
+        dialog.activate(SelectAssignment(2));
+        let SettingsAction::Launch(_, planned) = dialog.activate(Launch) else {
+            panic!("expected the open preset to launch without marks");
+        };
+        assert_eq!(planned, [saved[2].id.as_str()]);
     }
 
     #[test]
@@ -1336,7 +2212,7 @@ mod tests {
         let SettingsAction::Launch(entries, id) = dialog.activate(Launch) else {
             panic!("expected launch");
         };
-        assert_eq!(entries[1].id, id);
+        assert_eq!(id, [entries[1].id.clone()]);
         assert_eq!(entries[1].argv, ["printf", "", "two words", "$HOME", "α"]);
         dialog.begin(entries);
         dialog.activate(Next);
@@ -1375,7 +2251,7 @@ mod tests {
             panic!()
         };
         assert_eq!(entries[0].name, "αβ");
-        assert_eq!(entries[0].id, id);
+        assert_eq!(id, [entries[0].id.clone()]);
     }
 
     #[test]
@@ -1452,6 +2328,148 @@ mod tests {
     }
 
     #[test]
+    fn enter_edits_one_multiline_argument_without_splitting_argv() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(Claude);
+        dialog.activate(AddArgument);
+        dialog.insert_text("first");
+        dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+        dialog.insert_text("second");
+        assert_eq!(dialog.value(Argument(0)), Some("first\nsecond"));
+        assert_eq!(
+            dialog.multiline_display_lines(Argument(0), 30, 56.),
+            ["first", "second│"]
+        );
+        let key = |dialog: &mut SettingsDialog, key| {
+            dialog.key(&Key::Named(key), ModifiersState::empty())
+        };
+        key(&mut dialog, NamedKey::Home);
+        assert_eq!(dialog.selection(Argument(0)), 6..6);
+        key(&mut dialog, NamedKey::ArrowUp);
+        assert_eq!(dialog.selection(Argument(0)), 0..0);
+        key(&mut dialog, NamedKey::End);
+        key(&mut dialog, NamedKey::ArrowDown);
+        assert_eq!(dialog.selection(Argument(0)), 11..11);
+        let modal = dialog.modal_rect(470., 360., 1.);
+        let layout = dialog.layout(modal, 1.);
+        let argument = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == Argument(0))
+            .unwrap()
+            .1;
+        assert!(argument.bottom() <= layout.hint.y);
+        assert!(
+            dialog
+                .multiline_display_lines(Argument(0), 30, argument.height / layout.unit)
+                .iter()
+                .any(|line| line.contains("secon│d"))
+        );
+        let SettingsAction::Save(entries) = dialog.activate(Save) else {
+            panic!("expected Save")
+        };
+        assert_eq!(entries[0].argv, ["claude", "first\nsecond"]);
+    }
+
+    #[test]
+    fn multiline_argument_navigation_treats_crlf_as_one_break() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(Claude);
+        dialog.activate(AddArgument);
+        let key = |dialog: &mut SettingsDialog, key| {
+            dialog.key(&Key::Named(key), ModifiersState::empty())
+        };
+        dialog.set_value(Argument(0), "a\r\nβ");
+        key(&mut dialog, NamedKey::Home);
+        key(&mut dialog, NamedKey::ArrowLeft);
+        assert_eq!(dialog.selection(Argument(0)), 1..1);
+        key(&mut dialog, NamedKey::Delete);
+        assert_eq!(dialog.value(Argument(0)), Some("aβ"));
+
+        dialog.set_value(Argument(0), "a\r\nβ");
+        key(&mut dialog, NamedKey::Home);
+        key(&mut dialog, NamedKey::Backspace);
+        assert_eq!(dialog.value(Argument(0)), Some("aβ"));
+    }
+
+    #[test]
+    fn executable_presets_replace_only_the_command() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        assert!(!dialog.enabled(ExecutablePreset));
+        dialog.activate(Claude);
+        dialog.activate(AddArgument);
+        dialog.set_value(Argument(0), "two words");
+
+        dialog.activate(ExecutablePreset);
+        assert!(
+            dialog
+                .picker_option_selected(ChooseExecutablePreset(PresetExecutable::Claude))
+                .unwrap()
+        );
+        for _ in 0..3 {
+            dialog.key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty());
+        }
+        let cargo = ChooseExecutablePreset(PresetExecutable::Cargo);
+        assert_eq!(dialog.focus, cargo);
+        let layout = dialog.layout(dialog.modal_rect(550., 420., 1.), 1.);
+        assert!(layout.controls.iter().any(|(control, _)| *control == cargo));
+        dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+        assert_eq!(dialog.focus, ExecutablePreset);
+        assert_eq!(dialog.value(Executable), Some("cargo"));
+
+        dialog.activate(ExecutablePreset);
+        dialog.key(&Key::Named(NamedKey::Escape), ModifiersState::empty());
+        assert_eq!(dialog.picker_expanded(ExecutablePreset), Some(false));
+        assert_eq!(dialog.value(Executable), Some("cargo"));
+        dialog.activate(ExecutablePreset);
+        dialog.activate(ChooseExecutablePreset(PresetExecutable::Custom));
+        assert_eq!(dialog.focus, Executable);
+        assert_eq!(dialog.selection(Executable), 0.."cargo".len());
+        dialog.insert_text("./my tool");
+        assert_eq!(
+            dialog.label(ExecutablePreset),
+            "Executable preset · Custom executable"
+        );
+        let SettingsAction::Save(entries) = dialog.activate(Save) else {
+            panic!("expected the draft to be saved");
+        };
+        assert_eq!(entries[0].argv, ["./my tool", "two words"]);
+        assert_eq!(entries[0].name, "claude");
+        assert_eq!(entries[0].role, PaneRole::Agent);
+    }
+
+    #[test]
+    fn assignment_role_opens_choices_and_escape_leaves_the_draft_unchanged() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(vec![]);
+        dialog.activate(Claude);
+        dialog.activate(Role);
+        assert!(
+            dialog
+                .control_order()
+                .any(|control| dialog.label(control) == "Runner")
+        );
+        assert_eq!(dialog.label(Role), "Role · Agent");
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Escape), ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        assert_eq!(dialog.focus, Role);
+        assert!(
+            !dialog
+                .control_order()
+                .any(|control| dialog.label(control) == "Runner")
+        );
+        let SettingsAction::Save(entries) = dialog.activate(Save) else {
+            panic!("expected the draft to be saved");
+        };
+        assert_eq!(entries[0].role, PaneRole::Agent);
+    }
+
+    #[test]
     fn keyboard_navigation_replaces_selection_and_saves_a_changed_assignment_role() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(vec![]);
@@ -1470,10 +2488,15 @@ mod tests {
         dialog.key(&Key::Character("build".into()), ModifiersState::empty());
         named(&mut dialog, NamedKey::Tab);
         assert_eq!(dialog.focus, Role);
-        for role in [PaneRole::Service, PaneRole::Runner, PaneRole::Agent] {
-            named(&mut dialog, NamedKey::Enter);
-            assert!(dialog.label(Role).contains(&role.to_string()));
-        }
+        named(&mut dialog, NamedKey::Enter);
+        named(&mut dialog, NamedKey::Tab);
+        assert_eq!(dialog.focus, ChooseRole(PaneRole::Agent));
+        named(&mut dialog, NamedKey::ArrowDown);
+        named(&mut dialog, NamedKey::ArrowDown);
+        assert_eq!(dialog.focus, ChooseRole(PaneRole::Runner));
+        named(&mut dialog, NamedKey::Enter);
+        assert_eq!(dialog.focus, Role);
+        assert_eq!(dialog.label(Role), "Role · Runner");
         dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::SHIFT);
         assert_eq!(dialog.focus, Name);
         let SettingsAction::Save(entries) =
@@ -1482,6 +2505,7 @@ mod tests {
             panic!("save shortcut was ignored");
         };
         assert_eq!(entries[0].name, "build");
+        assert_eq!(entries[0].role, PaneRole::Runner);
         assert_eq!(entries[0].argv, ["claude"]);
         assert!(matches!(
             named(&mut dialog, NamedKey::Escape),

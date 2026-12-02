@@ -2,12 +2,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::choice_dialogs::{ChoiceControls, FailureRecipientControls};
-use super::{bounds, named, overlay, workspace_controls::WorkspaceControls};
+use super::{
+    active_workspace::agent_state_description, bounds, named, overlay,
+    workspace_controls::WorkspaceControls,
+};
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
-use daedalus_proto::{PaneId, WorkspaceId};
+use daedalus_proto::{PaneId, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::assignments::CargoPreset;
 use daedalus_ui::layout::footer::WidgetFooterCellKind;
-use daedalus_ui::layout::{HitTarget, Rect, WorkspaceLayout};
+use daedalus_ui::layout::{HitTarget, Rect, TerminalTool, WorkspaceLayout};
 use daedalus_ui::state::{AppState, ConnectionState, WorkspaceView};
 
 const TAB_LIST: NodeId = NodeId(18);
@@ -25,7 +28,7 @@ struct WidgetCellId {
 pub(crate) struct TerminalControls {
     serial: u64,
     run_tests: Option<(WorkspaceId, NodeId)>,
-    cargo: Option<(WorkspaceId, NodeId)>,
+    cargo: Option<(WorkspaceId, NodeId, [bool; 2])>,
     close_modal: Option<(u64, NodeId)>,
     close_terminal: Option<(u64, NodeId)>,
     local_prompt: Option<(uuid::Uuid, NodeId)>,
@@ -33,9 +36,13 @@ pub(crate) struct TerminalControls {
     dividers: Option<(WorkspaceId, NodeId)>,
     worktree_open: Option<(u64, PathBuf, NodeId)>,
     sidebar: WorkspaceControls,
+    add_agent: Option<(WorkspaceId, Option<PaneId>, NodeId)>,
+    terminal_tools: Option<(WorkspaceId, PaneId, NodeId)>,
+    image_tab: Option<(uuid::Uuid, NodeId)>,
     panes: HashMap<PaneId, u64>,
     widgets: HashMap<(WorkspaceId, String), NodeId>,
     widget_cells: HashMap<WidgetCellId, NodeId>,
+    more_widgets: Option<(WorkspaceId, NodeId)>,
     choices: ChoiceControls,
     failure_recipients: FailureRecipientControls,
     pub(super) recap: super::recap::RecapControls,
@@ -116,30 +123,41 @@ impl TerminalControls {
         state: &AppState,
         workspace: &mut Node,
         nodes: &mut Vec<(NodeId, Node)>,
+        geometry: Option<(&WorkspaceLayout, f32)>,
     ) {
         let Some(id) = state.active_workspace_id else {
             self.cargo = None;
             return;
         };
-        if self.cargo.is_none_or(|(current, _)| current != id) {
-            self.cargo = Some((id, next_control_group(&mut self.serial)));
-        }
-        if let Some((_, base)) = self.cargo {
-            for (index, preset) in CargoPreset::ALL.into_iter().enumerate() {
-                if !state.cargo_preset_visible(preset) {
-                    continue;
-                }
-                let node = NodeId(base.0 + index as u64);
-                let mut button = named(Role::Button, preset.label());
-                button.add_action(Action::Click);
-                workspace.push_child(node);
-                nodes.push((node, button));
+        let base = self
+            .cargo
+            .filter(|(current, ..)| *current == id)
+            .map_or_else(|| next_control_group(&mut self.serial), |(_, base, _)| base);
+        let mut visible = [false; 2];
+        for (index, preset) in CargoPreset::ALL.into_iter().enumerate() {
+            let rect = geometry.and_then(|(layout, scale)| {
+                layout
+                    .cargo_buttons(scale)
+                    .find_map(|(kind, rect)| (preset == kind).then_some(rect))
+            });
+            if !state.cargo_preset_visible(preset) || (geometry.is_some() && rect.is_none()) {
+                continue;
             }
+            visible[index] = true;
+            let node = NodeId(base.0 + index as u64);
+            let mut button = named(Role::Button, preset.label());
+            button.add_action(Action::Click);
+            if let Some(rect) = rect {
+                button.set_bounds(bounds(rect));
+            }
+            workspace.push_child(node);
+            nodes.push((node, button));
         }
+        self.cargo = Some((id, base, visible));
     }
 
     pub(super) fn cargo_preset(&self, state: &AppState, target: NodeId) -> Option<CargoPreset> {
-        let (id, base) = self.cargo?;
+        let (id, base, visible) = self.cargo?;
         if state.active_workspace_id != Some(id) {
             return None;
         }
@@ -147,8 +165,10 @@ impl TerminalControls {
             .into_iter()
             .enumerate()
             .find_map(|(index, preset)| {
-                (target == NodeId(base.0 + index as u64) && state.cargo_preset_visible(preset))
-                    .then_some(preset)
+                (visible[index]
+                    && target == NodeId(base.0 + index as u64)
+                    && state.cargo_preset_visible(preset))
+                .then_some(preset)
             })
     }
 
@@ -249,6 +269,7 @@ impl TerminalControls {
         layout: Option<&WorkspaceLayout>,
     ) {
         let mut old_cells = std::mem::take(&mut self.widget_cells);
+        let old_more = self.more_widgets.take();
         let Some((workspace, stored)) = &state.workbench else {
             return;
         };
@@ -341,10 +362,62 @@ impl TerminalControls {
             root.push_child(node);
             nodes.push((node, control));
         }
+        if let Some((_, rect)) = layout.and_then(|layout| {
+            layout
+                .widget_buttons
+                .iter()
+                .find(|(index, _)| index.is_none())
+        }) {
+            let id = old_more
+                .filter(|(id, _)| id == workspace)
+                .map_or_else(|| next_control_group(&mut self.serial), |(_, id)| id);
+            self.more_widgets = Some((*workspace, id));
+            let mut button = named(Role::Button, "More widgets");
+            button.set_bounds(bounds(*rect));
+            button.add_action(Action::Click);
+            root.push_child(id);
+            nodes.push((id, button));
+        }
     }
 
     pub(crate) fn retire_widget_cells(&mut self) {
         self.widget_cells.clear();
+        self.more_widgets = None;
+    }
+
+    pub(super) fn output_opener_focus_node(
+        &self,
+        state: &AppState,
+        layout: &WorkspaceLayout,
+    ) -> Option<NodeId> {
+        let (target, _) = state.output_focus_target(layout)?;
+        if let HitTarget::SidebarFailedRun(_) = target {
+            let pane = state.sidebar_failed_runner(state.active_workspace()?)?;
+            return self.panes.get(&pane).map(|base| NodeId(base + 3));
+        }
+        let (workspace, stored) = state.workbench.as_ref()?;
+        match target {
+            HitTarget::CustomWidget(None) => self
+                .more_widgets
+                .filter(|(id, _)| id == workspace)
+                .map(|(_, node)| node),
+            HitTarget::CustomWidget(Some(index)) => {
+                let widget = stored.document.widgets.get(index)?;
+                self.widgets.get(&(*workspace, widget.id.clone())).copied()
+            }
+            HitTarget::WidgetElementAction { widget, element } => {
+                let instance = stored.document.widgets.get(widget)?;
+                self.widget_cells
+                    .get(&WidgetCellId {
+                        workspace: *workspace,
+                        revision: stored.revision,
+                        widget: instance.id.clone(),
+                        index: element,
+                    })
+                    .copied()
+            }
+            _ => None,
+        }
     }
 
     fn widget_element_action(&self, state: &AppState, target: NodeId) -> Option<HitTarget> {
@@ -409,12 +482,30 @@ impl TerminalControls {
         state: &AppState,
         root: &mut Node,
         nodes: &mut Vec<(NodeId, Node)>,
+        layout: Option<&WorkspaceLayout>,
     ) {
         self.panes.retain(|id, _| state.panes.contains_key(id));
         for ws in &state.workspaces {
-            if let Some(pane) = state.failed_runner(ws) {
+            if let Some(pane) = state.sidebar_failed_runner(ws) {
                 let id = NodeId(self.pane_base(pane) + 3);
-                let mut button = named(Role::Button, format!("Open failed run in {}", ws.name));
+                let mut button = named(
+                    Role::Button,
+                    format!(
+                        "Inspect runner failure in {}",
+                        daedalus_ui::sidebar_content::workspace_display_label(
+                            ws,
+                            &state.workspaces
+                        )
+                    ),
+                );
+                if let Some((_, rect)) = layout.and_then(|layout| {
+                    layout
+                        .failed_run_buttons
+                        .iter()
+                        .find(|(workspace, _)| *workspace == ws.id)
+                }) {
+                    button.set_bounds(bounds(*rect));
+                }
                 button.add_action(Action::Click);
                 root.push_child(id);
                 nodes.push((id, button));
@@ -428,7 +519,7 @@ impl TerminalControls {
         node: NodeId,
     ) -> Option<WorkspaceId> {
         state.workspaces.iter().find_map(|ws| {
-            let pane = state.failed_runner(ws)?;
+            let pane = state.sidebar_failed_runner(ws)?;
             let base = self.panes.get(&pane)?;
             (node == NodeId(base + 3)).then_some(ws.id)
         })
@@ -442,6 +533,22 @@ impl TerminalControls {
         nodes: &mut Vec<(NodeId, Node)>,
         layout: Option<&WorkspaceLayout>,
     ) -> Option<(NodeId, String)> {
+        self.append_terminal_tools(state, ws, workspace, nodes, layout);
+        if let Some(rect) = layout.and_then(agent_header_bounds) {
+            let agent = state.pane_id_for_role(PaneRole::Agent);
+            let id = self
+                .add_agent
+                .filter(|(workspace, previous, _)| *workspace == ws.id && *previous == agent)
+                .map_or_else(|| next_control_group(&mut self.serial), |(_, _, id)| id);
+            self.add_agent = Some((ws.id, agent, id));
+            let mut button = named(Role::Button, "Add agent");
+            button.set_bounds(bounds(rect));
+            button.add_action(Action::Click);
+            workspace.push_child(id);
+            nodes.push((id, button));
+        } else {
+            self.add_agent = None;
+        }
         if ws.panes.is_empty() {
             return None;
         }
@@ -464,7 +571,9 @@ impl TerminalControls {
         let mut tabs = named(Role::TabList, "Terminals");
         let mut close = None;
         let mut terminal = None;
-        let focused = state.focused_pane_id();
+        let focused = state
+            .focused_pane_id()
+            .filter(|_| !state.image_preview_selected());
         for (id, label) in state.terminal_tabs(ws) {
             let base = self.pane_base(id);
             let selected = Some(id) == focused;
@@ -474,6 +583,20 @@ impl TerminalControls {
                 && let Some(insight) = state.widget_label(pane.summary.role)
             {
                 tab.set_description(insight);
+            }
+            if let Some(pane) = state.panes.get(&id)
+                && pane.summary.role != PaneRole::Agent
+                && let Some(status) = match pane.summary.status {
+                    PaneStatus::Starting => Some("Starting"),
+                    PaneStatus::Idle => Some("Idle"),
+                    PaneStatus::Busy => Some("Busy"),
+                    PaneStatus::Exited { .. } => None,
+                }
+            {
+                let description = tab
+                    .description()
+                    .map_or_else(|| status.to_owned(), |text| format!("{text}. {status}"));
+                tab.set_description(description);
             }
             if let Some(pane) = state.panes.get(&id)
                 && let Some(indicator) = pane.tab_indicator(true)
@@ -486,6 +609,18 @@ impl TerminalControls {
                 let description = tab
                     .description()
                     .map_or_else(|| status.to_owned(), |text| format!("{text}. {status}"));
+                tab.set_description(description);
+            }
+            if let Some(agent) = state
+                .panes
+                .get(&id)
+                .and_then(|pane| pane.summary.agent_state)
+            {
+                let status = agent_state_description(agent);
+                let description = match tab.description() {
+                    Some(text) => format!("{text}. {status}"),
+                    None => status,
+                };
                 tab.set_description(description);
             }
             if let Some(rect) = layout
@@ -520,6 +655,40 @@ impl TerminalControls {
                 terminal = Some((NodeId(base + 2), label));
             }
         }
+        if let Some(image) = state.image_preview_tab() {
+            let base = self
+                .image_tab
+                .filter(|(id, _)| *id == image.id)
+                .map_or_else(|| next_control_group(&mut self.serial), |(_, node)| node);
+            self.image_tab = Some((image.id, base));
+            let mut tab = named(Role::Tab, image.name());
+            tab.set_selected(image.selected);
+            tab.set_description("Image preview");
+            tab.add_action(Action::Click);
+            tab.add_action(Action::Focus);
+            let close = NodeId(base.0 + 1);
+            let mut button = named(Role::Button, "Close image preview");
+            button.add_action(Action::Click);
+            if let Some(rect) = layout.and_then(|layout| layout.preview_tab) {
+                tab.set_bounds(bounds(rect.rect));
+                button.set_bounds(bounds(rect.close));
+            }
+            tabs.push_child(base);
+            nodes.push((base, tab));
+            workspace.push_child(close);
+            nodes.push((close, button));
+            if image.selected {
+                let content = NodeId(base.0 + 2);
+                let mut node = named(Role::Image, image.name());
+                if let Some(rect) = layout.and_then(|layout| layout.preview_panel(state)) {
+                    node.set_bounds(bounds(rect));
+                }
+                workspace.push_child(content);
+                nodes.push((content, node));
+            }
+        } else {
+            self.image_tab = None;
+        }
         workspace.push_child(TAB_LIST);
         nodes.push((TAB_LIST, tabs));
         if let Some((id, button)) = close {
@@ -529,6 +698,47 @@ impl TerminalControls {
         terminal
     }
 
+    pub(super) fn image_tab_focus(&self, state: &AppState) -> Option<NodeId> {
+        self.image_tab
+            .filter(|_| state.image_preview_selected())
+            .map(|(_, node)| node)
+    }
+
+    fn append_terminal_tools(
+        &mut self,
+        state: &AppState,
+        ws: &WorkspaceView,
+        parent: &mut Node,
+        nodes: &mut Vec<(NodeId, Node)>,
+        layout: Option<&WorkspaceLayout>,
+    ) {
+        let Some((pane, layout)) = state
+            .focused_pane_id()
+            .zip(layout)
+            .filter(|(_, layout)| !layout.terminal_tools.is_empty())
+        else {
+            self.terminal_tools = None;
+            return;
+        };
+        let base = self
+            .terminal_tools
+            .filter(|(workspace, previous, _)| *workspace == ws.id && *previous == pane)
+            .map_or_else(|| next_control_group(&mut self.serial), |(_, _, id)| id);
+        self.terminal_tools = Some((ws.id, pane, base));
+        for &(tool, rect) in &layout.terminal_tools {
+            let id = NodeId(base.0 + tool as u64);
+            let mut button = named(Role::Button, tool.label());
+            button.set_bounds(bounds(rect));
+            if state.terminal_tool_enabled(tool) {
+                button.add_action(Action::Click);
+            } else {
+                button.set_disabled();
+            }
+            parent.push_child(id);
+            nodes.push((id, button));
+        }
+    }
+
     pub(crate) fn action_with_layout(
         &self,
         state: &AppState,
@@ -536,22 +746,89 @@ impl TerminalControls {
         live_layout: impl FnOnce() -> Option<WorkspaceLayout>,
     ) -> Option<HitTarget> {
         let target = self.action(state, request)?;
-        if let HitTarget::WidgetElementAction { widget, element } = target
-            && !live_layout().is_some_and(|layout| {
+        let visible = match target {
+            HitTarget::WidgetElementAction { widget, element } => {
+                live_layout().is_some_and(|layout| {
+                    layout
+                        .widget_row(Some(widget))
+                        .and_then(|row| row.cells.get(element))
+                        .is_some_and(|cell| cell.kind == WidgetFooterCellKind::Button)
+                })
+            }
+            HitTarget::CustomWidget(None) => live_layout().is_some_and(|layout| {
                 layout
-                    .widget_row(Some(widget))
-                    .and_then(|row| row.cells.get(element))
-                    .is_some_and(|cell| cell.kind == WidgetFooterCellKind::Button)
-            })
-        {
-            return None;
-        }
-        Some(target)
+                    .widget_buttons
+                    .iter()
+                    .any(|(index, _)| index.is_none())
+            }),
+            HitTarget::PaneHeaderAction(PaneRole::Agent) => live_layout()
+                .as_ref()
+                .and_then(agent_header_bounds)
+                .is_some(),
+            HitTarget::TerminalTool(tool) => live_layout().is_some_and(|layout| {
+                layout
+                    .terminal_tools
+                    .iter()
+                    .any(|(visible, _)| *visible == tool)
+            }),
+            _ => true,
+        };
+        visible.then_some(target)
     }
 
     pub(crate) fn action(&self, state: &AppState, request: &ActionRequest) -> Option<HitTarget> {
         if request.target_tree != TreeId::ROOT || overlay(state).is_some() {
             return None;
+        }
+        if let Some((id, base)) = self.image_tab
+            && state.image_preview_tab().is_some_and(|tab| tab.id == id)
+            && !daedalus_ui::agent_board::is_visible(state)
+        {
+            if request.target_node == base
+                && matches!(request.action, Action::Click | Action::Focus)
+            {
+                return Some(HitTarget::SelectImageTab);
+            }
+            if request.target_node == NodeId(base.0 + 1) && request.action == Action::Click {
+                return Some(HitTarget::CloseImageTab);
+            }
+        }
+        if request.action == Action::Click
+            && let Some((workspace, pane, base)) = self.terminal_tools
+            && state.active_workspace_id == Some(workspace)
+            && state.focused_pane_id() == Some(pane)
+            && !daedalus_ui::agent_board::is_visible(state)
+            && let Some(tool) = [
+                TerminalTool::Find,
+                TerminalTool::Older,
+                TerminalTool::Live,
+                TerminalTool::Actions,
+                TerminalTool::TakeSize,
+            ]
+            .into_iter()
+            .find(|&tool| {
+                request.target_node == NodeId(base.0 + tool as u64)
+                    && state.terminal_tool_enabled(tool)
+            })
+        {
+            return Some(HitTarget::TerminalTool(tool));
+        }
+        if request.action == Action::Click
+            && self.add_agent.is_some_and(|(workspace, agent, node)| {
+                state.active_workspace_id == Some(workspace)
+                    && state.pane_id_for_role(PaneRole::Agent) == agent
+                    && request.target_node == node
+            })
+            && !daedalus_ui::agent_board::is_visible(state)
+        {
+            return Some(HitTarget::PaneHeaderAction(PaneRole::Agent));
+        }
+        if request.action == Action::Click
+            && self.more_widgets.is_some_and(|(workspace, node)| {
+                state.active_workspace_id == Some(workspace) && request.target_node == node
+            })
+        {
+            return Some(HitTarget::CustomWidget(None));
         }
         if request.action == Action::Click
             && let Some(target) = self.widget_element_action(state, request.target_node)
@@ -588,6 +865,7 @@ impl TerminalControls {
             } else if request.target_node == NodeId(base + 1)
                 && request.action == Action::Click
                 && state.connection == ConnectionState::Connected
+                && !state.image_preview_selected()
                 && state.focused_pane_id() == Some(pane)
             {
                 Some(HitTarget::CloseSession(pane))
@@ -596,6 +874,10 @@ impl TerminalControls {
             }
         })
     }
+}
+
+fn agent_header_bounds(layout: &WorkspaceLayout) -> Option<Rect> {
+    layout.pane(PaneRole::Agent)?.action_pill
 }
 
 fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {

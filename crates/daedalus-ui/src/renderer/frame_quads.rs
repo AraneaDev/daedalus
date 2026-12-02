@@ -1,12 +1,12 @@
 use super::footer_widget::FooterWidget;
 use super::{
-    agent_tab_mark, approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
+    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, pane,
     push_chrome_badge, push_control, quads::QuadInstance, sidebar, sidebar::SidebarCards,
 };
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{Rect, WorkspaceLayout};
 use crate::state::AppState;
-use crate::theme::Theme;
+use crate::theme::{Rgba, Theme};
 
 /// Pure Pass 1 quad collector (headless-testable without a GPU).
 ///
@@ -69,9 +69,7 @@ pub(super) fn collect_prepared_quads(
                 theme.border_unfocused,
             ));
         }
-        let settings = (layout.workspace_toolbar(s).is_none()
-            && state.active_workspace_id.is_some())
-        .then(|| {
+        let settings = layout.workspace_toolbar(s).is_none().then(|| {
             crate::layout::settings_button(toggle, cards.and_then(|cards| cards.list.arrows), s)
         });
         let primary = layout.run_tests_button.or(layout.launch_button);
@@ -124,16 +122,21 @@ pub(super) fn collect_prepared_quads(
             }
         }
     }
+    if let Some((_, rect)) = state.output_focus_target(layout) {
+        super::push_inner_focus(&mut quads, rect, border_w, theme.text_muted);
+    }
 
     // 3. Semantic panes (background, header, pills, merged cell bgs, selection, decorations, cursor, border).
     for pane_rect in &layout.panes {
         pane::collect_pane_quads(&mut quads, pane_rect, state, theme, s, border_w, cell_size);
     }
 
-    if state.zoomed
-        && let [pane] = layout.panes.as_slice()
+    if let Some(pane) = layout.pane(state.focused_role)
+        && (state.zoomed || pane.has_split_tabs)
     {
-        let selected = if layout.named_tabs.is_empty() {
+        let selected = if state.image_preview_selected() {
+            layout.preview_tab.map(|tab| tab.rect)
+        } else if layout.named_tabs.is_empty() {
             crate::layout::session_tabs(pane, s)
                 .into_iter()
                 .find_map(|(role, rect)| (role == state.focused_role).then_some(rect))
@@ -153,23 +156,23 @@ pub(super) fn collect_prepared_quads(
                 (tab.width - 2.0 * s).max(0.0),
                 (tab.height - 4.0 * s).max(0.0),
             );
-            quads.push(
-                QuadInstance::new(surface, theme.text_primary.with_alpha(0.08)).rounded(
-                    5.0 * s,
-                    0.0,
-                    0.0,
-                ),
-            );
-            quads.push(
-                QuadInstance::from_xywh(
-                    surface.x + 3.0 * s,
-                    tab.bottom() - 2.0 * s,
-                    (surface.width - 6.0 * s).max(0.0),
-                    2.0 * s,
-                    theme.border_focused,
-                )
-                .rounded(s, 0.0, 0.0),
-            );
+            let mut fill = theme.bg_header.to_array();
+            for (background, text) in fill[..3].iter_mut().zip(theme.text_primary.to_array()) {
+                *background += (text - *background) * 0.08;
+            }
+            quads.push(QuadInstance::new(surface, Rgba(fill)).rounded(5.0 * s, 0.0, 0.0));
+            if state.zoomed {
+                quads.push(
+                    QuadInstance::from_xywh(
+                        surface.x + 3.0 * s,
+                        tab.bottom() - 2.0 * s,
+                        (surface.width - 6.0 * s).max(0.0),
+                        2.0 * s,
+                        theme.border_focused,
+                    )
+                    .rounded(s, 0.0, 0.0),
+                );
+            }
         }
     }
 
@@ -192,11 +195,6 @@ pub(super) fn collect_prepared_quads(
         }
     }
 
-    for tab in &layout.named_tabs {
-        if let Some((preset, bounds)) = agent_tab_mark(state, tab, s) {
-            quads.push(QuadInstance::agent_mark(bounds, preset, theme));
-        }
-    }
     for (_, rect) in &layout.insight_rows {
         let body = Rect::new(
             rect.x + 2. * s,
@@ -305,6 +303,16 @@ pub(super) fn collect_prepared_quads(
                 theme.border_unfocused,
             ));
         }
+        if let Some(footer) = board.editor_footer {
+            quads.push(QuadInstance::new(footer, theme.bg_sidebar));
+            quads.push(QuadInstance::from_xywh(
+                footer.x,
+                footer.y,
+                footer.width,
+                border_w.min(footer.height),
+                theme.border_unfocused,
+            ));
+        }
         for item in &board.items {
             paint_board_item(&mut quads, item);
         }
@@ -330,16 +338,16 @@ pub(super) fn collect_prepared_quads(
 
     let base_quad_count = quads.len() as u32;
 
-    if let Some(banner) = layout.banner {
-        let (fill, message) = banner_appearance(state, theme);
-        push_control(
-            &mut quads,
-            banner,
-            fill,
-            message.map_or(theme.border_unfocused, |(_, color)| color),
-            border_w,
-            5. * s,
-        );
+    if let Some(banner) = layout.banner
+        && let (fill, Some((text, color))) = banner_appearance(state, theme)
+    {
+        let border =
+            if text != crate::state::WIDGET_ACTION_PROGRESS && state.toast_widget_level.is_none() {
+                color
+            } else {
+                theme.border_unfocused
+            };
+        push_control(&mut quads, banner, fill, border, border_w, 5. * s);
     }
 
     collect_overlay_quads(
@@ -351,7 +359,7 @@ pub(super) fn collect_prepared_quads(
         s,
         border_w,
     );
-    if let Some((_, tooltip)) = super::workspace_tooltip(state, layout, s) {
+    if let Some((_, tooltip)) = super::chrome_tooltip(state, layout, s) {
         push_control(
             &mut quads,
             tooltip,
@@ -380,7 +388,7 @@ pub(super) fn collect_sidebar_quads(
         sidebar.y,
         border_w,
         sidebar.height,
-        theme.border_unfocused.with_alpha(0.72),
+        theme.border_unfocused,
     ));
 
     for (idx, card) in cards.indices.iter().copied().zip(&cards.cards) {
@@ -423,29 +431,46 @@ pub(super) fn collect_sidebar_quads(
         }
 
         for badge in &card.badges {
-            if badge.kind == sidebar::BadgeKind::FailedRun {
-                quads.push(QuadInstance::new(badge.rect, theme.status_err).rounded(
-                    5.0 * s,
-                    0.0,
-                    0.0,
-                ));
-            } else if badge.kind != sidebar::BadgeKind::Branch {
+            if badge.kind == sidebar::BadgeKind::Docker {
                 push_chrome_badge(quads, badge.rect, theme, border_w, badge.border);
             }
         }
     }
-    let service_line = cards.list.new_worktree.bottom() + 3. * s;
-    if service_line + 26. * s <= sidebar.bottom()
-        && state
-            .active_workspace()
-            .is_some_and(|ws| !ws.bound_ports.is_empty() || !ws.containers.is_empty())
+    let rows = &cards.list.rows;
+    for (row, rect) in rows[cards.list.visible.clone()]
+        .iter()
+        .zip(&cards.list.rects)
     {
-        quads.push(QuadInstance::from_xywh(
-            sidebar.x,
-            service_line,
-            (sidebar.width - border_w).max(0.),
-            border_w,
-            theme.border_unfocused,
-        ));
+        if matches!(row, crate::sidebar_content::SidebarRow::Disclosure(..)) {
+            quads.push(QuadInstance::from_xywh(
+                rect.x,
+                rect.y,
+                rect.width,
+                border_w,
+                theme.border_unfocused,
+            ));
+        }
+    }
+    if let Some(workspace) = state.active_workspace()
+        && !rows.contains(&crate::sidebar_content::SidebarRow::RailActions)
+    {
+        let sections = sidebar::SidebarSections::new(
+            workspace,
+            sidebar,
+            cards.list.new_worktree.bottom(),
+            cards.recap.len(),
+            s,
+        );
+        for (y, inset) in [(sections.divider, 0.), (sections.recap_divider, 10. * s)] {
+            if let Some(y) = y {
+                quads.push(QuadInstance::from_xywh(
+                    sidebar.x + inset,
+                    y,
+                    (sidebar.width - 2. * inset - border_w).max(0.),
+                    border_w,
+                    theme.border_unfocused,
+                ));
+            }
+        }
     }
 }

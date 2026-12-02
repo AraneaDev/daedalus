@@ -10,12 +10,13 @@ fn control_id(control: Control, base: NodeId) -> NodeId {
     NodeId(base.0 + control as u64)
 }
 
-fn control_node(control: Control, modal: &CloseWorkspaceModalState) -> Node {
+fn control_node(control: Control, modal: &CloseWorkspaceModalState, connected: bool) -> Node {
     let (label, checked) = match control {
         Control::Compose => ("Stop Docker Compose", Some(modal.compose_down)),
         Control::Worktree => ("Remove Git worktree", Some(modal.remove_worktree)),
         Control::Force => ("Force removal", Some(modal.force_remove_worktree)),
         Control::Cancel => ("Cancel", None),
+        Control::Confirm if !connected => ("Reconnect to close", None),
         Control::Confirm => ("Close workspace", None),
     };
     let Some(checked) = checked else {
@@ -52,7 +53,7 @@ pub(super) fn append_fields(
             continue;
         };
         let id = control_id(control, base);
-        let mut node = control_node(control, modal);
+        let mut node = control_node(control, modal, connected);
         node.set_bounds(bounds(rect));
         if control.enabled(modal, connected) {
             node.add_action(Action::Click);

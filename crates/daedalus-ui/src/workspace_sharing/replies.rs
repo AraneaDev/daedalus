@@ -17,7 +17,7 @@ impl DaedalusApp {
             {
                 let available = status == Some(true);
                 if available && !self.state.workbench_repo_update {
-                    self.show_toast("Shared workspace setup available in Settings → Custom widgets → Import / export.", false);
+                    self.show_toast("Shared workspace setup available in Sharing.", false);
                 }
                 self.state.workbench_repo_update = available;
             }
@@ -240,7 +240,10 @@ impl DaedalusApp {
             }
             WidgetActionResult::Output(result) => {
                 if let WorkbenchOperation::WidgetButton {
-                    widget, revision, ..
+                    widget,
+                    revision,
+                    element,
+                    ..
                 } = &operation
                 {
                     let matching_widget = self
@@ -263,18 +266,18 @@ impl DaedalusApp {
                         && let Some((state, index)) = matching_widget
                     {
                         let state = state.clone();
+                        let origin = self.state.widget_action_origin(index, *element);
                         self.state.close_search();
                         self.state.action_palette.close();
                         self.state.picker.close();
                         self.state
                             .settings
                             .open_widget_output(id, state, index, result);
+                        self.state.settings.output_opener =
+                            origin.map(daedalus_ui::state::OutputOpener::Widget);
                         return;
                     }
-                    self.show_toast(
-                        result.label,
-                        result.level == daedalus_proto::StatusLevel::Error,
-                    );
+                    self.state.show_widget_outcome(&result);
                     return;
                 }
                 if settings

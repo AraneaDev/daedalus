@@ -38,6 +38,7 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
     for action in [
         "setup.save_and_launch",
         "setup.launch_reviewed",
+        "setup.launch_assignment",
         "setup.install",
         "terminal.spawn",
         "terminal.replace_agent",

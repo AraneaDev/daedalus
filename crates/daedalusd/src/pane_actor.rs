@@ -2,6 +2,7 @@ use crate::agent_detector::AgentStateDetector;
 use crate::process::monitor_root::MonitorRoot;
 use crate::supervisor::SpawnedPty;
 use daedalus_proto::actions_v2::TerminalUpdate;
+use daedalus_proto::types::PaneTabActivity;
 use daedalus_proto::{
     AgentState, Assignment, FailureTrace, GridDelta, GridRow, GridSnapshot, PaneId, PaneRole,
     PaneStatus, PaneSummary, ProtoError, SearchMatch, ServerEvent, WorkspaceId, single_line_paste,
@@ -337,7 +338,9 @@ impl PaneHandle {
             .send(PaneCmd::GetSummary { reply: tx })
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
-        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+        let mut summary = rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        summary.session_name = self.assignment().map(|assignment| assignment.name.clone());
+        Ok(summary)
     }
 
     pub async fn send_input(&self, data: Vec<u8>) -> Result<(), ProtoError> {
@@ -1012,11 +1015,16 @@ impl PaneCommands {
                 let _ = reply.send(output.failure_trace().cloned());
             }
             PaneCmd::GetSummary { reply } => {
+                let status = output.tracker.status();
+                let agent_state = output.detector.as_ref().map(AgentStateDetector::state);
+                let tab_activity = (output.role == PaneRole::Agent).then(|| {
+                    PaneTabActivity::from_terminal(status, agent_state, output.tracker.activity())
+                });
                 let _ = reply.send(PaneSummary {
                     id: output.pane_id,
                     workspace_id: output.workspace_id,
                     role: output.role,
-                    status: output.tracker.status(),
+                    status,
                     cols: self.size.cols,
                     rows: self.size.rows,
                     cwd: output.tracker.cwd().cloned(),
@@ -1027,8 +1035,10 @@ impl PaneCommands {
                         .or_else(|| output.tracker.last_exit_code()),
                     has_failure_trace: output.failure_trace().is_some(),
                     launch_preset: self.launch_preset.clone(),
+                    session_name: None,
                     default_shell_fallback: None,
-                    agent_state: output.detector.as_ref().map(AgentStateDetector::state),
+                    agent_state,
+                    tab_activity,
                 });
             }
             PaneCmd::SetAgentState {

@@ -59,6 +59,10 @@ pub trait UiEventSink: Send + Sync + 'static {
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
         None
     }
+
+    fn default_agent_hint(&self) -> Option<AgentPreset> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,12 +105,13 @@ pub enum WorkbenchOperation {
     Read,
     Layout(uuid::Uuid),
     Migration,
-    StatusEdit,
+    StatusEdit(uuid::Uuid),
+    WorkspaceSettings(u64),
     PaneWidgets(u64),
-    WidgetEdit,
+    WidgetEdit(uuid::Uuid),
     WidgetMutation {
         action: Box<daedalus_proto::actions_v2::ActionRequest>,
-        save_draft: bool,
+        save_draft: Option<uuid::Uuid>,
     },
     WidgetPreview(uuid::Uuid),
     WidgetRefresh(u64),
@@ -120,6 +125,7 @@ pub enum WorkbenchOperation {
         widget: String,
         revision: u64,
         navigation: u64,
+        element: Option<usize>,
     },
     ImportPreview(uuid::Uuid),
     DecodeTemplateImport(uuid::Uuid),
@@ -133,6 +139,14 @@ pub enum WorkbenchOperation {
 }
 
 impl WorkbenchOperation {
+    pub fn widget_save_token(&self) -> Option<uuid::Uuid> {
+        match self {
+            Self::WidgetEdit(token) => Some(*token),
+            Self::WidgetMutation { save_draft, .. } => *save_draft,
+            _ => None,
+        }
+    }
+
     pub fn template_import_token(&self) -> Option<uuid::Uuid> {
         match self {
             Self::DecodeTemplateImport(token) | Self::CommitTemplateImport(token) => Some(*token),
@@ -144,9 +158,22 @@ impl WorkbenchOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignmentLaunch {
     Direct,
+    ReviewedAssignment,
     SavedRunner,
     ReviewedRunner,
 }
+
+#[derive(Debug, Clone)]
+pub struct SettingsPresetLaunch {
+    pub workspace_id: WorkspaceId,
+    pub request_id: u64,
+    pub assignments: Vec<crate::assignments::Assignment>,
+    pub retry: Option<daedalus_proto::ProjectSetupBaseline>,
+    pub size: (u16, u16),
+    pub navigation: u64,
+}
+
+pub type PresetLaunchResult = Result<Vec<(crate::assignments::Assignment, String)>, String>;
 
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
@@ -176,6 +203,10 @@ pub enum UiCommand {
         operation: WorkbenchOperation,
         request: Box<ClientMessage>,
     },
+    ClearAllPublishedStatuses {
+        workspace_id: WorkspaceId,
+        token: uuid::Uuid,
+    },
     ReconcileWorkspaceMembership,
     PreviewImage {
         workspace_id: WorkspaceId,
@@ -195,6 +226,7 @@ pub enum UiCommand {
         expected: daedalus_proto::ProjectSetupBaseline,
         navigation: u64,
     },
+    LaunchSettingsPresets(SettingsPresetLaunch),
     LaunchStoredSetup {
         workspace_id: WorkspaceId,
         navigation: u64,
@@ -460,6 +492,11 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         request_id: u64,
         result: Result<(), String>,
+    },
+    SettingsPresetsLaunched {
+        workspace_id: WorkspaceId,
+        request_id: u64,
+        result: PresetLaunchResult,
     },
     ActionFeedCapability(bool),
     ActionFeedPage {
@@ -1069,6 +1106,9 @@ async fn handle_command(
             )
             .await?;
         }
+        UiCommand::LaunchSettingsPresets(request) => {
+            setup::launch_settings_presets(conn, sink, request).await?;
+        }
         UiCommand::LaunchStoredSetup {
             workspace_id,
             navigation,
@@ -1112,7 +1152,7 @@ async fn handle_command(
         } => {
             if conn.capabilities.workbench_supported
                 || conn.supports("settings.get")
-                || operation == WorkbenchOperation::StatusEdit
+                || matches!(operation, WorkbenchOperation::StatusEdit(_))
             {
                 let response = if matches!(*request, ClientMessage::ResolveWorkspaceImport { .. })
                     && !conn.capabilities.resolved_import_preview_supported
@@ -1151,6 +1191,32 @@ async fn handle_command(
                     response: Box::new(response),
                 });
             }
+        }
+        UiCommand::ClearAllPublishedStatuses {
+            workspace_id,
+            token,
+        } => {
+            let response = if conn.supports("status.clear") {
+                match conn
+                    .action(daedalus_proto::actions_v2::ActionRequest::ClearStatus {
+                        workspace_id,
+                        source: None,
+                    })
+                    .await
+                    .and_then(typed_actions::rpc_value)
+                {
+                    Ok(response) => Ok(response),
+                    Err(RpcError::Proto(error)) => Err(error.to_string()),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                Err("Upgrade the daemon to clear all external statuses at once.".into())
+            };
+            sink.emit(UiEvent::Workbench {
+                workspace_id,
+                operation: WorkbenchOperation::StatusEdit(token),
+                response: Box::new(response),
+            });
         }
         UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,

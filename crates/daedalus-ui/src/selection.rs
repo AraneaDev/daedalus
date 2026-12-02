@@ -126,7 +126,7 @@ pub fn displayed_selection<'a>(
     })
 }
 
-fn content_end(row: &GridRow) -> usize {
+pub(crate) fn content_end(row: &GridRow) -> usize {
     row.wrap_column.map_or(row.cells.len(), |column| {
         usize::from(column).min(row.cells.len())
     })

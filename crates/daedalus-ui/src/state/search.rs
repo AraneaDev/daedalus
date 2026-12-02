@@ -1,6 +1,6 @@
+use super::line_cursor::LineCursor;
 use daedalus_proto::{PaneId, SearchMatch};
 use std::sync::atomic::{AtomicU64, Ordering};
-use unicode_segmentation::UnicodeSegmentation;
 
 /// State of the per-pane scrollback search overlay (`Ctrl+Shift+F`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,8 +15,7 @@ pub struct SearchState {
     pub current_index: usize,
     results_received: bool,
     pub error: Option<String>,
-    cursor: usize,
-    anchor: usize,
+    cursor: LineCursor,
 }
 
 static NEXT_SEARCH_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -39,8 +38,7 @@ impl SearchState {
             current_index: 0,
             results_received: false,
             error: None,
-            cursor: 0,
-            anchor: 0,
+            cursor: LineCursor::default(),
         }
     }
 
@@ -107,95 +105,45 @@ impl SearchState {
             return false;
         }
         self.query = query;
-        self.cursor = self.query.len();
-        self.anchor = self.cursor;
+        self.cursor = LineCursor::at_end(&self.query);
         self.invalidate_results();
         true
     }
 
     pub fn cursor(&self) -> usize {
-        self.cursor.min(self.query.len())
+        self.cursor.cursor(&self.query)
     }
 
     pub fn selection(&self) -> std::ops::Range<usize> {
-        let a = self.anchor.min(self.query.len());
-        let b = self.cursor();
-        a.min(b)..a.max(b)
+        self.cursor.selection(&self.query)
     }
 
     pub fn select_all(&mut self) {
-        self.anchor = 0;
-        self.cursor = self.query.len();
+        self.cursor.select_all(&self.query);
     }
 
     pub fn move_cursor(&mut self, movement: crate::input::SearchMove, select: bool) {
-        use crate::input::SearchMove;
-        let cursor = self.cursor();
-        let selection = self.selection();
-        self.cursor = match movement {
-            SearchMove::Left if !select && !selection.is_empty() => selection.start,
-            SearchMove::Right if !select && !selection.is_empty() => selection.end,
-            SearchMove::Left => self.query[..cursor]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(0, |(index, _)| index),
-            SearchMove::Right => {
-                cursor
-                    + self.query[cursor..]
-                        .graphemes(true)
-                        .next()
-                        .map_or(0, str::len)
-            }
-            SearchMove::Home => 0,
-            SearchMove::End => self.query.len(),
-        };
-        if !select {
-            self.anchor = self.cursor;
-        }
-    }
-
-    fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) {
-        let insertion = range.start + text.len();
-        self.query.replace_range(range, text);
-        self.cursor = self
-            .query
-            .grapheme_indices(true)
-            .map(|(i, _)| i)
-            .find(|index| *index >= insertion)
-            .unwrap_or(self.query.len());
-        self.anchor = self.cursor;
-        self.invalidate_results();
+        self.cursor.move_cursor(&self.query, movement, select);
     }
 
     pub fn push_text(&mut self, text: &str) {
         if !text.is_empty() {
-            self.replace_range(self.selection(), text);
+            self.cursor.push_text(&mut self.query, text);
+            self.invalidate_results();
         }
     }
 
     pub fn pop_char(&mut self) -> bool {
-        let selection = self.selection();
-        if !selection.is_empty() {
-            self.replace_range(selection, "");
-            return true;
-        }
-        let end = self.cursor();
-        if let Some((start, _)) = self.query[..end].grapheme_indices(true).next_back() {
-            self.replace_range(start..end, "");
+        if self.cursor.pop_char(&mut self.query) {
+            self.invalidate_results();
             return true;
         }
         false
     }
 
     pub fn delete_char(&mut self) -> bool {
-        let selection = self.selection();
-        if !selection.is_empty() {
-            self.replace_range(selection, "");
-            return true;
-        }
-        let start = self.cursor();
-        if let Some(next) = self.query[start..].graphemes(true).next() {
-            self.replace_range(start..start + next.len(), "");
+        if self.cursor.delete_char(&mut self.query) {
+            self.invalidate_results();
             return true;
         }
         false

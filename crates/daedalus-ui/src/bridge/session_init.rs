@@ -129,7 +129,7 @@ async fn hydrate_initial_workspaces(
             sink,
             name,
             config.initial_dir.clone(),
-            config.default_agent,
+            sink.default_agent_hint().unwrap_or(config.default_agent),
             DEFAULT_PANE_COLS,
             DEFAULT_PANE_ROWS,
         )

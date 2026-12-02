@@ -78,7 +78,8 @@ async function main() {
     assert.equal(vectorResponse.status(), 200);
     assert.equal(vectorResponse.headers()["content-type"], "image/svg+xml; charset=utf-8");
     assert.deepEqual(await vectorResponse.body(), readFileSync(join(__dirname, "../../packaging/daedalus.svg")));
-    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings"]) {
+    for (const icon of ["command-search", "split", "focus", "board", "sun", "moon", "settings", "launch", "check", "save", "refresh",
+      "agent-claude", "agent-codex", "agent-agy", "agent-shell"]) {
       const path = `/workbench-icons/${icon}.svg`;
       const response = await page.request.get(new URL(path, launchUrl).href);
       assert.equal(response.status(), 200);
@@ -97,7 +98,7 @@ async function main() {
     const first = cli(["pane", "spawn", workspace, "--shell", shell]);
     const other = cli(["pane", "spawn", workspace, "--shell", shell]);
     await page.getByRole("heading", { name: "Browser parity" }).waitFor();
-    await page.getByRole("button", { name: "Agent 2" }).waitFor();
+    await page.getByRole("button", { name: "Agent 2", exact: true }).waitFor();
     assert(!new URL(page.url()).hash);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
@@ -137,23 +138,33 @@ async function main() {
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture) {
       await page.screenshot({ path: join(capture, "daedalus-workbench-wide.png"), fullPage: true });
+      for (const id of ["workspace-details", "activity"]) {
+        await page.locator("#" + id + " summary").click();
+      }
+      await page.screenshot({
+        path: join(capture, "browser-sidebar.png"), clip: { x: 0, y: 0, width: 740, height: 720 },
+      });
+      for (const id of ["activity", "workspace-details"]) {
+        await page.locator("#" + id + " summary").click();
+      }
       await page.setViewportSize({ width: 320, height: 720 });
       await page.screenshot({ path: join(capture, "daedalus-workbench-narrow.png"), fullPage: true });
+      await page.setViewportSize({ width: 1440, height: 900 });
     }
-    await page.getByRole("button", { name: "Agent 2" }).click();
+    await page.getByRole("button", { name: "Agent 2", exact: true }).click();
     assert.equal(await page.locator("#pane-id").textContent(), remaining);
     await page.getByRole("button", { name: "Terminal actions" }).click();
     const closed = rpc({ action: "terminal.close", pane_id: remaining });
     assert.equal(closed.pane_id, remaining);
-    await page.getByRole("button", { name: "Agent 2" }).waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Agent 2", exact: true }).waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Replace agent", exact: true }).click();
     await page.getByText("The terminal selection changed. Reopen terminal actions.").waitFor();
     assert.deepEqual(rpc({ action: "workspace.state", workspace_id: workspace }).pane_ids, [pane]);
     const recent = page.getByTestId("action-activity");
     if ((await recent.getAttribute("open")) === null) await recent.locator("summary").click();
     await page.getByText("Closed terminal · CLI (declared)").waitFor();
-    await page.getByRole("button", { name: "Terminal actions" }).click();
-    await page.getByRole("button", { name: "Close terminal" }).click();
+    await page.getByRole("navigation", { name: "Terminals" })
+      .getByRole("button", { name: "Close Agent terminal", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Close terminal?" });
     const closeReply = page.waitForResponse((response) =>
       new URL(response.url()).pathname === "/api/v2/actions/terminal.close" &&
@@ -170,8 +181,9 @@ async function main() {
 
     await page.getByRole("button", { name: "New workspace" }).click();
     const create = page.getByRole("dialog", { name: "New workspace" });
-    await create.getByLabel("Name", { exact: true }).fill("Created in browser");
+    await create.getByLabel("Name (optional)", { exact: true }).fill("Created in browser");
     await create.getByLabel("Directory on daemon host").fill(nextProject);
+    await create.getByText("Advanced workspace options", { exact: true }).click();
     await create.getByRole("button", { name: "Open with default terminals" }).click();
     await page.getByRole("heading", { name: "Created in browser" }).waitFor();
     await page.getByRole("navigation", { name: "Terminals" }).getByRole("button", { name: "Runner" }).waitFor();
@@ -189,10 +201,11 @@ async function main() {
     await page.waitForFunction((old) => document.getElementById("pane-id").textContent !== old, active);
     assert.equal(await page.getByLabel("Terminal input").inputValue(), "");
     await page.keyboard.press("Escape");
-    await exerciseWave2(page, baseUrl.origin, token, newId, shell);
+    await exerciseWorkspaceFeatures(page, baseUrl.origin, token, newId, shell);
     await exerciseGoalPlan(page, browser, launchUrl, newId, shell, pageErrors);
+    await exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors);
     assert.deepEqual(pageErrors, []);
-    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, standalone tasks, and Agent Board plans.");
+    console.log("Browser smoke passed: responsive terminal, workspace setup, shared settings, widget, import, standalone tasks, Agent Board plans, and named sessions.");
   } finally {
     try {
       await browser?.close();
@@ -209,7 +222,92 @@ async function main() {
   }
 }
 
-async function exerciseWave2(page, origin, token, workspace, shell) {
+async function exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors) {
+  const project = join(directory, "named-sessions");
+  mkdirSync(project);
+  const workspace = cli(["workspace", "create", "Named sessions", "--dir", project]);
+  const location = new URL(launchUrl);
+  location.searchParams.set("workspace", workspace);
+  const token = location.hash.slice(1);
+  const sessionId = randomUUID();
+  const rolePreset = (id, name, role) => ({ id, name, role, argv: [shell, "-c", "exec cat"] });
+  const runner = rolePreset("unit", "Unit tests", "runner");
+  const saved = [rolePreset("review", "Review partner", "agent"), rolePreset("api", "API watcher", "service"), runner];
+
+  async function saveSetup(expected, assignments, launch) {
+    const response = await fetch(location.origin + "/api/v2/actions/setup.save_and_launch", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        request_id: randomUUID(), session_id: sessionId,
+        request: { action: "setup.save_and_launch", workspace_id: workspace, expected: { assignments: expected },
+          assignments, launch, cols: 80, rows: 24 },
+      }),
+    });
+    const result = await response.json();
+    assert(response.ok, JSON.stringify(result));
+    assert.equal(result.result.value.committed, true, JSON.stringify(result));
+    assert(result.result.value.outcomes.every(({ pane }) => pane), JSON.stringify(result));
+  }
+
+  await saveSetup(null, saved, [runner.id]);
+  const tab = (view, name) =>
+    view.getByRole("navigation", { name: "Terminals" }).getByRole("button", { name, exact: true });
+  await page.goto(location.href);
+  await tab(page, runner.name).waitFor({ timeout: 5000 });
+  const identities = new Map([[runner.name, await tab(page, runner.name).getAttribute("data-id")]]);
+  for (const assignment of saved.slice(0, 2)) {
+    await page.getByRole("button", { name: "Launch and workspace actions" }).click();
+    await page.getByRole("button", { name: "Launch or stop sessions", exact: true }).click();
+    const launch = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/v2/actions/setup.launch_assignment");
+    const picker = page.getByRole("dialog", { name: "Workspace sessions", exact: true });
+    await picker.getByRole("button", { name: `Launch ${assignment.name} · ${assignment.role}`, exact: true }).press("Enter");
+    const response = await launch;
+    const result = await response.json();
+    assert(response.ok(), JSON.stringify(result));
+    const { id, session_name: name } = result.result.value.PaneSpawned;
+    assert.equal(name, assignment.name);
+    await tab(page, name).waitFor();
+    identities.set(name, id);
+    assert.equal(await tab(page, name).getAttribute("data-id"), id);
+  }
+  await page.getByTestId("action-activity").getByText(/Started saved terminal/).first().waitFor({ state: "attached" });
+
+  const review = tab(page, saved[0].name);
+  const reviewId = identities.get(saved[0].name);
+  await tab(page, runner.name).press("Enter");
+  const bell = await fetch(location.origin + "/api/v2/actions/terminal.send_bytes", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      request_id: randomUUID(), session_id: sessionId,
+      request: { action: "terminal.send_bytes", pane_id: reviewId, data: [7, 10] },
+    }),
+  });
+  assert(bell.ok, await bell.text());
+  await page.waitForFunction((id) => {
+    return document.querySelector('[data-id="' + id + '"]')?.getAttribute("aria-description") === "Unread notification";
+  }, reviewId);
+  await review.press("Enter");
+  assert.notEqual(await review.getAttribute("aria-description"), "Unread notification");
+
+  // Renaming a preset leaves the running terminal's launch name intact.
+  await saveSetup(saved, [{ ...saved[0], name: "Review again" }, ...saved.slice(1)], []);
+  const fresh = await browser.newPage({ viewport: { width: 390, height: 780 } });
+  fresh.on("pageerror", (error) => pageErrors.push(error.message));
+  try {
+    await fresh.goto(location.href);
+    for (const [name, id] of identities) {
+      await tab(fresh, name).waitFor();
+      assert.equal(await tab(fresh, name).getAttribute("data-id"), id);
+    }
+  } finally {
+    await fresh.close();
+  }
+}
+
+async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) {
   const sessionId = randomUUID();
   async function read(action, fields) {
     const response = await fetch(origin + "/api/v2/actions/" + action, {
@@ -230,13 +328,37 @@ async function exerciseWave2(page, origin, token, workspace, shell) {
   const before = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(before.document.name, "Saved from browser");
 
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const heading = settings.getByRole("heading", { name: "Launch presets", exact: true });
+  assert(await heading.evaluate((node) => {
+    const icon = getComputedStyle(node, "::before");
+    return icon.content === '""' && parseFloat(icon.width) > 0 &&
+      icon.maskImage.includes("/workbench-icons/launch.svg");
+  }), "Launch presets should render the shared launch icon beside its heading");
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await settings.getByRole("button", { name: "Add command", exact: true }).click();
+    await settings.getByRole("textbox", { name: "Assignment name", exact: true }).fill("Unit tests");
+    await settings.getByRole("textbox", { name: "Executable", exact: true }).fill("cargo");
+    await settings.getByRole("button", { name: "Add argument", exact: true }).click();
+    await settings.getByRole("textbox", { name: "Argument 1", exact: true }).fill("test");
+    await settings.screenshot({ path: join(capture, "browser-launch-presets.png") });
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    await settings.getByRole("button", { name: "Preferences", exact: true }).click();
+    await settings.getByRole("heading", { name: "Preferences", exact: true }).waitFor();
+    await settings.screenshot({ path: join(capture, "browser-preferences.png") });
+  }
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await settings.getByRole("button", { name: "New widget" }).click();
   const widget = page.getByRole("dialog", { name: "New widget" });
   await widget.getByLabel("Widget name").fill("Browser widget");
   await widget.getByLabel("Pin to workspace").check();
+  if (capture) await widget.screenshot({ path: join(capture, "browser-widget-editor.png") });
   await widget.getByRole("button", { name: "Elements", exact: true }).click();
-  await widget.getByRole("button", { name: "Add element" }).click();
+  await widget.getByRole("button", { name: "Add label", exact: true }).click();
   await widget.getByLabel("Label text").fill("Browser marker");
   await widget.getByRole("button", { name: "Save widget" }).click();
   await settings.getByRole("heading", { name: "Browser widget" }).waitFor({ timeout: 10000 });

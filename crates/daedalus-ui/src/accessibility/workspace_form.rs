@@ -72,7 +72,6 @@ pub(super) fn workspace_fields(
     }
     let list_id = recent_list_node(form);
     let mut list = form.recent_heading(modal).map(|heading| {
-        dialog.push_child(list_id);
         let mut list = named(Role::List, "Recent projects");
         let rows = form.controls(modal);
         let last = rows
@@ -97,7 +96,7 @@ pub(super) fn workspace_fields(
             Control::Cancel if form.submitting() => "Dismiss",
             Control::Cancel => "Cancel",
             Control::Save => "Review setup",
-            Control::CreateOnly => "Create workspace only",
+            Control::CreateOnly => "Create only",
             Control::Recent(_) => "",
         };
         let mut node = if let Control::Recent(i) = control {
@@ -139,7 +138,12 @@ pub(super) fn workspace_fields(
             node.remove_action(Action::SetValue);
         }
         match (&mut list, control) {
-            (Some(list), Control::Recent(_)) => list.push_child(id),
+            (Some(list), Control::Recent(index)) => {
+                if index == 0 {
+                    dialog.push_child(list_id);
+                }
+                list.push_child(id);
+            }
             _ => dialog.push_child(id),
         }
         nodes.push((id, node));

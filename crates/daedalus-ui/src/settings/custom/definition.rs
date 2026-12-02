@@ -93,19 +93,10 @@ impl SettingsDialog {
         if control == CustomAdvanced {
             return self.apply_custom_control(CustomAdvanced);
         }
-        let draft = self.custom.draft.as_mut().expect("visible widget editor");
-        if self.custom.advanced
-            && draft
-                .build_definition()
-                .ok()
-                .and_then(|definition| serde_json::to_string(&definition).ok())
-                .as_deref()
-                != Some(self.custom.definition_json.as_str())
-        {
-            self.focus = CustomDefinition;
-            self.error = Some("Apply the definition to the draft or discard JSON edits before switching sections.".into());
+        if self.guard_definition_exit() {
             return SettingsAction::None;
         }
+        let draft = self.custom.draft.as_mut().expect("visible widget editor");
         self.custom.advanced = false;
         draft.editing_appearance = control == CustomAppearance;
         draft.editing_element = (control == CustomElements).then_some(0);
@@ -214,10 +205,29 @@ impl SettingsDialog {
             CustomAdvanced => "Advanced".into(),
             CustomDiscardDefinition => "Discard JSON edits".into(),
             CustomApplyDefinition => "Apply definition to draft".into(),
+            CustomReloadDefinition => {
+                if self.custom.saved_widget_for_draft().is_some() {
+                    "Load current definition".into()
+                } else {
+                    "Keep as new widget".into()
+                }
+            }
+            CustomSave if self.custom.is_saving_widget() => "Saving widget…".into(),
             CustomSave => "Save widget".into(),
             CustomSaveTemplate => "Save as template".into(),
             _ => return None,
         })
+    }
+
+    pub(in crate::settings) fn guard_definition_exit(&mut self) -> bool {
+        if !self.custom.advanced
+            || self.custom.definition_json == self.custom.definition_json_baseline
+        {
+            return false;
+        }
+        self.focus = CustomDefinition;
+        self.error = Some("Apply the definition to the draft or discard JSON edits first.".into());
+        true
     }
 
     pub(super) fn definition_command(
@@ -312,13 +322,17 @@ impl SettingsDialog {
             CustomAdvanced => {
                 if let Some(draft) = &mut editor.draft {
                     let definition = draft.build_definition()?;
-                    editor.definition_json =
-                        serde_json::to_string(&definition).map_err(|error| error.to_string())?;
+                    editor.definition_json = serde_json::to_string_pretty(&definition)
+                        .map_err(|error| error.to_string())?;
+                    editor
+                        .definition_json_baseline
+                        .clone_from(&editor.definition_json);
                     draft.editing_appearance = false;
                     draft.editing_element = None;
                     editor.advanced = true;
                     self.focus = CustomDefinition;
-                    self.select_all = true;
+                    self.from_end = editor.definition_json.len();
+                    self.definition_scroll_line = None;
                 }
             }
             CustomDiscardDefinition => {
@@ -326,13 +340,34 @@ impl SettingsDialog {
                 self.focus = CustomEditorDefinition;
             }
             CustomApplyDefinition => {
-                let definition = serde_json::from_str(&editor.definition_json)
-                    .map_err(|error| error.to_string())?;
+                let definition =
+                    serde_json::from_str(&editor.definition_json).map_err(|error| {
+                        self.focus = CustomDefinition;
+                        self.invalid_field = Some(CustomDefinition);
+                        self.definition_scroll_line = None;
+                        error.to_string()
+                    })?;
                 if let Some(draft) = editor.draft.as_mut() {
                     draft.replace_definition(definition);
                 }
                 editor.advanced = false;
                 self.focus = CustomName;
+            }
+            CustomReloadDefinition => {
+                if let Some(loaded) = editor.reload_widget_draft() {
+                    if loaded {
+                        self.definition_scroll_line = None;
+                        self.focus = CustomName;
+                        self.select_all = true;
+                    } else {
+                        self.focus = match self.widget_editor_page() {
+                            Some(CustomAdvanced) => CustomDefinition,
+                            Some(CustomElements) => CustomElements,
+                            Some(CustomAppearance) => CustomAppearance,
+                            _ => CustomName,
+                        };
+                    }
+                }
             }
             CustomOutput => {
                 if let Some(draft) = &mut editor.draft {

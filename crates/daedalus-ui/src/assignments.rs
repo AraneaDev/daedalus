@@ -54,11 +54,17 @@ impl CargoPreset {
     }
 
     pub fn assignment(self) -> Assignment {
+        let mut assignment = self.package_assignment();
+        assignment.argv.push("--workspace".into());
+        assignment
+    }
+
+    pub fn package_assignment(self) -> Assignment {
         Assignment {
             id: self.id().into(),
             name: self.label().into(),
             role: PaneRole::Runner,
-            argv: vec!["cargo".into(), self.command().into(), "--workspace".into()],
+            argv: vec!["cargo".into(), self.command().into()],
         }
     }
 }

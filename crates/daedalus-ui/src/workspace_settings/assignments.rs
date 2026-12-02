@@ -3,13 +3,14 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
     assignments::{self, Assignment},
     bridge::{AssignmentLaunch, UiCommand},
+    state::SessionAction,
 };
 
 impl DaedalusApp {
     pub(crate) fn refresh_test_runner(&mut self, workspace: WorkspaceId) {
         self.state.test_workspaces.remove(&workspace);
         match self.project_setups.load(workspace) {
-            Ok(entries) if assignments::setup_runner(&entries).is_some() => {
+            Ok(entries) if entries.iter().any(|entry| entry.role == PaneRole::Runner) => {
                 self.state.test_workspaces.insert(workspace);
             }
             Ok(_) => {}
@@ -22,7 +23,7 @@ impl DaedalusApp {
             self.show_toast("No test command available for this workspace", false);
             return;
         };
-        let entries = match self.project_setups.load(workspace_id) {
+        let mut runners = match self.project_setups.load(workspace_id) {
             Ok(entries) => entries,
             Err(err) => {
                 self.state.test_workspaces.remove(&workspace_id);
@@ -30,13 +31,30 @@ impl DaedalusApp {
                 return;
             }
         };
-        let Some(assignment) = assignments::setup_runner(&entries).cloned() else {
-            self.state.test_workspaces.remove(&workspace_id);
-            self.show_toast("Test command is no longer configured", false);
-            return;
-        };
-        if !self.launch_assignment(workspace_id, assignment, AssignmentLaunch::SavedRunner) {
-            self.show_toast("Reconnect to run tests", true);
+        runners.retain(|entry| entry.role == PaneRole::Runner);
+        match runners.as_slice() {
+            [] => {
+                self.state.test_workspaces.remove(&workspace_id);
+                self.show_toast("Test command is no longer configured", false);
+            }
+            [assignment] => {
+                if !self.launch_assignment(
+                    workspace_id,
+                    assignment.clone(),
+                    AssignmentLaunch::SavedRunner,
+                ) {
+                    self.show_toast("Reconnect to run tests", true);
+                }
+            }
+            _ => self.open_session_choices(
+                runners
+                    .into_iter()
+                    .map(|assignment| SessionAction::RunSavedRunner {
+                        workspace: workspace_id,
+                        assignment,
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -44,8 +62,13 @@ impl DaedalusApp {
         if !self.state.cargo_preset_visible(preset) {
             return;
         }
+        let assignment = if self.state.workbench_capable {
+            preset.package_assignment()
+        } else {
+            preset.assignment()
+        };
         if let Some(workspace) = self.state.active_workspace_id
-            && !self.launch_assignment(workspace, preset.assignment(), AssignmentLaunch::Direct)
+            && !self.launch_assignment(workspace, assignment, AssignmentLaunch::Direct)
         {
             self.show_toast("Reconnect to run Cargo", true);
         }
@@ -61,7 +84,9 @@ impl DaedalusApp {
         let navigation = self.state.advance_terminal_navigation();
         self.send_command(UiCommand::LaunchAssignment {
             workspace_id,
-            launch: if assignment.role == PaneRole::Runner {
+            launch: if assignment.role == PaneRole::Runner
+                || launch == AssignmentLaunch::ReviewedAssignment
+            {
                 launch
             } else {
                 AssignmentLaunch::Direct
@@ -96,7 +121,7 @@ impl DaedalusApp {
             .and_then(|bindings| Ok((bindings, project_setups.load(workspace)?)))
         {
             Ok((bindings, entries)) => {
-                if assignments::setup_runner(&entries).is_some() {
+                if entries.iter().any(|entry| entry.role == PaneRole::Runner) {
                     self.state.test_workspaces.insert(workspace);
                 }
                 for id in panes {
@@ -165,8 +190,13 @@ impl DaedalusApp {
                 view.cargo_preset = Some(preset);
             }
             if select {
-                self.state
-                    .select_role_pane(workspace, assignment.role, pane);
+                if self.state.workbench_capable {
+                    self.state
+                        .select_session_automatically(workspace, assignment.role, pane);
+                } else {
+                    self.state
+                        .select_role_pane(workspace, assignment.role, pane);
+                }
             }
         } else {
             if select {

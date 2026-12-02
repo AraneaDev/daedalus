@@ -1,9 +1,6 @@
 use super::push_rect_border;
 use super::quads::QuadInstance;
-use super::{
-    agent_state_badge, emit_cell_run_quad, pane_agent_state_pill_rect, push_chrome_badge,
-    status_dot_color,
-};
+use super::{emit_cell_run_quad, push_chrome_badge, status_dot_color};
 use crate::layout::{PaneRect, Rect};
 use crate::state::{AppState, PaneViewState, SearchState};
 use crate::theme::{Rgba, Theme};
@@ -89,6 +86,15 @@ fn collect_pane_chrome(
         0.0,
     ));
     quads.push(QuadInstance::new(pane_rect.header, theme.bg_header));
+    if let Some(footer) = pane_rect.terminal_footer {
+        quads.push(QuadInstance::from_xywh(
+            footer.x,
+            footer.y,
+            footer.width,
+            border_w,
+            theme.border_unfocused.with_alpha(0.64),
+        ));
+    }
 
     // Terminal status stays separate from the focus indicator.
     let dot_color = pane_state.map_or_else(
@@ -96,7 +102,7 @@ fn collect_pane_chrome(
         |p| status_dot_color(p.summary.status, theme),
     );
     let dot_size = 7.0 * scale_factor;
-    if !zoomed {
+    if !zoomed && !pane_rect.has_split_tabs {
         quads.push(
             QuadInstance::from_xywh(
                 pane_rect.header.x + 9.0 * scale_factor,
@@ -107,17 +113,6 @@ fn collect_pane_chrome(
             )
             .rounded(dot_size * 0.5, 0.0, 0.0),
         );
-    }
-
-    // Agent state badge pill (left of action_pill in Agent pane header)
-    if !zoomed
-        && pane_rect.role == PaneRole::Agent
-        && let Some(agent_state) = pane_state.and_then(|p| p.summary.agent_state)
-    {
-        let (label, color) = agent_state_badge(agent_state, theme);
-        if let Some(pill) = pane_agent_state_pill_rect(pane_rect, label, scale_factor) {
-            super::push_status_chip(quads, pill, color);
-        }
     }
 
     // Action pill background + border

@@ -1,6 +1,6 @@
 use super::DaedalusApp;
 use daedalus_proto::agent_bus::{EventKind, Request};
-use daedalus_ui::agent_board::{self, Action, Details, Editor};
+use daedalus_ui::agent_board::{self, Action, Details, Editor, Field};
 use uuid::Uuid;
 
 impl DaedalusApp {
@@ -91,9 +91,9 @@ impl DaedalusApp {
                 agent_board::retained_brief(panel, *task),
                 Some(result.clone()),
             );
+            panel.focused = Some(Action::ParticipantPicker(Field::To, editor.session));
             panel.editor = Some(editor);
             panel.first = 0;
-            panel.focused = None;
         }
     }
 }

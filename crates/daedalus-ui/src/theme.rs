@@ -163,6 +163,57 @@ impl fmt::Display for ThemeName {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePreference {
+    System,
+    Preset(ThemeName),
+}
+
+impl Default for ThemePreference {
+    fn default() -> Self {
+        Self::Preset(ThemeName::default())
+    }
+}
+
+impl ThemePreference {
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name == "system" {
+            Some(Self::System)
+        } else {
+            ThemeName::from_name(name).map(Self::Preset)
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Preset(theme) => theme.as_str(),
+        }
+    }
+
+    pub fn resolve(self, window_theme: Option<winit::window::Theme>) -> ThemeName {
+        match self {
+            Self::Preset(theme) => theme,
+            Self::System if window_theme == Some(winit::window::Theme::Light) => {
+                ThemeName::DaedalusLight
+            }
+            Self::System => ThemeName::DaedalusDark,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Preset(ThemeName::DaedalusDark) => "Dark",
+            Self::Preset(ThemeName::DaedalusLight) => "Light",
+            Self::Preset(ThemeName::CatppuccinMocha) => "Catppuccin Mocha",
+            Self::Preset(ThemeName::TokyoNight) => "Tokyo Night",
+            Self::Preset(ThemeName::GruvboxDark) => "Gruvbox Dark",
+            Self::Preset(ThemeName::SolarizedLight) => "Solarized Light",
+        }
+    }
+}
+
 /// Workbench color theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {

@@ -265,7 +265,7 @@ pub(crate) fn close_modal_dirty_banner_rect(modal: Rect, scale_factor: f32) -> R
     let pad = metrics.pad * s;
     Rect::new(
         modal.x + pad,
-        modal.y + (if metrics.compact { 45.0 } else { 72.0 }) * s,
+        modal.y + (if metrics.compact { 50.0 } else { 82.0 }) * s,
         (modal.width - 2.0 * pad).max(0.0),
         (if metrics.compact { 20.0 } else { 24.0 }) * s,
     )
@@ -278,12 +278,12 @@ fn close_modal_checkbox_start_y(
 ) -> f32 {
     let s = metrics.scale;
     if metrics.compact {
-        return modal.y + if close_state.is_dirty { 66.0 } else { 45.0 } * s;
+        return modal.y + if close_state.is_dirty { 71.0 } else { 50.0 } * s;
     }
     if close_state.is_dirty {
-        modal.y + 104.0 * s
+        modal.y + 110.0 * s
     } else {
-        modal.y + 74.0 * s
+        modal.y + 82.0 * s
     }
 }
 
@@ -296,6 +296,11 @@ fn close_modal_row_rect(modal: Rect, y: f32, metrics: CloseModalMetrics) -> Rect
         (modal.width - 2.0 * pad).max(0.0),
         metrics.row_height * s,
     )
+}
+
+pub(crate) fn modal_choice_box(row: Rect, scale: f32) -> Rect {
+    let size = (16. * scale).min(row.height);
+    Rect::new(row.x, row.y + (row.height - size) * 0.5, size, size)
 }
 
 /// Rectangle for the "Stop Docker Compose (c)" checkbox row inside the close modal.

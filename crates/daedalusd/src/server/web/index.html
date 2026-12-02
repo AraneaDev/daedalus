@@ -57,7 +57,7 @@
   <div class="layout">
     <div class="rail">
       <div class="rail-header">
-        <button id="toggle-workspaces" class="rail-icon" data-icon="chevron-down" type="button" aria-label="Workspaces" aria-expanded="true"
+        <button id="toggle-workspaces" class="rail-icon" data-icon="chevron-down" type="button" title="Workspaces" aria-label="Workspaces" aria-expanded="true"
           aria-controls="workspace-rail"><span>Workspaces</span></button>
         <button id="workspace-actions" class="rail-icon" data-icon="launch" type="button" aria-label="Launch and workspace actions" hidden>Launch</button>
       </div>
@@ -68,10 +68,16 @@
         <div class="rail-actions">
           <button type="button" id="new-workspace" class="rail-icon" data-icon="add" aria-label="New workspace" data-agent-action="workspace.create_manual">Workspace</button>
           <button type="button" id="quick-worktrees" class="rail-icon" data-icon="branch" aria-label="New Git worktree" data-agent-action="worktree.list" hidden>Worktree</button>
+          <button type="button" id="open-sharing" class="rail-icon" data-icon="sharing" aria-label="Sharing" title="Sharing" aria-controls="settings" data-agent-action="sharing.repo_status"></button>
         </div>
         <section id="workspace-services" aria-labelledby="workspace-services-heading" hidden>
           <h2 id="workspace-services-heading">Workspace services</h2>
           <ul id="workspace-service-observations"></ul>
+        </section>
+        <section id="workspace-recap" aria-labelledby="workspace-recap-heading" hidden>
+          <h2 id="workspace-recap-heading">Since you left</h2>
+          <ul id="workspace-recap-entries"></ul>
+          <p id="workspace-recap-status" role="status"></p>
         </section>
         <details id="workspace-details" hidden>
           <summary>Workspace details</summary>
@@ -83,7 +89,6 @@
         </details>
         <div class="rail-tools" role="group" aria-label="Workspace tools">
           <button id="add-terminal" class="rail-icon" data-icon="add" type="button" aria-label="Add terminal" title="Add terminal" data-agent-action="terminal.spawn" hidden></button>
-          <button id="open-sharing" type="button" aria-controls="settings" data-agent-action="sharing.repo_status">Sharing</button>
           <button id="open-activity" class="rail-icon" data-icon="activity" type="button" aria-label="Activity" title="Activity" data-agent-action="workspace.activity" hidden></button>
           <button id="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
         </div>
@@ -107,50 +112,47 @@
               <div class="terminal-tabs">
                 <nav id="terminals" aria-label="Terminals" data-testid="terminal-list"></nav>
                 <span id="terminal-history" role="status" aria-atomic="true" hidden></span>
+                <span id="terminal-agent-status" class="terminal-agent-status" role="status" aria-atomic="true" hidden></span>
               </div>
               <div id="terminal-actions" class="terminal-bar controls">
                 <button id="toggle-search" class="terminal-icon-button" type="button" title="Find" aria-expanded="false" aria-controls="search-form"><span class="sr-only">Find</span></button>
-                <button id="older-output" class="terminal-icon-button" type="button" title="Older output" data-agent-action="terminal.scrollback">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+                <button id="older-output" class="terminal-icon-button" type="button" title="Older output" data-agent-action="terminal.scrollback" data-icon="history">
                   <span class="sr-only">Older output</span>
                 </button>
-                <button id="live-output" class="terminal-icon-button" type="button" title="Live output" hidden>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/></svg>
+                <button id="live-output" class="terminal-icon-button" type="button" title="Live output" hidden data-icon="live-output">
                   <span class="sr-only">Live output</span>
                 </button>
-                <button id="terminal-tools" class="terminal-icon-button" type="button" title="Terminal actions">
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+                <button id="terminal-tools" class="terminal-icon-button" type="button" title="Terminal actions" data-icon="terminal-actions">
                   <span class="sr-only">Terminal actions</span>
                 </button>
-                <button id="take-size" class="terminal-icon-button" type="button" title="Take control of size" data-agent-action="terminal.take_resize_ownership">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5M4 4l5 5m11-5-5 5M4 20l5-5m11 5-5-5"/></svg>
+                <button id="take-size" class="terminal-icon-button" type="button" title="Take control of size" data-agent-action="terminal.take_resize_ownership" data-icon="take-size">
                   <span class="sr-only">Take control of size</span>
                 </button>
               </div>
+              <button id="terminal-add-agent" class="terminal-add-agent" type="button" aria-label="Add agent"
+                aria-haspopup="dialog" title="Add agent" data-agent-action="terminal.spawn" hidden><span>Add agent</span></button>
             </header>
             <form id="search-form" data-agent-action="terminal.search" hidden>
               <label for="search" class="sr-only">Find terminal text</label>
               <div class="controls">
                 <input id="search" type="search" placeholder="Find terminal text" required data-testid="terminal-search-query">
                 <button class="dialog-icon" data-icon="search" type="submit" data-testid="terminal-search-submit" aria-label="Search terminal" title="Search terminal"></button>
-                <button id="previous-match" class="dialog-icon" data-icon="chevron-up" type="button" aria-label="Previous match" title="Previous match" disabled></button>
-                <button id="next-match" class="dialog-icon" data-icon="chevron-down" type="button" aria-label="Next match" title="Next match" disabled></button>
+                <button id="previous-match" class="dialog-icon" data-icon="chevron-up" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" aria-keyshortcuts="Shift+Enter" disabled></button>
+                <button id="next-match" class="dialog-icon" data-icon="chevron-down" type="button" aria-label="Next match" title="Next match (Enter)" aria-keyshortcuts="Enter" disabled></button>
                 <label class="checkbox"><input id="case-sensitive" type="checkbox" data-testid="terminal-search-case"> Match case</label>
                 <p id="search-result" role="status" aria-live="polite"></p>
+                <span id="search-position" aria-hidden="true" hidden></span>
               </div>
             </form>
-            <div class="terminal-preview-anchor">
+            <div id="terminal-preview-anchor">
               <section id="image-peek" aria-labelledby="image-peek-heading" hidden>
-                <header>
-                  <button id="close-image-peek" class="dialog-icon" data-icon="close" type="button" aria-label="Close image preview" title="Close image preview"></button>
-                  <h3 id="image-peek-heading">Image preview</h3>
-                </header>
+                <h3 id="image-peek-heading" class="sr-only">Image preview</h3>
                 <canvas id="image-preview" role="img" aria-label="Image from the workspace"></canvas>
               </section>
             </div>
             <div id="terminal-viewport" class="terminal-viewport" data-agent-action="terminal.resize">
               <pre id="screen" aria-label="Terminal output" data-agent-action="terminal.snapshot" data-testid="terminal-output"></pre>
-              <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help"
+              <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help terminal-agent-status"
                 data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
                 spellcheck="false" wrap="off"></textarea>
               <span id="terminal-measure" aria-hidden="true">M</span>
@@ -159,14 +161,19 @@
             <footer class="terminal-footer">
               <code id="pane-id" class="sr-only"></code>
               <span id="terminal-meta" data-agent-action="terminal.updates"></span>
+              <div id="pane-widget-summary" hidden></div>
             </footer>
           </section>
-          <div id="terminal-divider" role="separator" aria-label="Terminal column width" aria-orientation="vertical"
-            aria-controls="terminal-area split-terminals" aria-valuemin="25" aria-valuemax="75" tabindex="0"
+          <div id="terminal-divider" class="terminal-divider" role="separator" aria-label="Terminal column width"
+            aria-controls="terminal-area split-terminals" tabindex="0"
             data-agent-action="settings.update" hidden></div>
-          <aside id="split-terminals" aria-label="Other terminals" hidden></aside>
+          <div id="terminal-row-divider" class="terminal-divider" role="separator" aria-label="Service and Runner heights"
+            aria-controls="terminal-area split-terminals" tabindex="0"
+            data-agent-action="settings.update" hidden></div>
+          <aside id="split-terminals" aria-label="Other terminals" hidden>
+            <div id="split-extras" aria-label="Additional terminals" role="group" hidden></div>
+          </aside>
         </div>
-        <div id="pane-widget-summary" class="controls" hidden></div>
       </div>
       <section id="agent-board" aria-labelledby="board-heading" hidden>
         <header class="board-header">
@@ -174,13 +181,16 @@
             <h1 id="board-heading" aria-describedby="board-workspace" tabindex="-1">Agent Board</h1>
             <p id="board-workspace" hidden></p>
             <select id="board-workspace-select" aria-label="Switch workspace" hidden></select>
+            <button id="board-draft-controls" class="dialog-icon dialog-icon-only" type="button" data-icon="chevron-down"
+              title="Board controls" aria-label="Board controls" aria-expanded="false"
+              aria-controls="board-context board-guidance board-sections" hidden></button>
             <button id="back-to-terminals" type="button">Back to terminals</button>
           </div>
-          <div class="board-context-row">
+          <div id="board-context" class="board-context-row">
             <p id="board-lead"></p>
             <p id="board-approval"></p>
             <div id="board-header-actions" class="controls">
-              <button id="reload-board" type="button" data-agent-action="agent.board">Refresh board</button>
+              <button id="reload-board" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.board">Refresh board</button>
               <div id="board-task-actions">
                 <button id="dispatch-task" class="primary" type="button" data-agent-action="agent.dispatch">Propose task</button>
                 <button id="board-new-goal" class="primary" type="button" data-agent-action="agent.plan.apply" disabled>New goal</button>
@@ -226,23 +236,23 @@
               </div>
               <div id="board-agent-list"></div>
               <form id="agent-join-form" data-agent-action="agent.join">
-                <h2>Register participant</h2>
+                <h2 class="dialog-icon" data-icon="add">Register participant</h2>
                 <p id="join-agent-hint"></p>
                 <label for="join-agent-name">Participant name</label>
                 <input id="join-agent-name" type="text" maxlength="64" required>
                 <label for="join-agent-pane">Agent terminal</label>
                 <select id="join-agent-pane" required></select>
-                <button id="join-agent" type="submit">Register participant</button>
+                <button id="join-agent" class="dialog-icon" data-icon="add" type="submit">Register participant</button>
               </form>
             </section>
             <section id="board-inbox" aria-label="Inbox" hidden>
               <div class="controls">
-                <button id="send-agent-message" type="button" data-agent-action="agent.send">Send a message</button>
+                <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
               </div>
               <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
               <div id="inbox-thread" class="board-thread-heading" hidden>
                 <h2 id="inbox-thread-heading" tabindex="-1"></h2>
-                <button id="refresh-inbox" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+                <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
               </div>
               <p id="inbox-status" class="board-meta" role="status"></p>
               <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
@@ -272,22 +282,30 @@
             <h2 id="board-operation-heading" tabindex="-1"></h2>
             <form id="board-operation-form">
               <div id="board-operation-fields"></div>
-              <p id="board-operation-status" role="status"></p>
-              <div class="controls">
-                <button id="board-operation-back" type="button">Back</button>
-                <button id="board-operation-submit" type="submit" class="primary"></button>
-              </div>
+              <footer class="board-operation-footer">
+                <p id="board-operation-status" role="status"></p>
+                <div class="controls">
+                  <button id="board-operation-back" type="button">Back</button>
+                  <button id="board-operation-submit" type="submit" class="primary"></button>
+                </div>
+              </footer>
             </form>
           </section>
         </div>
       </section>
     </main>
   </div>
-  <section id="pinned-widgets" aria-label="Pinned widgets" tabindex="-1" hidden></section>
-  <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
+  <footer id="workbench-footer" hidden>
+    <div id="cargo-shortcuts" role="group" aria-label="Cargo shortcuts" hidden></div>
+    <section id="pinned-widgets" aria-label="Pinned widgets" tabindex="-1" hidden></section>
+  </footer>
+  <div id="workbench-notices">
+    <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
+    <p id="widget-action-progress" class="widget-action-progress dialog-icon" data-icon="activity" role="status"></p>
+  </div>
 
   <dialog id="commands" aria-labelledby="commands-heading" data-testid="command-palette">
-    <header><h2 id="commands-heading">Command palette</h2><button id="dismiss-commands" class="dialog-icon" data-icon="close" type="button" aria-label="Close" title="Close"></button></header>
+    <header><h2 id="commands-heading" class="dialog-icon" data-icon="command-search">Command palette</h2><button id="dismiss-commands" class="dialog-icon" data-icon="close" type="button" aria-label="Close" title="Close"></button></header>
     <div class="command-query-row">
       <label for="command-query" class="sr-only">Search commands</label>
       <span class="dialog-icon" data-icon="search" aria-hidden="true"></span>
@@ -304,17 +322,8 @@
         <input id="new-directory" type="text" required autofocus>
       </div>
       <div class="workspace-composer-field">
-        <label for="new-name">Name</label>
-        <input id="new-name" type="text" required>
-      </div>
-      <div class="workspace-composer-field">
-        <label for="new-agent">Default agent</label>
-        <select id="new-agent">
-          <option value="shell">Shell</option>
-          <option value="codex">Codex</option>
-          <option value="claude">Claude</option>
-          <option value="agy">Antigravity</option>
-        </select>
+        <label for="new-name">Name (optional)</label>
+        <input id="new-name" type="text">
       </div>
       <details id="recent-projects" open hidden data-agent-action="workspace.recent">
         <summary>Recent projects</summary>
@@ -322,28 +331,37 @@
       </details>
       <details id="workspace-advanced">
         <summary>Advanced workspace options</summary>
+        <div class="workspace-composer-field">
+          <label for="new-agent">Default agent</label>
+          <select id="new-agent">
+            <option value="shell">Shell</option>
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option>
+            <option value="agy">Antigravity</option>
+          </select>
+        </div>
+        <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
         <label for="workspace-env">Environment on daemon host, NAME=value per line</label>
         <textarea id="workspace-env" rows="3" spellcheck="false"></textarea>
         <button id="create-pending" type="button" data-agent-action="workspace.create">Open and set up later</button>
       </details>
-      <p id="create-status" role="status"></p>
+      <p id="create-status" role="status" tabindex="-1"></p>
       <div class="dialog-actions">
         <button id="cancel-create" type="button" data-close>Cancel</button>
-        <button id="create-defaults" type="button" data-agent-action="workspace.create_and_provision">Open with default terminals</button>
-        <button id="create-empty" type="button" data-agent-action="workspace.create_manual">Create only</button>
-        <button id="submit-create" class="primary" type="submit" data-agent-action="setup.inspect">Review setup</button>
+        <button id="create-empty" type="button" data-agent-action="workspace.create_manual" class="dialog-icon" data-icon="folder">Create only</button>
+        <button id="submit-create" class="dialog-icon primary" type="submit" data-agent-action="setup.inspect" data-icon="clipboard">Review setup</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="setup-review" aria-labelledby="review-heading">
-    <h2 id="review-heading">Review setup</h2>
+    <h2 id="review-heading" class="dialog-icon" data-icon="clipboard">Review setup</h2>
     <p id="review-context"></p>
     <form id="review-form">
       <div id="review-draft">
         <div id="review-fields"></div>
         <div id="review-edit-actions" class="controls">
-          <button id="add-assignment" type="button">Add assignment</button>
+          <button id="add-assignment" type="button" class="dialog-icon" data-icon="add">Add assignment</button>
         </div>
         <div id="setup-installers" class="button-list"></div>
       </div>
@@ -352,32 +370,54 @@
         <ul id="launch-outcomes" hidden></ul>
       </div>
       <div class="dialog-actions">
+        <button id="review-back" type="button" class="dialog-icon" data-icon="chevron-left">Back</button>
         <button type="button" data-close>Cancel</button>
-        <button id="review-back" type="button">Back</button>
-        <button id="check-tools" type="button" data-agent-action="setup.inspect">Check executables</button>
-        <button id="load-baseline" type="button" hidden>Load current setup</button>
-        <button id="retry-launches" type="button" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>
-        <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden>Launch saved selections</button>
-        <button id="save-and-launch" type="submit" class="primary" data-agent-action="setup.save_and_launch">Save and launch</button>
+        <button id="check-tools" type="button" data-agent-action="setup.inspect" class="dialog-icon" data-icon="search">Check executables</button>
+        <button id="load-baseline" type="button" hidden class="dialog-icon" data-icon="history">Load current setup</button>
+        <button id="retry-launches" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch">Retry failed launches</button>
+        <button id="launch-saved" type="button" data-agent-action="setup.launch_reviewed" hidden class="dialog-icon" data-icon="launch">Launch saved selections</button>
+        <button id="save-and-launch" type="submit" class="dialog-icon primary" data-agent-action="setup.save_and_launch" data-icon="launch">Save and launch</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="workspace-menu" aria-labelledby="workspace-menu-heading">
-    <header><h2 id="workspace-menu-heading">Workspace actions</h2><button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close" title="Close"></button></header>
-    <section id="workspace-saved-runners" aria-labelledby="saved-runners-heading">
-      <h3 id="saved-runners-heading">Saved runners</h3>
-      <div id="saved-runners" class="button-list"></div>
-    </section>
-    <div class="button-list">
-      <button id="open-setup" type="button" data-agent-action="setup.inspect">Review saved setup</button>
-      <button id="provision" type="button" data-agent-action="workspace.provision">Start default terminals</button>
-      <button id="open-worktrees" type="button" data-agent-action="worktree.list">Worktrees</button>
-      <button id="open-status-editor" type="button" data-agent-action="status.publish">Manage status</button>
-      <button id="workspace-diagnostics" type="button" data-agent-action="workspace.inspect">Diagnostics</button>
-      <button id="close-workspace" type="button" class="danger" data-agent-action="workspace.close">Close workspace</button>
+  <dialog id="workspace-menu" class="workspace-action-picker" aria-labelledby="workspace-menu-heading">
+    <header><h2 id="workspace-menu-heading" class="dialog-icon" data-icon="launch">Workspace actions</h2><button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close" title="Close"></button></header>
+    <p class="workspace-choice-hint" aria-hidden="true">↑↓ choose · Enter opens · Esc</p>
+    <div id="workspace-menu-content" class="workspace-picker-body">
+      <div class="button-list">
+        <button id="open-workspace-sessions" type="button" aria-haspopup="dialog" class="dialog-icon" data-icon="split">Launch or stop sessions</button>
+        <button id="choose-saved-runners" type="button" data-agent-action="setup.launch_runner" hidden class="dialog-icon" data-icon="launch">Run saved tests</button>
+        <button id="open-project-actions" type="button" aria-haspopup="dialog" hidden class="dialog-icon" data-icon="launch">Project actions</button>
+        <button id="workspace-menu-settings" type="button" data-agent-action="settings.get" class="dialog-icon" data-icon="settings">Workspace settings</button>
+        <button id="open-worktrees" type="button" data-agent-action="worktree.list" class="dialog-icon" data-icon="branch">Worktrees</button>
+        <button id="open-status-editor" type="button" data-agent-action="status.publish" class="dialog-icon" data-icon="activity">Manage status</button>
+        <button id="workspace-diagnostics" type="button" data-agent-action="workspace.inspect" class="dialog-icon" data-icon="activity">Diagnostics</button>
+        <button id="workspace-menu-sharing" type="button" data-agent-action="sharing.repo_status" class="dialog-icon" data-icon="sharing">Sharing</button>
+        <button id="open-setup" type="button" data-agent-action="setup.inspect" class="dialog-icon" data-icon="clipboard">Review saved setup</button>
+        <button id="provision" type="button" data-agent-action="workspace.provision" class="dialog-icon" data-icon="launch">Start default terminals</button>
+        <button id="close-workspace" type="button" class="dialog-icon danger" data-agent-action="workspace.close" data-icon="close">Close workspace</button>
+      </div>
     </div>
-    <div id="manifest-actions" class="button-list"></div>
+  </dialog>
+
+  <dialog id="workspace-choice-picker" class="workspace-action-picker" aria-labelledby="workspace-choice-heading">
+    <header>
+      <h2 id="workspace-choice-heading" class="dialog-icon" data-icon="split">Workspace sessions</h2>
+      <button type="button" id="dismiss-workspace-choice" class="dialog-icon" data-icon="close" aria-label="Close" title="Close"></button>
+    </header>
+    <p id="workspace-choice-hint" class="workspace-choice-hint" aria-hidden="true">↑↓ choose · Enter confirms · Esc</p>
+    <div id="workspace-choice-options" class="button-list workspace-picker-body" role="group" aria-label="Session choices"></div>
+    </div>
+  </dialog>
+
+  <dialog id="saved-runner-picker" class="workspace-action-picker" aria-labelledby="saved-runner-picker-heading">
+    <header>
+      <h2 id="saved-runner-picker-heading" class="dialog-icon" data-icon="launch">Saved runners</h2>
+      <button type="button" id="dismiss-saved-runners" class="dialog-icon" data-icon="close" aria-label="Close" title="Close"></button>
+    </header>
+    <p class="workspace-choice-hint" aria-hidden="true">↑↓ choose · Enter starts · Esc</p>
+    <div id="saved-runner-options" class="button-list workspace-picker-body" role="group" aria-label="Saved runner choices"></div>
   </dialog>
 
   <dialog id="worktrees" aria-labelledby="worktrees-heading">
@@ -400,7 +440,7 @@
       <p id="worktree-status" role="status"></p>
       <div class="dialog-actions">
         <button type="button" data-close>Cancel</button>
-        <button type="submit" class="primary">Create worktree</button>
+        <button type="submit" class="primary dialog-icon" data-icon="branch">Create worktree</button>
       </div>
     </form>
   </dialog>
@@ -410,14 +450,16 @@
     <p id="close-workspace-target"><span id="close-workspace-name"></span> <span id="close-workspace-branch" hidden></span></p>
     <p id="close-workspace-dirty" hidden>Worktree has uncommitted changes</p>
     <form id="workspace-close-form" data-agent-action="workspace.close">
-      <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down"> Stop Compose services</label>
-      <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
-      <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree"> Remove Git worktree</label>
-      <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree"> Confirm removal of a worktree with local changes</label>
-      <p id="workspace-close-status" role="status"></p>
+      <fieldset id="workspace-close-options" aria-label="Workspace cleanup">
+        <label class="checkbox" id="compose-option"><input type="checkbox" id="compose-down"> Stop Compose services</label>
+        <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
+        <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree"> Remove Git worktree</label>
+        <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree"> Confirm removal of a worktree with local changes</label>
+      </fieldset>
+      <p id="workspace-close-status" role="status" tabindex="-1"></p>
       <div class="dialog-actions">
         <button type="button" autofocus data-close>Cancel</button>
-        <button type="submit" class="danger">Close workspace</button>
+        <button type="submit" class="danger dialog-icon" data-icon="close">Close workspace</button>
       </div>
     </form>
   </dialog>
@@ -447,30 +489,33 @@
       <p id="pane-status" role="status"></p>
       <div class="dialog-actions">
         <button type="button" data-close>Cancel</button>
-        <button type="submit" class="primary" id="start-terminal">Start terminal</button>
+        <button type="submit" class="dialog-icon primary" id="start-terminal" data-icon="launch">Start terminal</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="terminal-menu" aria-labelledby="terminal-menu-heading">
     <header>
-      <h2 id="terminal-menu-heading">Terminal actions</h2>
+      <h2 id="terminal-menu-heading" class="dialog-icon" data-icon="terminal-actions">Terminal actions</h2>
       <button type="button" class="dialog-icon" data-icon="close" aria-label="Close" title="Close" data-close></button>
     </header>
     <div class="button-list">
-      <button id="interrupt" type="button" data-agent-action="terminal.send_bytes">Interrupt process</button>
-      <button id="copy-selection" type="button">Copy selection</button>
-      <button id="paste-clipboard" type="button" data-agent-action="terminal.paste">Paste from clipboard</button>
-      <button id="replace-agent" type="button" data-agent-action="terminal.replace_agent">Replace agent</button>
-      <button id="show-failure" type="button" data-agent-action="terminal.failure_trace">Inspect runner failure</button>
-      <button id="open-image" type="button" data-agent-action="terminal.preview_image">Preview workspace PNG</button>
-      <button id="close-pane" type="button" class="danger" data-agent-action="terminal.close">Close terminal</button>
+      <button type="button" class="dialog-icon" data-icon="search" data-terminal-tool="toggle-search" hidden>Find</button>
+      <button type="button" class="dialog-icon" data-icon="history" data-terminal-tool="older-output" hidden>Older output</button>
+      <button type="button" class="dialog-icon" data-icon="live-output" data-terminal-tool="live-output" hidden>Live output</button>
+      <button type="button" class="dialog-icon" data-icon="take-size" data-terminal-tool="take-size" hidden>Take control of size</button>
+      <button id="interrupt" type="button" class="dialog-icon" data-icon="interrupt" data-agent-action="terminal.send_bytes">Interrupt process</button>
+      <button id="copy-selection" type="button" class="dialog-icon" data-icon="copy">Copy selection</button>
+      <button id="paste-clipboard" type="button" class="dialog-icon" data-icon="clipboard" data-agent-action="terminal.paste">Paste from clipboard</button>
+      <button id="replace-agent" type="button" class="dialog-icon" data-icon="settings" data-agent-action="terminal.replace_agent">Replace agent</button>
+      <button id="show-failure" type="button" class="dialog-icon" data-icon="warning" data-agent-action="terminal.failure_trace">Inspect runner failure</button>
+      <button id="close-pane" type="button" class="dialog-icon danger" data-icon="close" data-agent-action="terminal.close">Close terminal</button>
     </div>
     <form id="terminal-input-form" data-agent-action="terminal.input">
       <label for="terminal-input">Terminal input</label>
       <div class="controls">
         <input id="terminal-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" data-testid="terminal-input">
-        <button type="submit" data-testid="send-terminal-input">Send with Enter</button>
+        <button type="submit" class="dialog-icon" data-icon="forward" data-testid="send-terminal-input">Send with Enter</button>
       </div>
       <p id="terminal-input-status" role="status"></p>
     </form>
@@ -478,8 +523,7 @@
 
   <dialog id="failure-dialog" class="tool-output-dialog" aria-labelledby="failure-heading">
     <header>
-      <h2 id="failure-heading">Runner failure</h2>
-      <button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close" autofocus></button>
+      <h2 id="failure-heading" class="dialog-icon" data-icon="warning" tabindex="-1">Runner failure</h2>
     </header>
     <div class="tool-output-content">
       <p id="failure-status" role="status"></p>
@@ -494,101 +538,136 @@
       </section>
     </div>
     <form id="failure-form" data-agent-action="terminal.forward_failure">
+      <p id="failure-recipient-status" role="status"></p>
+      <p id="failure-forward-status" role="status"></p>
       <div class="workspace-composer-field">
-        <label for="failure-agent">Send to agent</label><select id="failure-agent" required></select>
+        <label for="failure-agent">Send to agent</label><select id="failure-agent" required aria-describedby="failure-recipient-status"></select>
       </div>
-      <button type="submit" id="forward-failure" class="primary">Forward failure</button>
-    </form>
-  </dialog>
-
-  <dialog id="image-dialog" aria-labelledby="image-heading">
-    <h2 id="image-heading">Preview workspace PNG</h2>
-    <form id="image-form" data-agent-action="terminal.preview_image">
-      <label for="image-path">PNG path in the workspace</label>
-      <input id="image-path" type="text" required>
-      <p id="image-status" role="status"></p>
       <div class="dialog-actions">
-        <button type="button" data-close>Close</button>
-        <button type="submit" class="primary">Load preview</button>
+        <button type="button" class="dialog-icon dialog-icon-only" data-icon="close" aria-label="Close" title="Close" data-close autofocus></button>
+        <button type="submit" id="forward-failure" class="primary dialog-icon" data-icon="forward">Forward failure</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="confirm-close" aria-labelledby="confirm-heading" aria-describedby="close-pane-summary" data-testid="close-terminal-dialog">
+  <dialog id="confirm-close" aria-labelledby="confirm-heading" aria-describedby="close-pane-target close-pane-summary" data-testid="close-terminal-dialog">
     <h2 id="confirm-heading" class="dialog-icon" data-icon="close">Close terminal?</h2>
     <p id="close-pane-summary">The daemon will stop this terminal’s process.</p>
-    <p id="close-pane-status" role="status"></p>
+    <p id="close-pane-target"></p>
+    <p id="close-pane-status" role="status" tabindex="-1"></p>
     <div class="dialog-actions">
       <button type="button" autofocus data-close>Cancel</button>
-      <button id="submit-close" class="danger" type="button" data-agent-action="terminal.close">Close terminal</button>
+      <button id="submit-close" type="button" class="dialog-icon danger" data-icon="close" data-agent-action="terminal.close">Close terminal</button>
     </div>
   </dialog>
   <dialog id="settings" aria-labelledby="settings-heading">
     <header><h2 id="settings-heading" class="dialog-icon" data-icon="settings">Workspace settings</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
     <nav id="settings-sections" class="controls dialog-nav settings-rail" aria-label="Settings sections">
-      <button type="button" data-settings-section="shared" data-agent-action="settings.get">Workspace</button>
-      <button type="button" data-settings-section="launch">Launch presets</button>
-      <button type="button" data-settings-section="pane">Pane widgets</button>
-      <button type="button" data-settings-section="widgets" data-agent-action="widget.results">Custom widgets</button>
-      <button type="button" data-settings-section="diagnostics" data-agent-action="session.inspect">Diagnostics</button>
-      <button type="button" data-settings-section="preferences">Preferences</button>
-      <button type="button" data-settings-section="templates" data-agent-action="widget.template.list">Templates</button>
+      <button type="button" class="dialog-icon" data-icon="folder" data-settings-section="shared" data-agent-action="settings.get">Workspace</button>
+      <button type="button" class="dialog-icon" data-icon="launch" data-settings-section="launch">Launch presets</button>
+      <button type="button" class="dialog-icon" data-icon="split" data-settings-section="pane">Pane widgets</button>
+      <button type="button" class="dialog-icon" data-icon="board" data-settings-section="widgets" data-agent-action="widget.results">Custom widgets</button>
+      <button type="button" class="dialog-icon" data-icon="activity" data-settings-section="diagnostics" data-agent-action="session.inspect">Diagnostics</button>
+      <button type="button" class="dialog-icon" data-icon="settings" data-settings-section="preferences">Preferences</button>
+      <button type="button" class="dialog-icon" data-icon="copy" data-settings-section="templates" data-agent-action="widget.template.list">Templates</button>
+      <button id="settings-open-board" type="button" class="dialog-icon" data-icon="board" data-agent-action="agent.board" disabled>Agent Board</button>
     </nav>
     <div id="settings-notice">
       <p id="settings-status" role="status"></p>
       <button id="load-settings-current" type="button" hidden>Load current settings</button>
     </div>
     <div id="settings-content">
-      <section id="settings-preferences" aria-label="Browser preferences" hidden>
-        <h3>Browser preferences</h3>
-        <label for="preference-theme">Theme</label>
-        <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="preference-agent">Default agent for new workspaces</label>
-        <select id="preference-agent"><option value="shell">Shell</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">Antigravity</option></select>
-        <label for="preference-font">Terminal font size</label>
-        <input id="preference-font" type="range" min="11" max="22" value="13">
-        <output id="preference-font-value" for="preference-font">13 px</output>
-        <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>
-        <label class="checkbox"><input id="preference-activity" type="checkbox"> Open recent actions by default</label>
+      <section id="settings-preferences" aria-label="Preferences" hidden>
+        <h3 class="dialog-icon" data-icon="settings">Preferences</h3>
+        <div id="settings-preference-fields">
+          <div class="settings-field">
+            <label for="preference-theme">Theme</label>
+            <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+          </div>
+          <div class="settings-field">
+            <label for="preference-agent">Default agent for new workspaces</label>
+            <select id="preference-agent"><option value="shell">Shell</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">Antigravity</option></select>
+          </div>
+          <div class="settings-field">
+            <label for="preference-font">Terminal font size</label>
+            <div class="preference-font-control">
+              <input id="preference-font" type="range" min="11" max="22" value="13">
+              <output id="preference-font-value" for="preference-font">13 px</output>
+            </div>
+          </div>
+          <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>
+          <label class="checkbox"><input id="preference-activity" type="checkbox"> Open recent actions by default</label>
+        </div>
       </section>
       <section id="settings-shared" aria-label="Shared workspace settings" hidden>
         <form id="shared-settings-form" data-agent-action="settings.update">
           <section data-settings-draft="shared">
-            <h3>Workspace</h3>
-            <label for="settings-workspace-name">Workspace name</label>
-            <input id="settings-workspace-name" type="text" required>
-            <label class="checkbox"><input id="settings-split-view" type="checkbox"> Split terminal view</label>
-            <label for="settings-split-width">Active terminal width (%)</label>
-            <input id="settings-split-width" type="number" min="25" max="75" value="55" required>
+            <h3 class="dialog-icon" data-icon="folder">Workspace</h3>
+            <div id="settings-workspace-fields">
+              <div class="settings-field">
+                <label for="settings-workspace-name">Workspace name</label>
+                <input id="settings-workspace-name" type="text" required>
+              </div>
+              <label class="checkbox"><input id="settings-split-view" type="checkbox"> Split terminal view</label>
+              <div class="settings-field">
+                <label for="settings-split-width">Agent column width (%)</label>
+                <input id="settings-split-width" type="number" min="15" max="85" step="0.1" value="55" required>
+              </div>
+            </div>
           </section>
           <section id="pane-widget-settings" data-settings-draft="pane" hidden>
-            <h3>Pane widgets</h3>
+            <h3 class="dialog-icon" data-icon="split">Pane widgets</h3>
+            <p class="pane-widget-guidance">Shortcuts appear in Cargo workspaces.</p>
+            <div id="cargo-shortcut-settings" role="group" aria-label="Cargo shortcuts">
+              <label class="checkbox"><input id="show-cargo-test" type="checkbox"> Show Cargo Test</label>
+              <label class="checkbox"><input id="show-cargo-check" type="checkbox"> Show Cargo Check</label>
+            </div>
             <div id="pane-widget-fields"></div>
-            <label class="checkbox"><input id="show-cargo-test" type="checkbox"> Show Cargo Test shortcut</label>
-            <label class="checkbox"><input id="show-cargo-check" type="checkbox"> Show Cargo Check shortcut</label>
           </section>
           <section id="saved-assignment-settings" data-settings-draft="launch" hidden>
-            <h3>Launch presets</h3>
-            <button id="new-settings-assignment" class="dialog-icon" data-icon="add" type="button">Add assignment</button>
+            <header id="settings-launch-heading">
+              <h3 class="dialog-icon" data-icon="launch">Launch presets</h3>
+              <output id="settings-launch-position"></output>
+            </header>
+            <p id="settings-launch-empty" class="pane-widget-guidance">Add a command or agent preset.</p>
+            <p id="settings-launch-hint" class="pane-widget-guidance" hidden>Save &amp; launch starts marked presets,<br>
+              or the open preset if none are marked.</p>
+            <fieldset id="settings-preset-create" aria-label="Add launch preset" disabled>
+              <button id="new-settings-assignment" class="dialog-icon" data-icon="add" data-executable="" type="button" aria-label="Add command">Command</button>
+              <button class="dialog-icon" data-icon="add" data-executable="agy" type="button" aria-label="Add Agy">Agy</button>
+              <button class="dialog-icon" data-icon="add" data-executable="claude" type="button" aria-label="Add Claude">Claude</button>
+              <button class="dialog-icon" data-icon="add" data-executable="codex" type="button" aria-label="Add Codex">Codex</button>
+            </fieldset>
             <div id="settings-assignment-picker" role="group" aria-label="Saved launch presets"></div>
+            <div id="settings-preset-navigation" role="group" aria-label="Launch preset navigation" hidden>
+              <button id="settings-previous-preset" class="dialog-icon" data-icon="chevron-left" type="button" aria-label="Previous assignment">Previous</button>
+              <button id="settings-next-preset" class="dialog-icon" data-icon="chevron-right" type="button" aria-label="Next assignment">Next</button>
+              <button id="settings-toggle-presets" class="dialog-icon" data-icon="chevron-down" type="button" aria-label="Show all presets" aria-expanded="false" aria-controls="settings-assignment-picker">Show all</button>
+            </div>
             <div id="assignment-settings"></div>
             <ul id="settings-launch-outcomes" hidden></ul>
-            <button type="button" id="settings-retry-launch" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>
+            <button type="button" class="dialog-icon" data-icon="refresh" id="settings-retry-launch" data-agent-action="setup.launch_reviewed" hidden>Retry failed launches</button>
           </section>
         </form>
       </section>
       <section id="settings-widgets" aria-label="Workspace widgets" hidden>
-        <h3>Custom widgets</h3>
+        <h3 class="dialog-icon" data-icon="board">Custom widgets</h3>
+        <p id="widget-settings-action-progress" class="widget-action-progress dialog-icon" data-icon="activity" role="status"></p>
         <div class="controls">
-          <button id="new-widget" type="button" data-agent-action="widget.create">New widget</button>
-          <button id="load-widget-results" type="button" data-agent-action="widget.results">Refresh widget list</button>
-          <button id="open-settings-sharing" type="button" aria-controls="settings-sharing" data-agent-action="sharing.repo_status">Import / export</button>
+          <button id="new-widget" type="button" class="dialog-icon" data-icon="add" data-agent-action="widget.create">New widget</button>
+          <button id="load-widget-results" type="button" class="dialog-icon dialog-icon-only" data-icon="refresh" aria-label="Refresh widget list" title="Refresh widget list" data-agent-action="widget.results"></button>
+          <button id="open-settings-sharing" type="button" class="dialog-icon" data-icon="sharing" aria-controls="settings-sharing" data-agent-action="sharing.repo_status">Import / export</button>
         </div>
         <div id="widget-settings-picker" role="group" aria-label="Choose widget" hidden></div>
         <div id="widget-settings-list" class="product-list"></div>
+        <p id="widget-settings-output-status" role="status"></p>
+        <section id="widget-settings-action-output" class="tool-output-details" aria-labelledby="widget-settings-output-heading" hidden>
+          <h3 id="widget-settings-output-heading" class="dialog-icon" data-icon="output">Action output</h3>
+          <div id="widget-settings-output-body" class="widget-action-output"></div>
+        </section>
       </section>
       <section id="settings-sharing" aria-labelledby="sharing-heading" hidden>
-        <h3 id="sharing-heading" tabindex="-1">Workspace sharing</h3>
+        <h3 id="sharing-heading" class="dialog-icon" data-icon="sharing" tabindex="-1">Workspace sharing</h3>
         <p id="sharing-repo-status" data-agent-action="sharing.repo_status"></p>
         <form id="sharing-form" class="workspace-composer">
           <div class="workspace-composer-field">
@@ -629,58 +708,74 @@
           </details>
           <div class="dialog-actions">
             <button id="resolve-sharing" type="button" data-agent-action="sharing.resolve_import" hidden>Review resolutions</button>
-            <button id="apply-sharing" type="button" class="primary" data-agent-action="sharing.apply_import">Apply reviewed import</button>
+            <button id="apply-sharing" type="button" class="primary dialog-icon" data-icon="check" data-agent-action="sharing.apply_import">Apply reviewed import</button>
           </div>
         </section>
       </section>
       <section id="settings-diagnostics" aria-labelledby="diagnostics-heading" hidden>
-        <h3 id="diagnostics-heading">Diagnostics and activity</h3>
+        <h3 id="diagnostics-heading" class="dialog-icon" data-icon="activity">Diagnostics and activity</h3>
         <p class="diagnostics-description">Daemon, session and attributed activity.</p>
         <div class="diagnostics-actions">
-          <button id="diagnostics-refresh" type="button">Refresh diagnostics</button>
-          <button id="diagnostics-copy" type="button" disabled>Copy diagnostics</button>
-          <button id="diagnostics-theme" type="button"></button>
-          <button id="diagnostics-workspace-status" type="button" data-agent-action="status.publish">Workspace status</button>
+          <div class="diagnostics-tools">
+            <span class="icon-control">
+              <button id="diagnostics-refresh" class="dialog-icon dialog-icon-only" data-icon="refresh" type="button" aria-labelledby="diagnostics-refresh-tooltip"></button>
+              <span id="diagnostics-refresh-tooltip" class="utility-tooltip" aria-hidden="true">Refresh diagnostics</span>
+            </span>
+            <span class="icon-control">
+              <button id="diagnostics-copy" class="dialog-icon dialog-icon-only" data-icon="copy" type="button" aria-labelledby="diagnostics-copy-tooltip" disabled></button>
+              <span id="diagnostics-copy-tooltip" class="utility-tooltip" aria-hidden="true">Copy diagnostics</span>
+            </span>
+          </div>
+          <div class="diagnostics-preferences">
+            <button id="diagnostics-theme" class="dialog-icon" data-icon="sun" type="button"></button>
+            <button id="diagnostics-workspace-status" class="dialog-icon" data-icon="activity" type="button" data-agent-action="status.publish">Workspace status</button>
+          </div>
         </div>
         <p id="diagnostics-status" role="status"></p>
-        <div id="diagnostic-results" data-agent-action="session.inspect"></div>
+        <div id="diagnostic-results" role="region" aria-label="Diagnostics report" data-agent-action="session.inspect"></div>
       </section>
       <section id="settings-status-editor" aria-labelledby="status-editor-heading" hidden>
-        <h3 id="status-editor-heading">Publish workspace status</h3>
+        <h3 id="status-editor-heading" class="dialog-icon" data-icon="activity">Publish workspace status</h3>
         <p class="diagnostics-description">Workspace status appears in navigation.</p>
-        <form id="publish-status-form" class="workspace-status-form" data-agent-action="status.publish">
-          <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" required></div>
-          <div class="workspace-composer-field"><label for="external-status-label">Label</label><input id="external-status-label" type="text" required></div>
+        <form id="publish-status-form" class="workspace-status-form" aria-labelledby="external-status-heading" data-agent-action="status.publish">
+          <h4 id="external-status-heading" class="dialog-icon" data-icon="activity">External status</h4>
+          <div class="workspace-composer-field"><label for="external-status-source">Source</label><input id="external-status-source" type="text" value="desktop.manual" pattern=".*\S.*" required></div>
+          <div class="workspace-composer-field"><label for="external-status-label">Label</label><input id="external-status-label" type="text" pattern=".*\S.*" required></div>
           <div class="workspace-composer-field"><label for="external-status-detail">Detail</label><input id="external-status-detail" type="text"></div>
           <div class="workspace-status-actions">
             <div class="workspace-composer-field">
               <label for="external-status-level">Level</label>
               <select id="external-status-level"><option value="info">Info</option><option value="ok">OK</option><option value="warn">Warning</option><option value="error">Error</option></select>
             </div>
-            <button id="submit-external-status" type="submit">Publish status</button>
-            <button id="clear-external-status-source" type="button" data-agent-action="status.clear">Clear source</button>
+            <button id="submit-external-status" class="dialog-icon" data-icon="check" type="submit">Publish status</button>
+            <button id="clear-external-status-source" class="dialog-icon" data-icon="close" type="button" data-agent-action="status.clear">Clear source</button>
           </div>
         </form>
-        <form id="agent-state-form" class="workspace-status-form" data-agent-action="status.set_agent">
-          <div class="workspace-status-actions">
-            <div class="workspace-composer-field"><label for="status-agent-pane">Agent terminal</label><select id="status-agent-pane" required></select></div>
+        <form id="agent-state-form" class="workspace-status-form" aria-labelledby="agent-state-heading" data-agent-action="status.set_agent">
+          <h4 id="agent-state-heading" class="dialog-icon" data-icon="terminal-actions">Agent state</h4>
+          <p id="status-agent-empty" role="status"></p>
+          <div id="status-agent-options" class="workspace-status-actions">
+            <div class="workspace-composer-field status-agent-field">
+              <label for="status-agent-pane">Agent terminal</label>
+              <span id="status-agent-display" class="dialog-icon" data-icon="chevron-down" aria-hidden="true"><span id="status-agent-selection"></span></span>
+              <select id="status-agent-pane" required></select>
+            </div>
             <div class="workspace-composer-field">
               <label for="status-agent-state">Agent state</label>
               <select id="status-agent-state"><option value="idle">Idle</option><option value="thinking">Thinking</option><option value="waiting_for_approval">Waiting for approval</option><option value="error">Error</option></select>
             </div>
-            <button id="submit-agent-state" type="submit">Set agent state</button>
+            <button id="submit-agent-state" class="dialog-icon" data-icon="check" type="submit">Set agent state</button>
           </div>
         </form>
-        <p id="status-editor-feedback" role="status"></p>
         <section class="workspace-status-sources" aria-labelledby="workspace-status-sources-heading">
-          <h4 id="workspace-status-sources-heading">External statuses</h4>
+          <h4 id="workspace-status-sources-heading" class="dialog-icon" data-icon="history">External statuses</h4>
           <div id="clear-status-controls" class="button-list" data-agent-action="status.clear"></div>
         </section>
       </section>
       <section id="settings-templates" aria-label="Widget template library" hidden>
-        <h3>Widget templates</h3>
+        <h3 class="dialog-icon" data-icon="copy">Widget templates</h3>
         <div class="controls">
-          <button id="new-template" type="button" data-agent-action="widget.template.update">New template</button>
+          <button id="new-template" type="button" data-agent-action="widget.template.update" class="dialog-icon" data-icon="add">New template</button>
         </div>
         <form id="template-import-form" data-agent-action="widget.template.decode">
           <label for="template-file">Template TOML file</label>
@@ -692,15 +787,16 @@
     </div>
     <footer id="settings-actions" class="dialog-actions" hidden>
       <button type="button" data-close>Cancel</button>
-      <button type="submit" form="shared-settings-form" class="primary" id="settings-save" aria-label="Save shared settings">Save</button>
-      <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" hidden>Save &amp; launch</button>
+      <button type="submit" form="shared-settings-form" class="dialog-icon primary" id="settings-save" aria-label="Save shared settings" data-icon="save">Save</button>
+      <button type="submit" form="shared-settings-form" id="settings-save-launch" data-agent-action="setup.launch_reviewed" aria-label="Save and launch selected" aria-describedby="settings-launch-hint" hidden class="dialog-icon" data-icon="launch">Save &amp; launch</button>
     </footer>
     <footer id="diagnostics-footer" class="dialog-actions" hidden>
-      <button id="status-editor-back" type="button" hidden>Back</button>
+      <p id="status-editor-feedback" role="status" hidden></p>
+      <button id="status-editor-back" type="button" hidden class="dialog-icon" data-icon="chevron-left">Back</button>
       <button type="button" data-close>Cancel</button>
     </footer>
     <footer id="sharing-footer" class="dialog-actions" hidden>
-      <button id="sharing-back" type="button">Back</button>
+      <button id="sharing-back" type="button" class="dialog-icon" data-icon="chevron-left">Back</button>
       <button type="button" data-close>Cancel</button>
     </footer>
   </dialog>
@@ -709,16 +805,20 @@
     <h2 id="widget-editor-heading" class="dialog-icon" data-icon="settings">New widget</h2>
     <form id="widget-form">
       <nav class="settings-rail controls" id="widget-editor-pages" aria-label="Widget editor sections">
-        <button type="button" data-widget-editor-page="definition" aria-controls="widget-editor-definition" aria-current="true">Definition</button>
-        <button type="button" data-widget-editor-page="appearance" aria-controls="widget-editor-appearance">Appearance</button>
-        <button type="button" data-widget-editor-page="elements" aria-controls="widget-editor-elements">Elements</button>
-        <button type="button" data-widget-editor-page="advanced" aria-controls="widget-editor-advanced">Advanced</button>
+        <button type="button" class="dialog-icon" data-icon="output" data-widget-editor-page="definition" aria-controls="widget-editor-definition" aria-current="true">Definition</button>
+        <button type="button" class="dialog-icon" data-icon="sun" data-widget-editor-page="appearance" aria-controls="widget-editor-appearance">Appearance</button>
+        <button type="button" class="dialog-icon" data-icon="board" data-widget-editor-page="elements" aria-controls="widget-editor-elements">Elements</button>
+        <button type="button" class="dialog-icon" data-icon="settings" data-widget-editor-page="advanced" aria-controls="widget-editor-advanced">Advanced</button>
       </nav>
       <div id="widget-editor-content">
         <section id="widget-editor-definition" data-widget-page="definition">
-          <h3>Definition</h3>
+          <h3 class="dialog-icon" data-icon="output">Definition</h3>
+          <div id="widget-template-field" class="widget-definition-grid" hidden>
+            <label class="workspace-composer-field"><span>Template</span><select id="widget-template" disabled></select></label>
+            <button type="button" class="dialog-icon" data-icon="copy" id="load-widget-template" disabled>Load template</button>
+            <label class="checkbox" id="widget-pinned-label"><input id="widget-pinned" type="checkbox"> Pin to workspace</label>
+          </div>
           <label class="workspace-composer-field"><span>Widget name</span><input id="widget-name" type="text" required autofocus></label>
-          <label class="checkbox" id="widget-pinned-label"><input id="widget-pinned" type="checkbox"> Pin to workspace</label>
           <p id="widget-quick-source-note" hidden>Edit this widget's sources in Advanced.</p>
           <fieldset id="widget-quick-source" class="widget-definition-grid">
             <legend class="sr-only">Source</legend>
@@ -736,9 +836,11 @@
             <label class="workspace-composer-field widget-definition-wide"><span>Open URL</span><input id="widget-open-url" type="url"></label>
             <label class="workspace-composer-field widget-definition-wide"><span id="widget-on-click-label">On click</span><select id="widget-on-click" aria-labelledby="widget-on-click-label"></select></label>
           </div>
+          <button type="button" class="dialog-icon" data-icon="save" id="save-template-from-widget"
+            data-agent-action="widget.template.update" hidden>Save as template</button>
         </section>
         <section id="widget-editor-appearance" data-widget-page="appearance" hidden>
-          <h3>Appearance</h3>
+          <h3 class="dialog-icon" data-icon="sun">Appearance</h3>
           <section aria-label="Appearance preview"><div id="widget-appearance-preview"></div></section>
           <div class="widget-appearance-options">
             <fieldset><legend>Style</legend>
@@ -769,43 +871,74 @@
           </div>
         </section>
         <section id="widget-editor-elements" data-widget-page="elements" hidden>
-          <h3>Elements</h3>
+          <h3 class="dialog-icon" data-icon="board">Elements</h3>
+          <div id="widget-element-additions" role="group" aria-label="Add widget elements">
+            <button id="add-widget-element" type="button" class="dialog-icon" data-icon="add" data-element-kind="label" aria-label="Add label">Label</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="status" aria-label="Add status">Status</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="counter" aria-label="Add counter">Counter</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="progress" aria-label="Add progress">Progress</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="button" aria-label="Add button">Button</button>
+          </div>
+          <div id="widget-element-navigation" hidden>
+            <label class="workspace-composer-field"><span>Go to element</span><select id="widget-element-select"></select></label>
+            <button id="go-to-widget-element" type="button" class="dialog-icon" data-icon="forward" aria-label="Go to selected element" disabled>Go</button>
+          </div>
+          <div id="widget-element-stepper" hidden>
+            <button id="previous-widget-element" type="button" class="dialog-icon" data-icon="chevron-left">Previous element</button>
+            <button id="next-widget-element" type="button" class="dialog-icon" data-icon="chevron-right">Next element</button>
+          </div>
+          <div id="widget-element-view" hidden>
+            <p id="widget-element-position" role="status"></p>
+            <button id="toggle-widget-elements" type="button" class="dialog-icon" data-icon="split" aria-controls="widget-elements">Show all elements</button>
+          </div>
           <div id="widget-elements"></div>
-          <button id="add-widget-element" type="button">Add element</button>
         </section>
         <section id="widget-editor-advanced" data-widget-page="advanced" hidden>
-          <h3>Advanced</h3>
-          <label for="widget-id">Widget ID</label><input id="widget-id" type="text" required>
-          <label for="widget-primary-action">Primary action ID</label><input id="widget-primary-action" type="text">
-          <label for="widget-sources">Sources (JSON)</label><textarea id="widget-sources" rows="4" spellcheck="false" class="mono"></textarea>
-          <label for="widget-summary">Summary fields (JSON)</label><textarea id="widget-summary" rows="3" spellcheck="false" class="mono"></textarea>
-          <label for="widget-details">Detail fields (JSON)</label><textarea id="widget-details" rows="3" spellcheck="false" class="mono"></textarea>
-          <label for="widget-rules">Rules (JSON)</label><textarea id="widget-rules" rows="3" spellcheck="false" class="mono"></textarea>
-          <label for="widget-actions">Actions (JSON)</label><textarea id="widget-actions" rows="4" spellcheck="false" class="mono"></textarea>
+          <h3 class="dialog-icon" data-icon="settings">Advanced</h3>
+          <div id="widget-definition-fields">
+            <button type="button" class="dialog-icon" data-icon="output" id="edit-full-widget-definition">Edit full definition</button>
+            <div class="widget-advanced-ids">
+              <label class="workspace-composer-field"><span>Widget ID</span><input id="widget-id" type="text" required></label>
+              <label class="workspace-composer-field"><span>Primary action ID</span><input id="widget-primary-action" type="text"></label>
+            </div>
+            <label for="widget-sources">Sources (JSON)</label><textarea id="widget-sources" rows="4" spellcheck="false" class="mono"></textarea>
+            <label for="widget-summary">Summary fields (JSON)</label><textarea id="widget-summary" rows="3" spellcheck="false" class="mono"></textarea>
+            <label for="widget-details">Detail fields (JSON)</label><textarea id="widget-details" rows="3" spellcheck="false" class="mono"></textarea>
+            <label for="widget-rules">Rules (JSON)</label><textarea id="widget-rules" rows="3" spellcheck="false" class="mono"></textarea>
+            <label for="widget-actions">Actions (JSON)</label><textarea id="widget-actions" rows="4" spellcheck="false" class="mono"></textarea>
+          </div>
+          <div id="widget-full-definition" hidden>
+            <label for="widget-definition-json">Widget definition (JSON)</label>
+            <textarea id="widget-definition-json" rows="12" wrap="off" spellcheck="false" class="mono"></textarea>
+            <div class="controls">
+              <button type="button" class="dialog-icon" data-icon="close" id="discard-widget-definition" aria-label="Discard JSON edits">Discard JSON</button>
+              <button type="button" class="dialog-icon" data-icon="check" id="apply-widget-definition">Apply draft</button>
+            </div>
+          </div>
         </section>
       </div>
       <footer id="widget-editor-footer">
-        <p id="widget-editor-status" role="status"></p>
+        <p id="widget-editor-status" role="status" tabindex="-1"></p>
         <div id="widget-preview-result"></div>
         <div class="dialog-actions">
-          <button id="back-widget-editor" type="button">Back to Settings</button>
-          <button id="preview-widget-editor" type="button" data-agent-action="widget.preview">Preview widget</button>
-          <button id="widget-editor-reload" type="button" hidden>Load current definition</button>
-          <button id="save-widget-editor" class="primary" type="submit">Save widget</button>
+          <button id="back-widget-editor" type="button" class="dialog-icon" data-icon="chevron-left">Back to Settings</button>
+          <button id="preview-widget-editor" type="button" data-agent-action="widget.preview" class="dialog-icon" data-icon="search">Preview widget</button>
+          <button id="widget-editor-reload" type="button" hidden class="dialog-icon" data-icon="history">Load current definition</button>
+          <button id="save-widget-editor" class="dialog-icon primary" type="submit" data-icon="save">Save widget</button>
         </div>
       </footer>
     </form>
   </dialog>
 
   <dialog id="widget-result-dialog" class="tool-output-dialog" aria-labelledby="widget-result-heading">
-    <header><h2 id="widget-result-heading">Widget output</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
-    <div id="widget-action-result" class="tool-output-content"></div>
+    <header><h2 id="widget-result-heading" class="dialog-icon" data-icon="output">Widget output</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
+    <div id="widget-action-result" class="tool-output-content widget-action-output" role="region" aria-label="Output details" tabindex="0"></div>
   </dialog>
 
   <dialog id="workspace-journal" aria-labelledby="journal-heading">
     <header>
-      <h2 id="journal-heading">Workspace activity</h2>
-      <button id="refresh-journal" type="button" data-agent-action="workspace.activity">Check for new activity</button>
+      <h2 id="journal-heading" class="dialog-icon" data-icon="history">Workspace activity</h2>
+      <button id="refresh-journal" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="workspace.activity" aria-label="Check for new activity" title="Check for new activity"></button>
       <button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button>
     </header>
     <p id="journal-status" role="status"></p>
@@ -813,12 +946,12 @@
   </dialog>
 
   <dialog id="client-local-approval" aria-labelledby="client-local-title" aria-describedby="client-local-requester client-local-target">
-    <h2 id="client-local-title">Local action request</h2>
+    <h2 id="client-local-title" class="dialog-icon" data-icon="warning">Local action request</h2>
     <p id="client-local-requester"></p>
     <p id="client-local-target" dir="auto"></p>
     <div class="controls">
-      <button type="button" id="client-local-decline" autofocus>Decline</button>
-      <button type="button" id="client-local-approve">Approve</button>
+      <button type="button" id="client-local-decline" autofocus class="dialog-icon" data-icon="close">Decline</button>
+      <button type="button" id="client-local-approve" class="dialog-icon" data-icon="check">Approve</button>
     </div>
     <input type="file" id="client-local-file" accept=".toml" hidden>
   </dialog>

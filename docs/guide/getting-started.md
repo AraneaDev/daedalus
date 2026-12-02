@@ -13,7 +13,7 @@ Download the installer for your machine from
 | Windows, x64 | `.msi` | Open the setup wizard, choose **Install**, then launch **Daedalus** from Start. Open a new terminal to use the CLI. |
 
 Portable archives are also available for Linux x86-64, Apple Silicon and Windows x64.
-On Ubuntu 24.04, use the Debian package. The v0.0.25 Linux portable build requires a newer glibc.
+On Ubuntu 24.04, use the Debian package.
 
 Packages include the UI, daemon and control CLI. The macOS and Windows installers are unsigned. Each
 asset has a sibling SHA-256 checksum. Compare the downloaded file with its checksum using
@@ -41,13 +41,13 @@ existing direct-start flow from a terminal in a repository, run:
 daedalus-ui --dir . --agent shell
 ```
 
-The UI starts the local daemon and opens the agent terminal. Select a named tab to switch terminals.
-Choose **Split terminals** or press `Ctrl+Shift+Z` (`Cmd+Shift+Z` on macOS),
-then drag the dividers to resize the panes.
+The UI starts the local daemon and opens the agent terminal. Select a named tab to switch
+terminals. Choose **Split terminals** to see Agent, Service, and Runner in separate panes, or
+**Focus terminal** to work in one pane. On desktop, `Ctrl+Shift+Z` (`Cmd+Shift+Z` on macOS)
+switches layouts. Drag a divider to resize the split.
 Use the shell preset to try the workbench immediately. To use Claude, Codex or agy, install the
-corresponding CLI and choose its preset with the agent picker.
-Select a preset or press `Enter` in the picker to add an agent in this workspace.
-Press `Shift+Enter` to replace the selected Agent pane. Docker and Compose are needed only
-for container workflows.
+corresponding CLI on the daemon host and choose its preset with **Add agent** in the Agent pane.
+On desktop, `Enter` in the picker adds an agent and `Shift+Enter` replaces the selected Agent
+pane. Docker and Compose are needed only for container workflows.
 
 See [workspaces and terminals](workspaces.md) for saved launch presets and Git worktrees.

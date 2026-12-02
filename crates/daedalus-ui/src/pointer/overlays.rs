@@ -209,6 +209,12 @@ fn close_modal_click(
 
 impl DaedalusApp {
     pub(super) fn dispatch_overlay_click(&mut self, metrics: ViewportMetrics) -> bool {
+        if self.state.active_overlay() == Some(ActiveOverlay::Settings)
+            && !self.confirm_painted_settings_control(metrics)
+        {
+            self.request_redraw();
+            return true;
+        }
         let ViewportMetrics {
             size, scale_factor, ..
         } = metrics;

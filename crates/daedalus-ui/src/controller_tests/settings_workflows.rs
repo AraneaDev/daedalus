@@ -14,6 +14,139 @@ fn workbench_snapshot(revision: u64) -> daedalus_proto::workbench::WorkbenchStat
     }
 }
 
+#[test]
+fn local_preferences_work_without_a_workspace_and_restore_on_restart() {
+    use daedalus_ui::theme::{ThemeName, ThemePreference};
+
+    let mut w = Workbench::new();
+    w.app.open_workspace_settings();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(Vec::new()));
+    let settings = &w.app.state.settings;
+    assert!(settings.open);
+    assert_eq!(settings.heading(), "Preferences");
+    assert!(
+        !settings
+            .control_order()
+            .any(|control| control == Control::WorkspacePage)
+    );
+    apply_control(&mut w, Control::PreferenceTheme);
+    apply_control(
+        &mut w,
+        Control::ChoosePreferenceTheme(ThemePreference::System),
+    );
+    w.app.follow_system_theme(Some(winit::window::Theme::Light));
+    assert_eq!(w.app.ui_config.theme, ThemeName::DaedalusLight);
+    apply_control(&mut w, Control::PreferenceAgent);
+    apply_control(&mut w, Control::ChoosePreferenceAgent(AgentPreset::Claude));
+    w.app
+        .state
+        .settings
+        .set_value(Control::PreferenceFont, "16.5");
+    apply_control(&mut w, Control::ApplyPreferenceFont);
+    assert_eq!(w.app.config.default_agent, AgentPreset::Claude);
+    assert_eq!(
+        *w.app.bridge_default_agent.lock().unwrap(),
+        AgentPreset::Claude
+    );
+    assert_eq!(w.app.ui_config.font_size, 16.5);
+
+    let profile = w.root.path().join("config.toml");
+    let mut config = w.app.config.clone();
+    config.default_agent = AgentPreset::Codex;
+    let restored = DaedalusApp::new(config.clone(), UiConfig::default(), None, &profile, None);
+    assert_eq!(restored.theme_preference, ThemePreference::System);
+    assert_eq!(restored.config.default_agent, AgentPreset::Claude);
+    assert_eq!(restored.ui_config.font_size, 16.5);
+    let mut locked = DaedalusApp::new(
+        config,
+        UiConfig::default(),
+        None,
+        &profile,
+        Some(AgentPreset::Shell),
+    );
+    assert_eq!(locked.config.default_agent, AgentPreset::Shell);
+    assert_eq!(locked.ui_config.default_agent, AgentPreset::Claude);
+    locked.set_default_agent_preference(AgentPreset::Agy);
+    assert_eq!(locked.config.default_agent, AgentPreset::Shell);
+    assert_eq!(
+        *locked.bridge_default_agent.lock().unwrap(),
+        AgentPreset::Shell
+    );
+}
+
+#[test]
+fn rail_sharing_opens_the_existing_settings_for_the_visible_workspace() {
+    use accesskit::{Action, ActionRequest, Role, TreeId};
+
+    let mut w = Workbench::new();
+    let first = workspace("Frontend");
+    let second = workspace("Backend");
+    let (first_id, second_id) = (first.id, second.id);
+    w.app.state.set_workspaces(vec![first, second]);
+    w.app.state.select_workspace(first_id);
+    w.app
+        .handle_daemon_event(UiEvent::WorkbenchCapability(true));
+    let viewport = ViewportMetrics {
+        size: (1120, 720).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let mut controls = accessibility::TerminalControls::default();
+    let sharing_request = |app: &DaedalusApp, controls: &mut accessibility::TerminalControls| {
+        let layout = app.layout_for(viewport);
+        let tree = accessibility::workbench_tree_with_layout(
+            &app.state,
+            1120.,
+            720.,
+            1.,
+            controls,
+            None,
+            Some(&layout),
+        );
+        let (target_node, sharing) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Sharing"))
+            .expect("workspace rail Sharing button");
+        let bounds = sharing.bounds().unwrap();
+        let list = layout.sidebar_content.as_ref().unwrap();
+        assert!(bounds.x0 >= f64::from(list.new_worktree.right()));
+        assert!(bounds.x1 <= f64::from(layout.sidebar.unwrap().right()));
+        let hit = daedalus_ui::layout::hit_test(
+            &layout,
+            app.state.workspaces.len(),
+            1.,
+            8.,
+            16.,
+            ((bounds.x0 + bounds.x1) / 2.) as f32,
+            ((bounds.y0 + bounds.y1) / 2.) as f32,
+        );
+        assert_eq!(
+            hit,
+            daedalus_ui::layout::HitTarget::SidebarSharing(app.state.active_workspace_id.unwrap())
+        );
+        ActionRequest {
+            action: Action::Click,
+            target_node: *target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        }
+    };
+    let first_request = sharing_request(&w.app, &mut controls);
+    let stale = accessibility::action(&w.app.state, &first_request, &controls).unwrap();
+    w.app.state.select_workspace(second_id);
+    w.app.handle_ui_action(stale);
+    assert!(!w.app.state.settings.open);
+    let second_request = sharing_request(&w.app, &mut controls);
+    assert!(accessibility::action(&w.app.state, &first_request, &controls).is_none());
+    let current = accessibility::action(&w.app.state, &second_request, &controls).unwrap();
+    w.app.handle_ui_action(current);
+    assert_eq!(w.app.state.settings.widget_workspace, Some(second_id));
+    assert_eq!(w.app.state.settings.heading(), "Workspace sharing");
+    assert_eq!(w.app.state.settings.focus, Control::CustomPath);
+}
+
 fn modern_client(ws: WorkspaceInfo) -> Workbench {
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
@@ -43,6 +176,160 @@ fn snapshot_with_runner_label(revision: u64, label: &str) -> WorkbenchState {
     pane_widgets.runner.label = Some(label.into());
     state.document.pane_widgets = Some(pane_widgets);
     state
+}
+
+#[test]
+fn workspace_settings_save_name_and_exact_split_without_touching_other_settings() {
+    let workspace = workspace("Orbit");
+    let id = workspace.id;
+    let mut w = modern_client(workspace);
+    let base = workbench_snapshot(4);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(base)),
+    );
+    apply_control(&mut w, Control::WorkspacePage);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::Save);
+    assert!(w.commands.try_recv().is_err());
+    let dialog = &mut w.app.state.settings;
+    assert_eq!(dialog.value(Control::WorkspaceName), Some("Workbench"));
+    assert_eq!(dialog.value(Control::WorkspaceSplitWidth), Some("55"));
+    dialog.set_value(Control::WorkspaceName, " Orbit release ");
+    dialog.set_value(Control::WorkspaceSplitWidth, "61.4");
+    apply_control(&mut w, Control::WorkspaceSplit);
+
+    let mut latest = snapshot_with_runner_label(5, "Keep this widget");
+    latest
+        .document
+        .layout
+        .splits
+        .extend([("right_row".into(), 477), ("future_split".into(), 502)]);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(latest.clone())),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::Save);
+    let UiCommand::Workbench {
+        workspace_id,
+        operation,
+        request,
+    } = w.command()
+    else {
+        panic!("expected a workspace settings write");
+    };
+    let ClientMessage::UpdateWorkbench {
+        revision,
+        document,
+        layout_only: false,
+        edit: None,
+        ..
+    } = *request
+    else {
+        panic!("expected an atomic name and layout update");
+    };
+    assert_eq!((workspace_id, revision), (id, 5));
+    let mut expected = latest.document;
+    expected.name = "Orbit release".into();
+    expected.layout.split_view = true;
+    expected.layout.splits.insert("column".into(), 614);
+    assert_eq!(document, expected);
+    assert!(w.app.state.settings.is_saving());
+    assert_eq!(w.app.state.active_workspace().unwrap().name, "Workbench");
+
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 6,
+            document,
+            repo_baseline: None,
+        })),
+    );
+    assert_eq!(
+        w.app.state.active_workspace().unwrap().name,
+        "Orbit release"
+    );
+    assert!(!w.app.state.zoomed);
+    assert_eq!(
+        w.app.state.settings.value(Control::WorkspaceName),
+        Some("Orbit release")
+    );
+    assert!(!w.app.state.settings.is_saving());
+}
+
+#[test]
+fn workspace_settings_keep_the_draft_on_conflict_and_load_current_explicitly() {
+    let workspace = workspace("Orbit");
+    let id = workspace.id;
+    let mut w = modern_client(workspace);
+    let baseline = workbench_snapshot(4);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(baseline)),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::WorkspacePage);
+    w.app
+        .state
+        .settings
+        .set_value(Control::WorkspaceSplitWidth, "61.45");
+    apply_control(&mut w, Control::Save);
+    assert_eq!(
+        w.app.state.settings.invalid_field,
+        Some(Control::WorkspaceSplitWidth)
+    );
+    assert!(w.commands.try_recv().is_err());
+    w.app
+        .state
+        .settings
+        .set_value(Control::WorkspaceSplitWidth, "61.4");
+    apply_control(&mut w, Control::Save);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected a workspace settings write");
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::WorkspaceSettings(u64::MAX),
+        Ok(ResponsePayload::Workbench(workbench_snapshot(99))),
+    );
+    assert!(w.app.state.settings.is_saving());
+    let mut current = workbench_snapshot(5);
+    current.document.layout.splits.insert("column".into(), 730);
+    let before_conflict = w.app.state.settings.revision();
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WorkbenchConflict(current)),
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::WorkspaceSplitWidth),
+        Some("61.4")
+    );
+    assert!(w.app.state.settings.error.is_some());
+    assert!(!w.app.state.settings.enabled(Control::Save));
+    let before_reload = w.app.state.settings.revision();
+    assert_ne!(before_conflict, before_reload);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::Save);
+    assert!(w.commands.try_recv().is_err());
+    apply_control(&mut w, Control::WorkspaceLoadCurrent);
+    assert_eq!(
+        w.app.state.settings.value(Control::WorkspaceSplitWidth),
+        Some("73")
+    );
+    assert!(w.app.state.settings.error.is_none());
+    assert_ne!(before_reload, w.app.state.settings.revision());
 }
 
 #[test]
@@ -679,7 +966,8 @@ fn unrelated_workbench_save_preserves_the_widget_draft() {
     let UiCommand::Workbench {
         operation:
             operation @ WorkbenchOperation::WidgetMutation {
-                save_draft: true, ..
+                save_draft: Some(_),
+                ..
             },
         request,
         ..
@@ -1089,7 +1377,10 @@ fn widget_detail_pages_hold_action_output_until_explicit_refresh() {
         ))),
     );
     daemon_workbench_reply(&mut w, id, WorkbenchOperation::Read, Ok(results.clone()));
-    assert_eq!(w.app.state.settings.custom.preview, Some(action_output));
+    assert_eq!(
+        w.app.state.settings.inline_widget_output(),
+        Some(&action_output)
+    );
     apply_control(&mut w, Control::CustomRefresh);
     let UiCommand::Workbench {
         operation: refresh,
@@ -1556,14 +1847,10 @@ fn changing_the_edited_widget_does_not_rebase_its_draft() {
     );
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::CustomSave);
-    assert!(
-        w.app
-            .state
-            .settings
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("changed while editing")
+    assert!(!w.app.state.settings.enabled(Control::CustomSave));
+    assert_eq!(
+        w.app.state.settings.widget_recovery_hint(),
+        Some("Widget changed. Loading replaces this draft.")
     );
     assert_eq!(
         w.app.state.settings.value(Control::CustomName),
@@ -2133,12 +2420,13 @@ fn reconnect_reloads_a_layout_base_and_workspace_removal_discards_the_pending_sa
 }
 
 #[test]
-fn cargo_workspaces_with_workbench_support_use_custom_widgets() {
+fn cargo_workspaces_with_workbench_support_share_shortcut_preferences() {
     use daedalus_ui::assignments::CargoPreset;
 
     let mut w = Workbench::new();
     let mut project = workspace("Cargo project with widgets");
-    project.project.tools.push("Cargo".into());
+    project.project.tools.push("cargo".into());
+    let id = project.id;
     w.app.state.set_workspaces(vec![project]);
     w.app
         .handle_daemon_event(UiEvent::WorkbenchCapability(true));
@@ -2154,19 +2442,66 @@ fn cargo_workspaces_with_workbench_support_use_custom_widgets() {
     assert!(
         settings
             .control_order()
-            .all(|c| !matches!(c, Control::CargoTestShortcut | Control::CargoCheckShortcut))
+            .any(|c| c == Control::CargoTestShortcut)
     );
     assert!(
         CargoPreset::ALL
             .into_iter()
-            .all(|preset| !w.app.state.cargo_preset_visible(preset))
+            .all(|preset| w.app.state.cargo_preset_visible(preset))
     );
     let viewport = ViewportMetrics {
         size: (650, 550).into(),
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    assert!(w.app.layout_for(viewport).cargo_bar.is_none());
+    assert_eq!(w.app.layout_for(viewport).cargo_buttons(1.).count(), 2);
+
+    let mut snapshot = workbench_snapshot(4);
+    snapshot.document.pane_widgets = Some(PaneWidgets {
+        hide_cargo_test: true,
+        ..Default::default()
+    });
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(snapshot)),
+    );
+    let layout = w.app.layout_for(viewport);
+    let buttons: Vec<_> = layout.cargo_buttons(1.).collect();
+    assert!(matches!(buttons.as_slice(), [(CargoPreset::Check, _)]));
+    w.commands.try_iter().for_each(drop);
+    w.app
+        .handle_ui_action(UiAction::RunCargo(CargoPreset::Test));
+    assert!(w.idle());
+    w.app
+        .handle_ui_action(UiAction::RunCargo(CargoPreset::Check));
+    let UiCommand::LaunchAssignment {
+        workspace_id,
+        assignment,
+        navigation,
+        ..
+    } = w.command()
+    else {
+        panic!("expected a Cargo runner launch");
+    };
+    assert_eq!(workspace_id, id);
+    assert_eq!(assignment.argv, ["cargo", "check"]);
+    let mut runner = workspace("Runner").panes.remove(0);
+    runner.workspace_id = id;
+    runner.role = PaneRole::Runner;
+    let pane = runner.id;
+    w.app.handle_daemon_event(UiEvent::PaneSpawned {
+        summary: runner,
+        select_tab: PaneSelection::Preserve,
+    });
+    w.app.handle_daemon_event(UiEvent::AssignmentStarted {
+        workspace_id: id,
+        pane_id: pane,
+        assignment,
+        navigation,
+    });
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
 }
 
 #[test]
@@ -2189,7 +2524,14 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
     apply_control(&mut w, Control::WidgetsPage);
     assert_eq!(
         w.app.state.settings.label(Control::CargoTestShortcut),
-        "Hide Cargo Test"
+        "Show Cargo Test"
+    );
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .checkbox_checked(Control::CargoTestShortcut),
+        Some(true)
     );
     apply_control(&mut w, Control::CargoTestShortcut);
     apply_control(&mut w, Control::Save);
@@ -2222,6 +2564,13 @@ fn cargo_shortcuts_can_be_hidden_independently_and_restored_for_one_workspace() 
     assert_eq!(
         w.app.state.settings.label(Control::CargoTestShortcut),
         "Show Cargo Test"
+    );
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .checkbox_checked(Control::CargoTestShortcut),
+        Some(false)
     );
     apply_control(&mut w, Control::CargoTestShortcut);
     apply_control(&mut w, Control::Save);
@@ -2395,7 +2744,7 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
             .diagnostics
             .lines
             .iter()
-            .any(|line| line == "Settings revision · 12")
+            .any(|line| line == "Workbench revision · 12")
     );
     assert!(
         settings
@@ -2413,6 +2762,18 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
     );
     assert!(!settings.enabled(Control::DiagnosticPrev));
     assert!(settings.enabled(Control::DiagnosticNext));
+    let headings = |settings: &daedalus_ui::settings::SettingsDialog| {
+        settings
+            .control_order()
+            .filter(|control| matches!(control, Control::DiagnosticHeading(_)))
+            .map(|control| settings.label(control))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(headings(settings), ["Workspace", "Daemon session"]);
+    let copied = settings.diagnostic_report_text();
+    assert!(copied.starts_with("Workspace\n"));
+    assert!(copied.contains("\n\nDaemon session\n"));
+    assert!(copied.contains("\n\nRecent workspace activity\n"));
 
     let UiCommand::ReadActionEvents { token, after: None } =
         w.app.action_feed.request(Instant::now()).unwrap()
@@ -2442,6 +2803,10 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
         if settings.label(Control::DiagnosticLine(index)) == "status.publish · Authenticated automation")));
     assert!(settings.enabled(Control::DiagnosticPrev));
     assert!(!settings.enabled(Control::DiagnosticNext));
+    assert_eq!(
+        headings(settings),
+        ["Daemon session", "Recent workspace activity"]
+    );
     apply_control(&mut w, Control::DiagnosticPrev);
     assert!(!w.app.state.settings.enabled(Control::DiagnosticPrev));
 
@@ -2468,6 +2833,130 @@ fn diagnostics_reject_stale_reports_and_paginate_attributed_activity() {
     );
 }
 
+fn status_client(workspace: WorkspaceInfo) -> Workbench {
+    let mut w = modern_client(workspace);
+    w.app.state.connection = ConnectionState::Connected;
+    w
+}
+
+fn status_request(w: &mut Workbench) -> (WorkbenchOperation, ClientMessage) {
+    let UiCommand::Workbench {
+        operation: operation @ WorkbenchOperation::StatusEdit(_),
+        request,
+        ..
+    } = w.command()
+    else {
+        panic!("expected a workspace status update");
+    };
+    (operation, *request)
+}
+
+#[test]
+fn workspace_status_distinguishes_agents_with_the_same_name_and_short_id() {
+    let mut listing = workspace("Status Agent IDs");
+    let first = &mut listing.panes[0];
+    first.id = PaneId("12345678-1000-4000-8000-000000000001".parse().unwrap());
+    first.session_name = Some("Review Agent".into());
+    let mut second = first.clone();
+    second.id = PaneId("12345678-2000-4000-8000-000000000001".parse().unwrap());
+    listing.panes.push(second);
+    let mut w = status_client(listing);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    apply_control(&mut w, Control::StatusAgentPane);
+    let settings = &w.app.state.settings;
+    let labels: Vec<_> = settings
+        .control_order()
+        .filter(|control| matches!(control, Control::ChooseStatusAgent(_)))
+        .map(|control| settings.label(control))
+        .collect();
+    assert_eq!(
+        labels,
+        ["Review Agent · 123456781", "Review Agent · 123456782"]
+    );
+}
+
+#[test]
+fn workspace_status_blocks_duplicate_writes_without_locking_navigation() {
+    let workspace = workspace("Status feedback");
+    let id = workspace.id;
+    let mut w = status_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    w.app
+        .state
+        .settings
+        .set_value(Control::StatusLabel, "Ready");
+    apply_control(&mut w, Control::PublishStatus);
+    let (publish, _) = status_request(&mut w);
+
+    assert_eq!(w.app.state.settings.focus, Control::StatusSource);
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Updating workspace status…", false))
+    );
+    assert!(w.app.state.settings.enabled(Control::StatusLabel));
+    assert!(!w.app.state.settings.enabled(Control::ClearStatus));
+    apply_control(&mut w, Control::PublishStatus);
+    assert!(w.idle());
+    apply_control(&mut w, Control::StatusBack);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Waiting for the previous status update…", false))
+    );
+    assert!(!w.app.state.settings.enabled(Control::PublishStatus));
+    daemon_workbench_reply(&mut w, id, publish.clone(), Err("Old reply".into()));
+    assert_eq!(w.app.state.settings.status_feedback(), None);
+    assert!(w.app.state.settings.enabled(Control::PublishStatus));
+
+    apply_control(&mut w, Control::ClearStatus);
+    let (clear, _) = status_request(&mut w);
+    daemon_workbench_reply(&mut w, id, publish, Ok(ResponsePayload::Ok));
+    assert!(w.app.state.settings.status_update_pending());
+    daemon_workbench_reply(&mut w, id, clear, Err("Daemon rejected the source".into()));
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Daemon rejected the source", true))
+    );
+    assert!(w.app.state.toast.is_none());
+}
+
+#[test]
+fn workspace_status_disconnect_releases_pending_write_with_an_inline_result() {
+    let workspace = workspace("Status disconnect");
+    let id = workspace.id;
+    let mut w = status_client(workspace);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    apply_control(&mut w, Control::ClearStatus);
+    let (operation, _) = status_request(&mut w);
+    apply_control(&mut w, Control::Cancel);
+    w.app.open_workspace_settings();
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    assert!(!w.app.state.settings.enabled(Control::ClearStatus));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert_eq!(w.app.state.settings.status_feedback(), None);
+    apply_control(&mut w, Control::ClearStatus);
+    let (operation, _) = status_request(&mut w);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(!w.app.state.settings.status_update_pending());
+    let (message, failed) = w.app.state.settings.status_feedback().unwrap();
+    assert!(failed && message.contains("before retrying"));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert!(w.app.state.settings.status_feedback().unwrap().1);
+}
+
 #[test]
 fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
     use daedalus_proto::{AgentState, StatusLevel};
@@ -2475,13 +2964,14 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
     let workspace = workspace("Status fixture");
     let id = workspace.id;
     let agent = workspace.panes[0].id;
-    let mut w = modern_client(workspace);
+    let mut w = status_client(workspace);
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     assert!(
         matches!(w.command(), UiCommand::InspectDiagnostics { workspace_id, .. } if workspace_id == id)
     );
     apply_control(&mut w, Control::StatusPage);
+    assert_eq!(w.app.state.settings.focus, Control::StatusSource);
 
     w.app.state.settings.set_value(Control::StatusSource, " ");
     apply_control(&mut w, Control::ClearStatus);
@@ -2510,33 +3000,39 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         .state
         .settings
         .set_value(Control::StatusDetail, "  Platform checks  ");
-    for level in [
-        StatusLevel::Ok,
-        StatusLevel::Warn,
-        StatusLevel::Error,
-        StatusLevel::Info,
+    for (level, label) in [
+        (StatusLevel::Error, "Error"),
+        (StatusLevel::Ok, "OK"),
+        (StatusLevel::Info, "Info"),
+        (StatusLevel::Warn, "Warning"),
     ] {
         apply_control(&mut w, Control::StatusLevelChoice);
+        apply_control(&mut w, Control::ChooseStatusLevel(level));
         assert_eq!(
             w.app.state.settings.label(Control::StatusLevelChoice),
-            format!("Level · {level:?}")
+            format!("Level · {label}")
         );
+        assert!(w.idle());
     }
     apply_control(&mut w, Control::PublishStatus);
+    let (operation, request) = status_request(&mut w);
     assert!(matches!(
-        w.command(),
-        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
-            if matches!(request.as_ref(), ClientMessage::PublishExternalStatus {
-                workspace_id: Some(target), source, label, detail: Some(detail), level: StatusLevel::Info, ..
-            } if *target == id && source == "release.fixture" && label == "Verification" && detail == "Platform checks")
+        request, ClientMessage::PublishExternalStatus {
+                workspace_id: Some(target), source, label, detail: Some(detail), level: StatusLevel::Warn, ..
+            } if target == id && source == "release.fixture" && label == "Verification" && detail == "Platform checks"
     ));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Status published.", false))
+    );
     apply_control(&mut w, Control::ClearStatus);
+    let (operation, request) = status_request(&mut w);
     assert!(matches!(
-        w.command(),
-        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
-            if matches!(request.as_ref(), ClientMessage::ClearExternalStatus { workspace_id: Some(target), source, .. }
-                if *target == id && source == "release.fixture")
+        request, ClientMessage::ClearExternalStatus { workspace_id: Some(target), source, .. }
+                if target == id && source == "release.fixture"
     ));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
     for state in [
         AgentState::Thinking,
         AgentState::WaitingForApproval,
@@ -2544,39 +3040,66 @@ fn workspace_status_validates_fields_and_preserves_the_selected_agent() {
         AgentState::Idle,
     ] {
         apply_control(&mut w, Control::AgentStateChoice);
+        apply_control(&mut w, Control::ChooseAgentState(state));
         assert_eq!(w.app.state.settings.diagnostics.agent, Some((agent, state)));
+        assert!(w.idle());
     }
     apply_control(&mut w, Control::SetAgentStatus);
+    let (operation, request) = status_request(&mut w);
     assert!(matches!(
-        w.command(),
-        UiCommand::Workbench { operation: WorkbenchOperation::StatusEdit, request, .. }
-            if matches!(*request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
-                state: AgentState::Idle, .. } if target == id && pane == agent)
+        request, ClientMessage::SetAgentState { workspace_id: Some(target), pane_id: Some(pane),
+                state: AgentState::Idle, .. } if target == id && pane == agent
     ));
+    daemon_workbench_reply(&mut w, id, operation, Ok(ResponsePayload::Ok));
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Agent state updated.", false))
+    );
+    apply_control(&mut w, Control::StatusBack);
+    assert!(
+        matches!(w.command(), UiCommand::InspectDiagnostics { workspace_id, .. } if workspace_id == id)
+    );
+    assert_eq!(w.app.state.settings.focus, Control::StatusPage);
+    apply_control(&mut w, Control::StatusPage);
+    assert_eq!(w.app.state.settings.focus, Control::StatusSource);
+    assert_eq!(
+        w.app.state.settings.value(Control::StatusLabel),
+        Some("  Verification  ")
+    );
 }
 
 #[test]
 fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
+    use daedalus_proto::AgentState;
+
     let mut workspace = workspace("Status retargeting");
     let original = workspace.panes[0].id;
     let mut new_agent = workspace.panes[0].clone();
     new_agent.id = PaneId::new();
     let replacement = new_agent.id;
     workspace.panes.insert(0, new_agent);
-    let mut w = modern_client(workspace);
+    let mut w = status_client(workspace);
     w.commands.try_iter().for_each(drop);
     apply_control(&mut w, Control::DiagnosticsPage);
     assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
     apply_control(&mut w, Control::StatusPage);
     apply_control(&mut w, Control::AgentStateChoice);
+    apply_control(&mut w, Control::ChooseAgentState(AgentState::Thinking));
     w.app
         .state
         .settings
         .set_value(Control::StatusLabel, "Keep this draft");
     let stale_submit = w.app.state.settings.activate(Control::SetAgentStatus);
     assert!(matches!(stale_submit, SettingsAction::Workbench { .. }));
+    apply_control(&mut w, Control::AgentStateChoice);
+    let stale_choice = Control::ChooseAgentState(AgentState::Thinking);
+    w.app.state.settings.set_focus(stale_choice);
+
     w.app
         .handle_daemon_event(UiEvent::PaneClosed { pane_id: original });
+    assert_eq!(w.app.state.settings.focus, Control::AgentStateChoice);
+    assert!(!w.app.state.settings.enabled(stale_choice));
+    apply_control(&mut w, stale_choice);
     assert!(!w.app.state.settings.enabled(Control::SetAgentStatus));
     apply_control(&mut w, Control::SetAgentStatus);
     w.app.handle_settings_action(stale_submit);
@@ -2586,12 +3109,349 @@ fn retired_status_draft_does_not_transfer_to_the_replacement_agent() {
         Some("Keep this draft")
     );
     apply_control(&mut w, Control::AgentStateChoice);
+    apply_control(&mut w, Control::ChooseAgentState(AgentState::Error));
     apply_control(&mut w, Control::SetAgentStatus);
     assert!(matches!(
         w.command(),
         UiCommand::Workbench { request, .. }
-            if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == replacement)
+            if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), state: AgentState::Error, .. } if id == replacement)
     ));
+}
+
+#[test]
+fn status_editor_selects_a_live_agent_without_switching_terminals() {
+    let mut listing = workspace("Status agents");
+    let focused = listing.panes[0].id;
+    let mut other = listing.panes[0].clone();
+    other.id = PaneId::new();
+    other.session_name = Some("Review agent".into());
+    other.agent_state = Some(daedalus_proto::AgentState::Thinking);
+    let agent = other.id;
+    listing.panes.insert(0, other);
+    let mut w = status_client(listing);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+
+    let old = w.app.state.settings.activate(Control::SetAgentStatus);
+    apply_control(&mut w, Control::StatusAgentPane);
+    let picker = &w.app.state.settings;
+    let choose = picker
+        .control_order()
+        .find(|control| {
+            matches!(control, Control::ChooseStatusAgent(_))
+                && picker.label(*control).contains("Review agent")
+        })
+        .unwrap();
+    apply_control(&mut w, choose);
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .picker_expanded(Control::StatusAgentPane),
+        Some(false)
+    );
+    assert!(
+        w.app
+            .state
+            .settings
+            .label(Control::StatusAgentPane)
+            .contains("Review agent")
+    );
+    assert_eq!(
+        w.app.state.settings.diagnostics.agent,
+        Some((agent, daedalus_proto::AgentState::Thinking))
+    );
+    w.app.handle_settings_action(old);
+    assert!(w.idle());
+    apply_control(&mut w, Control::SetAgentStatus);
+    assert!(matches!(w.command(), UiCommand::Workbench { request, .. }
+        if matches!(*request, ClientMessage::SetAgentState { pane_id: Some(id), .. } if id == agent)));
+    assert_eq!(w.app.state.pane_id_for_role(PaneRole::Agent), Some(focused));
+}
+
+#[test]
+fn marked_presets_launch_only_after_the_matching_save_succeeds() {
+    let ws = workspace("Batch presets");
+    let id = ws.id;
+    let mut w = modern_client(ws);
+    w.commands.try_iter().for_each(drop);
+    let send_save = |w: &mut Workbench| {
+        apply_control(w, Control::Launch);
+        let UiCommand::SaveWorkspaceSettings {
+            workspace_id,
+            assignments,
+            request_id,
+            ..
+        } = w.command()
+        else {
+            panic!("expected settings to save before launching");
+        };
+        assert_eq!(workspace_id, id);
+        assert!(w.idle());
+        (request_id, assignments)
+    };
+    for (preset, marked) in [
+        (Control::Claude, true),
+        (Control::Agy, true),
+        (Control::Codex, false),
+    ] {
+        apply_control(&mut w, preset);
+        if marked {
+            let mark = w
+                .app
+                .state
+                .settings
+                .control_order()
+                .find(|&control| w.app.state.settings.label(control) == "Launch after saving")
+                .expect("expected the draft checkbox");
+            apply_control(&mut w, mark);
+        }
+    }
+
+    let (rejected, _) = send_save(&mut w);
+    w.app
+        .workspace_settings_saved(id, rejected, Err("Settings conflicted".into()));
+    assert!(w.app.state.settings.open);
+    assert!(w.idle());
+
+    let (confirmed, entries) = send_save(&mut w);
+    w.app.workspace_settings_saved(id, rejected, Ok(()));
+    assert!(w.idle());
+    w.app.workspace_settings_saved(id, confirmed, Ok(()));
+    assert!(w.app.state.settings.open);
+    let UiCommand::LaunchSettingsPresets(initial) = w.command() else {
+        panic!("expected the marked presets to launch");
+    };
+    assert_eq!(initial.workspace_id, id);
+    assert!(initial.retry.is_none());
+    assert_eq!(
+        initial
+            .assignments
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["claude", "agy"],
+    );
+    let failed = initial.assignments[1].clone();
+    assert!(w.idle());
+    w.app.workspace_presets_launched(
+        id,
+        initial.request_id,
+        Ok(vec![(failed.clone(), "Executable missing".into())]),
+    );
+    assert_eq!(w.app.state.settings.focus, Control::RetryPresetLaunch);
+    apply_control(&mut w, Control::SelectAssignment(1));
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .checkbox_checked(Control::LaunchAfterSaving),
+        Some(false)
+    );
+    apply_control(&mut w, Control::RetryPresetLaunch);
+    let UiCommand::LaunchSettingsPresets(retry) = w.command() else {
+        panic!("expected a retry without another save");
+    };
+    assert_eq!(retry.workspace_id, id);
+    assert_eq!(retry.assignments, [failed]);
+    assert_eq!(retry.retry.unwrap().assignments, Some(entries));
+    assert_ne!(retry.request_id, initial.request_id);
+    w.app
+        .workspace_presets_launched(id, initial.request_id, Ok(Vec::new()));
+    assert!(w.app.state.settings.open);
+    w.app.handle_daemon_event(UiEvent::SettingsPresetsLaunched {
+        workspace_id: id,
+        request_id: retry.request_id,
+        result: Ok(Vec::new()),
+    });
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.focus, Control::SelectAssignment(1));
+    w.app.settings_key(&Key::Named(NamedKey::Escape));
+    assert!(!w.app.state.settings.open);
+    assert!(w.idle());
+}
+
+#[test]
+fn stale_painted_assignment_picker_option_does_not_activate_the_field_beneath_it() {
+    use daedalus_ui::settings::PresetExecutable;
+    let metrics = ViewportMetrics {
+        size: (1200, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    for (picker, option, below) in [
+        (
+            Control::Role,
+            Control::ChooseRole(daedalus_proto::PaneRole::Agent),
+            Control::Executable,
+        ),
+        (
+            Control::ExecutablePreset,
+            Control::ChooseExecutablePreset(PresetExecutable::Custom),
+            Control::Argument(0),
+        ),
+    ] {
+        let mut w = modern_client(workspace("Launch presets"));
+        apply_control(&mut w, Control::Claude);
+        apply_control(&mut w, picker);
+        let settings = &w.app.state.settings;
+        let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
+        let rect = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == option)
+            .unwrap()
+            .1;
+        w.app.pointer.position = (rect.x + 5., rect.y + 5.);
+        w.app.record_painted_settings_controls(metrics);
+        apply_control(&mut w, picker);
+
+        w.app.click_at(metrics);
+        assert_eq!(w.app.state.settings.focus, picker);
+        w.app.record_painted_settings_controls(metrics);
+        w.app.click_at(metrics);
+        assert_eq!(w.app.state.settings.focus, below);
+    }
+}
+
+#[test]
+fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
+    let mut w = modern_client(workspace("Launch presets"));
+    apply_control(&mut w, Control::Claude);
+    for (index, value) in ["first", "second", "third", "fourth"]
+        .into_iter()
+        .enumerate()
+    {
+        apply_control(&mut w, Control::AddArgument);
+        w.app
+            .state
+            .settings
+            .set_value(Control::Argument(index), value);
+    }
+    apply_control(&mut w, Control::PreviousArguments);
+    w.app.state.settings.set_focus(Control::NextArguments);
+    let metrics = ViewportMetrics {
+        size: (1200, 700).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let settings = &w.app.state.settings;
+    let modal = settings.modal_rect(1200., 700., 1.);
+    let painted = settings.layout(modal, 1.);
+    let first = painted
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::DropArgument(0))
+        .unwrap()
+        .1;
+    assert_eq!(first.width, first.height);
+    let argument = painted
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::Argument(0))
+        .unwrap()
+        .1;
+    assert_eq!(argument.y, first.y);
+    assert!(argument.right() < first.x);
+    let (x, y) = (first.x + 5., first.y + 5.);
+    w.app.pointer.position = (x, y);
+    w.app.record_painted_settings_controls(metrics);
+    w.app.settings_key(&Key::Named(NamedKey::Tab));
+    let settings = &w.app.state.settings;
+    assert_eq!(settings.focus, Control::LaunchAfterSaving);
+    assert!(
+        settings
+            .layout(modal, 1.)
+            .controls
+            .iter()
+            .any(|(control, rect)| *control == Control::DropArgument(1) && rect.contains(x, y))
+    );
+
+    w.app.click_at(metrics);
+    assert_eq!(
+        w.app.state.settings.value(Control::Argument(1)),
+        Some("second")
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::Argument(3)),
+        Some("fourth")
+    );
+}
+
+#[test]
+fn stale_painted_status_list_does_not_clear_a_replacement_row() {
+    use daedalus_proto::{ExternalStatus, ServerEvent, StatusLevel};
+    let listing = workspace("Published status sources");
+    let workspace_id = listing.id;
+    let mut w = status_client(listing);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::DiagnosticsPage);
+    assert!(matches!(w.command(), UiCommand::InspectDiagnostics { .. }));
+    apply_control(&mut w, Control::StatusPage);
+    let update = |source: &str, label: &str| {
+        UiEvent::ServerEvent(ServerEvent::ExternalStatusUpdated {
+            workspace_id,
+            status: ExternalStatus {
+                source: source.into(),
+                label: label.into(),
+                level: StatusLevel::Ok,
+                detail: None,
+                updated_at_ms: 0,
+            },
+        })
+    };
+    w.app.handle_daemon_event(update("first", "First check"));
+    w.app.handle_daemon_event(update("second", "Second check"));
+    let metrics = ViewportMetrics {
+        size: (1200, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let settings = &w.app.state.settings;
+    let layout = settings.layout(settings.modal_rect(1200., 900., 1.), 1.);
+    let rect = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::ClearListedStatus(0))
+        .unwrap()
+        .1;
+    w.app.pointer.position = (rect.x + 5., rect.y + 5.);
+    w.app.record_painted_settings_controls(metrics);
+    let old = w.app.state.settings.activate(Control::ClearListedStatus(0));
+    w.app.handle_daemon_event(update("first", ""));
+    w.app.handle_settings_action(old);
+    w.app.click_at(metrics);
+    assert!(w.idle());
+    w.app.record_painted_settings_controls(metrics);
+    w.app.click_at(metrics);
+    let (operation, request) = status_request(&mut w);
+    assert!(
+        matches!(request, ClientMessage::ClearExternalStatus { workspace_id: Some(id), source, .. }
+            if id == workspace_id && source == "second")
+    );
+    daemon_workbench_reply(&mut w, workspace_id, operation, Ok(ResponsePayload::Ok));
+
+    apply_control(&mut w, Control::ClearAllStatusSources);
+    let UiCommand::ClearAllPublishedStatuses {
+        workspace_id: id,
+        token,
+    } = w.command()
+    else {
+        panic!("expected the bulk status clear");
+    };
+    assert_eq!(id, workspace_id);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::StatusEdit(token),
+        Ok(ResponsePayload::Ok),
+    );
+    assert_eq!(
+        w.app.state.settings.status_feedback(),
+        Some(("Status cleared.", false))
+    );
 }
 
 #[test]

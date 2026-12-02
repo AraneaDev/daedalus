@@ -327,17 +327,18 @@ def exercise(binaries, scratch, screen):
     # The UI suggests the daemon host's home as the folder, not its own working dir.
     with running(binaries / "daedalusd", args, project, dict(env, HOME=str(project))):
         until("daemon", lambda: cli("ping").returncode == 0)
-        project_dialog = "Set up workspace · Choose project"
+        # The workspace rail button and this dialog share the New workspace name.
+        project_name_field = "Name (optional)"
         with running(
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.wait_control(project_dialog)
+            ui.wait_control(project_name_field)
             ui.key("Escape")
-            ui.wait_absent(project_dialog)
+            ui.wait_absent(project_name_field)
             assert "panes=" not in cli("workspace", "list").stdout
             ui.shortcut("n")
-            ui.wait_control(project_dialog)
+            ui.wait_control(project_name_field)
             ui.key("Return")
             ui.wait_control("Review setup")
             ui.click_control("Install here")
@@ -365,16 +366,17 @@ def exercise(binaries, scratch, screen):
             ui.click_control("Pane widgets")
             ui.click_control("+ Add service widget")
             ui.click_control("Service preset", prefix=True)
+            ui.click_control("Service")
             ui.click_control("Service label", button=False)
             ui.key("a")
             ui.key("p")
             ui.key("i")
             ui.click_control("Runner preset", prefix=True)
-            ui.wait_control("Runner preset   Cargo Test   ↻")
-            ui.click_control("Runner preset   Cargo Test   ↻")
-            ui.click_control("Duration · Default")
-            ui.click_control("Duration · Show")
-            ui.click_control("Warnings · Default")
+            ui.click_control("Cargo Check")
+            ui.click_control("Show duration", prefix=True)
+            ui.click_control("Hide")
+            ui.click_control("Show warnings", prefix=True)
+            ui.click_control("Show")
             ui.key("Control_L", "s")
 
             def widget_settings():
@@ -543,13 +545,21 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.wait_control(project_dialog)
+            ui.wait_control(project_name_field)
             ui.click_control("orbit, ", prefix=True)
             until("agent relaunched", lambda: (project / "agent-started").exists())
             assert not (project / "server-started").exists()
-            ui.wait_absent(project_dialog)
+            ui.wait_absent(project_name_field)
             ui.wait_control("Workspace orbit")
             assert cli("workspace", "list").stdout.count("panes=") == 1
+            ui.click_control("Launch and workspace actions")
+            ui.wait_control("Launch or stop sessions")
+            ui.key("Return")
+            ui.wait_control("Workspace sessions")
+            ui.key("Escape")
+            ui.wait_control("Launch or stop sessions")
+            ui.key("Escape")
+            ui.wait_absent("Launch or stop sessions")
             exercise_workspace_status(ui, cli)
             exercise_agent_board(ui, cli)
             exercise_runner_failure(ui, project)
@@ -563,7 +573,7 @@ def exercise(binaries, scratch, screen):
             binaries / "daedalus-ui", ["--no-auto-spawn"], project, env
         ) as client:
             ui = Workbench(screen, client)
-            ui.click_control("Create workspace only")
+            ui.click_control("Create only")
             ui.wait_control("Workspace orbit")
             listing = cli("workspace", "list", "--json")
             assert listing.returncode == 0, listing.stderr
@@ -623,7 +633,7 @@ def exercise_keyboard(ui):
 def exercise_runner_failure(ui, project):
     (project / "fail-tests").touch()
     ui.shortcut("t")
-    ui.wait_control("Open failed run in orbit")
+    ui.wait_control("Inspect runner failure in orbit")
     ui.shortcut("u")
     ui.click_control("View failure · ", prefix=True)
     ui.wait_control("Runner failure")
@@ -639,29 +649,79 @@ def exercise_workspace_status(ui, cli):
     ui.shortcut("s")
     ui.click_control("Diagnostics")
     ui.click_control("Refresh diagnostics")
-    ui.wait_control("Settings revision · ", prefix=True)
-    ui.click_control("Next activity")
-    ui.wait_control("Agents · 0 participants, 0 proposals, 0 tasks")
-    session = ui.wait_control("Session ", prefix=True)
+    ui.wait_control("Workbench revision · ", prefix=True)
+    ui.wait_control("Agent board · 0 participants, 0 proposals, 0 tasks")
+    ui.click_control("Next page")
+    ui.wait_control("Daemon session")
+    ui.wait_control("Session origin · Daemon RPC")
+    session = ui.wait_control("Session ID · ", prefix=True)
     identity = ui.a11y.property(session, "Name")
-    assert re.fullmatch(r"Session [0-9a-f-]{36} · Daemon RPC", identity), identity
+    assert re.fullmatch(r"Session ID · [0-9a-f-]{36}", identity), identity
     ui.click_control("Workspace status")
-    ui.click_control("Status label", button=False)
+    ui.wait_focus("Source")
+    ui.click_control("Back")
+    ui.wait_focus("Workspace status")
+    ui.key("Return")
+    ui.wait_focus("Source")
+    ui.click_control("Label", button=False)
     ui.type_text("release ready")
     ui.click_control("Level · Info")
+    ui.click_control("Warning")
+    ui.wait_focus("Level · Warning")
     ui.click_control("Publish status")
+    ui.wait_control("Status published.")
+    ui.wait_focus("Source")
 
-    def has_status():
+    def has_status(marker="desktop.manual:release ready"):
         result = cli("workspace", "list")
         assert result.returncode == 0, result.stderr
-        return "desktop.manual:release ready" in result.stdout
+        return marker in result.stdout
+
+    def click_status_action(label):
+        # The source list and Agent choices can extend below the Settings viewport.
+        for _ in range(32):
+            if ui.control_center(label):
+                break
+            ui.key("Tab")
+            time.sleep(0.05)
+        ui.click_control(label)
 
     until("published source on the workspace", has_status)
-    ui.click_control("Clear source")
-    until("cleared source on the workspace", lambda: not has_status())
-    ui.click_control("Agent · idle")
-    ui.wait_control("Agent · thinking")
-    ui.click_control("Set agent status")
+    click_status_action("Clear release ready · desktop.manual")
+    ui.wait_control("Status cleared.")
+    until("cleared listed source on the workspace", lambda: not has_status())
+    click_status_action("Publish status")
+    ui.wait_control("Status published.")
+    until("published source before bulk clear", has_status)
+    workspace = json.loads(cli("workspace", "list", "--json").stdout)[0]["id"]
+    published = cli(
+        "status",
+        "publish",
+        "--workspace",
+        workspace,
+        "--source",
+        "secondary",
+        "--label",
+        "checks passed",
+    )
+    assert published.returncode == 0, published.stderr
+    secondary = "secondary:checks passed"
+    until("published a second source", lambda: has_status(secondary))
+    click_status_action("Clear all external statuses")
+    ui.wait_control("Status cleared.")
+    until(
+        "cleared all sources on the workspace",
+        lambda: not has_status() and not has_status(secondary),
+    )
+    click_status_action("Agent state · Idle")
+    ui.key("Tab")
+    ui.wait_focus("Idle")
+    ui.key("Down")
+    ui.wait_focus("Thinking")
+    ui.key("Return")
+    ui.wait_focus("Agent state · Thinking")
+    ui.click_control("Set agent state")
+    ui.wait_control("Agent state updated.")
     ui.key("Escape")
 
     def agent_thinking():
@@ -695,6 +755,8 @@ def exercise_agent_board(ui, cli):
     ui.wait_focus("Back to terminals")
     ui.wait_control("New goal")
     ui.key("Tab")
+    ui.wait_focus("Refresh board")
+    ui.key("Tab")
     ui.wait_focus("New goal")
     ui.key("Tab")
     ui.wait_focus("Tasks")
@@ -710,7 +772,7 @@ def exercise_agent_board(ui, cli):
     for name in ("lead", "worker"):
         ui.click_control("Register participant")
         edit("Participant name", name)
-        ui.click_control("Submit")
+        ui.click_control("Register participant")
         until(
             f"registered participant {name}",
             lambda name=name: any(
@@ -732,11 +794,14 @@ def exercise_agent_board(ui, cli):
         ui.wait_focus("Tasks")
         # New goal shares the status row on Tasks and shifts the dispatch button.
         ui.activate_button(action)
-        ui.click_control(f"Recipient · {worker['name']}")
+        ui.click_control("Recipient · ", prefix=True)
+        ui.click_control(worker["name"])
         edit("Goal", goal)
         edit("Done when", "checks pass")
-        edit("Artifacts (comma-separated)", "report")
-        ui.click_control("Submit")
+        edit("Artifact references, one per line", "report")
+        ui.key("Shift_L", "Return")
+        ui.type_text("notes")
+        ui.click_control(action)
         return until(
             f"recorded task {goal}",
             lambda: next(
@@ -775,7 +840,8 @@ def exercise_agent_board(ui, cli):
 
     until("desktop checked both dispatches", lambda: checked_dispatches() == 2)
     assert first["from"] == lead and first["to"] == worker["name"]
-    assert first["done_when"] == "checks pass" and first["artifacts"] == ["report"]
+    assert first["done_when"] == "checks pass"
+    assert first["artifacts"] == ["report", "notes"]
     ui.wait_control("Needs you")
     attention = f"Review task · {second['goal']} · Awaiting approval"
     ui.click_control(attention)
@@ -787,7 +853,7 @@ def exercise_agent_board(ui, cli):
     for task in (second, first):
         ui.click_control(task["goal"])
         ui.wait_control("Done when · checks pass")
-        ui.wait_control("Artifacts · report")
+        ui.wait_control("Artifacts · report, notes")
         ui.click_control("Approve")
         until(
             "approval adds the reviewed task to the queue",
@@ -813,7 +879,7 @@ def exercise_agent_board(ui, cli):
         ui.click_control("Report result")
         edit("Result", result)
         ui.click_control(outcome)
-        ui.click_control("Submit")
+        ui.click_control("Save task outcome")
         until(
             f"reported outcome for {task['goal']}",
             lambda: (
@@ -827,7 +893,7 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Participants")
     ui.click_control("Reconnect participant")
     ui.click_control("Agent", prefix=True)
-    ui.click_control("Submit")
+    ui.click_control("Reconnect participant")
     until(
         "offline participant reconnected to the replacement terminal",
         lambda: any(
@@ -854,16 +920,31 @@ def exercise_agent_board(ui, cli):
     ui.screen.sync()
     ui.wait_control("Next")
 
-    def next_or_submit():
-        # The final page can replace Next with Submit between accessibility reads.
-        return True if ui.find("Submit") else ui.control_center("Next")
+    until("the pinned proposal action", lambda: ui.control_center("Propose task"))
+    artifacts_label = "Artifact references, one per line"
+
+    def follow_up_page():
+        # The final page replaces Next with the Artifacts field.
+        if ui.control_center(artifacts_label, button=False):
+            return ("artifacts", None)
+        center = ui.control_center("Next")
+        return ("next", center) if center else None
 
     for _ in range(12):
-        target = until("the next page or Submit", next_or_submit)
-        if target is True:
+        kind, center = until(
+            "artifact references or the next draft page", follow_up_page
+        )
+        if kind == "artifacts":
             break
-        ui.click(*target)
-    ui.wait_control("Submit")
+        ui.click(*center)
+    until(
+        "visible artifact references",
+        lambda: ui.control_center(artifacts_label, button=False),
+    )
+    until(
+        "the proposal action after scrolling",
+        lambda: ui.control_center("Propose task"),
+    )
     ui.key("Escape")
     ui.window.configure(height=original_height)
     ui.screen.sync()
@@ -889,13 +970,17 @@ def exercise_agent_board(ui, cli):
     ui.wait_control("Task cancelled", prefix=True)
 
     ui.click_control("Inbox")
-    ui.click_control("Send message")
-    edit("Message", "check the release notes")
-    ui.click_control("Submit")
     ui.click_control("Open inbox", index=participants.index(worker))
     ui.wait_control(f"Inbox for {worker['name']}")
+    ui.click_control("Send a message")
+    ui.click_control(f"Recipient · {worker['name']}")
+    ui.click_control(worker["name"])
+    edit("Message", "check the release notes")
+    ui.click_control("Send message")
+    ui.wait_control(f"Inbox for {worker['name']}")
     ui.click_control("Refresh inbox")
-    ui.wait_control(f"{lead} → {worker['name']} · check the release notes")
+    ui.wait_control(f"{lead} → {worker['name']}")
+    ui.wait_control("check the release notes")
     ui.click_control("Participants")
     ui.click_control("Refresh participants")
     ui.click_control("Leave participant", index=participants.index(worker))
@@ -915,7 +1000,7 @@ def exercise_agent_board(ui, cli):
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
     edit("Participant name", "reviewer")
-    ui.click_control("Submit")
+    ui.click_control("Register participant")
     until(
         "goal draft registered the existing terminal",
         lambda: any(

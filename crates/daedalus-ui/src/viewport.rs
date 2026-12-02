@@ -2,7 +2,10 @@ use super::DaedalusApp;
 use daedalus_proto::{PaneId, PaneRole};
 use daedalus_ui::{
     bridge::{TerminalResizeOutcome, UiCommand},
-    layout::{LayoutInput, Rect, WorkspaceLayout, compute_split_layout, persistence_notice_rect},
+    layout::{
+        LayoutInput, Rect, TerminalTool, WorkspaceLayout, compute_split_layout,
+        persistence_notice_rect,
+    },
     state::ConnectionState,
 };
 use std::sync::Arc;
@@ -65,7 +68,10 @@ impl DaedalusApp {
     }
 
     pub(super) fn has_top_banner(&self) -> bool {
-        self.state.connection != ConnectionState::Connected || self.state.toast.is_some()
+        self.state.workspace_banner_allowed()
+            && (self.state.connection != ConnectionState::Connected
+                || self.state.toast.is_some()
+                || (!self.state.has_input_overlay() && self.state.widget_action_in_view()))
     }
 
     fn persistence_notice(&self, bounds: Rect, scale: f32) -> Option<Rect> {
@@ -144,6 +150,26 @@ impl DaedalusApp {
             },
             &self.pointer.splits,
         );
+        if self.state.toast.is_none()
+            && self.state.connection == ConnectionState::Connected
+            && !self.state.has_input_overlay()
+            && self.state.widget_action_in_view()
+            && let Some(banner) = &mut layout.banner
+        {
+            let width = banner.width.min(208. * scale_factor);
+            banner.x = banner.right() - width;
+            banner.width = width;
+        } else if self.state.connection == ConnectionState::Connected
+            && self.state.toast_widget_level.is_some()
+            && let Some((text, ..)) = &self.state.toast
+            && let Some(banner) = &mut layout.banner
+        {
+            let width = ((unicode_width::UnicodeWidthStr::width(text.as_str()) as f32 * 7.8 + 41.)
+                * scale_factor)
+                .min(banner.width);
+            banner.x = banner.right() - width;
+            banner.width = width;
+        }
         layout.persistence_notice = notice;
         if header > 0. {
             layout.workspace_header = Some(Rect::new(0., 0., width, header));
@@ -205,39 +231,107 @@ impl DaedalusApp {
             };
         }
         let mut layout = self.pane_geometry(metrics);
-        if self.state.zoomed {
-            let roles: Vec<_> = [PaneRole::Service, PaneRole::Runner]
-                .into_iter()
-                .filter(|&role| self.state.widget_present(role))
-                .collect();
-            layout.reserve_insights(&roles, scale_factor, metrics.cell.1);
+        let role = self.state.focused_role;
+        let focused_pane = self.state.pane_for_role(role);
+        let agent_badge = |layout: &WorkspaceLayout| {
+            if self.state.zoomed || role != PaneRole::Agent {
+                return None;
+            }
+            let status = focused_pane?.summary.agent_state?;
+            daedalus_ui::renderer::pane_agent_status_rect(
+                layout.pane(role)?,
+                daedalus_ui::renderer::agent_state_label(status),
+                scale_factor,
+            )
+        };
+        if let Some(pane) = focused_pane {
+            let mut tools = vec![TerminalTool::Find, TerminalTool::Older];
+            if !pane.follows_live() || pane.requested_scroll_offset != 0 {
+                tools.push(TerminalTool::Live);
+            }
+            tools.extend([TerminalTool::Actions, TerminalTool::TakeSize]);
+            let badge_width =
+                agent_badge(&layout).map_or(0., |rect| rect.width + 4. * scale_factor);
+            layout.set_terminal_tools(role, &tools, badge_width, scale_factor);
         }
         if self.state.workspaces.is_empty() {
             for pane in &mut layout.panes {
                 pane.action_pill = None;
             }
         }
+        if self.state.image_preview_tab().is_some() {
+            let badge = agent_badge(&layout);
+            layout.place_preview_tab(role, badge, scale_factor);
+        }
         if self.state.zoomed
             && let Some(ws) = self.state.active_workspace()
         {
             let entries = self.state.terminal_tabs(ws);
             layout.set_named_tabs(&entries, self.state.focused_pane_id(), scale_factor);
+            let repeats_failed_tab =
+                self.state
+                    .pane_id_for_role(PaneRole::Runner)
+                    .is_some_and(|runner| {
+                        layout.named_tabs.iter().any(|tab| {
+                            tab.kind.session() == Some(runner)
+                                && self.state.runner_summary_duplicates_tab(runner, &tab.label)
+                        })
+                    });
+            let roles: Vec<_> = [PaneRole::Service, PaneRole::Runner]
+                .into_iter()
+                .filter(|&role| {
+                    self.state.widget_present(role)
+                        && (role != PaneRole::Runner || !repeats_failed_tab)
+                })
+                .collect();
+            layout.reserve_insights(&roles, scale_factor, metrics.cell.1);
+        }
+        if !self.state.zoomed
+            && let Some(ws) = self.state.active_workspace()
+        {
+            let badge = agent_badge(&layout);
+            layout.set_split_named_tabs(
+                role,
+                &self.state.terminal_tabs(ws),
+                self.state.focused_pane_id(),
+                badge,
+                scale_factor,
+            );
+        }
+        if self.state.image_preview_selected() {
+            layout.close_tab = None;
+            layout.terminal_tools.clear();
+        }
+        for pane in &mut layout.panes {
+            if self.state.pane_for_role(pane.role).is_some() {
+                pane.reserve_terminal_footer(scale_factor, metrics.cell);
+            }
         }
         layout.sidebar_first = self.state.sidebar_first;
         if let Some(sidebar) = layout.sidebar {
-            use daedalus_ui::sidebar_content::{SidebarContent, SidebarRow};
-            let list = SidebarContent::for_workspaces(
-                &self.state.workspaces,
-                sidebar,
-                self.state.sidebar_first,
-                scale_factor,
-            );
+            use daedalus_ui::sidebar_content::{SidebarContent, SidebarPanel, SidebarRow};
+            let recent = self
+                .state
+                .active_workspace_id
+                .filter(|_| self.state.sidebar_panels[SidebarPanel::RecentActions.index()])
+                .map_or_else(Vec::new, |id| self.action_feed.sidebar_rows(id));
+            let list = SidebarContent::for_workbench(&self.state, sidebar, scale_factor, recent);
+            if self.state.connection == ConnectionState::Connected
+                && self.state.workbench_capable
+                && let Some(workspace) = self.state.active_workspace_id
+            {
+                let button = list.new_worktree;
+                let x = button.right() + 3. * scale_factor;
+                let width = 24. * scale_factor;
+                if x + width <= sidebar.right() && button.height >= 20. * scale_factor {
+                    layout.sidebar_sharing =
+                        Some((workspace, Rect::new(x, button.y, width, button.height)));
+                }
+            }
             for (row, rect) in list.rows[list.visible.clone()].iter().zip(&list.rects) {
                 if let SidebarRow::Workspace(index) = row {
                     let ws = &self.state.workspaces[*index];
-                    if !self.state.sidebar_runner_passed(ws)
-                        && self.state.failed_runner(ws).is_some()
-                    {
+                    if self.state.sidebar_failed_runner(ws).is_some() {
                         layout.failed_run_buttons.push((
                             ws.id,
                             daedalus_ui::layout::sidebar_failed_run_rect(*rect, scale_factor),
@@ -394,6 +488,7 @@ mod tests {
             UiConfig::default(),
             None,
             &profile.join("profile.toml"),
+            None,
         );
         let workspace = WorkspaceId::new();
         app.state.active_workspace_id = Some(workspace);

@@ -24,7 +24,7 @@ function clearSharingReview() {
   byId("sharing-comparison").replaceChildren();
   byId("sharing-review-items").replaceChildren();
 }
-function showSharing() {
+function showSharing(opener) {
   const settings = byId("settings");
   if (settings.dataset.busy) return;
   sharingOpening++;
@@ -38,7 +38,7 @@ function showSharing() {
   byId("sharing-repo-status").textContent = sharingTarget ? "Checking repository configuration…" : "";
   clearSharingReview();
   syncSharingControls();
-  void showSettings("sharing");
+  void showSettings("sharing", opener);
   byId("settings-content").scrollTop = 0;
   byId("sharing-heading").focus({ preventScroll: true });
   if (sharingTarget) void refreshRepoStatus(sharingTarget);
@@ -69,8 +69,9 @@ async function refreshRepoStatus(target, isCurrent = captureSharingView(target))
     if (isCurrent()) byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
   }
 }
-on("open-sharing", "click", showSharing);
-on("open-settings-sharing", "click", showSharing);
+on("open-sharing", "click", () => showSharing());
+on("open-settings-sharing", "click", () => showSharing());
+on("workspace-menu-sharing", "click", () => showSharing("workspace-menu"));
 on("sharing-back", "click", () => {
   void showSettings(workspaceId ? "widgets" : "preferences");
   const focus = workspaceId ? byId("open-settings-sharing") :
@@ -322,7 +323,7 @@ function eligibleAgentPanes(workspace = activeWorkspace) {
 }
 
 function paneOptions(panes) {
-  return panes.map(({ id, launch_preset: preset }, index) => [id, (preset ?? "Agent") + " " + (index + 1)]);
+  return panes.map((pane, index) => [pane.id, paneSessionName(pane) ?? (pane.launch_preset ?? "Agent") + " " + (index + 1)]);
 }
 
 function fillSelect(select, options, preferred = select.value) {
@@ -344,16 +345,15 @@ function resetAgentPicker(id) {
   control.value = "";
 }
 
-function updateAgentPicker(id, panes) {
+function updateAgentPicker(id, options, placeholder = "Choose an Agent terminal") {
   const control = byId(id);
   const prior = control.value;
-  const options = paneOptions(panes);
   if (prior) {
     if (options.some(([pane]) => pane === prior)) delete control.dataset.unavailableAgent;
     else control.dataset.unavailableAgent = control.selectedOptions[0]?.textContent ?? prior;
   }
   const unavailable = control.dataset.unavailableAgent;
-  fillSelect(control, [["", unavailable ? unavailable + " · unavailable" : "Choose an Agent terminal", true], ...options], prior);
+  fillSelect(control, [["", unavailable ? unavailable + " · unavailable" : placeholder, true], ...options], prior);
   return Boolean(control.value);
 }
 
@@ -365,21 +365,37 @@ function isStatusEditorVisible() {
 }
 
 function ownsStatusTarget(target) {
-  return target && target === statusTarget && target.workspace === workspaceId && target.generation === workspaceGeneration;
+  const settings = target?.settings;
+  return settings && target === statusTarget && settings === browserSettings.view &&
+    target.workspace === settings.workspace && target.generation === settings.generation &&
+    target.workspace === workspaceId && target.generation === workspaceGeneration &&
+    activeWorkspace?.id === target.workspace;
 }
 
 function showWorkspaceStatus() {
   if (!workspaceId) return;
-  void showSettings("status-editor", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  if (byId("settings").open && !isCurrentSettingsView(browserSettings.view)) {
+    showSettingsSection("status-editor");
+  } else {
+    void showSettings("status-editor", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  }
   byId("external-status-source").focus();
 }
 
 function resetStatusEditor() {
-  statusTarget = { workspace: workspaceId, generation: workspaceGeneration };
-  byId("publish-status-form").reset();
-  byId("agent-state-form").reset();
-  resetAgentPicker("status-agent-pane");
-  byId("status-editor-feedback").textContent = "";
+  const settings = browserSettings.view;
+  const sameSettings = settings && statusTarget?.settings === settings &&
+    statusTarget.workspace === workspaceId && statusTarget.generation === workspaceGeneration;
+  statusTarget = { workspace: workspaceId, generation: workspaceGeneration, settings,
+    agentInitialized: Boolean(sameSettings && statusTarget.agentInitialized) };
+  if (!sameSettings) {
+    byId("publish-status-form").reset();
+    byId("agent-state-form").reset();
+    resetAgentPicker("status-agent-pane");
+  }
+  const feedback = byId("status-editor-feedback");
+  feedback.textContent = statusActionPending ? "Waiting for the previous status update…" : "";
+  delete feedback.dataset.error;
   renderStatusEditor();
 }
 on("open-status-editor", "click", showWorkspaceStatus);
@@ -390,52 +406,131 @@ on("status-editor-back", "click", () => {
 });
 
 function renderStatusEditor() {
-  if (!ownsStatusTarget(statusTarget) || !activeWorkspace) return;
-  updateAgentPicker("status-agent-pane", eligibleAgentPanes(activeWorkspace));
+  if (!ownsStatusTarget(statusTarget)) {
+    const settings = statusTarget?.settings;
+    if (settings && (settings.workspace !== workspaceId || settings.generation !== workspaceGeneration)) {
+      const feedback = byId("status-editor-feedback");
+      const message = "Workspace changed. Reopen Settings to edit status.";
+      if (feedback.textContent !== message) feedback.textContent = message;
+      feedback.dataset.error = "true";
+    }
+    updateStatusControls();
+    return;
+  }
+  updateStatusAgentPicker(activeWorkspace);
   const statuses = activeWorkspace.external_statuses;
   const parent = byId("clear-status-controls");
   stableList(parent, JSON.stringify(statuses), () => {
-    const clear = (source, label) => button(label, () => clearWorkspaceStatus(source), "status.clear");
+    const clear = (source, label) => {
+      const control = button(label, () => clearWorkspaceStatus(source), "status.clear", "close");
+      control.dataset.focusKey = source ?? "";
+      return control;
+    };
     return statuses.length
       ? [...statuses.map(({ source, label }) => clear(source, "Clear " + label + " · " + source)), clear(null, "Clear all external statuses")]
       : [element("p", "No external status has been published.")];
-  });
+  }, "button", byId("external-status-source"));
   updateStatusControls();
+}
+
+function updateStatusAgentPicker(workspace) {
+  const agents = eligibleAgentPanes(workspace);
+  const options = byId("status-agent-options");
+  if (!agents.length && options.contains(document.activeElement)) {
+    byId("external-status-source").focus();
+  }
+  const ids = agents.map(({ id }) => id.replaceAll("-", ""));
+  const choices = agents.map((pane, index) => {
+    const id = ids[index];
+    let end = 8;
+    while (end < id.length && ids.some((other, i) => i !== index && other.startsWith(id.slice(0, end)))) end++;
+    return [pane.id, (paneSessionName(pane) ?? "Agent") + " · " + id.slice(0, end)];
+  });
+  updateAgentPicker("status-agent-pane", choices, "Choose an Agent");
+  if (!statusTarget.agentInitialized && agents.length) {
+    const active = workspace.panes.find(({ id, role }) => id === paneId && role === "agent");
+    const remembered = splitSelections.get(workspace.id)?.agent;
+    const preferred = active ?? workspace.panes.find(({ id, role }) => id === remembered && role === "agent") ??
+      workspace.panes.findLast(({ role }) => role === "agent");
+    const agent = agents.find(({ id }) => id === preferred?.id) ?? agents[0];
+    statusTarget.agentInitialized = true;
+    byId("status-agent-pane").value = agent.id;
+    loadStatusAgentDraft(agent);
+  }
+  options.hidden = !agents.length;
+  const empty = byId("status-agent-empty");
+  const message = agents.length ? "" : "No agent terminal available.";
+  if (empty.textContent !== message) empty.textContent = message;
+}
+
+function loadStatusAgentDraft(agent) {
+  const control = byId("status-agent-state");
+  control.value = agent?.agent_state ?? "idle";
+  if (!control.value) control.value = "idle";
 }
 
 function updateStatusControls() {
   const blocked = !ownsStatusTarget(statusTarget) || statusActionPending;
+  const agent = byId("status-agent-pane");
+  const selection = byId("status-agent-selection");
+  const label = agent.selectedOptions[0]?.textContent ?? "";
+  if (selection.textContent !== label) selection.textContent = label;
   byId("submit-external-status").disabled = blocked;
   byId("clear-external-status-source").disabled = blocked || !valueOf("external-status-source").trim();
   byId("submit-agent-state").disabled = blocked || !valueOf("status-agent-pane");
   for (const control of byId("clear-status-controls").querySelectorAll("button")) control.disabled = blocked;
-  const panel = byId("settings-status-editor");
-  if (statusActionPending) panel.setAttribute("aria-busy", "true");
-  else panel.removeAttribute("aria-busy");
+  for (const id of ["publish-status-form", "agent-state-form", "clear-status-controls"]) {
+    if (statusActionPending) byId(id).setAttribute("aria-busy", "true");
+    else byId(id).removeAttribute("aria-busy");
+  }
 }
 
-async function runStatusAction(run) {
+async function runStatusAction(run, focusField = "external-status-source") {
   const view = statusTarget;
   const isCurrent = () => isStatusEditorVisible() && ownsStatusTarget(view);
   if (!isCurrent() || statusActionPending) return;
+  const epoch = eventCursor?.epoch ?? daemonEpoch;
+  const checkConnection = (replyEpoch) => {
+    if (epoch && [eventCursor?.epoch, daemonEpoch, replyEpoch].some((observed) => observed && observed !== epoch)) {
+      throw new Error("Connection changed before the status update was confirmed. Check the current status before retrying.");
+    }
+  };
+  const statusRequest = async (action, fields) => {
+    checkConnection();
+    const reply = await execute(action, fields, { includeEpoch: true });
+    checkConnection(reply.epoch);
+    return reply.value;
+  };
   const feedback = byId("status-editor-feedback");
+  const active = document.activeElement;
+  if (active instanceof HTMLButtonElement && byId("settings-status-editor").contains(active)) {
+    byId(focusField).focus({ preventScroll: true });
+  }
   statusActionPending = true;
-  feedback.textContent = "";
+  feedback.textContent = "Updating workspace status…";
+  delete feedback.dataset.error;
   updateStatusControls();
   try {
-    const message = await run(view, isCurrent);
-    if (isCurrent()) feedback.textContent = message ?? "";
+    const message = await run(view, isCurrent, statusRequest);
+    if (isCurrent()) {
+      checkConnection();
+      feedback.textContent = message ?? "";
+    }
   } catch (error) {
-    if (isCurrent()) feedback.textContent = error.message;
+    if (isCurrent()) {
+      feedback.textContent = error.message;
+      feedback.dataset.error = "true";
+    }
   } finally {
     statusActionPending = false;
+    if (statusTarget !== view && ownsStatusTarget(statusTarget)) feedback.textContent = "";
     updateStatusControls();
   }
 }
 
 function clearWorkspaceStatus(source) {
-  void runStatusAction(async ({ workspace }) => {
-    await execute("status.clear", { workspace_id: workspace, source });
+  void runStatusAction(async ({ workspace }, _isCurrent, statusRequest) => {
+    await statusRequest("status.clear", { workspace_id: workspace, source });
     await refreshWorkspace(true);
     return "Status cleared.";
   });
@@ -445,11 +540,15 @@ on("clear-external-status-source", "click", () => {
   const source = valueOf("external-status-source").trim();
   if (source) clearWorkspaceStatus(source);
 });
-on("status-agent-pane", "change", updateStatusControls);
+on("status-agent-pane", "change", () => {
+  const pane = valueOf("status-agent-pane");
+  loadStatusAgentDraft(eligibleAgentPanes().find(({ id }) => id === pane));
+  updateStatusControls();
+});
 on("publish-status-form", "submit", (event) => {
   event.preventDefault();
-  void runStatusAction(async ({ workspace }) => {
-    await execute("status.publish", {
+  void runStatusAction(async ({ workspace }, _isCurrent, statusRequest) => {
+    await statusRequest("status.publish", {
       workspace_id: workspace, source: valueOf("external-status-source").trim(), level: valueOf("external-status-level"),
       label: valueOf("external-status-label").trim(), detail: valueOf("external-status-detail").trim() || null,
     });
@@ -461,24 +560,21 @@ on("agent-state-form", "submit", (event) => {
   event.preventDefault();
   const pane = valueOf("status-agent-pane");
   const state = valueOf("status-agent-state");
-  void runStatusAction(async (view, isCurrent) => {
+  void runStatusAction(async (view, isCurrent, statusRequest) => {
     if (!eligibleAgentPanes().some(({ id }) => id === pane)) throw new Error("Select an available agent terminal.");
-    const workspace = await actionRpc("workspace.state", { workspace_id: view.workspace }, "WorkspaceResolved");
+    const workspace = rpc(await statusRequest("workspace.state", { workspace_id: view.workspace }), "WorkspaceResolved");
     if (!isCurrent() || workspace.id !== view.workspace) return;
-    updateAgentPicker("status-agent-pane", eligibleAgentPanes(workspace));
+    updateStatusAgentPicker(workspace);
     if (valueOf("status-agent-pane") !== pane || !eligibleAgentPanes(workspace).some(({ id }) => id === pane)) {
       throw new Error("Select an available agent terminal.");
     }
-    await execute("status.set_agent", { pane_id: pane, state });
+    await statusRequest("status.set_agent", { pane_id: pane, state });
     await refreshWorkspace(true);
     return "Agent state updated.";
-  });
+  }, "status-agent-pane");
 });
 document.addEventListener("workbench:workspace", () => {
-  if (isStatusEditorVisible()) {
-    renderStatusEditor();
-    updateStatusControls();
-  }
+  if (isStatusEditorVisible()) renderStatusEditor();
 });
 
 const journalReplays = new Map();
@@ -507,6 +603,7 @@ async function readJournalPage(workspace, after) {
 function seedJournalCursor(workspace, replay) {
   replay.seed ??= readJournalPage(workspace, null).then(({ cursor }) => {
     replay.cursor = cursor;
+    return cursor;
   }).finally(() => { replay.seed = null; });
   return replay.seed;
 }
@@ -567,8 +664,117 @@ function describeActivity(kind, data) {
     default: return "Workspace updated";
   }
 }
+
+const recapCursors = new Map();
+let recapVisit;
+function recapCursorKey(workspace) {
+  return "daedalus.browser.recap." + workspace;
+}
+function recapCursor(workspace) {
+  if (recapCursors.has(workspace)) return recapCursors.get(workspace);
+  try {
+    const cursor = JSON.parse(storageGet(localStorage, recapCursorKey(workspace)));
+    if (typeof cursor?.epoch === "string" && Number.isSafeInteger(cursor.seq) && cursor.seq >= 0) return cursor;
+  } catch { /* An unreadable cursor can be re-established on this visit. */ }
+  return null;
+}
+function isCurrentRecap(visit) {
+  return recapVisit === visit && activeWorkspace?.id === visit.workspace && workspaceId === visit.workspace &&
+    workspaceGeneration === visit.generation && daemonEpoch === visit.epoch && !document.hidden && document.hasFocus();
+}
+function syncWorkspaceRecap(workspace) {
+  const section = byId("workspace-recap");
+  if (!workspace || workspace.id !== workspaceId) {
+    recapVisit = null;
+    section.hidden = true;
+    return;
+  }
+  if (document.hidden || !document.hasFocus()) {
+    recapVisit = null;
+    section.hidden = section.dataset.workspace !== workspace.id;
+    return;
+  }
+  if (!recapVisit || !isCurrentRecap(recapVisit)) {
+    recapVisit = { workspace: workspace.id, generation: workspaceGeneration, epoch: daemonEpoch,
+      cursor: recapCursor(workspace.id), initial: true, loading: false, nextRead: 0, updates: 0 };
+    byId("workspace-recap-entries").replaceChildren();
+    byId("workspace-recap-status").textContent = "Reading workspace activity…";
+    section.dataset.workspace = workspace.id;
+    section.hidden = false;
+  }
+  if (!recapVisit.loading && performance.now() >= recapVisit.nextRead) void refreshWorkspaceRecap(recapVisit);
+}
+async function refreshWorkspaceRecap(visit) {
+  visit.loading = true;
+  try {
+    const first = !visit.cursor;
+    const replay = journalReplay(visit.workspace);
+    // Both surfaces can share the first read. Each advances its own cursor afterwards.
+    const page = first ? {
+      cursor: replay.cursor ?? await seedJournalCursor(visit.workspace, replay), entries: [], gap: false,
+    } : await readJournalPage(visit.workspace, visit.cursor);
+    if (!isCurrentRecap(visit)) return;
+    if (visit.initial || page.gap) {
+      renderWorkspaceRecap(visit, page, first);
+      visit.updates = 0;
+    } else {
+      visit.updates += page.entries.length;
+    }
+    visit.initial = false;
+    visit.cursor = page.cursor;
+    recapCursors.set(visit.workspace, page.cursor);
+    storageSet(localStorage, recapCursorKey(visit.workspace), JSON.stringify(page.cursor));
+    byId("workspace-recap-status").textContent = visit.updates ? "New activity · " + visit.updates + " updates" : "";
+  } catch {
+    if (isCurrentRecap(visit)) byId("workspace-recap-status").textContent = "Activity unavailable · will retry";
+  } finally {
+    visit.loading = false;
+    visit.nextRead = performance.now() + 5000;
+  }
+}
+function activityKind(entry) {
+  return typeof entry.kind === "string" ? [entry.kind, {}] : Object.entries(entry.kind)[0];
+}
+function describeRecap(kind, data) {
+  if (kind === "AgentOutput") return "Agent pane produced output";
+  if (kind === "Agent") return ({
+    idle: "Agent became idle", thinking: "Agent started thinking",
+    waiting_for_approval: "Check agent · approval signal", error: "Agent reported an error",
+  })[data.state] ?? describeActivity(kind, data);
+  if (kind === "Ports") return "Ports changed · " + data.bound + " bound";
+  if (kind === "Exit") return roleLabels[data.role] + " exited" + (data.exit_code == null ? "" : " · code " + data.exit_code);
+  if (kind === "Containers") return "Containers · " + data.total + " reported, " + data.unhealthy + " unhealthy";
+  return describeActivity(kind, data);
+}
+function renderWorkspaceRecap(visit, { entries, gap }, first) {
+  const latest = entries.slice().reverse().map(activityKind);
+  const output = latest.find(([kind]) => kind === "AgentOutput");
+  const rows = gap ? [element("li", "Update gap · partial history")] : [];
+  const seen = new Set();
+  for (const [kind, data] of [...(output ? [output] : []), ...latest.filter(([kind]) => kind !== "AgentOutput")]) {
+    const label = describeRecap(kind, data);
+    const key = JSON.stringify([label, data.pane_id]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const item = element("li");
+    if (data.pane_id && paneSummary(data.pane_id)) {
+      const opener = button(label, () => {
+        if (isCurrentRecap(visit)) openRecordedActivity(visit.workspace, kind, data);
+      }, "terminal.scrollback");
+      opener.className = "rail-icon";
+      opener.dataset.icon = "activity";
+      item.append(opener);
+    } else {
+      item.textContent = label;
+    }
+    rows.push(item);
+    if (seen.size === 4) break;
+  }
+  if (!rows.length) rows.push(element("li", first ? "First visit" : "No changes observed while away"));
+  byId("workspace-recap-entries").replaceChildren(...rows);
+}
 function activityRow(view, entry) {
-  const [kind, data] = typeof entry.kind === "string" ? [entry.kind, {}] : Object.entries(entry.kind)[0];
+  const [kind, data] = activityKind(entry);
   const item = element("li");
   const time = element("time", new Date(entry.at_ms).toLocaleString());
   time.dateTime = new Date(entry.at_ms).toISOString();
@@ -577,16 +783,20 @@ function activityRow(view, entry) {
     item.append(document.createTextNode(" "), button(kind === "AgentOutput" ? "View recorded output" : "Focus terminal", () => {
       if (!isCurrentJournal(view) || !paneSummary(data.pane_id)) return;
       byId("workspace-journal").close();
-      setPane(data.pane_id);
-      journalSelection = kind === "AgentOutput" ? {
-        target: data.pane_id, row: data.abs_row, history: data.history_generation,
-        isCurrent: captureTerminalNavigation(view.workspace),
-      } : null;
-      void applyJournalSelection();
-      focusTerminalCapture();
+      openRecordedActivity(view.workspace, kind, data);
     }, "terminal.scrollback"));
   }
   return item;
+}
+function openRecordedActivity(workspace, kind, data) {
+  if (workspace !== workspaceId || !paneSummary(data.pane_id)) return;
+  setPane(data.pane_id);
+  journalSelection = kind === "AgentOutput" ? {
+    target: data.pane_id, row: data.abs_row, history: data.history_generation,
+    isCurrent: captureTerminalNavigation(workspace),
+  } : null;
+  void applyJournalSelection();
+  focusTerminalCapture();
 }
 async function applyJournalSelection() {
   const selected = journalSelection;
@@ -619,5 +829,9 @@ document.addEventListener("workbench:pane", () => {
 });
 document.addEventListener("workbench:workspace", ({ detail }) => {
   if (detail?.id === workspaceId && workspaceId) observeJournalWorkspace(workspaceId);
+  syncWorkspaceRecap(detail);
   if (journal && byId("workspace-journal").open && !isCurrentJournal(journal)) byId("workspace-journal").close();
 });
+document.addEventListener("visibilitychange", () => syncWorkspaceRecap(activeWorkspace));
+window.addEventListener("focus", () => syncWorkspaceRecap(activeWorkspace));
+window.addEventListener("blur", () => { recapVisit = null; });

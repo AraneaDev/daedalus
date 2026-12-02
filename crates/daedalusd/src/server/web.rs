@@ -179,9 +179,29 @@ impl Routes {
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/inbox.svg"),
                 )),
+                "/workbench-icons/history.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/history.svg"),
+                )),
+                "/workbench-icons/live-output.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/live-output.svg"),
+                )),
+                "/workbench-icons/terminal-actions.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/terminal-actions.svg"),
+                )),
+                "/workbench-icons/take-size.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/take-size.svg"),
+                )),
                 "/workbench-icons/activity.svg" => Some((
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/activity.svg"),
+                )),
+                "/workbench-icons/sharing.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/sharing.svg"),
                 )),
                 "/workbench-icons/command-search.svg" => Some((
                     "image/svg+xml; charset=utf-8",
@@ -231,6 +251,34 @@ impl Routes {
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/close.svg"),
                 )),
+                "/workbench-icons/check.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/check.svg"),
+                )),
+                "/workbench-icons/save.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/save.svg"),
+                )),
+                "/workbench-icons/refresh.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/refresh.svg"),
+                )),
+                "/workbench-icons/agent-claude.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/agent-claude.svg"),
+                )),
+                "/workbench-icons/agent-codex.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/agent-codex.svg"),
+                )),
+                "/workbench-icons/agent-agy.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/agent-agy.svg"),
+                )),
+                "/workbench-icons/agent-shell.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/agent-shell.svg"),
+                )),
                 "/workbench-icons/search.svg" => Some((
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/search.svg"),
@@ -250,6 +298,34 @@ impl Routes {
                 "/workbench-icons/chevron-right.svg" => Some((
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/chevron-right.svg"),
+                )),
+                "/workbench-icons/warning.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/warning.svg"),
+                )),
+                "/workbench-icons/output.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/output.svg"),
+                )),
+                "/workbench-icons/interrupt.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/interrupt.svg"),
+                )),
+                "/workbench-icons/copy.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/copy.svg"),
+                )),
+                "/workbench-icons/clipboard.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/clipboard.svg"),
+                )),
+                "/workbench-icons/image.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/image.svg"),
+                )),
+                "/workbench-icons/forward.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/forward.svg"),
                 )),
                 "/workbench-agent-board.js" => Some((
                     "text/javascript; charset=utf-8",

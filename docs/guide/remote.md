@@ -114,5 +114,7 @@ Unix socket. TCP forwarding requires a token because the remote daemon listens o
 the daemon has a token configured, set the same `DAEDALUS_AUTH_TOKEN` on the client.
 
 Agents, terminals and tests keep running on the remote host when you close the UI or lose the
-connection. Reconnect with the same command. Terminal links open web URLs only, because file paths
-belong to the remote host.
+connection. Reconnect with the same command. Web links open in your local browser. For supported
+PNG previews, the daemon reads the file from the workspace on its host and sends the preview to
+the client. See [terminal links and image previews](workspaces.md#terminal-links-and-image-previews)
+for details.

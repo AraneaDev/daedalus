@@ -58,7 +58,7 @@ impl ChoiceControls {
         serial: &mut u64,
     ) -> NodeId {
         let scope = Scope::current(state);
-        let actions = state.active_actions();
+        let actions = &state.action_palette.manifest_actions;
         let sessions = state.action_palette.session_actions.as_deref();
         let is_picker = id == PICKER;
         let global = !is_picker && state.action_palette.global;
@@ -163,10 +163,14 @@ impl ChoiceControls {
                 "Agent presets"
             } else if global {
                 "Commands"
+            } else if state.action_palette.is_saved_runner_picker() {
+                "Runner choices"
+            } else if state.action_palette.is_workspace_actions_picker() {
+                "Workspace actions"
             } else if sessions.is_some() {
                 "Workspace sessions"
             } else {
-                "Workspace actions"
+                "Project actions"
             },
         );
         for (index, (node_id, choice)) in self.rows.iter().enumerate() {
@@ -264,9 +268,12 @@ impl ChoiceControls {
                 if !state.action_palette.global
                     && state.action_palette.session_actions.is_none() =>
             {
-                // Actions can move when a daemon refresh replaces the workspace manifest.
+                if !state.active_actions().contains(cached) {
+                    return None;
+                }
                 let index = state
-                    .active_actions()
+                    .action_palette
+                    .manifest_actions
                     .iter()
                     .position(|action| action == cached)?;
                 state.action_palette.selected_index = index;

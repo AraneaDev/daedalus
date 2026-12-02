@@ -8,19 +8,48 @@ processes running as you switch workspaces or close a client.
 Choose **+ Workspace** to enter a name and a project folder on the daemon host. Select
 **Create only** to save the workspace without starting any terminals. If the daemon refuses
 the folder, the form keeps your entries and selects the folder for correction.
-The sidebar groups linked worktrees under their repository and lists tools detected in each
-workspace root. It recognizes Compose, Cargo, npm, Composer, Python, and Make. Opening a mixed
-project shows each tool and preserves the commands you set in `.daedalus.toml`.
-In **Settings → Launch presets**, add named agents or commands. For example, add a Codex agent named
-“Reviewer” and a runner named “Unit tests”. For the runner, enter `cargo` as the executable
-and `test` as its first argument. Each argument has its own field, so a value containing spaces
-stays a single argument.
-**Save** records the assignments on the daemon so its clients share them. With an older daemon
-that lacks project setup support, Daedalus saves them in the client's local configuration.
-**Save & launch** also opens the selected assignment in its own terminal. Switching workspaces
-restores your selected terminal.
+The workspace rail groups linked worktrees by repository. **Workspace details** shows the
+selected workspace’s folder, Git state, detected tools, and reported checks. Daedalus recognizes
+Compose, Cargo, npm, Composer, Python, and Make, and preserves the commands you set in
+`.daedalus.toml`.
+
+![Desktop workspace rail with Workspace details and Recent actions expanded](../screenshots/workspace-sidebar.png)
+
+In **Workspace settings → Launch presets**, add a named agent or command. You could save a
+Codex agent named “Reviewer” and a Runner named “Unit tests”. For the Runner, enter `cargo` as
+the executable and `test` as its first argument. Each argument has its own field, so a value
+containing spaces stays a single argument. Use **Previous**, **Next**, or **Show all** to
+switch between presets.
+**Save** records the presets on the daemon so its clients share them. With an older daemon that
+lacks project setup support, Daedalus saves them in the client’s local configuration.
+**Save & launch** starts the presets marked **Launch after saving**, or the open preset if none
+are marked.
+
+Open **Launch** in the workspace rail to find session controls, saved runners, project actions,
+and workspace settings. Choose **Launch or stop sessions** to launch a preset, stop a live
+terminal, or inspect a Runner failure. Stopping a session asks for confirmation.
+Saved launches show their preset names on the terminal tabs in both clients. A running
+terminal keeps the name it launched with when you edit the preset or reconnect a client.
+Switching workspaces restores your selected terminal.
+
+Choose **Run saved tests** in Launch or in the command palette to start a saved Runner.
+If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
+to choose one and press Enter to start it.
 
 ![Launch presets in Workspace settings with the navigation sidebar visible](../screenshots/workspace-settings.png)
+
+## Workspace settings and preferences
+
+Open **Workspace settings → Workspace** to rename the workspace, set its preferred terminal
+layout, or adjust the Agent column width. Choose **Save** to share those settings through the
+daemon. The **Focus terminal** and **Split terminals** toolbar controls switch layouts while
+you work. Split view keeps Agent, Service, and Runner in separate slots.
+
+Open **Preferences** to change the theme, terminal font size, or default agent for new
+workspaces on this client. Use **Open workspace details by default** and
+**Open recent actions by default** to choose which sections start expanded in the rail.
+
+![Desktop Preferences for theme, default agent, font size and sidebar sections](../screenshots/workspace-preferences.png)
 
 ## Work with branches
 
@@ -46,16 +75,21 @@ branch name is present and the daemon is connected.
 
 ## Activity and failed runs
 
-**Since you left** shows observed agent activity, command exits and changes in service status.
-Select a pane event to open the terminal that produced it while that terminal is available.
-With the keyboard, press `Ctrl+Shift+Y`, choose an event with Up or Down, and press Enter.
+Expand **Recent actions** in the workspace rail to see up to ten recent actions for the selected
+workspace. **Since you left** is a separate recap of agent activity, command exits, and changes
+in service status. Select a pane event to open the terminal that produced it while that terminal
+is available.
+On desktop, press `Ctrl+Shift+Y` (`Cmd+Shift+Y` on macOS), choose a recap event with Up or Down,
+and press Enter.
 When you reopen the UI, the daemon can replay recent activity for each workspace. A gap is shown
 if the daemon restarted or older events expired.
 
 A worktree card shows **Failed →** when one of its runner terminals has failed. Select it to
-open that terminal directly, even from another worktree. Press **Ctrl+Shift+R** to visit
-failing workspaces in sidebar order. In the **Launch** palette, select **View failure** to
-read the captured output and exit code for the Runner.
+select that Runner and open its captured failure details, even from another worktree.
+The details show the exit code and any captured output. Use **Forward failure** to send the
+trace to an available Agent. You can also find **View failure** under **Launch → Launch or stop
+sessions**. On desktop, press **Ctrl+Shift+R** (**Cmd+Shift+R** on macOS) to cycle through
+failed Runner terminals in workspace order.
 
 ## Terminal links and image previews
 
@@ -67,11 +101,20 @@ Agent tabs reflect activity reported by the terminal. A background notification 
 unread until you return to it. In the UI’s `config.toml`, set `notification_ping = true` for
 notification pings, or `reduced_motion = true` for a static activity indicator.
 
-To inspect a project image, select its PNG path in terminal output and click **Preview image**
-or press `Ctrl+Shift+I`.
+Open a workspace image from a printed PNG path or a labeled OSC 8 file link in terminal
+output. In the web app, click the link or press Enter when it has focus. In the desktop app,
+Ctrl-click the link, or Cmd-click on macOS. A labeled file link can use a percent-encoded
+path for filenames containing spaces. You can also select a PNG path and press
+**Ctrl+Shift+I** on desktop (**Cmd+Shift+I** on macOS), or enter the path under
+**Terminal actions → Preview workspace PNG** in the browser.
+
+The image opens in a tab named for the file. The terminal stays open, so you can switch
+back to it and reopen the same preview from the tab. Opening another image updates the
+preview tab. Click its **Close image preview** button or press Escape while it is active.
+
 The daemon reads the file from the workspace and sends a thumbnail up to 192 pixels on its
-longest edge. Click the panel or repeat the shortcut to close it. The preview supports regular
-PNG files up to 12 MiB and 4096 × 4096 pixels on Unix daemons, including Ubuntu in WSL.
+longest edge. The preview supports regular PNG files up to 12 MiB and 4096 × 4096 pixels on
+Unix daemons, including Ubuntu in WSL.
 
 ## Custom actions
 

@@ -3,12 +3,131 @@ use daedalus_proto::{PaneId, PaneRole, PaneStatus};
 use daedalus_ui::{
     bridge::UiCommand,
     input::{TerminalCloseAction, UiAction},
-    links::{browser_link_at, detect_link_in_row},
+    layout::{HitTarget, TerminalTool},
+    links::{browser_link_at, detect_link_in_row, workspace_png_at},
     selection::extract_selected_text,
+    state::{ConnectionState, SessionAction, TerminalMenuAction},
 };
 use tracing::warn;
 
 impl DaedalusApp {
+    pub(super) fn activate_terminal_tool(&mut self, tool: TerminalTool) {
+        if !self.state.terminal_tool_enabled(tool) {
+            return;
+        }
+        let action = match tool {
+            TerminalTool::Find => UiAction::ToggleSearch,
+            TerminalTool::Older => UiAction::ScrollPageUp,
+            TerminalTool::Live => UiAction::ScrollToBottom,
+            TerminalTool::TakeSize => UiAction::TakeResizeOwnership,
+            TerminalTool::Actions => {
+                self.open_terminal_menu();
+                return;
+            }
+        };
+        self.handle_ui_action(action);
+    }
+
+    fn terminal_menu_actions(&self, id: PaneId) -> Vec<TerminalMenuAction> {
+        use TerminalMenuAction::*;
+        let Some(pane) = self.state.panes.get(&id) else {
+            return Vec::new();
+        };
+        let connected = self.state.connection == ConnectionState::Connected;
+        let running = connected && !matches!(pane.summary.status, PaneStatus::Exited { .. });
+        [
+            (
+                Tool(TerminalTool::Find),
+                self.state.terminal_tool_enabled(TerminalTool::Find),
+            ),
+            (
+                Tool(TerminalTool::Older),
+                self.state.terminal_tool_enabled(TerminalTool::Older),
+            ),
+            (
+                Tool(TerminalTool::Live),
+                self.state.terminal_tool_enabled(TerminalTool::Live),
+            ),
+            (
+                Tool(TerminalTool::TakeSize),
+                self.state.terminal_tool_enabled(TerminalTool::TakeSize),
+            ),
+            (Interrupt, running),
+            (Copy, pane.selection.is_some()),
+            (Paste, running),
+            (
+                AgentPresets,
+                connected && pane.summary.role == PaneRole::Agent,
+            ),
+            (
+                InspectFailure,
+                connected
+                    && pane.summary.role == PaneRole::Runner
+                    && pane.summary.has_failure_trace,
+            ),
+            (Close, self.state.can_close_terminal(id)),
+        ]
+        .into_iter()
+        .filter_map(|(action, enabled)| enabled.then_some(action))
+        .collect()
+    }
+
+    fn open_terminal_menu(&mut self) {
+        let Some(pane) = self.state.focused_pane_id() else {
+            return;
+        };
+        let navigation = self.state.terminal_navigation();
+        let actions = self
+            .terminal_menu_actions(pane)
+            .into_iter()
+            .map(|action| SessionAction::Terminal {
+                pane,
+                navigation,
+                action,
+            })
+            .collect::<Vec<_>>();
+        if actions.is_empty() {
+            self.show_toast("No terminal actions available.", false);
+        } else {
+            self.open_session_choices(actions);
+        }
+    }
+
+    pub(super) fn confirm_terminal_menu_action(
+        &mut self,
+        pane: PaneId,
+        navigation: u64,
+        action: TerminalMenuAction,
+    ) {
+        if self.state.focused_pane_id() != Some(pane)
+            || self.state.terminal_navigation() != navigation
+            || !self.terminal_menu_actions(pane).contains(&action)
+        {
+            self.show_toast("The terminal changed. Reopen Terminal actions.", true);
+            return;
+        }
+        use TerminalMenuAction::*;
+        match action {
+            Tool(tool) => self.activate_terminal_tool(tool),
+            Interrupt => self.handle_ui_action(UiAction::SendBytes(vec![3])),
+            Copy => self.copy_focused_selection(),
+            Paste => self.paste_clipboard_to_focused(),
+            AgentPresets => self.activate_session(HitTarget::PaneHeaderAction(PaneRole::Agent)),
+            InspectFailure => {
+                if let Some(workspace) = self.state.active_workspace_id
+                    && !self.request_runner_failure_review(
+                        workspace,
+                        pane,
+                        super::dialog_actions::FailureReviewOrigin::Sessions,
+                    )
+                {
+                    self.show_toast("Reconnect to inspect failed runs.", true);
+                }
+            }
+            Close => self.open_terminal_close(pane),
+        }
+    }
+
     pub(super) fn ensure_clipboard(&mut self) -> Result<&mut arboard::Clipboard, String> {
         if self.clipboard.is_none() {
             let cb =
@@ -30,43 +149,27 @@ impl DaedalusApp {
             .map_err(|error| format!("Failed to copy to clipboard: {error}"))
     }
 
-    pub(super) fn preview_image(&mut self) {
-        let Some(pane_id) = self.state.focused_pane_id() else {
-            return;
-        };
-        if self
-            .state
-            .image_preview
-            .as_ref()
-            .is_some_and(|(id, _)| *id == pane_id)
-        {
-            self.state.image_preview = None;
-            self.state.pending_image_preview = None;
-            self.request_redraw();
-            return;
-        }
+    fn request_image_preview(&mut self, pane_id: PaneId, path: String) {
         let Some(pane) = self.state.panes.get(&pane_id) else {
             return;
         };
-        let Some(path) = self.state.selected_png_path() else {
-            self.show_toast(
-                "Select a workspace PNG path in the terminal to preview it",
-                false,
-            );
-            return;
-        };
+        let workspace_id = pane.summary.workspace_id;
+        self.state.advance_terminal_navigation();
         let token = uuid::Uuid::new_v4();
         if self.send_command(UiCommand::PreviewImage {
-            workspace_id: pane.summary.workspace_id,
+            workspace_id,
             pane_id,
             token,
-            path,
+            path: path.clone(),
         }) {
-            self.state.pending_image_preview = Some((pane_id, token));
+            self.state.pending_image_preview = Some((pane_id, token, path));
         }
     }
 
     pub(super) fn copy_focused_selection(&mut self) {
+        if self.state.image_preview_selected() {
+            return;
+        }
         let Some(pane_id) = self.state.focused_pane_id() else {
             return;
         };
@@ -148,6 +251,22 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_clicked_link(&mut self, role: PaneRole, col: u16, row: u16) {
+        if let Some(pane) = self.state.pane_for_role(role)
+            && let Some(path) =
+                workspace_png_at(pane.visible_rows(), usize::from(row), usize::from(col))
+        {
+            if self
+                .pointer
+                .hovered_url
+                .as_deref()
+                .is_some_and(|shown| shown != path)
+            {
+                self.update_link_hover(Some(path));
+                return;
+            }
+            self.request_image_preview(pane.summary.id, path);
+            return;
+        }
         let Some(link) = self.reviewed_clicked_link(role, col, row) else {
             return;
         };
@@ -226,6 +345,9 @@ impl DaedalusApp {
     }
 
     fn focused_input_pane_id(&self) -> Option<PaneId> {
+        if self.state.image_preview_selected() {
+            return None;
+        }
         self.state.focused_pane_id().filter(|id| {
             self.state
                 .panes
@@ -295,6 +417,18 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_terminal_action(&mut self, action: UiAction) {
+        if self.state.image_preview_selected() {
+            match action {
+                UiAction::CloseTerminal => {
+                    self.activate_session(crate::HitTarget::CloseImageTab);
+                    return;
+                }
+                UiAction::ScrollPageUp | UiAction::ScrollPageDown | UiAction::ScrollToBottom => {
+                    return;
+                }
+                _ => {}
+            }
+        }
         match action {
             UiAction::CloseTerminal => {
                 if let Some(id) = self.state.focused_pane_id() {

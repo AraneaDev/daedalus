@@ -27,6 +27,8 @@ impl std::fmt::Display for AppearanceInputError {
 
 #[derive(Clone, Debug)]
 pub struct WidgetDraft {
+    pub(super) pending_save: Option<PendingWidgetSave>,
+    pub(crate) newer_edits_retained: bool,
     pub(super) revision: u64,
     pub existing: bool,
     pub widget: WidgetInstance,
@@ -50,6 +52,13 @@ pub struct WidgetDraft {
     new_url_action_id: String,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct PendingWidgetSave {
+    pub(super) token: uuid::Uuid,
+    pub(super) widget: WidgetInstance,
+    pub(super) definition: Option<WidgetDefinition>,
+}
+
 impl WidgetDraft {
     pub(super) fn new(
         revision: u64,
@@ -58,6 +67,8 @@ impl WidgetDraft {
         existing: bool,
     ) -> Self {
         let mut draft = Self {
+            pending_save: None,
+            newer_edits_retained: false,
             revision,
             existing,
             widget,

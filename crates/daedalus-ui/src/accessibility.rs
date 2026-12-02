@@ -48,7 +48,7 @@ const SETUP_REVIEW: NodeId = NodeId(19);
 const SETTINGS: NodeId = NodeId(14);
 const OPEN_SETTINGS: NodeId = NodeId(17);
 const TOGGLE_LAYOUT: NodeId = NodeId(20);
-const OPEN_SESSIONS: NodeId = NodeId(21);
+const OPEN_WORKSPACE_ACTIONS: NodeId = NodeId(21);
 const OPEN_COMMANDS: NodeId = NodeId(22);
 const TOGGLE_THEME: NodeId = NodeId(27);
 const WORKSPACE_TITLE: NodeId = NodeId(25);
@@ -84,13 +84,13 @@ pub(super) fn action(
             TOGGLE_THEME if state.active_workspace().is_some() => {
                 return Some(UiAction::ToggleStandardTheme);
             }
-            OPEN_SESSIONS
+            OPEN_WORKSPACE_ACTIONS
                 if state.connection == ConnectionState::Connected
                     && state.active_workspace().is_some() =>
             {
-                return Some(UiAction::OpenSessions);
+                return Some(UiAction::OpenWorkspaceActions);
             }
-            OPEN_SETTINGS if state.active_workspace().is_some() => {
+            OPEN_SETTINGS => {
                 return Some(UiAction::WorkspaceSettings);
             }
             node if state.workspace_list_loaded => {
@@ -225,7 +225,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     } else if overlay == Some(ActiveOverlay::WorkspaceForm) {
         (
             NEW_WORKSPACE,
-            "Set up workspace · Choose project",
+            state.workspace_form.heading(),
             if state.workspace_form.submitting() {
                 "Checking project on the daemon host. Escape dismisses this dialog.".into()
             } else if state.workspace_form.name_is_fixed() {
@@ -244,7 +244,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
             ),
         )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
-        let selection = state.active_actions().get(state.action_palette.selected_index).map_or_else(
+        let selection = state.action_palette.manifest_actions.get(state.action_palette.selected_index).map_or_else(
             || "No actions configured for this workspace.".to_string(),
             |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
         );
@@ -255,6 +255,24 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
                 "Search commands, use Up and Down to choose, Enter to run, or Escape to close."
                     .into(),
             )
+        } else if state.action_palette.is_saved_runner_picker() {
+            (
+                ACTIONS,
+                "Saved runners",
+                "Use Up and Down to choose, Enter to start, or Escape to close.".into(),
+            )
+        } else if state.action_palette.is_workspace_actions_picker() {
+            (
+                ACTIONS,
+                "Workspace actions",
+                "Use Up and Down to choose, Enter to open, or Escape to close.".into(),
+            )
+        } else if state.action_palette.is_terminal_actions_picker() {
+            (
+                ACTIONS,
+                "Terminal actions",
+                "Use Up and Down to choose, Enter to run, or Escape to close.".into(),
+            )
         } else if state.action_palette.session_actions.is_some() {
             (
                 ACTIONS,
@@ -262,7 +280,7 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
                 "Choose a session to launch or stop.".into(),
             )
         } else {
-            (ACTIONS, "Action palette", selection)
+            (ACTIONS, "Project actions", selection)
         }
     } else if overlay == Some(ActiveOverlay::Worktree) {
         (
@@ -273,21 +291,26 @@ fn overlay(state: &AppState) -> Option<(NodeId, Node)> {
     } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
         let modal = &state.close_modal;
         let mut detail = vec![modal.workspace_name.clone()];
+        if let Some(branch) = &modal.branch {
+            detail.push(format!("Branch {branch}"));
+        }
         if modal.is_dirty {
             detail.push("Worktree has uncommitted changes".to_owned());
+        }
+        if let Some(feedback) = state.close_workspace_feedback() {
+            detail.push(feedback.into());
         }
         detail.push(if modal.submitting {
             "Closing workspace.".to_owned()
         } else {
-            "Enter to confirm. Escape to cancel.".to_owned()
+            "Choose an action. Escape to cancel.".to_owned()
         });
-        (CLOSE, "Close workspace", detail.join(". "))
+        (CLOSE, "Close workspace?", detail.join(". "))
     } else if overlay == Some(ActiveOverlay::CloseTerminal) {
         let target = state.closing_terminal_label();
-        let description = target.map_or_else(
-            || "The daemon will stop this terminal’s process.".to_owned(),
-            |name| format!("{name}. The daemon will stop this terminal’s process."),
-        );
+        let notice = state.closing_terminal_notice();
+        let description =
+            target.map_or_else(|| notice.to_owned(), |name| format!("{name}. {notice}"));
         (CLOSE_TERMINAL, "Close terminal?", description)
     } else if let Some(search) = &state.search {
         let mut detail = if search.query.is_empty() {
@@ -339,6 +362,22 @@ fn text_run(text: &str) -> Node {
     run
 }
 
+fn text_position(run: &Node, run_id: NodeId, byte: usize) -> TextPosition {
+    let mut end = 0;
+    let character_index = run
+        .character_lengths()
+        .iter()
+        .take_while(|len| {
+            end += usize::from(**len);
+            end <= byte
+        })
+        .count();
+    TextPosition {
+        node: run_id,
+        character_index,
+    }
+}
+
 fn editable_field(
     label: &str,
     value: &str,
@@ -347,31 +386,46 @@ fn editable_field(
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> Node {
     let run = text_run(value);
-    let position = |byte| {
-        let mut end = 0;
-        let character_index = run
-            .character_lengths()
-            .iter()
-            .take_while(|len| {
-                end += usize::from(**len);
-                end <= byte
-            })
-            .count();
-        TextPosition {
-            node: run_id,
-            character_index,
-        }
-    };
     let mut node = named(Role::TextInput, label);
     node.set_required();
     node.set_text_selection(TextSelection {
-        anchor: position(selection.start),
-        focus: position(selection.end),
+        anchor: text_position(&run, run_id, selection.start),
+        focus: text_position(&run, run_id, selection.end),
     });
     node.add_action(Action::SetValue);
     node.push_child(run_id);
     nodes.push((run_id, run));
     node
+}
+
+fn editable_multiline_field(
+    label: &str,
+    value: &str,
+    selection: std::ops::Range<usize>,
+    next_run_id: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let mut field = named(Role::MultilineTextInput, label);
+    let mut anchor = None;
+    let mut focus = None;
+    for range in daedalus_ui::settings::argument_line_ranges(value) {
+        let id = NodeId(*next_run_id);
+        *next_run_id += 1;
+        let run = text_run(&value[range.clone()]);
+        if range.start <= selection.start {
+            anchor = Some(text_position(&run, id, selection.start - range.start));
+        }
+        if range.start <= selection.end {
+            focus = Some(text_position(&run, id, selection.end - range.start));
+        }
+        field.push_child(id);
+        nodes.push((id, run));
+    }
+    if let (Some(anchor), Some(focus)) = (anchor, focus) {
+        field.set_text_selection(TextSelection { anchor, focus });
+    }
+    field.add_action(Action::SetValue);
+    field
 }
 
 #[cfg(test)]
@@ -420,9 +474,21 @@ pub(super) fn workbench_tree_with_layout(
         status_text.push_str(". ");
         status_text.push_str(message);
     }
-    if let Some((message, _, _)) = &state.toast {
+    if state.workspace_banner_allowed()
+        && let Some((message, error, _)) = &state.toast
+        && (state.connection == ConnectionState::Connected || *error)
+    {
         status_text.push_str(". ");
         status_text.push_str(message);
+    }
+    if state.widget_action_in_view() {
+        status_text.push_str(". ");
+        status_text.push_str(daedalus_ui::state::WIDGET_ACTION_PROGRESS);
+    } else if state.active_overlay() == Some(ActiveOverlay::Settings)
+        && let Some(result) = state.settings.inline_widget_output()
+    {
+        status_text.push_str(". ");
+        status_text.push_str(&result.status_text());
     }
     if state.active_overlay().is_none()
         && let Some((title, hint)) = state.terminal_guidance(state.focused_role)
@@ -449,7 +515,7 @@ pub(super) fn workbench_tree_with_layout(
         );
         controls.append_run_tests(state, &mut root, &mut nodes);
         controls.append_widgets(state, &mut root, &mut nodes, layout);
-        controls.append_failed_runs(state, &mut root, &mut nodes);
+        controls.append_failed_runs(state, &mut root, &mut nodes, layout);
     } else {
         controls.retire_widget_cells();
     }
@@ -494,6 +560,9 @@ pub(super) fn workbench_tree_with_layout(
     } else {
         focus
     };
+    let focus = layout
+        .and_then(|layout| controls.output_opener_focus_node(state, layout))
+        .unwrap_or(focus);
     nodes.push((WINDOW, root));
     TreeUpdate {
         nodes,
@@ -621,6 +690,62 @@ mod tests {
             super::action(&state, &click, &controls),
             Some(UiAction::ToggleCommandPalette)
         );
+    }
+
+    #[test]
+    fn workspace_disclosure_exposes_its_bounds_and_expanded_state() {
+        use daedalus_ui::layout::{HitTarget, LayoutInput, compute_layout, hit_test};
+        let state = agent_workspace();
+        let mut controls = TerminalControls::default();
+        for visible in [true, false] {
+            let mut layout = compute_layout(&LayoutInput {
+                window_w: 1280.,
+                window_h: 800.,
+                scale_factor: 1.,
+                cell_w: 8.,
+                cell_h: 16.,
+                sidebar_override: Some(visible),
+                has_top_banner: false,
+                zoomed: true,
+                focused_role: state.focused_role,
+                runner_has_failure: false,
+            });
+            layout.workspace_header = Some(Rect::new(0., 0., 1280., 40.));
+            layout.enable_launch_button(1.);
+            layout.enable_run_tests(1.);
+            let tree = workbench_tree_with_layout(
+                &state,
+                1280.,
+                800.,
+                1.,
+                &mut controls,
+                None,
+                Some(&layout),
+            );
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Workspaces"))
+                .unwrap();
+            let rect = layout.workspace_disclosure(1.).unwrap();
+            assert_eq!(node.bounds(), Some(bounds(rect)));
+            assert_eq!(node.is_expanded(), Some(visible));
+            assert_eq!(rect.right(), layout.run_tests_button.unwrap().x);
+            assert_eq!(
+                hit_test(&layout, 1, 1., 8., 16., rect.right() - 1., rect.y + 1.),
+                HitTarget::ToggleSidebar
+            );
+            let click = ActionRequest {
+                action: Action::Click,
+                target_node: *id,
+                target_tree: TreeId::ROOT,
+                data: None,
+            };
+            assert_eq!(
+                super::action(&state, &click, &controls),
+                Some(UiAction::ToggleSidebar)
+            );
+        }
     }
 
     #[test]
@@ -794,6 +919,47 @@ mod tests {
         state.workspace_form.begin(std::path::Path::new("."));
         assert!(tree(&state).nodes.iter().all(|n| n.0 != OPEN_NEW_WORKSPACE));
         assert_eq!(action(&state, &request), None);
+    }
+
+    #[test]
+    fn workspace_options_describe_the_branch_and_current_status() {
+        use daedalus_proto::{
+            ExternalStatus, GitWorkspaceStatus, PortMapping, PortSource, StatusLevel,
+        };
+        let mut state = agent_workspace();
+        let workspace = state.active_workspace_mut().unwrap();
+        workspace.git_branch = Some("feature".into());
+        workspace.git_status = Some(GitWorkspaceStatus {
+            dirty: true,
+            ahead: 2,
+            ..Default::default()
+        });
+        let port = PortMapping {
+            host_port: 48001,
+            container_port: None,
+            service: None,
+            source: PortSource::LocalProcess,
+        };
+        workspace.bound_ports = vec![port.clone(), port];
+        workspace.external_statuses.push(ExternalStatus {
+            source: "ci.lint".into(),
+            level: StatusLevel::Warn,
+            label: "Needs review".into(),
+            detail: Some("Two warnings".into()),
+            updated_at_ms: 1,
+        });
+        let update = tree(&state);
+        let row = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Project"))
+            .unwrap();
+        assert_eq!(
+            row.1.description(),
+            Some(
+                "feature * ↑2 · Needs reply · 1 port · ci.lint · Warning · Needs review · ci.lint · Two warnings"
+            )
+        );
     }
 
     #[test]
@@ -1234,7 +1400,16 @@ mod tests {
         state.workspace_form.begin(std::path::Path::new("/日本語"));
         let modal = state.workspace_form.modal_rect(320., 480., 1.);
         let update = super::tree(&state, 320., 480., 1.);
-        assert_eq!(update.focus, form_node(&state.workspace_form, 0));
+        let dialog = &update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NEW_WORKSPACE)
+            .unwrap()
+            .1;
+        let folder = form_node(&state.workspace_form, 1);
+        assert_eq!(update.focus, folder);
+        assert_eq!(dialog.label(), Some("New workspace"));
+        assert_eq!(dialog.children()[0], folder);
         for (control, rect) in state.workspace_form.controls(modal) {
             let id = control_node(&state.workspace_form, control);
             let node = &update.nodes.iter().find(|(n, _)| *n == id).unwrap().1;
@@ -1247,7 +1422,7 @@ mod tests {
                 assert!(node.supports_action(Action::Click));
             }
         }
-        let folder = form_node(&state.workspace_form, 1);
+        state.workspace_form.set_focus(Control::Name);
         let request = ActionRequest {
             action: Action::Focus,
             target_node: folder,
@@ -1364,7 +1539,15 @@ mod tests {
         let modal = state.workspace_form.modal_rect(800., 600., 1.);
         assert_eq!(
             node(items[1]).bounds(),
-            Some(bounds(state.workspace_form.controls(modal)[1].1))
+            Some(bounds(
+                state
+                    .workspace_form
+                    .controls(modal)
+                    .into_iter()
+                    .find(|(control, _)| *control == Control::Recent(1))
+                    .unwrap()
+                    .1
+            ))
         );
         assert!(node(items[1]).supports_action(Action::Click));
         let request = |target_node, action| ActionRequest {
@@ -1427,8 +1610,10 @@ mod tests {
             cwd: None,
             last_exit_code: None,
             has_failure_trace: false,
+            tab_activity: None,
             launch_preset: None,
             default_shell_fallback: None,
+            session_name: None,
             agent_state: Some(AgentState::WaitingForApproval),
         };
         state.set_workspaces(vec![WorkspaceInfo {
@@ -1491,6 +1676,36 @@ mod tests {
     }
 
     #[test]
+    fn workspace_options_include_docker_health_when_containers_exist() {
+        use daedalus_proto::ContainerHealth;
+
+        let mut state = agent_workspace();
+        let description = |state: &AppState| {
+            tree(state)
+                .nodes
+                .into_iter()
+                .find(|(_, option)| option.role() == Role::ListBoxOption)
+                .unwrap()
+                .1
+                .description()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(!description(&state).contains("Docker"));
+        state.workspaces[0].containers = [("Running", None), ("running", Some("unhealthy"))]
+            .into_iter()
+            .map(|(status, health)| ContainerHealth {
+                name: status.into(),
+                state: status.into(),
+                health: health.map(str::to_owned),
+                service: None,
+                ports: vec![],
+            })
+            .collect();
+        assert!(description(&state).contains("Docker: 1 of 2 containers up"));
+    }
+
+    #[test]
     fn failed_run_button_targets_its_runner_and_ignores_stale_requests() {
         let mut state = agent_workspace();
         let mut failed_ws = state.workspaces[0].clone();
@@ -1516,7 +1731,7 @@ mod tests {
         let (id, button) = update
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some("Open failed run in Feature worktree"))
+            .find(|(_, n)| n.label() == Some("Inspect runner failure in Feature worktree"))
             .unwrap();
         assert!(button.supports_action(Action::Click));
         let request = ActionRequest {
@@ -1538,6 +1753,21 @@ mod tests {
         );
         assert_eq!(super::action(&state, &request, &controls), None);
         state.picker.toggle();
+        let mut passing_runner = state.panes[&failed].summary.clone();
+        passing_runner.id = daedalus_proto::PaneId::new();
+        passing_runner.status = PaneStatus::Exited { code: Some(0) };
+        passing_runner.last_exit_code = Some(0);
+        let passing = passing_runner.id;
+        state.register_pane(passing_runner, false);
+        assert_eq!(state.failed_runner(&state.workspaces[1]), Some(failed));
+        assert_eq!(super::action(&state, &request, &controls), None);
+        assert!(
+            workbench_tree(&state, 900., 700., 1., &mut controls)
+                .nodes
+                .iter()
+                .all(|(node, _)| node != id)
+        );
+        state.remove_session(passing);
         let runner = &mut state.panes.get_mut(&failed).unwrap().summary;
         runner.status = PaneStatus::Idle;
         runner.last_exit_code = Some(0);
@@ -1776,6 +2006,13 @@ mod tests {
             terminal.description(),
             Some("Busy. Agent waiting for approval")
         );
+        assert!(original.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Tab
+                && node.label() == Some("Reviewer")
+                && node
+                    .description()
+                    .is_some_and(|description| description.contains("Agent waiting for approval"))
+        }));
         state.worktree_modal.open();
         let modal = tree(&state);
         assert_eq!(modal.focus, worktree_controls(&state).0);
@@ -1868,6 +2105,13 @@ mod tests {
             .unwrap();
         let (frame, [cancel, confirm]) = confirmation_rects(1280., 800., 1.);
         assert!(modal.1.is_modal());
+        assert!(
+            modal
+                .1
+                .description()
+                .unwrap()
+                .contains(state.closing_terminal_notice())
+        );
         assert_eq!(modal.1.bounds(), Some(bounds(frame)));
         let find = |label| {
             tree.nodes

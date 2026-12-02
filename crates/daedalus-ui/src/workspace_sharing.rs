@@ -2,6 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use daedalus_ui::bridge::{UiCommand, WorkbenchOperation};
 use daedalus_ui::state::ConnectionState;
+use daedalus_ui::widget_editor::WidgetSaveOutcome;
 use std::time::{Duration, Instant};
 
 mod import_review;
@@ -21,6 +22,13 @@ impl DaedalusApp {
         mut operation: WorkbenchOperation,
         request: ClientMessage,
     ) -> bool {
+        let widget_action = matches!(
+            operation,
+            WorkbenchOperation::WidgetAction { .. } | WorkbenchOperation::WidgetButton { .. }
+        );
+        if widget_action && self.state.pending_widget_action.is_some() {
+            return false;
+        }
         if let WorkbenchOperation::WidgetAction { navigation, .. }
         | WorkbenchOperation::WidgetButton { navigation, .. }
         | WorkbenchOperation::ImportCreation { navigation, .. } = &mut operation
@@ -36,17 +44,26 @@ impl DaedalusApp {
             _ => None,
         };
         let template_import = operation.template_import_token();
+        let widget_save = operation.widget_save_token();
+        let pending = widget_action.then(|| (id, operation.clone()));
         let queued = self.send_command(UiCommand::Workbench {
             workspace_id: id,
             operation,
             request: Box::new(request),
         });
+        if queued && pending.is_some() {
+            self.state.pending_widget_action = pending;
+            self.request_redraw();
+        }
         if !queued && self.state.settings.widget_workspace == Some(id) {
             if let Some(token) = widget_test {
                 self.state.settings.custom.finish_widget_test(token);
             }
             if let Some(token) = creation {
                 self.state.settings.custom.finish_import_review(token);
+            }
+            if let Some(token) = widget_save {
+                self.state.settings.custom.cancel_widget_save(Some(token));
             }
             if let Some(token) = template_import {
                 self.state.settings.custom.finish_template_import(token);
@@ -69,6 +86,9 @@ impl DaedalusApp {
             .filter(|(workspace, _)| *workspace == id)
         {
             self.state.settings.custom.accept_snapshot(state.clone());
+            self.state
+                .settings
+                .receive_workspace_settings(&state.document);
         }
         self.request_workbench(id, ClientMessage::GetWorkbench { workspace_id: id });
         self.request_workbench(id, ClientMessage::ListWidgetTemplates);
@@ -120,12 +140,23 @@ impl DaedalusApp {
         operation: WorkbenchOperation,
         response: Result<ResponsePayload, String>,
     ) {
-        if operation == WorkbenchOperation::StatusEdit {
-            match response {
-                Ok(ResponsePayload::Ok) => self.show_toast("Workspace status updated.", false),
-                Ok(_) => self.show_toast("Unexpected reply while updating workspace status.", true),
-                Err(message) => self.show_toast(message, true),
-            }
+        if self
+            .state
+            .pending_widget_action
+            .as_ref()
+            .is_some_and(|(workspace, pending)| *workspace == id && *pending == operation)
+        {
+            self.state.pending_widget_action = None;
+            self.request_redraw();
+        }
+        if let WorkbenchOperation::StatusEdit(token) = operation {
+            self.state.settings.finish_status_update(
+                id,
+                token,
+                self.state.active_workspace_id,
+                response,
+            );
+            self.request_redraw();
             return;
         }
         let settings = self.state.settings.open && self.state.settings.widget_workspace == Some(id);
@@ -136,7 +167,9 @@ impl DaedalusApp {
         }
         let applies = match operation {
             WorkbenchOperation::WidgetButton { navigation, .. } => {
-                self.state.launch_selection_is_current(id, navigation) && !self.state.settings.open
+                self.state.launch_selection_is_current(id, navigation)
+                    && !self.state.has_input_overlay()
+                    && !daedalus_ui::agent_board::is_visible(&self.state)
             }
             WorkbenchOperation::WidgetAction {
                 ref widget,
@@ -146,6 +179,8 @@ impl DaedalusApp {
             } => {
                 self.state.launch_selection_is_current(id, navigation)
                     && settings
+                    && self.state.active_overlay()
+                        == Some(daedalus_ui::state::ActiveOverlay::Settings)
                     && self.state.settings.is_custom_page()
                     && self
                         .state
@@ -200,10 +235,14 @@ impl DaedalusApp {
         } else {
             Vec::new()
         };
-        if let Some(token) = operation.template_import_token() {
+        if let Some(token) = operation.widget_save_token() {
+            self.widget_save_response(id, settings, token, response);
+        } else if let Some(token) = operation.template_import_token() {
             self.widget_template_import_response(id, operation, token, response);
         } else if let WorkbenchOperation::Layout(token) = operation {
             self.layout_save_response(id, token, response);
+        } else if let WorkbenchOperation::WorkspaceSettings(token) = operation {
+            self.workspace_details_response(id, token, response);
         } else if let WorkbenchOperation::PaneWidgets(token) = operation {
             self.pane_widgets_response(id, token, response);
         } else {
@@ -240,15 +279,104 @@ impl DaedalusApp {
     fn finish_workbench_operation(&mut self, operation: WorkbenchOperation) {
         let editor = &mut self.state.settings.custom;
         match operation {
-            WorkbenchOperation::WidgetEdit
-            | WorkbenchOperation::WidgetMutation {
-                save_draft: true, ..
-            } if editor.draft_matches_saved_widget() => {
-                editor.draft = None;
-                editor.clear_preview();
-            }
             WorkbenchOperation::Import if editor.sharing => {
                 editor.clear_import_review();
+            }
+            _ => {}
+        }
+    }
+
+    fn widget_save_response(
+        &mut self,
+        id: WorkspaceId,
+        settings: bool,
+        token: uuid::Uuid,
+        response: Result<ResponsePayload, String>,
+    ) {
+        let changed = "The workspace changed. Review the current widget before saving again.";
+        let error = match response {
+            Ok(ResponsePayload::Workbench(accepted)) => {
+                self.load_workbench(id, accepted.clone());
+                if !settings {
+                    return;
+                }
+                let editor = &mut self.state.settings.custom;
+                match editor.finish_widget_save(token, &accepted) {
+                    Some(WidgetSaveOutcome::Closed(Some(index))) => {
+                        self.state
+                            .settings
+                            .set_focus(daedalus_ui::settings::Control::SelectWidget(index));
+                    }
+                    Some(WidgetSaveOutcome::Changed) => self.show_widget_save_error(changed),
+                    Some(WidgetSaveOutcome::Retained | WidgetSaveOutcome::Closed(None)) | None => {}
+                }
+                return;
+            }
+            Ok(ResponsePayload::WorkbenchConflict(state)) => {
+                self.load_workbench(id, state);
+                changed.into()
+            }
+            Ok(_) => "The daemon returned an unexpected widget save reply.".into(),
+            Err(error) => error,
+        };
+        if settings && self.state.settings.custom.cancel_widget_save(Some(token)) {
+            self.show_widget_save_error(&error);
+        }
+    }
+
+    fn show_widget_save_error(&mut self, message: &str) {
+        use daedalus_ui::settings::Control;
+        let settings = &mut self.state.settings;
+        if let Some(hint) = settings.widget_recovery_hint() {
+            settings.error = Some(hint.into());
+            if settings.focus == Control::CustomSave {
+                settings.set_focus(Control::CustomReloadDefinition);
+            }
+        } else {
+            settings.error = Some(message.into());
+        }
+    }
+
+    fn workspace_details_response(
+        &mut self,
+        id: WorkspaceId,
+        token: u64,
+        response: Result<ResponsePayload, String>,
+    ) {
+        if !self
+            .state
+            .settings
+            .finish_workspace_settings_save(id, token)
+        {
+            return;
+        }
+        let current = self.state.settings.open
+            && self.state.settings.widget_workspace == Some(id)
+            && self.state.active_workspace_id == Some(id);
+        match response {
+            Ok(ResponsePayload::Workbench(state)) => {
+                self.load_workbench(id, state);
+                if current
+                    && let Some((_, state)) = self
+                        .state
+                        .workbench
+                        .as_ref()
+                        .filter(|(owner, _)| *owner == id)
+                {
+                    self.state
+                        .settings
+                        .confirm_workspace_settings_save(&state.document);
+                }
+            }
+            Ok(ResponsePayload::WorkbenchConflict(state)) => {
+                if current {
+                    self.state.settings.workspace_settings_conflict();
+                }
+                self.load_workbench(id, state);
+            }
+            Err(error) if current => self.state.settings.error = Some(error),
+            Ok(_) if current => {
+                self.state.settings.error = Some("Unexpected workspace settings reply.".into());
             }
             _ => {}
         }
@@ -320,6 +448,9 @@ impl DaedalusApp {
             self.open_widget_details(index);
             return;
         };
+        if self.state.pending_widget_action.is_some() {
+            return;
+        }
         let (cols, rows) = self.launch_pane_size();
         if self.state.connection != ConnectionState::Connected
             || !self.request_workbench_as(
@@ -328,6 +459,7 @@ impl DaedalusApp {
                     widget: widget.clone(),
                     revision,
                     navigation: 0,
+                    element,
                 },
                 ClientMessage::ActivateWidget {
                     workspace_id: id,

@@ -16,6 +16,7 @@ SURFACES = ("native", "browser", "typed")
 FRAMED_ACTIONS = {
     "app.open_editor",
     "file.pick_save",
+    "setup.launch_assignment",
     "setup.launch_reviewed",
     "setup.save_and_launch",
     "terminal.resize",

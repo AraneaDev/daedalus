@@ -228,8 +228,12 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
     settings.activate(Control::WidgetsPage);
     settings.set_value(Control::ServiceLabel, "  API on WSL  ");
     settings.activate(Control::ServicePreset);
+    settings.activate(Control::ChoosePaneWidgetPreset(
+        PaneRole::Service,
+        daedalus_ui::settings::PaneWidgetPreset::Service,
+    ));
     settings.activate(Control::RunnerWarnings);
-    settings.activate(Control::RunnerWarnings);
+    settings.activate(Control::ChooseRunnerWarnings(Some(false)));
     let action = settings.activate(Control::Save);
     workbench.app.handle_settings_action(action);
 
@@ -246,6 +250,7 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
     );
     let persisted = daedalus_ui::workspace_widgets::load_all(&workbench.app.widget_directory);
     assert_eq!(persisted[&id], workbench.app.state.workspace_widgets[&id]);
+    assert_eq!(persisted[&id].service.preset.as_deref(), Some("service"));
     assert_eq!(persisted[&id].runner.show_warnings, Some(false));
     assert!(workbench.idle());
 }
@@ -296,6 +301,7 @@ impl Workbench {
             UiConfig::default(),
             None,
             &root.path().join("config.toml"),
+            None,
         );
         let (tx, commands) = channel();
         app.bridge = Some(Box::new(move |cmd| tx.send(cmd).is_ok()));
@@ -385,8 +391,10 @@ fn workspace(name: &str) -> WorkspaceInfo {
             cwd: None,
             last_exit_code: None,
             has_failure_trace: false,
+            tab_activity: None,
             launch_preset: None,
             default_shell_fallback: None,
+            session_name: None,
             agent_state: None,
         })
         .collect();
@@ -1260,29 +1268,26 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
     );
     w.app.handle_settings_action(SettingsAction::Launch(
         vec![entry.clone()],
-        entry.id.clone(),
+        vec![entry.id.clone()],
     ));
-    assert!(!w.app.state.settings.open);
-    let UiCommand::LaunchAssignment {
-        workspace_id,
-        assignment,
-        cols,
-        rows,
-        navigation,
-        ..
-    } = w.command()
-    else {
+    assert!(w.app.state.settings.open);
+    let UiCommand::LaunchSettingsPresets(launch) = w.command() else {
         panic!("expected runner launch");
     };
-    assert_eq!(workspace_id, id);
-    assert_eq!(assignment, entry);
-    assert_eq!((cols, rows), (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
+    assert_eq!(launch.workspace_id, id);
+    assert_eq!(launch.assignments, std::slice::from_ref(&entry));
+    assert_eq!(launch.size, (FALLBACK_PANE_COLS, FALLBACK_PANE_ROWS));
     w.app.handle_daemon_event(UiEvent::AssignmentStarted {
         workspace_id: id,
         pane_id: runner,
         assignment: entry.clone(),
-        navigation,
+        navigation: launch.navigation,
     });
+    w.app
+        .workspace_presets_launched(id, launch.request_id, Ok(Vec::new()));
+    assert!(w.app.state.settings.open);
+    w.app.settings_key(&Key::Named(NamedKey::Escape));
+    assert!(!w.app.state.settings.open);
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
     assert_eq!(assignments::load_bindings(id).unwrap()[&runner], entry.id);
     w.app.state.session_names.clear();
@@ -1300,16 +1305,18 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
     w.app.handle_ui_action(UiAction::WorkspaceSettings);
     w.app.handle_settings_action(SettingsAction::Launch(
         vec![entry.clone()],
-        entry.id.clone(),
+        vec![entry.id.clone()],
     ));
     assert!(w.app.state.settings.open);
+    assert_eq!(
+        w.app.state.settings.focus,
+        daedalus_ui::settings::Control::RetryPresetLaunch
+    );
     assert!(
         w.app
             .state
             .settings
-            .error
-            .as_deref()
-            .unwrap()
+            .label(daedalus_ui::settings::Control::PresetLaunchFailure(0))
             .contains("Reconnect")
     );
     w.app.settings_key(&Key::Named(NamedKey::Escape));
@@ -1344,18 +1351,36 @@ fn settings_persist_bindings_restore_names_and_launch_saved_tests_in_an_isolated
 }
 
 #[test]
+fn workspace_toast_waits_for_a_dialog_to_close_and_then_expires() {
+    let mut w = Workbench::new();
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.state.settings.begin(vec![]);
+    w.app.state.show_toast("Background workspace notice", true);
+    let received = w.app.state.toast.as_ref().unwrap().2;
+    assert!(
+        !w.app.has_top_banner(),
+        "the workspace banner must stay behind the dialog"
+    );
+    w.app.expire_toast_if_due(received + TOAST_TTL);
+    assert!(
+        w.app.state.toast.is_some(),
+        "an obscured toast must not expire unseen"
+    );
+    w.app.state.settings.open = false;
+    let visible = received + TOAST_TTL;
+    w.app.expire_toast_if_due(visible);
+    assert!(w.app.has_top_banner());
+    w.app.expire_toast_if_due(visible + TOAST_TTL);
+    assert!(!w.app.has_top_banner());
+}
+
+#[test]
 fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visible() {
     let mut w = Workbench::new();
     w.app.handle_ui_action(UiAction::WorkspaceSettings);
-    assert!(
-        w.app
-            .state
-            .toast
-            .as_ref()
-            .unwrap()
-            .0
-            .contains("Create a workspace")
-    );
+    assert!(w.app.state.settings.is_local_preferences());
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     assert!(w.app.state.toast.as_ref().unwrap().1);
     w.app.handle_ui_action(UiAction::OpenNextFailedRun);
@@ -1389,7 +1414,11 @@ fn disconnected_state_clears_pending_commands_and_keeps_actionable_feedback_visi
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     w.app.handle_daemon_event(UiEvent::Disconnected);
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
-    assert!(w.app.state.toast.as_ref().unwrap().0.contains("Reconnect"));
+    assert_eq!(
+        w.app.state.close_workspace_feedback(),
+        Some("Reconnect before closing this workspace")
+    );
+    assert!(w.app.state.toast.is_none());
     assert!(w.idle());
     w.app
         .handle_daemon_event(UiEvent::WorkspaceCloseFailed(vec![ws]));
@@ -1442,6 +1471,39 @@ fn clicked_links_follow_the_scrollback_view_and_remote_host_boundary() {
 }
 
 #[test]
+fn clicked_workspace_png_requests_preview_from_the_daemon() {
+    use daedalus_proto::{Cell, GridRow};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Image links");
+    let workspace_id = ws.id;
+    let pane_id = ws.panes[0].id;
+    let role = ws.panes[0].role;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.remote_host = Some("build-host".into());
+    let row = |index, text: &str| GridRow {
+        row_index: index,
+        abs_row: u64::from(index),
+        wraps: index == 0,
+        wrap_column: (index == 0).then_some(8),
+        links: vec![],
+        cells: text
+            .chars()
+            .map(|ch| Cell {
+                text: ch.to_string(),
+                ..Cell::default()
+            })
+            .collect(),
+    };
+    w.app.state.panes.get_mut(&pane_id).unwrap().viewport_rows =
+        vec![row(0, "reports/  "), row(1, "build.PNG")];
+    w.app.open_clicked_link(role, 3, 1);
+    assert!(matches!(w.command(), UiCommand::PreviewImage {
+        workspace_id: workspace, pane_id: pane, path, ..
+    } if workspace == workspace_id && pane == pane_id && path == "reports/build.PNG"));
+}
+
+#[test]
 fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() {
     use daedalus_ui::layout::{
         Rect,
@@ -1489,6 +1551,80 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
     assert!(!w.app.state.close_modal.open);
     click(&mut w.app, layout.failed_run_buttons[0].1);
     assert_eq!(w.app.state.focused_pane_id(), Some(runner));
+    assert!(
+        w.idle(),
+        "a failure without a captured trace opens its terminal"
+    );
+    w.app
+        .state
+        .panes
+        .get_mut(&runner)
+        .unwrap()
+        .summary
+        .has_failure_trace = true;
+    w.app.state.select_workspace(first.id);
+    click(&mut w.app, layout.failed_run_buttons[0].1);
+    assert_eq!(w.app.state.active_workspace_id, Some(second.id));
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner));
+    let UiCommand::InspectFailureTrace { pane_id, ticket } = w.command() else {
+        panic!("clicking the failed run must read the selected Runner's trace");
+    };
+    assert_eq!(pane_id, runner);
+    w.app.handle_daemon_event(UiEvent::RunnerFailureTrace {
+        pane_id,
+        ticket,
+        result: Box::new(Ok(Some(daedalus_proto::FailureTrace {
+            pane_id,
+            exit_code: 2,
+            command: None,
+            cwd: None,
+            output: "Failed checks".into(),
+            captured_at_ms: 0,
+            git_branch: None,
+            git_diff_stat: None,
+        }))),
+    });
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.dialog_title(), "Runner failure");
+    let agent = second.panes[0].id;
+    let original = w.app.state.panes[&agent].summary.status;
+    w.app.state.panes.get_mut(&agent).unwrap().summary.status =
+        PaneStatus::Exited { code: Some(0) };
+    let tree = accessibility::workbench_tree(
+        &w.app.state,
+        1440.,
+        900.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+    );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Status
+            && node.label() == Some("Start an Agent to forward this failure.")
+    }));
+    w.app.state.panes.get_mut(&agent).unwrap().summary.status = original;
+    assert!(
+        w.app
+            .state
+            .runner_forwarding_hint()
+            .unwrap()
+            .starts_with("Forward to ")
+    );
+    w.app
+        .handle_settings_action(daedalus_ui::settings::SettingsAction::Cancel);
+    assert_eq!(w.app.state.focused_pane_id(), Some(runner));
+    let returned = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1440.,
+        900.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&returned),
+    );
+    assert!(tree.nodes.iter().any(|(id, node)| {
+        *id == tree.focus && node.label() == Some("Inspect runner failure in Two")
+    }));
     click(&mut w.app, layout.pane(PaneRole::Service).unwrap().viewport);
     assert_eq!(w.app.state.focused_role, PaneRole::Service);
     click(
@@ -2323,6 +2459,13 @@ fn daemon_backed_settings_save_sends_the_setup_and_follows_changes_from_the_daem
         request_id,
         result: Ok(()),
     });
+    assert!(w.app.state.settings.open);
+    assert_eq!(
+        w.app.state.settings.preset_launch_feedback(),
+        Some(("Shared settings saved.", false))
+    );
+    assert!(w.idle());
+    w.app.settings_key(&Key::Named(NamedKey::Escape));
     assert!(!w.app.state.settings.open);
     let renamed = runner_entry("Renamed");
     w.app.handle_daemon_event(UiEvent::ProjectSetupChanged {
@@ -2357,7 +2500,18 @@ fn old_daemon_keeps_setups_in_local_files_and_sends_nothing() {
     w.app
         .handle_settings_action(SettingsAction::Save(vec![entry.clone()]));
     assert!(w.idle());
-    assert_eq!(daedalus_ui::assignments::load(id).unwrap(), vec![entry]);
+    assert_eq!(
+        daedalus_ui::assignments::load(id).unwrap(),
+        std::slice::from_ref(&entry)
+    );
+    assert!(w.app.state.settings.open);
+    let mut renamed = entry;
+    renamed.name = "Next saved edit".into();
+    w.app
+        .handle_settings_action(SettingsAction::Save(vec![renamed.clone()]));
+    assert_eq!(daedalus_ui::assignments::load(id).unwrap(), [renamed]);
+    assert!(w.app.state.settings.open);
+    assert!(w.idle());
 }
 
 #[test]
@@ -2544,7 +2698,7 @@ fn pane_setup_conflict_keeps_the_open_settings_draft_and_original_baseline() {
 
 #[test]
 fn save_and_launch_waits_for_confirmation_and_preserves_failed_drafts() {
-    use daedalus_ui::settings::Control;
+    use daedalus_ui::settings::{Control, SettingsAction};
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
     let ws = workspace("Retry");
@@ -2603,12 +2757,28 @@ fn save_and_launch_waits_for_confirmation_and_preserves_failed_drafts() {
         request_id: retry_id,
         result: Ok(()),
     });
-    assert!(!w.app.state.settings.open);
-    assert!(
-        matches!(w.command(), UiCommand::LaunchAssignment { workspace_id, assignment, .. }
-            if workspace_id == id && assignment == entry)
-    );
+    assert!(w.app.state.settings.open);
+    let UiCommand::LaunchSettingsPresets(launch) = w.command() else {
+        panic!("expected the saved Runner to launch");
+    };
+    assert_eq!(launch.workspace_id, id);
+    assert_eq!(launch.assignments, [entry]);
+    assert!(w.app.state.settings.is_saving());
+    w.app
+        .workspace_presets_launched(id, launch.request_id, Ok(Vec::new()));
+    assert!(w.app.state.settings.open);
+    assert_eq!(w.app.state.settings.focus, Control::SelectAssignment(0));
+    w.app.settings_key(&Key::Named(NamedKey::Enter));
     assert!(w.idle());
+    assert!(w.app.state.settings.open);
+    let mut renamed = launch.assignments[0].clone();
+    renamed.name = "Next edit".into();
+    w.app
+        .handle_settings_action(SettingsAction::Save(vec![renamed.clone()]));
+    assert!(
+        matches!(w.command(), UiCommand::SaveWorkspaceSettings { assignments, expected, .. }
+        if assignments == [renamed] && expected.assignments == Some(launch.assignments))
+    );
 }
 
 fn recent_project(name: &str, root: &str, has_setup: bool) -> daedalus_proto::RecentProject {
@@ -3141,6 +3311,12 @@ fn native_workspace_selection_disambiguates_names_restores_focus_and_rejects_sta
         first.clone(),
         second.clone(),
     ]));
+    assert!(w.app.state.open_close_modal_for_workspace(second.id));
+    assert_eq!(
+        w.app.state.close_modal.workspace_name,
+        "Same name · /second"
+    );
+    w.app.state.close_modal.close();
     w.app.state.select_workspace(first.id);
     w.app
         .state
@@ -3175,80 +3351,6 @@ fn native_workspace_selection_disambiguates_names_restores_focus_and_rejects_sta
         accessibility::action(&w.app.state, &click(second_node), &w.app.terminal_controls)
             .is_none()
     );
-}
-
-fn image_preview_mouse_fixture() -> (
-    Workbench,
-    PaneId,
-    ViewportMetrics,
-    daedalus_ui::layout::Rect,
-) {
-    use daedalus_proto::{Cell, GridRow, MouseTracking};
-    use daedalus_ui::selection::{CellPos, Selection};
-
-    let mut w = Workbench::new();
-    let ws = workspace("Preview");
-    let pane = ws.panes[0].id;
-    w.app
-        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
-    let view = w.app.state.panes.get_mut(&pane).unwrap();
-    view.summary.cols = 200;
-    view.scrollback_len = 100;
-    view.terminal_modes.mouse = MouseTracking::Any;
-    view.terminal_modes.sgr_mouse = true;
-    view.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(8, 0)));
-    view.viewport_rows = vec![GridRow {
-        row_index: 0,
-        abs_row: 0,
-        wraps: false,
-        wrap_column: None,
-        links: vec![],
-        cells: "image.png"
-            .chars()
-            .map(|c| Cell {
-                text: c.to_string(),
-                ..Default::default()
-            })
-            .collect(),
-    }];
-    let metrics = ViewportMetrics {
-        size: (1200, 700).into(),
-        scale_factor: 1.,
-        cell: (8., 16.),
-    };
-    let button = w
-        .app
-        .layout_for(metrics)
-        .preview_button(&w.app.state, 1.)
-        .unwrap();
-    (w, pane, metrics, button)
-}
-
-#[test]
-fn image_preview_button_does_not_report_terminal_motion() {
-    let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
-    w.app
-        .move_pointer(button.x + 2., button.y + 2., Some(metrics));
-    assert!(w.idle(), "the image button sent terminal input");
-    w.app
-        .move_pointer(button.x - 10., button.y + 2., Some(metrics));
-    assert!(matches!(w.command(), UiCommand::SendInput { pane_id, .. } if pane_id == pane));
-}
-
-#[test]
-fn image_preview_button_wheel_keeps_local_scrollback() {
-    let (mut w, pane, metrics, button) = image_preview_mouse_fixture();
-    w.app.pointer.position = (button.x + 2., button.y + 2.);
-    w.app
-        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., 1.));
-    assert!(
-        matches!(
-            w.command(),
-            UiCommand::RequestScrollback { pane_id, .. } if pane_id == pane
-        ),
-        "the image Preview button forwarded wheel input to the terminal application"
-    );
-    assert!(w.idle());
 }
 
 #[test]
@@ -3369,7 +3471,7 @@ fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
 }
 
 #[test]
-fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
+fn linked_png_preview_preserves_terminal_focus_selection_and_scroll() {
     use daedalus_proto::{Cell, GridRow, rpc::ImagePreview};
     use daedalus_ui::selection::{CellPos, Selection};
     let mut w = Workbench::new();
@@ -3378,8 +3480,6 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
     let workspace_id = ws.id;
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
-    w.app.handle_ui_action(UiAction::PreviewImage);
-    assert!(w.idle());
     let selection = Selection::new(CellPos::new(0, 3), CellPos::new(8, 3));
     let view = w.app.state.panes.get_mut(&pane).unwrap();
     view.scroll_offset = 4;
@@ -3404,13 +3504,11 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    let button = w
-        .app
-        .layout_for(metrics)
-        .preview_button(&w.app.state, 1.)
-        .unwrap();
-    w.app.pointer.position = (button.x + 1., button.y + 1.);
-    w.app.click_at(metrics);
+    w.app.pointer.hovered_url = Some("previous.png".into());
+    w.app.open_clicked_link(PaneRole::Agent, 1, 0);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some("image.png"));
+    assert!(w.idle());
+    w.app.open_clicked_link(PaneRole::Agent, 1, 0);
     let UiCommand::PreviewImage {
         workspace_id: ws,
         pane_id,
@@ -3424,7 +3522,7 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         (ws, pane_id, path.as_str()),
         (workspace_id, pane, "image.png")
     );
-    w.app.handle_ui_action(UiAction::PreviewImage);
+    w.app.open_clicked_link(PaneRole::Agent, 2, 0);
     let UiCommand::PreviewImage { token, .. } = w.command() else {
         panic!("expected replacement image preview request");
     };
@@ -3456,9 +3554,14 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
             cell: (8., 16.),
         };
         let layout = w.app.layout_for(metrics);
-        let panel = layout.preview_panel(&w.app.state, 1.).unwrap();
+        let panel = layout.preview_panel(&w.app.state).unwrap();
         let view = layout.pane(PaneRole::Agent).unwrap().viewport;
-        assert!(panel.x > view.x && panel.right() <= view.right() + 0.01);
+        assert_eq!(
+            (panel.x, panel.y, panel.width),
+            (view.x, view.y, view.width)
+        );
+        assert!(panel.bottom() >= view.bottom());
+        assert!(layout.preview_tab.is_some());
         let (quads, base) = daedalus_ui::renderer::collect_quads(
             &w.app.state,
             &layout,
@@ -3477,7 +3580,27 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
         w.app
             .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
     }
-    w.app.handle_ui_action(UiAction::PreviewImage);
+    w.app.activate_session(HitTarget::SelectSession(pane));
+    let layout = w.app.layout_for(metrics);
+    assert!(layout.preview_panel(&w.app.state).is_none());
+    let tab = layout.preview_tab.unwrap();
+    w.app.pointer.position = (tab.rect.x + 1., tab.rect.y + 1.);
+    w.app.click_at(metrics);
+    assert!(w.app.state.image_preview_selected());
+    for action in [
+        UiAction::CopySelection,
+        UiAction::PasteClipboard,
+        UiAction::SendBytes(b"hidden terminal".to_vec()),
+        UiAction::ScrollPageUp,
+        UiAction::ScrollPageDown,
+        UiAction::ScrollToBottom,
+    ] {
+        w.app.handle_ui_action(action);
+    }
+    assert!(w.app.state.toast.is_none());
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::CloseTerminal);
+    assert!(w.app.state.terminal_close_modal.target.is_none());
     assert!(w.app.state.image_preview.is_none());
     assert_eq!(w.app.state.focused_pane_id(), Some(pane));
     let view = &w.app.state.panes[&pane];
@@ -3495,7 +3618,6 @@ fn selected_png_preview_preserves_terminal_focus_selection_and_scroll() {
 #[test]
 fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
     use daedalus_proto::{Cell, GridRow};
-    use daedalus_ui::selection::{CellPos, Selection};
 
     let mut w = Workbench::new();
     let ws = workspace("Wrapped preview");
@@ -3516,14 +3638,17 @@ fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
             .collect(),
     };
     let view = w.app.state.panes.get_mut(&pane).unwrap();
-    view.selection = Some(Selection::new(CellPos::new(0, 0), CellPos::new(5, 2)));
     view.viewport_rows = vec![row(0, true, "reports/ima"), row(1, false, "ge.png   ")];
     assert_eq!(
-        w.app.state.selected_png_path().as_deref(),
+        daedalus_ui::links::workspace_png_at(view.visible_rows(), 1, 0).as_deref(),
         Some("reports/image.png")
     );
     w.app.state.panes.get_mut(&pane).unwrap().viewport_rows[0].wraps = false;
-    assert!(w.app.state.selected_png_path().is_none());
+    assert_eq!(
+        daedalus_ui::links::workspace_png_at(w.app.state.panes[&pane].visible_rows(), 1, 0)
+            .as_deref(),
+        Some("ge.png")
+    );
 }
 
 #[test]
@@ -4671,14 +4796,15 @@ fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
         w.app.click_at(metrics);
         w.app.handle_left_mouse_up();
     }
+    let view = &w.app.state.panes[&pane_id];
     assert_eq!(
-        w.app.state.selected_png_path().as_deref(),
-        Some("reports/image.png")
+        daedalus_ui::selection::extract_selected_text(
+            view.visible_rows(),
+            &view.selection.unwrap()
+        ),
+        "reports/image.png"
     );
-    w.app.handle_ui_action(UiAction::PreviewImage);
-    assert!(
-        matches!(w.command(), UiCommand::PreviewImage { pane_id: id, path, .. } if id == pane_id && path == "reports/image.png")
-    );
+    assert!(w.idle());
 
     let pane = w.app.state.panes.get_mut(&pane_id).unwrap();
     pane.viewport_rows[0].wrap_column = None;
@@ -4687,7 +4813,15 @@ fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
         w.app.click_at(metrics);
         w.app.handle_left_mouse_up();
     }
-    assert_eq!(w.app.state.selected_png_path().as_deref(), Some("ge.png"));
+    let view = &w.app.state.panes[&pane_id];
+    assert_eq!(
+        daedalus_ui::selection::extract_selected_text(
+            view.visible_rows(),
+            &view.selection.unwrap()
+        ),
+        "ge.png"
+    );
+    assert!(w.idle());
 }
 
 #[test]

@@ -32,15 +32,22 @@ npm --prefix docs run preview
 The Documentation workflow builds pull requests that change the site and publishes from
 `master` to GitHub Pages.
 
+The Linux parity job uploads a `workbench-screenshots` artifact for each successful run.
+Its `desktop/` and `browser/` folders contain captures made from the same commit using
+the binaries built by that job. Open the CI run and download the artifact to review the images
+before updating the guides.
+
 Run `scripts/screenshots.sh --showcase` on Linux to capture the desktop demo. The capture directory
 defaults to `dist/screenshots`. Pick the views used in the guides and copy them to
 `docs/screenshots`. Use `workbench-2560.png` as `desktop-workbench.png`.
 The script uses Xvfb, xauth, xdotool, ImageMagick, Python 3, Git, xwininfo, curl, jq, and
-a working Mesa software renderer.
+DBus, AT-SPI, Python Xlib and a working Mesa software renderer.
 
 For the browser screenshots, create an output directory and set `DAEDALUS_BROWSER_CAPTURE_DIR`
-when running the two browser tests below. Copy `daedalus-workbench-wide.png` as
-`browser-workbench.png` and `browser-local-approval.png` into `docs/screenshots`.
+when running the two browser tests below. They include wide and phone workbench views,
+Launch presets, the widget editor and the local approval dialog. Copy
+`daedalus-workbench-wide.png` as `browser-workbench.png` and
+`browser-local-approval.png` into `docs/screenshots`.
 
 ## Checks
 

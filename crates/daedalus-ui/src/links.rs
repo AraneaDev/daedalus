@@ -3,7 +3,9 @@ use std::path::PathBuf;
 mod detect;
 mod opener;
 
-pub use detect::{browser_link_at, detect_link_at, detect_link_in_row, detect_url_in_row};
+pub use detect::{
+    browser_link_at, detect_link_at, detect_link_in_row, detect_url_in_row, workspace_png_at,
+};
 pub use opener::{
     build_open_command, default_system_opener, default_system_opener_for_os, open_link,
 };
@@ -79,6 +81,28 @@ mod tests {
         assert_eq!(browser_link_at(&rows, 1, 9), None);
         assert_eq!(browser_link_at(&rows, 2, 0), None);
         assert_eq!(browser_link_at(&rows, 1, 80), None);
+
+        let mut first = row("https://example.   ", true);
+        first.wrap_column = Some(16);
+        let rows = [first, row("test/path and text", false)];
+        for (y, x) in [(0, 0), (0, 15), (1, 0), (1, 7)] {
+            assert_eq!(
+                browser_link_at(&rows, y, x),
+                Some(DetectedLink::Url("https://example.test/path".into()))
+            );
+        }
+        assert_eq!(browser_link_at(&rows, 0, 17), None);
+
+        let mut labeled = row("Build report", false);
+        labeled.links.push(daedalus_proto::types::LinkSpan {
+            start: 0,
+            end: 12,
+            url: "file:///workspace/Build%20report.png".into(),
+        });
+        assert_eq!(
+            workspace_png_at(&[labeled], 0, 3).as_deref(),
+            Some("/workspace/Build report.png")
+        );
     }
 
     #[test]

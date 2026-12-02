@@ -1,6 +1,6 @@
 use super::{
-    OPEN_COMMANDS, OPEN_SESSIONS, OPEN_SETTINGS, TOGGLE_LAYOUT, TOGGLE_THEME, TerminalControls,
-    WORKSPACE, WORKSPACE_TITLE, bounds, named,
+    OPEN_COMMANDS, OPEN_SETTINGS, OPEN_WORKSPACE_ACTIONS, TOGGLE_LAYOUT, TOGGLE_THEME,
+    TerminalControls, WORKSPACE, WORKSPACE_TITLE, bounds, named,
 };
 use accesskit::{Action, Node, NodeId, Role};
 use daedalus_proto::{AgentState, PaneRole, PaneStatus};
@@ -27,7 +27,7 @@ pub(super) fn append_active_workspace(
             | SidebarRow::Heading(text)
             | SidebarRow::Detail(text, None) => description.push(text),
             SidebarRow::Detail(text, Some(level)) => description.push(format!("{text}, {level:?}")),
-            SidebarRow::Workspace(_) => {}
+            _ => {}
         }
     }
     description.extend(state.recap_rows(ws).into_iter().map(|row| row.label));
@@ -97,15 +97,20 @@ pub(super) fn append_active_workspace(
             nodes.push((id, button));
         }
     }
-    controls.append_cargo(state, &mut workspace, nodes);
+    controls.append_cargo(
+        state,
+        &mut workspace,
+        nodes,
+        layout.map(|layout| (layout, scale)),
+    );
     if state.connection == ConnectionState::Connected {
-        let mut launch = named(Role::Button, "Launch or stop a session");
+        let mut launch = named(Role::Button, "Launch and workspace actions");
         launch.add_action(Action::Click);
         if let Some(rect) = layout.and_then(|layout| layout.launch_button) {
             launch.set_bounds(bounds(rect));
         }
-        workspace.push_child(OPEN_SESSIONS);
-        nodes.push((OPEN_SESSIONS, launch));
+        workspace.push_child(OPEN_WORKSPACE_ACTIONS);
+        nodes.push((OPEN_WORKSPACE_ACTIONS, launch));
     }
     let mut focus = OPEN_SETTINGS;
     if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, nodes, layout)
@@ -123,7 +128,7 @@ pub(super) fn append_active_workspace(
             PaneStatus::Exited { code: Some(code) } => format!("Exited with code {code}"),
             PaneStatus::Exited { code: None } => "Exited".to_owned(),
         };
-        let label = if state.session_names.contains_key(&pane.summary.id)
+        let label = if state.session_name(pane.summary.id).is_some()
             || state
                 .workspace_panes(ws)
                 .filter(|p| p.role == pane.summary.role)
@@ -135,25 +140,36 @@ pub(super) fn append_active_workspace(
             format!("{label} in {}", ws.name)
         };
         let mut terminal = named(Role::Terminal, label);
-        let description = match pane.summary.agent_state {
-            Some(AgentState::WaitingForApproval) => {
-                format!("{status}. Agent waiting for approval")
-            }
-            Some(agent) => format!("{status}. Agent {agent}"),
-            None => status,
-        };
-        terminal.set_description(description);
-        if let Some(pane) = layout.and_then(|layout| layout.pane(state.focused_role)) {
-            terminal.set_bounds(bounds(pane.viewport));
+        let mut description = status;
+        if let Some(agent) = pane.summary.agent_state {
+            description.push_str(". ");
+            description.push_str(&agent_state_description(agent));
         }
+        if let Some(pane_layout) = layout.and_then(|layout| layout.pane(state.focused_role)) {
+            terminal.set_bounds(bounds(pane_layout.viewport));
+            if pane_layout.terminal_footer.is_some()
+                && let Some((cols, rows)) = pane.grid_dimensions()
+            {
+                description.push_str(&format!(". {cols} columns by {rows} rows"));
+            }
+        }
+        terminal.set_description(description);
         workspace.push_child(id);
         nodes.push((id, terminal));
         focus = id;
     }
+    let focus = controls.image_tab_focus(state).unwrap_or(focus);
     let focus = controls
         .recap
         .append(state, &mut workspace, nodes)
         .unwrap_or(focus);
     nodes.push((WORKSPACE, workspace));
     focus
+}
+
+pub(super) fn agent_state_description(agent: AgentState) -> String {
+    match agent {
+        AgentState::WaitingForApproval => "Agent waiting for approval".into(),
+        _ => format!("Agent {agent}"),
+    }
 }

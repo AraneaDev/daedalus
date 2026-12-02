@@ -234,12 +234,25 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         None,
         Some(&layout),
     );
+    let recipient = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Recipient · builder"))
+        .unwrap();
+    assert_eq!(recipient.1.is_expanded(), Some(false));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("To"))
+    );
     let (_, goal) = tree
         .nodes
         .iter()
         .find(|(_, node)| node.label() == Some("Goal"))
         .unwrap();
-    assert_eq!(goal.role(), Role::TextInput);
+    assert_eq!(goal.role(), Role::MultilineTextInput);
+    assert!(goal.is_required());
     assert!(goal.supports_action(AccessAction::SetValue));
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let field = layout
@@ -252,10 +265,113 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         .unwrap()
         .rect;
     assert_eq!(goal.bounds().unwrap().x0, f64::from(field.x));
+    let press = |w: &mut Workbench, key| {
+        assert!(w.app.agent_board_key(&Key::Named(key), None, false));
+    };
+    press(&mut w, NamedKey::ArrowDown);
+    let picker_layout = w.app.layout_for(metrics);
+    let expanded = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        400.,
+        600.,
+        1.,
+        &mut controls,
+        None,
+        Some(&picker_layout),
+    );
+    let picker = expanded
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Recipient · builder"))
+        .unwrap();
+    assert_eq!(picker.1.is_expanded(), Some(true));
+    let option = expanded
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("lead"))
+        .unwrap()
+        .0;
+    let (_, manual) = expanded
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("To"))
+        .unwrap();
+    assert!(manual.supports_action(AccessAction::SetValue));
+
+    press(&mut w, NamedKey::ArrowDown);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::SelectParticipant(Field::To, session, "lead".into()))
+    );
+    press(&mut w, NamedKey::Enter);
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(editor.value(Field::To), "lead");
+    assert_eq!(editor.open_participant_picker, None);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::ParticipantPicker(Field::To, session))
+    );
+    let late_option = ActionRequest {
+        action: AccessAction::Click,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: option,
+    };
+    assert!(
+        accessibility::agent_board_action(&w.app.state, &w.app.layout_for(metrics), &late_option)
+            .is_none()
+    );
+
+    press(&mut w, NamedKey::ArrowDown);
+    w.app
+        .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
+    let online_snapshot = w.app.state.agent_board.snapshot.clone();
+    w.app
+        .state
+        .agent_board
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .participants[1]
+        .online = false;
+    w.app.activate_agent_board(Action::SelectParticipant(
+        Field::To,
+        session,
+        "builder".into(),
+    ));
+    assert!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .open_participant_picker
+            == Some(Field::To)
+    );
+    press(&mut w, NamedKey::Escape);
+    assert!(
+        w.app
+            .layout_for(metrics)
+            .agent_board
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.label == "Recipient · builder · unavailable")
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::ParticipantPicker(Field::To, session))
+    );
+
+    w.app.state.agent_board.snapshot = online_snapshot;
+
     let submit = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Submit"))
+        .find(|(_, node)| {
+            node.label() == Some("Propose task") && node.supports_action(AccessAction::Click)
+        })
         .unwrap()
         .0;
     let submit_request = ActionRequest {
@@ -275,7 +391,6 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         )
         .is_none()
     );
-    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let layout = w.app.layout_for(metrics);
     let tree = accessibility::workbench_tree_with_layout(
         &w.app.state,
@@ -286,28 +401,67 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         None,
         Some(&layout),
     );
-    let node = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some("Goal"))
-        .unwrap()
-        .0;
+    let field_node = |label| {
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.role(), Role::MultilineTextInput);
+        assert!(node.is_required());
+        *id
+    };
     let request = ActionRequest {
         action: AccessAction::SetValue,
-        data: Some(ActionData::Value("Run checks".into())),
+        data: Some(ActionData::Value("Run checks\r\nCollect logs".into())),
         target_tree: TreeId::ROOT,
-        target_node: node,
+        target_node: field_node("Goal"),
     };
     let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
     w.app.activate_agent_board(action);
-    w.app.activate_agent_board(Action::SetField(
-        Field::DoneWhen,
-        session,
-        "Checks pass".into(),
-    ));
-    w.app.activate_agent_board(Action::Submit);
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("Checks pass".into())),
+        target_tree: TreeId::ROOT,
+        target_node: field_node("Done when"),
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    w.app.modifiers = winit::keyboard::ModifiersState::SHIFT;
+    press(&mut w, NamedKey::Enter);
+    w.app.modifiers = winit::keyboard::ModifiersState::empty();
+    assert!(w.app.agent_board_text("Logs are saved"));
+    let &(artifact_node, ref artifacts) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Artifact references, one per line"))
+        .unwrap();
+    assert_eq!(artifacts.role(), Role::MultilineTextInput);
+    assert!(!artifacts.is_required());
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("reports/a,b.txt\r\nnotes.md".into())),
+        target_tree: TreeId::ROOT,
+        target_node: artifact_node,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    w.app.modifiers = winit::keyboard::ModifiersState::SHIFT;
+    press(&mut w, NamedKey::Enter);
+    w.app.modifiers = winit::keyboard::ModifiersState::empty();
+    assert!(w.app.agent_board_text("logs/test.txt"));
     assert!(
-        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, .. }, .. } if from == "lead" && to == "builder" && goal == "Run checks" && done_when == "Checks pass")
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Enter), None, true)
+    );
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(
+        editor.value(Field::Artifacts),
+        "reports/a,b.txt\nnotes.md\nlogs/test.txt"
+    );
+    press(&mut w, NamedKey::Enter);
+    assert!(
+        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, artifacts }, .. } if from == "lead" && to == "builder" && goal == "Run checks\nCollect logs" && done_when == "Checks pass\nLogs are saved" && artifacts == ["reports/a,b.txt", "notes.md", "logs/test.txt"])
     );
     assert_eq!(
         w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
@@ -316,8 +470,190 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
 }
 
 #[test]
+fn message_pickers_offer_online_senders_and_registered_recipients() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Message recipient");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("away".into()),
+            participants: [
+                ("away", false),
+                ("lead", true),
+                ("builder", true),
+                ("worker", false),
+            ]
+            .into_iter()
+            .map(|(name, online)| Participant {
+                name: name.into(),
+                pane: PaneId::new(),
+                online,
+            })
+            .collect(),
+            ..Default::default()
+        },
+    );
+    w.app.state.agent_board.inbox_member = Some("worker".into());
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Message));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::To),
+        "worker"
+    );
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::From),
+        "lead"
+    );
+    let from = Action::ParticipantPicker(Field::From, session);
+    let picker = Action::ParticipantPicker(Field::To, session);
+    let builder = Action::SelectParticipant(Field::From, session, "builder".into());
+    let worker = Action::SelectParticipant(Field::To, session, "worker".into());
+    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
+    w.app.activate_agent_board(from.clone());
+    let manual_from = Action::Field(Field::From, session);
+    let compact = |w: &Workbench| {
+        daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., 440., 176.),
+            1.,
+        )
+    };
+    assert!(
+        compact(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&manual_from))
+    );
+    w.app.activate_agent_board(manual_from.clone());
+    assert!(
+        compact(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&manual_from))
+    );
+    assert!(w.app.agent_board_text("lead"));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::From),
+        "lead"
+    );
+    let board = rendered_board(&w);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(builder.clone()))
+    );
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Field(Field::From, session)))
+    );
+    assert!(!board.items.iter().any(|item| matches!(
+        &item.action, Some(Action::SelectParticipant(Field::From, _, name)) if name == "away" || name == "worker"
+    )));
+    w.app.activate_agent_board(builder);
+    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
+    w.app
+        .state
+        .agent_board
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .participants[2]
+        .online = false;
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "From · builder · unavailable")
+    );
+    w.app.activate_agent_board(from);
+    w.app.activate_agent_board(Action::SelectParticipant(
+        Field::From,
+        session,
+        "lead".into(),
+    ));
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(picker.clone()))
+    );
+    w.app.activate_agent_board(picker.clone());
+    w.app.activate_agent_board(Action::SelectParticipant(
+        Field::From,
+        session,
+        "lead".into(),
+    ));
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .open_participant_picker,
+        Some(Field::To)
+    );
+    let board = rendered_board(&w);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(worker.clone()))
+    );
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Field(Field::To, session)))
+    );
+    w.app
+        .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
+    w.app.activate_agent_board(worker);
+    assert_eq!(w.app.state.agent_board.focused, Some(picker));
+    w.app.activate_agent_board(Action::SetField(
+        Field::Message,
+        session,
+        "Check the logs".into(),
+    ));
+    w.app.activate_agent_board(Action::Submit);
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentBoard { request: Request::Send { from, to, text }, .. }
+        if from == "lead" && to == "worker" && text == "Check the logs"
+    ));
+}
+
+#[test]
 fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
-    use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Participant, Reply, Task};
 
     let mut w = Workbench::new();
     let ws = workspace("Board with participants");
@@ -378,7 +714,6 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
 
     click(&mut w.app, "Inbox");
-    click(&mut w.app, "Open inbox");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
@@ -386,22 +721,117 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         ..
     } = w.command()
     else {
-        panic!("opening the participant inbox did not request its messages");
+        panic!("opening the Inbox tab did not request the first participant’s messages");
     };
     assert_eq!((workspace_id, name.as_str(), after), (id, "builder", 0));
     w.app.receive_agent_detail(
         id,
         ticket,
         Reply::Inbox {
-            tasks: vec![],
+            tasks: vec![Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Review the build".into(),
+                done_when: "Build reviewed".into(),
+                artifacts: Vec::new(),
+                claimed: true,
+            }],
             messages: EventPage {
-                events: vec![],
+                events: vec![Event {
+                    sequence: 12,
+                    kind: EventKind::Message {
+                        from: "lead".into(),
+                        to: "builder".into(),
+                        text: format!("Build is ready\n\n  Read the log\n{}", "W".repeat(66)),
+                    },
+                }],
                 cursor: 12,
                 gap: true,
             },
         },
     );
     w.app.receive_agent_board(id, ticket, Ok(board));
+    let items = w.app.layout_for(metrics).agent_board.unwrap().items;
+    let refresh = items
+        .iter()
+        .find(|item| item.label == "Refresh inbox")
+        .unwrap();
+    assert_eq!(refresh.rect.width, 128.);
+    let position = |label: &str| items.iter().position(|item| item.label == label).unwrap();
+    assert!(position("In progress · Review the build") < position("lead → builder"));
+    assert!(position("lead → builder") < position("Build is ready"));
+    assert!(position("Build is ready") < position("  Read the log"));
+    let message_stride =
+        items[position("  Read the log")].rect.y - items[position("Build is ready")].rect.y;
+    assert_eq!(
+        message_stride, 36.,
+        "the blank line keeps one line of space"
+    );
+    let wide_line = items
+        .iter()
+        .find(|item| item.label.starts_with('W'))
+        .unwrap();
+    assert_eq!(
+        wide_line.rect.y - items[position("  Read the log")].rect.y,
+        18.
+    );
+    assert_eq!(refresh.rect.height, 29.);
+    let compact = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 320., 780.),
+        1.,
+    );
+    assert!(
+        compact
+            .items
+            .iter()
+            .any(|item| item.label == "In progress · Review the build")
+    );
+    let wide_rows: Vec<_> = compact
+        .items
+        .iter()
+        .filter_map(|item| item.label.starts_with('W').then_some(item.label.as_str()))
+        .collect();
+    assert!(wide_rows.len() > 1);
+    assert!(wide_rows.iter().all(|row| row.len() <= 32));
+    assert_eq!(wide_rows.concat(), "W".repeat(66));
+    let short = |w: &Workbench| {
+        daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., 640., 540.),
+            2.,
+        )
+    };
+    let page = short(&w);
+    let next = page
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Page(1)))
+        .unwrap();
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.rect.y >= next.rect.y || item.rect.bottom() <= next.rect.y)
+    );
+    w.app.state.agent_board.first = page.max_first;
+    let end = short(&w);
+    assert_eq!(end.first, page.max_first);
+    let previous = end
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Page(-1)))
+        .unwrap();
+    assert_eq!(previous.rect.y, next.rect.y);
+    assert!(end.items.iter().any(|item| item.label == "WWWW"));
+    w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
+    assert!(
+        short(&w)
+            .items
+            .iter()
+            .any(|item| item.action == w.app.state.agent_board.focused)
+    );
+    w.app.state.agent_board.first = 0;
     click(&mut w.app, "Refresh inbox");
     assert!(matches!(
         w.command(),
@@ -423,6 +853,187 @@ fn board_request(w: &Workbench, id: WorkspaceId, expected: Request) -> uuid::Uui
     assert_eq!(workspace_id, id);
     assert_eq!(request, expected);
     ticket
+}
+
+#[test]
+fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
+    let mut w = Workbench::new();
+    let workspace = workspace("Board refresh");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    show_board(&mut w, id, Board::default());
+    let short = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 320., 176.),
+        1.,
+    );
+    assert!(
+        short
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::CheckBoard))
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::CheckBoard))
+    );
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let read = board_request(&w, id, Request::Board);
+    w.app.focus_agent_board(Action::CheckBoard);
+    w.app.activate_agent_board(Action::CheckBoard);
+    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(w.app.state.agent_board.checking);
+    assert!(w.idle());
+    board_reply(&mut w, id, read, Ok(Board::default()));
+    assert!(!w.app.state.agent_board.checking);
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
+    assert_eq!(
+        w.app.state.agent_board.notice.as_deref(),
+        Some("Board refreshed.")
+    );
+}
+
+#[test]
+fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_read() {
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Board refresh recovery");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    show_board(&mut w, id, Board::default());
+    w.app.state.agent_board.needs_review = true;
+    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(w.app.state.agent_board.refresh_queued);
+    assert!(!w.app.state.agent_board.checking);
+    assert!(w.idle());
+    board_reply(&mut w, id, timeline, Ok(Board::default()));
+    let read = board_request(&w, id, Request::Board);
+    assert!(w.app.state.agent_board.needs_review);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
+    assert!(w.app.state.agent_board.needs_review);
+    assert!(w.app.state.agent_board.can_refresh_board());
+    w.app.activate_agent_board(Action::CheckBoard);
+    let retry = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, retry, Ok(Board::default()));
+    assert!(!w.app.state.agent_board.needs_review);
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    w.app.activate_agent_board(Action::CheckBoard);
+    let mode = ApprovalMode::AutoStart;
+    w.app.activate_agent_board(Action::Mode(mode));
+    board_reply(&mut w, id, timeline, Ok(Board::default()));
+    let write = board_request(&w, id, Request::SetApprovalMode { mode });
+    board_reply(&mut w, id, write, Err("Write was not confirmed".into()));
+    assert!(w.app.state.agent_board.needs_review);
+    assert!(!w.app.state.agent_board.refresh_queued);
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Tab;
+    use daedalus_ui::view_preferences::WorkspaceViewPreferences;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Inbox preferences");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .preferences
+        .save_workspace(
+            id,
+            &WorkspaceViewPreferences {
+                board_tab: Tab::Inbox,
+                board_inbox: Some("reviewer".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut snapshot = Board {
+        participants: [("builder", false), ("reviewer", true)]
+            .into_iter()
+            .map(|(name, online)| Participant {
+                name: name.into(),
+                pane: PaneId::new(),
+                online,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    show_board(&mut w, id, snapshot.clone());
+    let inbox = |name: &str| Request::Inbox {
+        name: name.into(),
+        after: 0,
+    };
+    let reviewer = board_request(&w, id, inbox("reviewer"));
+    w.app.state.agent_board.focused = Some(Action::RefreshInbox("reviewer".into()));
+    snapshot.participants.pop();
+    board_reply(
+        &mut w,
+        id,
+        reviewer,
+        Err("Participant is not registered.".into()),
+    );
+    w.app.poll_agent_board(Instant::now());
+    let refresh = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, refresh, Ok(snapshot.clone()));
+    assert_eq!(
+        w.app.state.agent_board.inbox_member.as_deref(),
+        Some("builder")
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::RefreshInbox("builder".into()))
+    );
+    assert_eq!(w.app.preferences.workspace(id).board_inbox, None);
+    let builder = board_request(&w, id, inbox("builder"));
+    board_reply(&mut w, id, builder, Ok(snapshot));
+    assert!(
+        w.idle(),
+        "an unchanged roster must not trigger another read"
+    );
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let refresh = board_request(&w, id, inbox("builder"));
+    w.app.activate_agent_board(Action::RefreshActivity);
+    w.app.activate_agent_board(Action::Tab(Tab::Inbox));
+    board_reply(
+        &mut w,
+        id,
+        refresh,
+        Ok(Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane: PaneId::new(),
+                online: false,
+            }],
+            ..Default::default()
+        }),
+    );
+    let activity = board_request(&w, id, Request::Timeline { after: 0 });
+    let snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
+    board_reply(&mut w, id, activity, Ok(snapshot));
+    let refresh = board_request(&w, id, inbox("builder"));
+    w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
+    board_reply(&mut w, id, refresh, Ok(Board::default()));
+    assert_eq!(w.app.state.agent_board.inbox_member, None);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Inbox))
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "No participants are registered.")
+    );
+    assert!(w.idle());
 }
 
 fn board_reply(
@@ -1505,6 +2116,118 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
+fn compact_accessible_dispatch_shows_its_validation_error() {
+    use accesskit::{Action as AccessAction, ActionRequest, Live, Role, TreeId};
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::EditorKind;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Compact dispatch");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("lead".into()),
+            participants: ["lead", "builder"]
+                .into_iter()
+                .map(|name| Participant {
+                    name: name.into(),
+                    pane: PaneId::new(),
+                    online: true,
+                })
+                .collect(),
+            ..Default::default()
+        },
+    );
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Dispatch));
+    assert!(matches!(
+        w.app.state.agent_board.focused,
+        Some(Action::ParticipantPicker(_, _))
+    ));
+
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(820, 300),
+        scale_factor: 2.,
+        cell: (16., 36.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        820.,
+        300.,
+        2.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    let (submit, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.label() == Some("Propose task") && node.supports_action(AccessAction::Click)
+        })
+        .unwrap();
+    let request = ActionRequest {
+        action: AccessAction::Click,
+        data: None,
+        target_tree: TreeId::ROOT,
+        target_node: *submit,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    assert!(w.idle(), "invalid drafts stay local");
+    let layout = w.app.layout_for(metrics);
+    assert!(
+        layout
+            .agent_board
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.label == "Enter goal."),
+        "the validation error is visible even when Recipient previously held focus"
+    );
+    let updated = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        820.,
+        300.,
+        2.,
+        &mut controls,
+        None,
+        Some(&layout),
+    );
+    assert_eq!(updated.focus, *submit);
+    let feedback: Vec<_> = updated
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| (node.label() == Some("Enter goal.")).then_some(node))
+        .collect();
+    assert_eq!(feedback.len(), 1);
+    assert_eq!(feedback[0].role(), Role::Alert);
+    assert_eq!(feedback[0].live(), Some(Live::Assertive));
+
+    let footer = layout.agent_board.as_ref().unwrap().editor_footer.unwrap();
+    let theme = daedalus_ui::theme::Theme::dark();
+    let (quads, _) = daedalus_ui::renderer::collect_quads(
+        &w.app.state,
+        &layout,
+        &theme,
+        820.,
+        300.,
+        2.,
+        metrics.cell,
+    );
+    assert!(quads.iter().any(|quad| {
+        quad.rect == [footer.x, footer.y, footer.width, 2.]
+            && quad.color == theme.border_unfocused.to_array()
+    }));
+}
+
+#[test]
 fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     use daedalus_ui::agent_board::{EditorKind, Field, layout};
     use daedalus_ui::layout::Rect;
@@ -1534,6 +2257,64 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         name: task.to,
         task: task.id,
     }));
+    use accesskit::{Role, Toggled};
+    use daedalus_proto::agent_bus::Outcome;
+
+    let wide_metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(1100, 800),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let wide_layout = w.app.layout_for(wide_metrics);
+    let mut controls = accessibility::TerminalControls::default();
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1100.,
+        800.,
+        1.,
+        &mut controls,
+        None,
+        Some(&wide_layout),
+    );
+    let (_, group) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::RadioGroup && node.label() == Some("Outcome"))
+        .expect("a single accessible Outcome group");
+    let radios: Vec<_> = group
+        .children()
+        .iter()
+        .map(|id| {
+            tree.nodes
+                .iter()
+                .find(|(node_id, _)| node_id == id)
+                .unwrap()
+        })
+        .map(|(_, node)| (node.role(), node.label(), node.toggled()))
+        .collect();
+    assert_eq!(
+        radios,
+        [
+            (Role::RadioButton, Some("Completed"), Some(Toggled::True)),
+            (Role::RadioButton, Some("Blocked"), Some(Toggled::False)),
+        ]
+    );
+    w.app
+        .focus_agent_board(Action::SetOutcome(Outcome::Completed));
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::ArrowRight), None, false)
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::SetOutcome(Outcome::Blocked))
+    );
+    assert_eq!(
+        w.app.state.agent_board.editor.as_ref().unwrap().outcome,
+        Outcome::Blocked
+    );
+    assert!(w.idle(), "changing the selection stays in the draft");
+
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let bounds = Rect::new(0., 0., 820., 300.);
     let first = layout(&w.app.state, bounds, 2.);
@@ -1543,10 +2324,37 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
             .iter()
             .any(|item| item.action == Some(Action::Page(1)))
     );
+    let action_bounds = |layout: &daedalus_ui::agent_board::BoardLayout, action| {
+        layout
+            .items
+            .iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+            .unwrap()
+            .rect
+    };
+    assert!(
+        first.items.iter().any(|item| {
+            item.action == Some(Action::Submit) && item.label == "Save task outcome"
+        })
+    );
+    assert!(first.items.iter().any(|item| item.label == "Report result"));
+    let submit = action_bounds(&first, Action::Submit);
+    let cancel = action_bounds(&first, Action::CancelEdit);
+    assert!(cancel.width < submit.width && cancel.right() <= submit.x);
+    let footer = first.editor_footer.unwrap();
+    assert!(footer.y <= submit.y && footer.y <= cancel.y);
+    assert!(footer.bottom() >= submit.bottom() && footer.bottom() <= bounds.bottom());
     let mut reached = Vec::new();
     for page in 0..=first.max_first {
         w.app.state.agent_board.first = page;
-        for item in layout(&w.app.state, bounds, 2.).items {
+        let current = layout(&w.app.state, bounds, 2.);
+        assert_eq!(action_bounds(&current, Action::Submit), submit);
+        assert_eq!(action_bounds(&current, Action::CancelEdit), cancel);
+        assert_eq!(current.editor_footer, Some(footer));
+        for item in current.items {
+            if !matches!(item.action, Some(Action::Submit | Action::CancelEdit)) {
+                assert!(item.rect.bottom() <= footer.y);
+            }
             assert!(item.rect.bottom() <= bounds.bottom());
             reached.extend(item.action);
         }
@@ -1556,6 +2364,78 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         daedalus_proto::agent_bus::Outcome::Blocked
     )));
     assert!(reached.contains(&Action::Submit));
+    w.app.state.agent_board.first = 0;
+    w.app.activate_agent_board(Action::Submit);
+    let invalid = layout(&w.app.state, bounds, 2.);
+    assert!(
+        invalid
+            .items
+            .iter()
+            .any(|item| item.label.contains("result"))
+    );
+}
+
+#[test]
+fn agent_board_pagination_keeps_focus_on_a_visible_control_at_both_ends() {
+    use daedalus_ui::agent_board::is_visible;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Board pagination");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let proposals = (0..20)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: "builder".into(),
+            goal: format!("Review change {index}"),
+            done_when: "Checks pass".into(),
+            artifacts: vec![],
+            claimed: false,
+        })
+        .collect();
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals,
+            ..Default::default()
+        },
+    );
+    let metrics = ViewportMetrics {
+        size: (820, 300).into(),
+        scale_factor: 2.,
+        cell: (16., 36.),
+    };
+    let first = w.app.layout_for(metrics).agent_board.unwrap();
+    assert!(first.max_first > 1);
+    w.app.focus_agent_board(Action::Page(1));
+
+    for (steps, expected_first, expected_focus) in [
+        (1, first.max_first, Action::Page(-1)),
+        (-1, 0, Action::Page(1)),
+    ] {
+        for _ in 0..first.max_first {
+            let page = w.app.layout_for(metrics).agent_board.unwrap();
+            w.app.activate_agent_board_with_page(
+                Action::Page(steps),
+                Some((page.first, page.max_first)),
+            );
+        }
+        let landed = w.app.layout_for(metrics).agent_board.unwrap();
+        assert!(is_visible(&w.app.state));
+        assert_eq!(landed.first, expected_first);
+        assert_eq!(
+            w.app.state.agent_board.focused.as_ref(),
+            Some(&expected_focus)
+        );
+        assert!(
+            landed
+                .items
+                .iter()
+                .any(|item| item.action.as_ref() == Some(&expected_focus))
+        );
+    }
 }
 
 #[test]

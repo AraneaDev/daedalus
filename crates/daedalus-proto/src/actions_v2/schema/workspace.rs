@@ -50,6 +50,11 @@ record!(SetupInspection {
     platform: String,
 });
 
+record!(PaneTabActivity {
+    attention_seq: u64,
+    working_frame: Option<String>,
+});
+
 record!(PaneSummary {
     id: PaneId,
     workspace_id: WorkspaceId,
@@ -63,6 +68,8 @@ record!(PaneSummary {
     agent_state: Option<AgentState>,
 } optional {
     launch_preset: String,
+    tab_activity: PaneTabActivity,
+    session_name: String,
     default_shell_fallback: String,
 });
 

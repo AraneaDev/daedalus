@@ -29,6 +29,9 @@ winit.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.19"
+
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
 daedalusd = { path = "../daedalusd" }

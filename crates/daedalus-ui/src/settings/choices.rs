@@ -1,0 +1,191 @@
+use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
+use crate::state::AgentPreset;
+use daedalus_proto::{AgentState, PaneRole, StatusLevel};
+
+const PANE_WIDGET_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
+const STATUS_LEVELS: [StatusLevel; 4] = [
+    StatusLevel::Info,
+    StatusLevel::Ok,
+    StatusLevel::Warn,
+    StatusLevel::Error,
+];
+const AGENT_STATES: [AgentState; 4] = [
+    AgentState::Idle,
+    AgentState::Thinking,
+    AgentState::WaitingForApproval,
+    AgentState::Error,
+];
+
+impl Control {
+    pub fn picker(self) -> Option<Self> {
+        Some(match self {
+            Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
+            Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
+            Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
+            Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
+                Self::PaneWidgetVisibility(role)
+            }
+            Self::ServicePreset | Self::RunnerPreset => self,
+            Self::RunnerDuration | Self::ChooseRunnerDuration(_) => Self::RunnerDuration,
+            Self::RunnerWarnings | Self::ChooseRunnerWarnings(_) => Self::RunnerWarnings,
+            Self::ChoosePaneWidgetPreset(role, _) => PaneWidgetPreset::trigger(role)?,
+            Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
+            Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
+            Self::AgentStateChoice | Self::ChooseAgentState(_) => Self::AgentStateChoice,
+            _ => return None,
+        })
+    }
+}
+
+impl SettingsDialog {
+    pub(super) fn picker_trigger(&self) -> Option<Control> {
+        self.open_picker.filter(|control| match control {
+            Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
+            Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+            Control::PaneWidgetVisibility(_)
+            | Control::ServicePreset
+            | Control::RunnerPreset
+            | Control::RunnerDuration
+            | Control::RunnerWarnings => self.is_pane_widgets_page(),
+            _ => self.is_status_page(),
+        })
+    }
+
+    pub(super) fn dismiss_picker_outside(&mut self, control: Control) {
+        if self.open_picker.is_some() && self.open_picker != control.picker() {
+            self.open_picker = None;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn append_picker_options(&self, rows: &mut Vec<Vec<Control>>, trigger: Control) {
+        if self.picker_trigger() == Some(trigger) {
+            rows.extend(
+                self.picker_options(trigger)
+                    .into_iter()
+                    .map(|option| vec![option]),
+            );
+        }
+    }
+
+    pub(super) fn toggle_picker(&mut self, control: Control) {
+        self.open_picker = (self.open_picker != Some(control)).then_some(control);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn picker_options(&self, trigger: Control) -> Vec<Control> {
+        match trigger {
+            Control::PreferenceTheme => super::preferences::preference_theme_choices().collect(),
+            Control::PreferenceAgent => [
+                AgentPreset::Shell,
+                AgentPreset::Codex,
+                AgentPreset::Claude,
+                AgentPreset::Agy,
+            ]
+            .into_iter()
+            .map(Control::ChoosePreferenceAgent)
+            .collect(),
+            Control::Role => [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
+                .into_iter()
+                .map(Control::ChooseRole)
+                .collect(),
+            Control::ExecutablePreset => PresetExecutable::ALL
+                .into_iter()
+                .map(Control::ChooseExecutablePreset)
+                .collect(),
+            Control::PaneWidgetVisibility(role) => PANE_WIDGET_CHOICES
+                .into_iter()
+                .map(|value| Control::ChoosePaneWidgetVisibility(role, value))
+                .collect(),
+            Control::RunnerDuration => PANE_WIDGET_CHOICES
+                .into_iter()
+                .map(Control::ChooseRunnerDuration)
+                .collect(),
+            Control::RunnerWarnings => PANE_WIDGET_CHOICES
+                .into_iter()
+                .map(Control::ChooseRunnerWarnings)
+                .collect(),
+            Control::ServicePreset | Control::RunnerPreset => {
+                let role = if trigger == Control::ServicePreset {
+                    PaneRole::Service
+                } else {
+                    PaneRole::Runner
+                };
+                PaneWidgetPreset::choices(role)
+                    .iter()
+                    .copied()
+                    .map(|preset| Control::ChoosePaneWidgetPreset(role, preset))
+                    .collect()
+            }
+            Control::StatusAgentPane => (0..self.diagnostics.agents.len())
+                .map(Control::ChooseStatusAgent)
+                .collect(),
+            Control::StatusLevelChoice => STATUS_LEVELS
+                .into_iter()
+                .map(Control::ChooseStatusLevel)
+                .collect(),
+            Control::AgentStateChoice => AGENT_STATES
+                .into_iter()
+                .map(Control::ChooseAgentState)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn focus_picker_option(&mut self, down: bool) {
+        let Some(trigger) = self.picker_trigger() else {
+            return;
+        };
+        let choices = self.picker_options(trigger);
+        let index = match choices.iter().position(|&choice| choice == self.focus) {
+            Some(index) if down => (index + 1).min(choices.len() - 1),
+            Some(index) => index.saturating_sub(1),
+            None => choices
+                .iter()
+                .position(|&choice| self.picker_option_selected(choice) == Some(true))
+                .unwrap_or(0),
+        };
+        if let Some(&choice) = choices.get(index) {
+            self.set_focus(choice);
+        }
+    }
+
+    pub fn picker_expanded(&self, control: Control) -> Option<bool> {
+        (control.picker() == Some(control)).then(|| self.picker_trigger() == Some(control))
+    }
+
+    pub fn picker_option_selected(&self, control: Control) -> Option<bool> {
+        let panel = &self.diagnostics;
+        Some(match control {
+            Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
+            Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
+            Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
+            Control::ChoosePaneWidgetVisibility(role, value) => {
+                self.pane_widget_visibility(role) == value
+            }
+            Control::ChoosePaneWidgetPreset(role, preset) => {
+                self.selected_pane_widget_preset(role) == Some(preset)
+            }
+            Control::ChooseRunnerDuration(value) => self.widgets.runner.show_duration == value,
+            Control::ChooseRunnerWarnings(value) => self.widgets.runner.show_warnings == value,
+            Control::ChooseStatusAgent(index) => panel
+                .agents
+                .get(index)
+                .is_some_and(|(id, _, _)| panel.agent.is_some_and(|(selected, _)| selected == *id)),
+            Control::ChooseStatusLevel(level) => panel.level == level,
+            Control::ChooseAgentState(state) => {
+                panel.agent.is_some_and(|(_, selected)| selected == state)
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn finish_picker_choice(&mut self, trigger: Control) {
+        self.open_picker = None;
+        self.focus = trigger;
+        self.revision = self.revision.wrapping_add(1);
+    }
+}

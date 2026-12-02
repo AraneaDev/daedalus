@@ -36,6 +36,22 @@ pub(super) enum WorkbenchIcon {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    Warning,
+    Output,
+    Forward,
+    Activity,
+    History,
+    LiveOutput,
+    TerminalActions,
+    TakeSize,
+    Sharing,
+    Interrupt,
+    Copy,
+    Clipboard,
+    Image,
+    Check,
+    Save,
+    Refresh,
 }
 
 pub(super) fn rasterize(request: RasterizeCustomGlyphRequest) -> Option<RasterizedCustomGlyph> {
@@ -66,6 +82,22 @@ pub(super) fn rasterize(request: RasterizeCustomGlyphRequest) -> Option<Rasteriz
         id if id == WorkbenchIcon::ChevronDown as u16 => mask!("chevron-down"),
         id if id == WorkbenchIcon::ChevronLeft as u16 => mask!("chevron-left"),
         id if id == WorkbenchIcon::ChevronRight as u16 => mask!("chevron-right"),
+        id if id == WorkbenchIcon::Warning as u16 => mask!("warning"),
+        id if id == WorkbenchIcon::Output as u16 => mask!("output"),
+        id if id == WorkbenchIcon::Forward as u16 => mask!("forward"),
+        id if id == WorkbenchIcon::Activity as u16 => mask!("activity"),
+        id if id == WorkbenchIcon::History as u16 => mask!("history"),
+        id if id == WorkbenchIcon::LiveOutput as u16 => mask!("live-output"),
+        id if id == WorkbenchIcon::TerminalActions as u16 => mask!("terminal-actions"),
+        id if id == WorkbenchIcon::TakeSize as u16 => mask!("take-size"),
+        id if id == WorkbenchIcon::Sharing as u16 => mask!("sharing"),
+        id if id == WorkbenchIcon::Interrupt as u16 => mask!("interrupt"),
+        id if id == WorkbenchIcon::Copy as u16 => mask!("copy"),
+        id if id == WorkbenchIcon::Clipboard as u16 => mask!("clipboard"),
+        id if id == WorkbenchIcon::Image as u16 => mask!("image"),
+        id if id == WorkbenchIcon::Check as u16 => mask!("check"),
+        id if id == WorkbenchIcon::Save as u16 => mask!("save"),
+        id if id == WorkbenchIcon::Refresh as u16 => mask!("refresh"),
         _ => return None,
     };
     Some(RasterizedCustomGlyph {
@@ -175,6 +207,10 @@ mod tests {
             WorkbenchIcon::ChevronDown,
             WorkbenchIcon::ChevronLeft,
             WorkbenchIcon::ChevronRight,
+            WorkbenchIcon::Warning,
+            WorkbenchIcon::Output,
+            WorkbenchIcon::Forward,
+            WorkbenchIcon::Activity,
         ];
         for (size, scale) in [(17, 1.0), (21, 1.25), (26, 1.5), (34, 2.0), (51, 3.0)] {
             let masks: Vec<_> = icons

@@ -178,6 +178,7 @@ define_actions! {
     InspectSetup { root_dir: PathBuf, executables: Vec<String> } => "setup.inspect", false;
     SaveAndLaunch { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, assignments: Vec<Assignment>, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.save_and_launch", true;
     LaunchReviewed { workspace_id: WorkspaceId, expected: ProjectSetupBaseline, launch: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.launch_reviewed", true;
+    LaunchAssignment { workspace_id: WorkspaceId, expected: Assignment, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.launch_assignment", true;
     LaunchRunner { workspace_id: WorkspaceId, expected: Assignment, cols: u16, rows: u16 } => "setup.launch_runner", true;
     Install { workspace_id: WorkspaceId, argv: Vec<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "setup.install", true;
     SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows, env: HashMap<String,String> } => "terminal.spawn", true;
@@ -397,6 +398,31 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn saved_assignment_reply_schema_accepts_optional_session_name() {
+        let schema = reply_schema("setup.launch_assignment");
+        let mut reply = json!({
+            "result": {"type": "rpc", "value": {"PaneSpawned": {
+                "id": Uuid::new_v4(),
+                "workspace_id": Uuid::new_v4(),
+                "role": "agent",
+                "status": "idle",
+                "cols": 80,
+                "rows": 24,
+                "cwd": null,
+                "last_exit_code": null,
+                "has_failure_trace": false,
+                "agent_state": null
+            }}},
+            "cursor": {"epoch": Uuid::new_v4(), "sequence": 1}
+        });
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["PaneSpawned"]["session_name"] = json!("Coding Agent");
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["PaneSpawned"]["session_name"] = json!(17);
+        assert!(!schema::accepts(schema, &reply));
     }
 
     #[test]

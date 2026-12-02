@@ -23,7 +23,7 @@ cd "$root"
 if [[ ${1:-} != --capture ]]; then
     dependencies=(xvfb-run xauth xdotool import identify python3)
     if [[ -n $showcase_out ]]; then
-        dependencies+=(xwininfo curl jq)
+        dependencies+=(xwininfo curl jq dbus-run-session dbus-send)
     else
         dependencies+=(convert)
     fi
@@ -36,7 +36,7 @@ if [[ ${1:-} != --capture ]]; then
     cargo build --locked --workspace
     if [[ -n $showcase_out ]]; then
         bin=$(cargo metadata --format-version 1 --no-deps --locked | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"] + "/debug")')
-        exec xvfb-run -a -s "$screen" \
+        exec xvfb-run -a -s "$screen" dbus-run-session -- \
             bash "$root/scripts/screenshot-showcase.sh" "$bin" "$showcase_out"
     fi
     exec xvfb-run -a -s "$screen" "$root/scripts/screenshots.sh" --capture

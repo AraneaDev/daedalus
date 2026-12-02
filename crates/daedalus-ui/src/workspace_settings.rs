@@ -1,14 +1,15 @@
 mod assignments;
 
 use super::DaedalusApp;
-use daedalus_proto::{ClientMessage, PaneRole, WorkspaceId};
+use daedalus_proto::{ClientMessage, PaneRole, ProjectSetupBaseline, WorkspaceId};
 use daedalus_ui::{
     assignments::Assignment,
-    bridge::{AssignmentLaunch, UiCommand, WorkbenchOperation},
+    bridge::{PresetLaunchResult, SettingsPresetLaunch, UiCommand, WorkbenchOperation},
     project_setups::SetupMigration,
-    settings::SettingsAction,
-    state::{AgentPreset, WorkspaceView},
+    settings::{Control, SettingsAction},
+    state::{ActiveOverlay, AgentPreset, ConnectionState, WorkspaceView},
 };
+use uuid::Uuid;
 use winit::keyboard::Key;
 
 pub(super) fn initial_assignments(
@@ -88,7 +89,12 @@ impl DaedalusApp {
             return;
         }
         let Some(ws) = self.state.active_workspace() else {
-            self.show_toast("Create a workspace to configure its terminals", false);
+            self.state.close_search();
+            self.state.action_palette.close();
+            self.state.picker.close();
+            self.state.settings.begin_local_preferences();
+            self.initialize_preferences_dialog();
+            self.request_redraw();
             return;
         };
         let id = ws.id;
@@ -106,12 +112,14 @@ impl DaedalusApp {
                 self.state.action_palette.close();
                 self.state.picker.close();
                 self.diagnostic_ticket = None;
-                self.state.settings.begin(entries);
+                self.state
+                    .settings
+                    .begin_with_setup_baseline(entries, baseline);
                 self.state.settings.widget_workspace = Some(id);
                 self.state.settings.diagnostics.theme = self.ui_config.theme;
+                self.initialize_preferences_dialog();
                 self.state.settings.cargo_shortcuts_available =
-                    self.state.legacy_cargo_shortcuts_available();
-                self.state.settings.setup_baseline = baseline;
+                    self.state.workbench_capable || self.state.cargo_shortcuts_available();
                 self.prepare_workbench_settings(id);
                 self.state.settings.set_automatic_widgets(
                     self.state.has_widget_source(PaneRole::Service),
@@ -140,6 +148,24 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn open_workspace_sharing(&mut self, workspace: WorkspaceId) {
+        if self.state.active_workspace_id != Some(workspace)
+            || self.state.connection != ConnectionState::Connected
+            || !self.state.workbench_capable
+            || self.state.settings.is_saving()
+        {
+            return;
+        }
+        self.open_workspace_settings();
+        let settings = &mut self.state.settings;
+        if settings.open && settings.widget_workspace == Some(workspace) {
+            settings.activate(Control::CustomWidgetsPage);
+            settings.activate(Control::CustomSharing);
+            settings.set_focus(Control::CustomPath);
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn send_setup_migration(&mut self, migration: SetupMigration) {
         let SetupMigration {
             workspace_id,
@@ -160,13 +186,23 @@ impl DaedalusApp {
         if self.state.settings.is_saving() {
             return;
         }
-        let (entries, launch_id) = match action {
+        let (entries, launch_ids) = match action {
             SettingsAction::None => {
                 self.request_redraw();
                 return;
             }
             SettingsAction::Cancel => {
+                let local_preferences = self.state.settings.is_local_preferences();
+                self.state.focused_output_opener = self.state.settings.output_opener.take();
+                if self.state.focused_output_opener.is_some() {
+                    self.state.focused_divider = None;
+                    self.state.recap.keyboard_row = None;
+                    self.state.agent_board.focused = None;
+                }
                 self.state.settings.open = false;
+                if local_preferences && self.state.workspace_list_loaded {
+                    self.offer_first_workspace();
+                }
                 self.request_redraw();
                 return;
             }
@@ -200,10 +236,51 @@ impl DaedalusApp {
                 self.next_theme();
                 return;
             }
-            SettingsAction::Save(entries) => (entries, None),
-            SettingsAction::Launch(entries, id) => (entries, Some(id)),
+            SettingsAction::SetPreferenceTheme(preference) => {
+                self.set_theme_preference(preference);
+                return;
+            }
+            SettingsAction::SetPreferenceAgent(preset) => {
+                self.set_default_agent_preference(preset);
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::SetPreferenceFont(size) => {
+                self.set_terminal_font_preference(size);
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::SetSidebarPanelDefault(panel, open) => {
+                self.set_sidebar_panel_default(panel, open);
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::Save(entries) => (entries, Vec::new()),
+            SettingsAction::Launch(entries, ids) => (entries, ids),
+            SettingsAction::RetryPresetLaunch => {
+                self.retry_workspace_presets();
+                self.request_redraw();
+                return;
+            }
             SettingsAction::SaveWidgets(widgets) => {
                 self.save_pane_widgets(widgets);
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::SaveWorkspace => {
+                self.save_workspace_details();
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::ReloadWorkspace => {
+                if let Some((id, snapshot)) = &self.state.workbench
+                    && Some(*id) == self.state.settings.widget_workspace
+                    && Some(*id) == self.state.active_workspace_id
+                {
+                    self.state
+                        .settings
+                        .reset_workspace_settings(&snapshot.document);
+                }
                 self.request_redraw();
                 return;
             }
@@ -212,18 +289,84 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::ClearPublishedStatus(workspace, source) => {
+                let current = self.state.settings.open
+                    && self.state.settings.is_status_page()
+                    && self.state.settings.widget_workspace == Some(workspace)
+                    && self.state.active_workspace().is_some_and(|view| {
+                        view.id == workspace
+                            && source.as_ref().map_or_else(
+                                || !view.external_statuses.is_empty(),
+                                |source| {
+                                    view.external_statuses
+                                        .iter()
+                                        .any(|status| &status.source == source)
+                                },
+                            )
+                    });
+                if !current {
+                    self.sync_status_targets();
+                    self.state.settings.error =
+                        Some("The published sources changed. Review the current list.".into());
+                } else {
+                    self.request_status_update(
+                        workspace,
+                        Uuid::new_v4(),
+                        source.map(|source| ClientMessage::ClearExternalStatus {
+                            workspace_id: Some(workspace),
+                            root_dir: None,
+                            source,
+                        }),
+                    );
+                }
+                self.request_redraw();
+                return;
+            }
             SettingsAction::Workbench { operation, request } => {
-                if let ClientMessage::SetAgentState { pane_id, .. } = request.as_ref()
-                    && (pane_id.is_none()
-                        || *pane_id != self.current_diagnostic_agent().map(|(id, _)| id))
+                if let ClientMessage::SetAgentState {
+                    pane_id,
+                    workspace_id,
+                    ..
+                } = request.as_ref()
+                    && !pane_id.is_some_and(|id| {
+                        self.state.settings.open
+                            && self.state.settings.is_status_page()
+                            && self.state.settings.widget_workspace == *workspace_id
+                            && self.state.active_workspace_id == *workspace_id
+                            && self.state.settings.status_agent_selected(id)
+                            && self.state.panes.get(&id).is_some_and(|pane| {
+                                Some(pane.summary.workspace_id) == *workspace_id
+                                    && pane.summary.role == daedalus_proto::PaneRole::Agent
+                                    && !matches!(
+                                        pane.summary.status,
+                                        daedalus_proto::PaneStatus::Exited { .. }
+                                    )
+                            })
+                    })
                 {
-                    self.sync_diagnostic_agent();
+                    self.sync_status_targets();
                     self.state.settings.error =
                         Some("The selected Agent changed. Choose its status again.".into());
                     self.request_redraw();
                     return;
                 }
-                if let Some(id) = self.state.settings.widget_workspace {
+                if let WorkbenchOperation::StatusEdit(token) = operation {
+                    if let ClientMessage::PublishExternalStatus {
+                        workspace_id: Some(id),
+                        ..
+                    }
+                    | ClientMessage::ClearExternalStatus {
+                        workspace_id: Some(id),
+                        ..
+                    }
+                    | ClientMessage::SetAgentState {
+                        workspace_id: Some(id),
+                        ..
+                    } = request.as_ref()
+                    {
+                        self.request_status_update(*id, token, Some(*request));
+                    }
+                } else if let Some(id) = self.state.settings.widget_workspace {
                     self.request_workbench_as(id, operation, *request);
                 }
                 self.request_redraw();
@@ -239,7 +382,12 @@ impl DaedalusApp {
             self.state.settings.open = false;
             return;
         };
-        let launch = launch_id.and_then(|id| entries.iter().find(|entry| entry.id == id).cloned());
+        let launch = entries
+            .iter()
+            .filter(|entry| launch_ids.contains(&entry.id))
+            .cloned()
+            .collect();
+        let local_baseline = (!self.project_setups.daemon_backed()).then(|| entries.clone());
         match self.project_setups.save_settings(
             workspace,
             entries,
@@ -261,10 +409,86 @@ impl DaedalusApp {
                         .fail_pending_save("Reconnect to save these settings.".into());
                 }
             }
-            Ok(None) => self.complete_workspace_settings_save(workspace, launch),
+            Ok(None) => {
+                if let Some(assignments) = local_baseline {
+                    self.state
+                        .settings
+                        .adopt_saved_assignments(assignments, !launch.is_empty());
+                }
+                self.complete_workspace_settings_save(workspace, launch);
+            }
             Err(error) => self.state.settings.error = Some(error),
         }
         self.request_redraw();
+    }
+
+    fn save_workspace_details(&mut self) {
+        let Some(id) = self
+            .state
+            .active_workspace_id
+            .filter(|id| self.state.settings.widget_workspace == Some(*id))
+        else {
+            self.state.settings.error = Some("This workspace is no longer open.".into());
+            return;
+        };
+        if self.state.connection != ConnectionState::Connected {
+            self.state.settings.error = Some("Reconnect to save workspace settings.".into());
+            return;
+        }
+        let Some((_, snapshot)) = self
+            .state
+            .workbench
+            .as_ref()
+            .filter(|(owner, _)| *owner == id)
+        else {
+            self.state.settings.error = Some("Workspace settings are still loading.".into());
+            return;
+        };
+        let Some(document) = self
+            .state
+            .settings
+            .workspace_settings_update(&snapshot.document)
+        else {
+            return;
+        };
+        if document == snapshot.document {
+            self.state
+                .settings
+                .confirm_workspace_settings_save(&document);
+            return;
+        }
+        let changes_layout = document.layout != snapshot.document.layout;
+        let revision = snapshot.revision;
+        let initial = (revision == 0).then(|| snapshot.document.clone());
+        if changes_layout && self.workbench_layout_save_pending(id) {
+            self.state.settings.error =
+                Some("Wait for the terminal layout to finish saving.".into());
+            return;
+        }
+        if let Some(initial) = initial
+            && !self.legacy_workbench_ready(id, &initial)
+        {
+            self.state.settings.error =
+                Some("Wait for workspace settings to finish loading, then try again.".into());
+            return;
+        }
+        let token = self.state.settings.start_workspace_settings_save(id);
+        if !self.request_workbench_as(
+            id,
+            WorkbenchOperation::WorkspaceSettings(token),
+            ClientMessage::UpdateWorkbench {
+                workspace_id: id,
+                revision,
+                document,
+                layout_only: false,
+                edit: None,
+            },
+        ) {
+            self.state
+                .settings
+                .finish_workspace_settings_save(id, token);
+            self.state.settings.error = Some("Reconnect to save workspace settings.".into());
+        }
     }
 
     fn save_pane_widgets(&mut self, widgets: daedalus_ui::workspace_widgets::WorkspaceWidgets) {
@@ -368,26 +592,166 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
+    pub(super) fn workspace_presets_launched(
+        &mut self,
+        workspace: WorkspaceId,
+        request: u64,
+        result: PresetLaunchResult,
+    ) {
+        let settings = &mut self.state.settings;
+        let background_error = if settings.open {
+            None
+        } else {
+            match &result {
+                Ok(failures) if !failures.is_empty() => Some(format!(
+                    "Could not start {}.",
+                    failures
+                        .iter()
+                        .map(|(entry, _)| entry.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                Err(message) => Some(message.clone()),
+                _ => None,
+            }
+        };
+        if settings.finish_preset_launch(workspace, request, result) {
+            if let Some(message) = background_error {
+                self.show_toast(message, true);
+            }
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn workspace_settings_disconnected(&mut self) {
+        self.state.settings.fail_uncertain_preset_launch();
         self.state.settings.fail_pending_save(
             "Connection lost before the daemon confirmed the save. Reconnect and check the saved settings before retrying.".into(),
         );
     }
 
+    fn request_status_update(
+        &mut self,
+        workspace: WorkspaceId,
+        token: Uuid,
+        request: Option<ClientMessage>,
+    ) {
+        let settings = &self.state.settings;
+        if !settings.open
+            || !settings.is_status_page()
+            || settings.widget_workspace != Some(workspace)
+            || self.state.active_workspace_id != Some(workspace)
+            || settings.status_update_pending()
+        {
+            return;
+        }
+
+        let (success, focus) = match &request {
+            Some(ClientMessage::PublishExternalStatus { .. }) => {
+                ("Status published.", Control::StatusSource)
+            }
+            Some(ClientMessage::SetAgentState { .. }) => {
+                let focus = if settings.enabled(Control::StatusAgentPane) {
+                    Control::StatusAgentPane
+                } else {
+                    Control::AgentStateChoice
+                };
+                ("Agent state updated.", focus)
+            }
+            _ => ("Status cleared.", Control::StatusSource),
+        };
+        let command = match request {
+            Some(request) => UiCommand::Workbench {
+                workspace_id: workspace,
+                operation: WorkbenchOperation::StatusEdit(token),
+                request: Box::new(request),
+            },
+            None => UiCommand::ClearAllPublishedStatuses {
+                workspace_id: workspace,
+                token,
+            },
+        };
+        if self.state.connection == ConnectionState::Connected && self.send_command(command) {
+            self.state
+                .settings
+                .start_status_update(workspace, token, success, focus);
+        } else {
+            self.state.settings.error = Some("Reconnect before updating workspace status.".into());
+        }
+    }
+
     fn complete_workspace_settings_save(
         &mut self,
         workspace: WorkspaceId,
-        launch: Option<Assignment>,
+        launch: Vec<Assignment>,
     ) {
         self.refresh_workspace_setup(workspace);
-        if let Some(assignment) = launch
-            && !self.launch_assignment(workspace, assignment, AssignmentLaunch::ReviewedRunner)
-        {
-            self.state.settings.error =
-                Some("Settings saved. Reconnect to launch this terminal.".into());
+        if launch.is_empty() {
+            self.state.settings.confirm_preset_save();
+        } else {
+            self.launch_workspace_presets(workspace, launch, None);
+        }
+    }
+
+    fn retry_workspace_presets(&mut self) {
+        let settings = &self.state.settings;
+        let Some(workspace) = settings
+            .widget_workspace
+            .or(self.state.active_workspace_id)
+            .filter(|workspace| {
+                Some(*workspace) == self.state.active_workspace_id
+                    && settings.open
+                    && settings.is_assignments_page()
+            })
+        else {
+            return;
+        };
+        let failed = settings.failed_presets();
+        if failed.is_empty() {
             return;
         }
-        self.state.settings.open = false;
+        let expected = settings.setup_baseline.clone();
+        if !self.project_setups.daemon_backed() {
+            match self.project_setups.settings_draft(workspace, Vec::new()) {
+                Ok((_, current)) if current == expected => {}
+                Ok(_) => {
+                    self.state.settings.clear_preset_retry(
+                        "Launch presets changed. Reopen Settings to review the saved presets."
+                            .into(),
+                    );
+                    return;
+                }
+                Err(message) => {
+                    self.state.settings.error = Some(message);
+                    return;
+                }
+            }
+        }
+        self.launch_workspace_presets(workspace, failed, Some(expected));
+    }
+
+    fn launch_workspace_presets(
+        &mut self,
+        workspace_id: WorkspaceId,
+        assignments: Vec<Assignment>,
+        retry: Option<ProjectSetupBaseline>,
+    ) {
+        let request_id = self.state.settings.start_preset_launch(workspace_id);
+        let request = SettingsPresetLaunch {
+            workspace_id,
+            request_id,
+            assignments: assignments.clone(),
+            retry,
+            size: self.launch_pane_size(),
+            navigation: self.state.advance_terminal_navigation(),
+        };
+        if !self.send_command(UiCommand::LaunchSettingsPresets(request)) {
+            let failures = assignments
+                .into_iter()
+                .map(|assignment| (assignment, "Reconnect to start this terminal.".into()))
+                .collect();
+            self.workspace_presets_launched(workspace_id, request_id, Ok(failures));
+        }
     }
 
     pub(super) fn settings_key(&mut self, key: &Key) {
@@ -411,7 +775,14 @@ impl DaedalusApp {
         match self.read_clipboard_text() {
             Ok(text) => Some(text),
             Err(err) => {
-                self.show_toast(err, true);
+                match self.state.active_overlay() {
+                    Some(ActiveOverlay::Settings) => self.state.settings.error = Some(err),
+                    Some(ActiveOverlay::WorkspaceForm) => {
+                        self.state.workspace_form.error = Some(err)
+                    }
+                    Some(ActiveOverlay::SetupReview) => self.state.setup_review.feedback = err,
+                    _ => self.show_toast(err, true),
+                }
                 None
             }
         }

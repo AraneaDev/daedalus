@@ -45,7 +45,7 @@ impl AppState {
         self.workspaces = workspaces;
         self.spawning_workspaces
             .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
-        self.refresh_close_compose_availability();
+        self.refresh_close_workspace();
         let active = self
             .active_workspace_id
             .filter(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
@@ -58,7 +58,9 @@ impl AppState {
                 self.focus_available_session();
             }
         } else {
-            self.settings.open = false;
+            if !self.settings.is_local_preferences() {
+                self.settings.open = false;
+            }
             self.failure_recipients = None;
             self.action_palette.close();
             self.agent_board.scope.retire();
@@ -96,10 +98,10 @@ impl AppState {
             self.retire_workspace_navigation();
             self.active_workspace_id = Some(ws_id);
         }
-        self.refresh_close_compose_availability();
+        self.refresh_close_workspace();
     }
 
-    fn refresh_close_compose_availability(&mut self) {
+    pub(super) fn refresh_close_workspace(&mut self) {
         if !self.close_modal.open {
             return;
         }
@@ -108,9 +110,9 @@ impl AppState {
             .workspace_id
             .and_then(|id| self.workspaces.iter().find(|ws| ws.id == id));
         if let Some(workspace) = active {
-            self.close_modal.update_compose_availability(
-                super::CloseWorkspaceModalState::can_stop_compose(workspace),
-            );
+            self.close_modal.refresh_workspace(workspace);
+            self.close_modal.workspace_name =
+                crate::sidebar_content::workspace_display_label(workspace, &self.workspaces);
         } else {
             self.close_modal.close();
         }

@@ -11,13 +11,10 @@ pub mod text;
 
 use std::sync::Arc;
 
-use daedalus_proto::{
-    AgentState, ContainerHealth, ExternalStatus, GitWorkspaceStatus, PaneRole, PaneStatus,
-    StatusLevel, WorkspaceId,
-};
+use daedalus_proto::{AgentState, ContainerHealth, PaneRole, PaneStatus, StatusLevel, WorkspaceId};
 use winit::window::Window;
 
-use crate::layout::{NamedTab, PaneRect, Rect, WorkspaceLayout};
+use crate::layout::{PaneRect, Rect, WorkspaceLayout};
 use crate::state::ConnectionState;
 use crate::state::{AppState, WorkspaceView};
 use crate::theme::{Rgba, Theme};
@@ -40,18 +37,30 @@ pub use crate::layout::overlays::{
     worktree_input_rect, worktree_modal_rect,
 };
 
+pub use crate::sidebar_content::format_git_status_suffix;
+
 /// Formats `(label, color)` for an [`AgentState`] badge.
 pub fn agent_state_badge(state: AgentState, theme: &Theme) -> (&'static str, Rgba) {
+    let color = match state {
+        AgentState::WaitingForApproval => theme.status_busy,
+        AgentState::Thinking => theme.border_focused,
+        AgentState::Idle => theme.status_ok,
+        AgentState::Error => theme.status_err,
+    };
+    (agent_state_label(state), color)
+}
+
+pub fn agent_state_label(state: AgentState) -> &'static str {
     match state {
-        AgentState::WaitingForApproval => ("Approval", theme.status_busy),
-        AgentState::Thinking => ("Thinking", theme.border_focused),
-        AgentState::Idle => ("Idle", theme.status_ok),
-        AgentState::Error => ("Error", theme.status_err),
+        AgentState::WaitingForApproval => "Approval",
+        AgentState::Thinking => "Thinking",
+        AgentState::Idle => "Idle",
+        AgentState::Error => "Error",
     }
 }
 
-/// Computes the Agent pane header state badge rectangle to the left of `action_pill`.
-pub fn pane_agent_state_pill_rect(
+/// Reserves space for Agent status text at the end of the tab strip.
+pub fn pane_agent_status_rect(
     pane_rect: &PaneRect,
     label: &str,
     scale_factor: f32,
@@ -60,45 +69,23 @@ pub fn pane_agent_state_pill_rect(
         return None;
     }
     let s = sanitize_scale(scale_factor);
-    let header = pane_rect.header;
-    let right_edge = pane_rect
-        .action_pill
-        .map_or(header.right() - 6.0 * s, |p| p.x - 6.0 * s);
+    let header = pane_rect.tab_strip(s);
+    let right_edge = header.right() - 6.0 * s;
     let desired_w = ((label.chars().count() as f32) * 8.0 + 16.0) * s;
     let max_w = (right_edge - header.x - 24.0 * s).max(0.0);
-    let pill_w = desired_w.min(max_w);
-    let pill_h = (header.height - 6.0 * s).clamp(0.0, 20.0 * s);
-    if pill_w >= 24.0 * s && pill_h > 0.0 {
+    let label_w = desired_w.min(max_w);
+    let row_height = header.height;
+    let label_h = (row_height - 6.0 * s).clamp(0.0, 20.0 * s);
+    if label_w >= 24.0 * s && label_h > 0.0 {
         Some(Rect::new(
-            right_edge - pill_w,
-            header.y + (header.height - pill_h) * 0.5,
-            pill_w,
-            pill_h,
+            right_edge - label_w,
+            header.y + (row_height - label_h) * 0.5,
+            label_w,
+            label_h,
         ))
     } else {
         None
     }
-}
-
-/// Formats compact git status indicators (`*`, `↑n`, `↓n`).
-pub fn format_git_status_suffix(gs: &GitWorkspaceStatus) -> String {
-    let mut parts = String::new();
-    if gs.dirty {
-        parts.push('*');
-    }
-    if gs.ahead > 0 {
-        if !parts.is_empty() {
-            parts.push(' ');
-        }
-        parts.push_str(&format!("↑{}", gs.ahead));
-    }
-    if gs.behind > 0 {
-        if !parts.is_empty() {
-            parts.push(' ');
-        }
-        parts.push_str(&format!("↓{}", gs.behind));
-    }
-    parts
 }
 
 /// Formats a compact uppercase source tag for external tool badges (`[PHR]`, `[CAS]`, etc.).
@@ -124,33 +111,13 @@ pub fn format_external_source_tag(source: &str) -> String {
 }
 
 pub(super) fn active_external_detail_preview(ws: &WorkspaceView) -> Option<String> {
-    ws.external_statuses.iter().rev().find_map(|ext| {
-        let detail = ext
-            .detail
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())?;
-        let tag = format_external_source_tag(&ext.source);
-        Some(format!("{tag} {detail}"))
-    })
+    let (source, detail) = crate::sidebar_content::workspace_publisher_detail(ws)?;
+    Some(format!("{} {detail}", format_external_source_tag(source)))
 }
 
 pub(super) fn workspace_branch_badge(ws: &WorkspaceView) -> Option<(String, bool)> {
-    let is_wt = ws.slot_index > 0 || ws.git_status.is_some_and(|g| g.is_worktree);
-    let mut label = match (&ws.git_branch, ws.slot_index > 0) {
-        (Some(branch), true) => format!("wt{} · {branch}", ws.slot_index),
-        (Some(branch), false) => branch.clone(),
-        (None, true) => format!("wt{}", ws.slot_index),
-        (None, false) => return None,
-    };
-    if let Some(ref gs) = ws.git_status {
-        let suffix = format_git_status_suffix(gs);
-        if !suffix.is_empty() {
-            label.push(' ');
-            label.push_str(&suffix);
-        }
-    }
-    Some((label, is_wt))
+    let is_wt = ws.slot_index > 0 || ws.git_status.is_some_and(|git| git.is_worktree);
+    crate::sidebar_content::workspace_branch_label(ws).map(|label| (label, is_wt))
 }
 
 pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Rect {
@@ -161,16 +128,7 @@ pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Re
 }
 
 pub(super) fn format_docker_health(containers: &[ContainerHealth]) -> Option<(String, bool)> {
-    if containers.is_empty() {
-        return None;
-    }
-    let total = containers.len();
-    let healthy = containers
-        .iter()
-        .filter(|c| {
-            c.state.eq_ignore_ascii_case("running") && c.health.as_deref() != Some("unhealthy")
-        })
-        .count();
+    let (healthy, total) = crate::sidebar_content::docker_health_counts(containers)?;
     if healthy == total {
         Some((format!("{healthy}/{total} up"), true))
     } else {
@@ -187,11 +145,6 @@ pub(super) fn sidebar_docker_pill_rect(row_rect: Rect, scale_factor: f32) -> Rec
         w,
         15.0 * s,
     )
-}
-
-pub(super) fn visible_external_statuses(ws: &WorkspaceView) -> &[ExternalStatus] {
-    let start = ws.external_statuses.len().saturating_sub(2);
-    &ws.external_statuses[start..]
 }
 
 pub(super) fn external_status_color(level: StatusLevel, theme: &Theme) -> Rgba {
@@ -276,14 +229,6 @@ fn push_chrome_badge(
     );
 }
 
-fn push_status_chip(quads: &mut Vec<QuadInstance>, rect: Rect, color: Rgba) {
-    quads.push(QuadInstance::new(rect, color.with_alpha(0.15)).rounded(
-        rect.height * 0.5,
-        0.0,
-        0.0,
-    ));
-}
-
 fn selection_background(theme: &Theme) -> Rgba {
     if *theme == Theme::dark() {
         Rgba::from_rgb_u8(0x16, 0x2b, 0x23)
@@ -348,7 +293,7 @@ fn push_inner_focus(quads: &mut Vec<QuadInstance>, rect: Rect, stroke: f32, colo
     quads.push(QuadInstance::new(ring, color).rounded(4.0 * stroke, stroke, 0.0));
 }
 
-fn workspace_tooltip(
+fn chrome_tooltip(
     state: &AppState,
     layout: &WorkspaceLayout,
     scale: f32,
@@ -356,14 +301,33 @@ fn workspace_tooltip(
     if state.has_input_overlay() {
         return None;
     }
-    let control = state.hovered_workspace_control?;
-    let header = layout.workspace_header?;
-    let toolbar = layout.workspace_toolbar(scale)?;
-    if control == crate::layout::WorkspaceControl::AgentBoard && toolbar.board_labeled {
-        return None;
-    }
-    let button = toolbar.rect(control);
-    let label = control.label(state);
+    let (label, button, header) = if let Some(tool) = state.hovered_terminal_tool {
+        let (_, button) = layout
+            .terminal_tools
+            .iter()
+            .find(|(visible, _)| *visible == tool)?;
+        (
+            tool.label(),
+            *button,
+            layout.pane(state.focused_role)?.header,
+        )
+    } else if state.hovered_sidebar_sharing {
+        let (_, button) = layout.sidebar_sharing?;
+        let sidebar = layout.sidebar?;
+        (
+            "Sharing",
+            button,
+            Rect::new(sidebar.x, button.y, sidebar.width, button.height),
+        )
+    } else {
+        let control = state.hovered_workspace_control?;
+        let header = layout.workspace_header?;
+        let toolbar = layout.workspace_toolbar(scale)?;
+        if control == crate::layout::WorkspaceControl::AgentBoard && toolbar.board_labeled {
+            return None;
+        }
+        (control.label(state), toolbar.rect(control), header)
+    };
     let preferred_width = (label.len() as f32 * 7. + 20.) * scale;
     let width = preferred_width.min(header.width);
     let height = if width < preferred_width { 44. } else { 25. } * scale;
@@ -384,6 +348,9 @@ fn status_dot_color(status: PaneStatus, theme: &Theme) -> Rgba {
 }
 
 pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Option<(String, Rgba)>) {
+    if !state.workspace_banner_allowed() {
+        return (theme.bg_header, None);
+    }
     let message = if state.connection != ConnectionState::Connected {
         if let Some((msg, true, _)) = &state.toast {
             Some((msg.clone(), theme.status_err))
@@ -398,39 +365,26 @@ pub(super) fn banner_appearance(state: &AppState, theme: &Theme) -> (Rgba, Optio
     } else if let Some((message, error, _)) = &state.toast {
         Some((
             message.clone(),
-            if *error {
+            if let Some(level) = state.toast_widget_level {
+                match level {
+                    StatusLevel::Info => theme.text_muted,
+                    _ => external_status_color(level, theme),
+                }
+            } else if *error {
                 theme.status_err
             } else {
                 theme.status_ok
             },
         ))
+    } else if !state.has_input_overlay() && state.widget_action_in_view() {
+        Some((
+            crate::state::WIDGET_ACTION_PROGRESS.into(),
+            theme.text_muted,
+        ))
     } else {
         None
     };
     (theme.bg_header, message)
-}
-
-fn agent_tab_mark(
-    state: &AppState,
-    tab: &NamedTab,
-    scale: f32,
-) -> Option<(crate::state::AgentPreset, Rect)> {
-    let pane = state.panes.get(&tab.kind.session()?)?;
-    let rect = tab.rect;
-    if pane.summary.role != PaneRole::Agent || rect.width <= 60. * scale {
-        return None;
-    }
-    let size = 15. * scale;
-    Some((
-        pane.agent_preset
-            .unwrap_or(crate::state::AgentPreset::Shell),
-        Rect::new(
-            rect.x + crate::layout::tab_label_padding(rect, scale),
-            rect.y + (rect.height - size) * 0.5,
-            size,
-            size,
-        ),
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -785,6 +739,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::layout::{LayoutInput, compute_layout, sidebar_workspace_rect};
     use crate::selection::{CellPos, Selection};
+    use daedalus_proto::GitWorkspaceStatus;
     use daedalus_proto::{
         Cell, CellFlags, Color, CursorState, GridRow, GridSnapshot, PaneId, PaneSummary,
         WorkspaceId, WorkspaceInfo,
@@ -814,8 +769,10 @@ pub(crate) mod tests {
                 cwd: Some(PathBuf::from("/tmp/repo")),
                 last_exit_code: None,
                 has_failure_trace: false,
+                tab_activity: None,
                 launch_preset: None,
                 default_shell_fallback: None,
+                session_name: None,
                 agent_state: None,
             }],
             port_offset: 0,
@@ -1116,8 +1073,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn collect_quads_renders_worktree_modal_overlay_and_sidebar_external_status_badges() {
-        use daedalus_proto::{PortMapping, PortSource};
+    fn collect_quads_renders_worktree_modal_overlay_and_flat_sidebar_statuses() {
+        use daedalus_proto::{ExternalStatus, PortMapping, PortSource};
 
         let (mut state, layout) = make_state_with_agent_row();
         let theme = Theme::dark();
@@ -1198,27 +1155,11 @@ pub(crate) mod tests {
                 && q.style[1] == 0.0
         }));
 
-        // Sidebar should render the 2 most recent external status badges (Warn + Error) on the badge row
-        let info_border = theme.border_focused.with_alpha(0.65).to_array();
-        let warn_border = theme.status_busy.with_alpha(0.65).to_array();
-        let err_border = theme.status_err.with_alpha(0.65).to_array();
-        assert!(
-            quads
-                .iter()
-                .any(|q| q.color == warn_border && (q.rect[1] - ext_y).abs() < 1e-3)
-        );
-        assert!(
-            quads
-                .iter()
-                .any(|q| q.color == err_border && (q.rect[1] - ext_y).abs() < 1e-3)
-        );
-        // The oldest Info badge was truncated beyond the 2-badge cap
-        assert!(
-            !quads
-                .iter()
-                .any(|q| q.color == info_border && (q.rect[1] - ext_y).abs() < 1e-3),
-            "only 2 most recent external status badges should be drawn"
-        );
+        for color in [theme.border_focused, theme.status_busy, theme.status_err] {
+            assert!(!quads.iter().any(|q| {
+                q.color == color.with_alpha(0.65).to_array() && (q.rect[1] - ext_y).abs() < 1e-3
+            }));
+        }
 
         // Opening the worktree modal appends overlay quads strictly after base_quad_count
         state.worktree_modal.open();
@@ -1441,7 +1382,94 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn collect_quads_renders_agent_badges_and_close_workspace_modal() {
+    fn duplicate_workspace_cards_reserve_a_location_line_below_existing_controls() {
+        let (mut state, _) = make_state_with_agent_row();
+        state.workspaces[0].name = "API".into();
+        state.workspaces[0].root_dir = "/fixture/frontend/api".into();
+        let mut other = state.workspaces[0].clone();
+        other.id = WorkspaceId::new();
+        other.root_dir = "/fixture/backend/api".into();
+        other.panes.clear();
+        let mut same_location = other.clone();
+        same_location.id = WorkspaceId::new();
+        state.workspaces.extend([other, same_location]);
+        let sidebar = Rect::new(0., 0., 240., 700.);
+        let theme = Theme::dark();
+        let cards = SidebarCards::new(&state, sidebar, 1., &theme, None);
+        let card = &cards.cards[0];
+        let (bounds, folder) = card.location.as_ref().unwrap();
+        assert_eq!(folder, "frontend/api");
+        assert_eq!(card.rect.height, 80.);
+        let close = crate::layout::sidebar_workspace_close_rect(card.rect, 1.);
+        assert!(close.bottom() < bounds.y && bounds.bottom() <= card.rect.bottom());
+        let other_id = &cards.cards[1].location.as_ref().unwrap().1;
+        let same_location_id = &cards.cards[2].location.as_ref().unwrap().1;
+        assert!(other_id.starts_with('#') && same_location_id.starts_with('#'));
+        assert_ne!(other_id, same_location_id);
+        let compact_sidebar = Rect::new(0., 0., 240., 125.);
+        let compact = SidebarCards::new(&state, compact_sidebar, 1., &theme, None);
+        let card = &compact.cards[0];
+        assert!(card.location.is_none());
+        assert!(
+            card.condensed_title
+                .as_deref()
+                .is_some_and(|title| title.starts_with('#') && title.ends_with(" · API"))
+        );
+    }
+
+    #[test]
+    fn sidebar_observations_and_activity_have_separate_dividers() {
+        let (state, layout) = make_state_with_agent_row();
+        let sidebar = layout.sidebar.unwrap();
+        let theme = Theme::dark();
+        let cards = SidebarCards::new(&state, sidebar, 1., &theme, None);
+        let actions_bottom = cards.list.new_worktree.bottom();
+        let mut quads = Vec::new();
+        collect_sidebar_quads(&mut quads, &state, sidebar, &theme, 1., 1., &cards);
+
+        for (inset, top) in [(0., actions_bottom + 3.), (10., actions_bottom + 45.)] {
+            let divider = [sidebar.x + inset, top, sidebar.width - 2. * inset - 1., 1.];
+            assert!(quads.iter().any(|quad| {
+                quad.rect == divider && quad.color == theme.border_unfocused.to_array()
+            }));
+        }
+
+        let short_sidebar = Rect::new(
+            sidebar.x,
+            sidebar.y,
+            sidebar.width,
+            actions_bottom - sidebar.y + 44.,
+        );
+        let sections = sidebar::SidebarSections::new(
+            state.active_workspace().unwrap(),
+            short_sidebar,
+            actions_bottom,
+            1,
+            1.,
+        );
+        assert_eq!(sections.services_top, None);
+        assert_eq!(sections.recap_top, Some(actions_bottom + 10.));
+        assert_eq!(sections.divider, Some(actions_bottom + 3.));
+        assert_eq!(sections.recap_divider, None);
+
+        let workspace = state.active_workspace().unwrap();
+        let sidebar_with_four_activity_lines = Rect {
+            height: actions_bottom - sidebar.y + 84.,
+            ..sidebar
+        };
+        let sections = sidebar::SidebarSections::new(
+            workspace,
+            sidebar_with_four_activity_lines,
+            actions_bottom,
+            3,
+            1.,
+        );
+        assert_eq!(sections.services_top, None);
+        assert_eq!(sections.recap_top, Some(actions_bottom + 10.));
+    }
+
+    #[test]
+    fn collect_quads_renders_agent_rail_and_close_workspace_modal() {
         let (mut state, layout) = make_state_with_agent_row();
         let theme = Theme::dark();
         let ws_id = state.active_workspace_id.unwrap();
@@ -1475,17 +1503,26 @@ pub(crate) mod tests {
             == [sidebar.x, sidebar.y, sidebar.width, sidebar.height]
             && quad.color == Rgba::from_rgb_u8(0x16, 0x2b, 0x23).to_array()
             && quad.style[1] == 0.0));
-        let header_pill =
-            pane_agent_state_pill_rect(layout.pane(PaneRole::Agent).unwrap(), "Approval", 1.0)
-                .unwrap();
-        assert!(quads.iter().any(|quad| quad.rect
+        let header_status =
+            pane_agent_status_rect(layout.pane(PaneRole::Agent).unwrap(), "Approval", 1.0).unwrap();
+        let mut wrapped = *layout.pane(PaneRole::Agent).unwrap();
+        wrapped.header.width = 120.;
+        wrapped.header.height = 60.;
+        wrapped.action_pill = Some(Rect::new(
+            wrapped.header.x + 42.,
+            wrapped.header.y + 35.,
+            72.,
+            20.,
+        ));
+        let badge = pane_agent_status_rect(&wrapped, "Approval", 1.).unwrap();
+        assert_eq!(badge.right(), wrapped.header.right() - 6.);
+        assert!(!quads.iter().any(|quad| quad.rect
             == [
-                header_pill.x,
-                header_pill.y,
-                header_pill.width,
-                header_pill.height
-            ]
-            && quad.color == theme.status_busy.with_alpha(0.15).to_array()));
+                header_status.x,
+                header_status.y,
+                header_status.width,
+                header_status.height
+            ]));
 
         // Open close modal with worktree + dirty + remove_worktree enabled
         assert!(state.open_close_modal_for_workspace(ws_id));
@@ -1520,41 +1557,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn named_agent_tabs_draw_distinct_marks_and_keep_compact_tabs_clear() {
-        use crate::state::AgentPreset;
-        let (mut state, mut layout) = make_state_with_agent_row();
-        let id = state.focused_pane_id().unwrap();
+    fn terminal_close_focus_has_one_neutral_button_edge() {
+        let (mut state, layout) = make_state_with_agent_row();
+        state
+            .terminal_close_modal
+            .open(state.focused_pane_id().unwrap());
         let theme = Theme::dark();
-        let rect = Rect::new(12., 0., 132., 26.);
-        use crate::layout::TabKind;
-        layout.named_tabs = vec![
-            NamedTab {
-                kind: TabKind::Session(id),
-                label: "Next ›".into(),
-                rect,
-            },
-            NamedTab {
-                kind: TabKind::NextPage(id),
-                label: "Next ›".into(),
-                rect: Rect::new(144., 0., 132., 26.),
-            },
-        ];
-        for (preset, expected) in [
-            (Some(AgentPreset::Claude), -1.),
-            (Some(AgentPreset::Codex), -2.),
-            (Some(AgentPreset::Agy), -3.),
-            (None, -4.),
-        ] {
-            state.panes.get_mut(&id).unwrap().agent_preset = preset;
-            let (quads, _) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
-            let marks: Vec<_> = quads.iter().filter(|quad| quad.style[0] < 0.).collect();
-            assert_eq!(marks.len(), 1);
-            assert_eq!(marks[0].style[0], expected);
-            assert_eq!(marks[0].rect, [22., 5.5, 15., 15.]);
-        }
-        layout.named_tabs[0].rect.width = 60.;
-        let (quads, _) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
-        assert!(quads.iter().all(|quad| quad.style[0] >= 0.));
+        let (_, [cancel, _]) = crate::layout::overlays::confirmation_rects(1200., 800., 1.);
+        let (quads, base) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+        let focused: Vec<_> = quads[base as usize..]
+            .iter()
+            .filter(|quad| quad.color == theme.text_muted.to_array() && quad.style[1] > 0.)
+            .collect();
+        assert_eq!(focused.len(), 1);
+        assert_eq!(
+            focused[0].rect,
+            [cancel.x, cancel.y, cancel.width, cancel.height]
+        );
     }
 
     #[test]
@@ -1675,12 +1694,16 @@ pub(crate) mod tests {
         state
             .settings
             .set_focus(crate::settings::Control::Executable);
+        use crate::settings::Control::{CloseSettings, LaunchAfterSaving};
+        let settings_rect = state.settings.modal_rect(w, h, 1.);
         assert_focus(
             &state,
             state
                 .settings
-                .controls(state.settings.modal_rect(w, h, 1.))
-                .filter(|(c, _)| !c.is_settings_navigation())
+                .controls(settings_rect)
+                .filter(|(c, _)| {
+                    !c.is_settings_navigation() && !matches!(c, CloseSettings | LaunchAfterSaving)
+                })
                 .map(|(c, r)| {
                     let idle = if c.primary() && state.settings.enabled(c) {
                         theme.border_focused.with_alpha(0.42)
@@ -1692,5 +1715,64 @@ pub(crate) mod tests {
                 .collect(),
             0.,
         );
+        let (_, launch) = state
+            .settings
+            .controls(settings_rect)
+            .find(|(control, _)| *control == LaunchAfterSaving)
+            .unwrap();
+        let square = crate::layout::overlays::modal_choice_box(launch, 1.);
+        assert_focus(
+            &state,
+            vec![
+                (
+                    true,
+                    state
+                        .settings
+                        .controls(settings_rect)
+                        .find(|(control, _)| *control == state.settings.focus)
+                        .unwrap()
+                        .1,
+                    theme.border_unfocused,
+                ),
+                (false, square, theme.border_unfocused),
+            ],
+            0.,
+        );
+        state.settings.activate(LaunchAfterSaving);
+        let ring = Rect::new(
+            square.x - 2.,
+            square.y - 2.,
+            square.width + 4.,
+            square.height + 4.,
+        );
+        assert_focus(
+            &state,
+            vec![
+                (true, ring, theme.border_unfocused),
+                (false, square, theme.border_focused),
+            ],
+            0.,
+        );
+        let (_, close) = state
+            .settings
+            .controls(settings_rect)
+            .find(|(control, _)| *control == CloseSettings)
+            .unwrap();
+        for focused in [false, true] {
+            if focused {
+                state.settings.set_focus(CloseSettings);
+            }
+            let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
+            let outlines = quads[base as usize..]
+                .iter()
+                .filter(|q| {
+                    q.rect == [close.x, close.y, close.width, close.height] && q.style[1] > 0.
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(outlines.len(), usize::from(focused));
+            if let Some(outline) = outlines.first() {
+                assert_eq!(outline.color, theme.text_muted.to_array());
+            }
+        }
     }
 }

@@ -61,8 +61,10 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
         last_exit_code: None,
         has_failure_trace: false,
         agent_state: None,
+        tab_activity: None,
         launch_preset: None,
         default_shell_fallback: None,
+        session_name: None,
     };
     for (supported, reported, expected) in [
         (false, None, Some("claude")),
@@ -603,6 +605,63 @@ async fn image_preview_keeps_terminal_input_moving_and_checks_capability_and_rep
             bridge.await.unwrap();
             daemon.abort();
         }).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn saved_non_runner_launch_negotiates_reviewed_assignment_or_legacy_spawn() {
+    use daedalus_proto::actions_v2::ActionRequest;
+
+    for advertised in [true, false] {
+        let (client, server) = ipc_pair().await;
+        let (task, mut seen, _) = fake_daemon(server, pong(false));
+        let sink: Arc<dyn UiEventSink> = Arc::new(super::test_support::NoopSink);
+        let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+        if advertised {
+            conn.capabilities.action_v2_ids = vec!["setup.launch_assignment".into()];
+        }
+        let workspace_id = WorkspaceId::new();
+        let entry = Assignment {
+            role: PaneRole::Service,
+            ..assignment("Named service")
+        };
+        let result = tokio::time::timeout(
+            WAIT,
+            setup::launch_assignment(
+                &conn,
+                &sink,
+                workspace_id,
+                entry.clone(),
+                AssignmentLaunch::ReviewedAssignment,
+                (80, 24),
+                0,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        let request = seen.try_recv().unwrap();
+        if advertised {
+            let ClientMessage::ExecuteActionV2(call) = request else {
+                panic!("expected a typed saved-assignment launch");
+            };
+            assert!(call.request_id.is_some());
+            assert_eq!(
+                call.request,
+                ActionRequest::LaunchAssignment {
+                    workspace_id,
+                    expected: entry,
+                    cols: 80,
+                    rows: 24,
+                }
+            );
+        } else {
+            assert!(matches!(request, ClientMessage::SpawnPane {
+                workspace_id: target, role: PaneRole::Service, command: Some(argv), cols: 80, rows: 24, ..
+            } if target == workspace_id && argv == entry.argv));
+        }
+        assert!(seen.try_recv().is_err());
+        task.abort();
     }
 }
 

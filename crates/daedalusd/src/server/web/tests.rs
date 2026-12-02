@@ -561,6 +561,13 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ("/workbench-icons/sun.svg", "image/svg+xml", "<svg"),
         ("/workbench-icons/moon.svg", "image/svg+xml", "<svg"),
         ("/workbench-icons/settings.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/agent-claude.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/agent-codex.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/agent-agy.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/agent-shell.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/warning.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/output.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/forward.svg", "image/svg+xml", "<svg"),
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
         (

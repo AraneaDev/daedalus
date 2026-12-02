@@ -1,15 +1,19 @@
-use super::{bounds, editable_field, named};
-use accesskit::{Action as AccessAction, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
+use super::{bounds, editable_field, editable_multiline_field, named};
+use accesskit::{
+    Action as AccessAction, ActionData, ActionRequest, Live, Node, NodeId, Role, TreeId,
+};
 use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
     agent_board::{self, Action, Appearance, EditorKind, Item, PlanAction},
     layout::{WorkspaceControl, WorkspaceLayout},
-    state::AppState,
+    state::{AppState, ConnectionState},
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const BOARD: NodeId = NodeId(28);
 const TOGGLE: NodeId = NodeId(29);
+const EDITOR_FEEDBACK: NodeId = NodeId(32);
+const OUTCOME_GROUP: NodeId = NodeId(33);
 
 fn item_id(
     workspace: WorkspaceId,
@@ -53,7 +57,12 @@ pub(super) fn append(
     if let Some(board) = &layout.agent_board {
         let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
+        let mut next_editor_run = 1u64 << 63;
+        let mut outcome_group = None;
         for (index, item) in board.items.iter().enumerate() {
+            if item.appearance == Appearance::EditorFeedback {
+                continue;
+            }
             let id = item_id(workspace, board.editor_session, index, item);
             if let Some(Action::Field(field, session)) = &item.action
                 && let Some(editor) = state
@@ -63,12 +72,26 @@ pub(super) fn append(
                     .filter(|editor| editor.session == *session)
             {
                 let value = editor.value(*field);
-                let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
-                let mut child =
-                    editable_field(field.label(), value, run, value.len()..value.len(), nodes);
-                if *field == agent_board::Field::Artifacts {
-                    child.clear_required();
-                }
+                let end = value.len()..value.len();
+                let mut child = if field.is_multiline() {
+                    let mut field_node = editable_multiline_field(
+                        field.label(),
+                        value,
+                        end,
+                        &mut next_editor_run,
+                        nodes,
+                    );
+                    if *field != agent_board::Field::Artifacts {
+                        field_node.set_required();
+                    }
+                    field_node.set_description(
+                        "Shift+Enter adds a line. Page Up and Page Down show more lines.",
+                    );
+                    field_node
+                } else {
+                    let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
+                    editable_field(field.label(), value, run, end, nodes)
+                };
                 child.set_bounds(bounds(item.rect));
                 child.add_action(AccessAction::Focus);
                 if item.action == state.agent_board.focused {
@@ -78,10 +101,16 @@ pub(super) fn append(
                 nodes.push((id, child));
                 continue;
             }
+            let is_outcome = matches!(item.action, Some(Action::SetOutcome(_)));
             let mut child = named(
-                if item.action.is_some() {
+                if is_outcome {
+                    Role::RadioButton
+                } else if item.action.is_some() {
                     Role::Button
-                } else if matches!(item.appearance, Appearance::Title | Appearance::Section) {
+                } else if matches!(
+                    item.appearance,
+                    Appearance::Title | Appearance::EditorTitle | Appearance::Section
+                ) {
                     Role::Heading
                 } else {
                     Role::Label
@@ -90,16 +119,25 @@ pub(super) fn append(
             );
             child.set_bounds(bounds(item.rect));
             if let Some(action) = &item.action {
-                child.add_action(AccessAction::Click);
-                if matches!(
-                    action,
-                    Action::Plan(
-                        PlanAction::SelectLead(..)
-                            | PlanAction::ToggleTeammate(..)
-                            | PlanAction::SelectAssignee(..)
-                            | PlanAction::ConfirmStopped(..)
+                if *action == Action::CheckBoard
+                    && (!state.agent_board.can_refresh_board()
+                        || state.connection != ConnectionState::Connected)
+                {
+                    child.set_disabled();
+                } else {
+                    child.add_action(AccessAction::Click);
+                }
+                if is_outcome
+                    || matches!(
+                        action,
+                        Action::Plan(
+                            PlanAction::SelectLead(..)
+                                | PlanAction::ToggleTeammate(..)
+                                | PlanAction::SelectAssignee(..)
+                                | PlanAction::ConfirmStopped(..)
+                        )
                     )
-                ) {
+                {
                     child.set_toggled((item.appearance == Appearance::Selected).into());
                 } else {
                     child.set_selected(matches!(
@@ -109,6 +147,16 @@ pub(super) fn append(
                 }
                 child.add_action(AccessAction::Focus);
                 match action {
+                    Action::ParticipantPicker(field, session) => {
+                        if let Some(editor) = state
+                            .agent_board
+                            .editor
+                            .as_ref()
+                            .filter(|editor| editor.session == *session)
+                        {
+                            child.set_expanded(editor.open_participant_picker == Some(*field));
+                        }
+                    }
                     Action::Lead(name)
                     | Action::Inbox(name)
                     | Action::Edit(EditorKind::Reconnect(name))
@@ -125,8 +173,32 @@ pub(super) fn append(
                     focus = Some(id);
                 }
             }
-            node.push_child(id);
+            if is_outcome {
+                let group = outcome_group.get_or_insert_with(|| {
+                    node.push_child(OUTCOME_GROUP);
+                    named(Role::RadioGroup, "Outcome")
+                });
+                group.push_child(id);
+            } else {
+                node.push_child(id);
+            }
             nodes.push((id, child));
+        }
+        if let Some(group) = outcome_group {
+            nodes.push((OUTCOME_GROUP, group));
+        }
+        if state.agent_board.workspace == Some(workspace)
+            && board.editor_session.is_some()
+            && let Some((message, failed)) = state.agent_board.editor_feedback()
+        {
+            let mut feedback = named(if failed { Role::Alert } else { Role::Status }, message);
+            feedback.set_live(if failed {
+                Live::Assertive
+            } else {
+                Live::Polite
+            });
+            node.push_child(EDITOR_FEEDBACK);
+            nodes.push((EDITOR_FEEDBACK, feedback));
         }
         root.push_child(BOARD);
         nodes.push((BOARD, node));
@@ -168,7 +240,7 @@ pub(super) fn action(
             AccessAction::SetValue,
             Some(ActionData::Value(text)),
         ) => {
-            let text = daedalus_ui::input::filter_modal_text(text, true).unwrap_or_default();
+            let text = field.filter_input(text).unwrap_or_default();
             Some(Action::SetField(*field, *session, text))
         }
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),

@@ -304,7 +304,9 @@ mod tests {
             cwd: None,
             last_exit_code: None,
             has_failure_trace: false,
+            tab_activity: None,
             launch_preset: None,
+            session_name: None,
             default_shell_fallback: None,
             agent_state: None,
         };

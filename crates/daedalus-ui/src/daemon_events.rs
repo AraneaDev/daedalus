@@ -2,7 +2,7 @@ use super::{DaedalusApp, play_notification_ping};
 use daedalus_proto::{PaneId, PaneRole, ServerEvent, WorkspaceId, WorkspaceInfo};
 use daedalus_ui::{
     bridge::{PaneSelection, UiCommand, UiEvent},
-    state::ConnectionState,
+    state::{ConnectionState, WorkspaceImageTab},
 };
 
 mod snapshot_recovery;
@@ -38,6 +38,8 @@ impl DaedalusApp {
         self.state.persistence_health = None;
         let board = &mut self.state.agent_board;
         board.deferred = None;
+        board.refresh_queued = false;
+        board.activity_refresh_pending = false;
         if board.confirmed
             && let (Some(workspace), Some(ticket)) = (board.workspace, board.pending)
         {
@@ -69,6 +71,8 @@ impl DaedalusApp {
         board.refresh_at = None;
         board.plans.disconnected();
         self.state.pending_image_preview = None;
+        self.state.pending_widget_action = None;
+        self.state.toast_widget_level = None;
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
@@ -77,6 +81,10 @@ impl DaedalusApp {
         self.widget_refresh_at = None;
         self.setup_disconnected();
         self.workspace_settings_disconnected();
+        self.state.settings.interrupt_workspace_settings_save();
+        self.state
+            .settings
+            .interrupt_status_update(self.state.active_workspace_id);
         self.pane_widget_save_disconnected();
         if self.state.settings.custom.interrupt_previews() && self.state.settings.open {
             self.state.settings.error =
@@ -85,6 +93,10 @@ impl DaedalusApp {
         if self.state.settings.custom.interrupt_template_import() && self.state.settings.open {
             self.state.settings.error =
                 Some("Connection lost. Check the template library before trying again.".into());
+        }
+        if self.state.settings.custom.cancel_widget_save(None) && self.state.settings.open {
+            self.state.settings.error =
+                Some("Connection lost before the widget save was confirmed.".into());
         }
         self.history.connection(false);
         self.action_feed.connection(false);
@@ -113,6 +125,8 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_daemon_event(&mut self, event: UiEvent) {
+        let refresh_status_targets =
+            !matches!(&event, UiEvent::ServerEvent(ServerEvent::GridDelta(_)));
         let previous_workspace = self.state.active_workspace_id;
         let search_generation = self.state.search.as_ref().map(|search| search.generation);
         self.state
@@ -187,12 +201,26 @@ impl DaedalusApp {
                 token,
                 result,
             } => {
-                if self.state.pending_image_preview == Some((pane_id, token)) {
-                    self.state.pending_image_preview = None;
-                    if self.state.focused_pane_id() == Some(pane_id) {
+                if self
+                    .state
+                    .pending_image_preview
+                    .as_ref()
+                    .is_some_and(|(pane, request, _)| (*pane, *request) == (pane_id, token))
+                {
+                    let (_, _, path) = self.state.pending_image_preview.take().unwrap();
+                    if self.state.focused_pane_id() == Some(pane_id)
+                        && let Some(workspace) = self.state.active_workspace_id
+                    {
                         match result {
                             Ok(image) if image.valid() => {
-                                self.state.image_preview = Some((pane_id, image));
+                                self.state.close_search();
+                                self.state.image_preview = Some(WorkspaceImageTab {
+                                    id: token,
+                                    workspace,
+                                    path,
+                                    image,
+                                    selected: true,
+                                });
                             }
                             Ok(_) => self.show_toast("Invalid preview received.", true),
                             Err(error) => self.show_toast(error, true),
@@ -298,6 +326,13 @@ impl DaedalusApp {
                 result,
             } => {
                 self.workspace_settings_saved(workspace_id, request_id, result);
+            }
+            UiEvent::SettingsPresetsLaunched {
+                workspace_id,
+                request_id,
+                result,
+            } => {
+                self.workspace_presets_launched(workspace_id, request_id, result);
             }
             UiEvent::RunnerFailureTrace {
                 pane_id,
@@ -533,12 +568,14 @@ impl DaedalusApp {
         }
         self.state.recap.select(self.state.active_workspace_id);
         if previous_workspace != self.state.active_workspace_id {
+            self.cancel_divider_drag();
+            self.prepare_active_workbench_layout();
             self.sync_bridge_workspace();
             self.state.focused_divider = None;
             self.reveal_active_workspace();
         }
-        if self.state.settings.open {
-            self.sync_diagnostic_agent();
+        if self.state.settings.open && refresh_status_targets {
+            self.sync_status_targets();
         }
         self.pointer.retire_selection_gestures(&self.state);
         self.flush_due_resizes(false);

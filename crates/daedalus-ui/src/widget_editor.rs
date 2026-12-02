@@ -10,6 +10,7 @@ mod fields;
 mod import_review;
 
 pub(crate) use draft::AppearanceInputError;
+use draft::PendingWidgetSave;
 pub use draft::WidgetDraft;
 use import_review::ImportReview;
 
@@ -40,6 +41,7 @@ pub struct WidgetEditor {
     pub(crate) detail_action_page: usize,
     pub advanced: bool,
     pub definition_json: String,
+    pub(crate) definition_json_baseline: String,
     pub path: String,
     pub new_root: String,
     pub creation: Option<daedalus_proto::workbench::WorkspaceCreationPreview>,
@@ -48,6 +50,12 @@ pub struct WidgetEditor {
     widget_test: Option<(uuid::Uuid, String, WidgetDefinition)>,
     detail_session: Option<uuid::Uuid>,
     import_review: ImportReview,
+}
+
+pub enum WidgetSaveOutcome {
+    Closed(Option<usize>),
+    Retained,
+    Changed,
 }
 
 impl WidgetEditor {
@@ -348,15 +356,151 @@ impl WidgetEditor {
         self.state = Some(snapshot);
     }
 
-    pub fn draft_matches_saved_widget(&self) -> bool {
+    pub fn is_saving_widget(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.pending_save.is_some())
+    }
+
+    pub(crate) fn start_widget_save(&mut self, request: &ClientMessage) -> Option<uuid::Uuid> {
+        let ClientMessage::UpdateWorkbench { document, .. } = request else {
+            return None;
+        };
+        let draft = self.draft.as_mut()?;
+        if draft.pending_save.is_some() {
+            return None;
+        }
+        let widget = document
+            .widgets
+            .iter()
+            .find(|widget| widget.id == draft.widget.id)?;
+        let token = uuid::Uuid::new_v4();
+        draft.newer_edits_retained = false;
+        draft.pending_save = Some(PendingWidgetSave {
+            token,
+            widget: widget.clone(),
+            definition: document.widget_definition(widget).cloned(),
+        });
+        Some(token)
+    }
+
+    pub fn cancel_widget_save(&mut self, token: Option<uuid::Uuid>) -> bool {
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        if draft
+            .pending_save
+            .as_ref()
+            .is_some_and(|pending| token.is_none_or(|token| pending.token == token))
+        {
+            draft.pending_save = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn finish_widget_save(
+        &mut self,
+        token: uuid::Uuid,
+        accepted: &WorkbenchState,
+    ) -> Option<WidgetSaveOutcome> {
+        let draft = self.draft.as_mut()?;
+        if draft.pending_save.as_ref()?.token != token {
+            return None;
+        }
+        let pending = draft.pending_save.take()?;
+        let matches = |document: &WorkspaceDocument| {
+            document.widgets.contains(&pending.widget)
+                && document.widget_definition(&pending.widget) == pending.definition.as_ref()
+        };
+        let Some(current) = self
+            .state
+            .as_ref()
+            .filter(|state| state.revision >= accepted.revision)
+        else {
+            return Some(WidgetSaveOutcome::Changed);
+        };
+        if !matches(&accepted.document) || !matches(&current.document) {
+            return Some(WidgetSaveOutcome::Changed);
+        }
+        draft.revision = current.revision;
+        draft.existing = true;
+        let has_raw_edits = self.advanced && self.definition_json != self.definition_json_baseline;
+        let has_newer_edits = has_raw_edits
+            || draft.build_for_document(&current.document).as_ref() != Ok(&pending.widget);
+        draft.widget.definition = pending.widget.definition;
+        self.selection = WidgetSelection::Selected(draft.widget.id.clone());
+        if has_newer_edits {
+            draft.newer_edits_retained = true;
+            Some(WidgetSaveOutcome::Retained)
+        } else {
+            self.draft = None;
+            self.advanced = false;
+            self.clear_preview();
+            Some(WidgetSaveOutcome::Closed(self.selected_index()))
+        }
+    }
+
+    pub(crate) fn widget_draft_conflicted(&self) -> bool {
         self.draft
             .as_ref()
             .zip(self.state.as_ref())
             .is_some_and(|(draft, state)| {
-                draft
-                    .build_for_document(&state.document)
-                    .is_ok_and(|widget| state.document.widgets.contains(&widget))
+                draft.pending_save.is_none() && draft.revision != state.revision
             })
+    }
+
+    pub(crate) fn saved_widget_for_draft(&self) -> Option<&WidgetInstance> {
+        let id = &self.draft.as_ref()?.widget.id;
+        self.state
+            .as_ref()?
+            .document
+            .widgets
+            .iter()
+            .find(|widget| &widget.id == id)
+    }
+
+    // True means the saved definition replaced the draft. A deleted widget keeps its draft.
+    pub(crate) fn reload_widget_draft(&mut self) -> Option<bool> {
+        if !self.widget_draft_conflicted() {
+            return None;
+        }
+        let state = self.state.as_ref()?;
+        let restored = if let Some(widget) = self.saved_widget_for_draft() {
+            let definition = state
+                .document
+                .widget_definition(widget)
+                .cloned()
+                .unwrap_or_default();
+            self.draft = Some(WidgetDraft::new(
+                state.revision,
+                widget.clone(),
+                definition,
+                true,
+            ));
+            self.advanced = false;
+            self.definition_json.clear();
+            self.definition_json_baseline.clear();
+            true
+        } else {
+            let draft = self.draft.as_mut()?;
+            draft.revision = state.revision;
+            draft.existing = false;
+            if draft.template.is_none()
+                && draft.widget.template.as_ref().is_some_and(|id| {
+                    !state
+                        .document
+                        .templates
+                        .iter()
+                        .any(|template| &template.id == id)
+                })
+            {
+                draft.widget.template = None;
+            }
+            false
+        };
+        self.clear_preview();
+        Some(restored)
     }
 
     pub fn save(&self, id: WorkspaceId) -> Result<ClientMessage, String> {
@@ -366,7 +510,7 @@ impl WidgetEditor {
             .as_ref()
             .ok_or("Workspace settings are still loading")?;
         if state.revision != draft.revision {
-            return Err("The workspace changed while editing. Reopen this widget to review its current settings.".into());
+            return Err("The workspace changed while editing. Review the current widget definition before saving.".into());
         }
         let widget = draft.build_for_document(&state.document)?;
         self.update(id, |document| {

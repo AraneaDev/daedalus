@@ -2,8 +2,25 @@ use super::{
     AppState, CHROME_FONT_SIZE_LOGICAL, CHROME_SUB_FONT_SIZE_LOGICAL, ChromeLineSpec, Rect,
     TextRenderer, Theme,
 };
+use crate::layout::overlays::modal_choice_box;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::settings::{Control, OutputRow};
+
+fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
+    Some(match control {
+        Control::WorkspacePage => WorkbenchIcon::Folder,
+        Control::PreferencesPage => WorkbenchIcon::Settings,
+        Control::AssignmentsPage => WorkbenchIcon::Launch,
+        Control::WidgetsPage => WorkbenchIcon::Split,
+        Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
+        Control::DiagnosticsPage => WorkbenchIcon::Activity,
+        Control::AgentDispatch => WorkbenchIcon::Board,
+        Control::CustomEditorDefinition => WorkbenchIcon::Output,
+        Control::CustomAppearance => WorkbenchIcon::Sun,
+        Control::CustomAdvanced => WorkbenchIcon::Settings,
+        _ => return None,
+    })
+}
 
 impl TextRenderer {
     pub(super) fn build_settings_items(&mut self, state: &AppState, theme: &Theme, w: f32, h: f32) {
@@ -12,7 +29,13 @@ impl TextRenderer {
         let dialog = &state.settings;
         let layout = dialog.layout(modal, dpi);
         let scale = layout.unit;
+        let assignments = dialog.is_assignments_page();
+        let assignment_caption_width = 136. * scale;
+        let status_caption_width = (124. * scale).min(layout.section.width * 0.44);
+        let preference_caption_width = (236. * scale).min(layout.section.width * 0.64);
         let widget_editor = dialog.widget_editor_page().is_some();
+        let runner_output = dialog.is_runner_output();
+        let output = dialog.is_standalone_output();
         let title = if widget_editor {
             Rect {
                 x: layout.title.x - 16. * scale,
@@ -23,22 +46,23 @@ impl TextRenderer {
             layout.title
         };
         let title_icon = Rect::new(title.x + 11.0 * scale, title.y, 14.0 * scale, title.height);
-        if !dialog.is_standalone_output() {
-            self.modal_icon(
-                WorkbenchIcon::Settings,
-                title_icon,
-                14.0 * scale,
-                theme.text_primary,
-            );
-        }
-        let title_indent = if dialog.is_standalone_output() {
-            0.
+        let icon = if runner_output {
+            WorkbenchIcon::Warning
+        } else if output {
+            WorkbenchIcon::Output
         } else {
-            21. * scale
+            WorkbenchIcon::Settings
+        };
+        self.modal_icon(icon, title_icon, 14.0 * scale, theme.text_primary);
+        let title_indent = 21. * scale;
+        let title_end = if (output && !runner_output) || dialog.has_header_close() {
+            32. * scale
+        } else {
+            0.
         };
         let glyph_width =
             self.cell_w * (CHROME_FONT_SIZE_LOGICAL * scale) / (self.font_size_logical * dpi);
-        let mut line = |text: &str, rect: Rect, size: f32, color, bold, centered| {
+        let mut line = |text: &str, rect: Rect, size: f32, color, monospace, centered| {
             let inset = 11.0 * scale;
             let spec = ChromeLineSpec {
                 text,
@@ -49,9 +73,15 @@ impl TextRenderer {
                 font_size_logical: size * scale / dpi,
                 line_height_logical: size * 1.4 * scale / dpi,
                 color,
-                bold,
+                bold: false,
             };
-            if centered {
+            if monospace {
+                if let Some(item) =
+                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
+                {
+                    self.modal_items.push(item);
+                }
+            } else if centered {
                 self.push_modal_button(spec);
             } else {
                 self.push_modal_line(spec);
@@ -61,7 +91,7 @@ impl TextRenderer {
             dialog.dialog_title(),
             Rect {
                 x: title.x + title_indent,
-                width: (title.width - title_indent).max(0.0),
+                width: (title.width - title_indent - title_end).max(0.0),
                 ..title
             },
             super::MODAL_TITLE_FONT_SIZE_LOGICAL,
@@ -74,16 +104,47 @@ impl TextRenderer {
         let count_width = if position.is_empty() {
             0.
         } else {
-            (105.0 * scale).min(section.width * 0.30)
+            let (width, fraction) = if dialog.is_assignments_page() {
+                (120.0, 0.45)
+            } else {
+                (105.0, 0.30)
+            };
+            (width * scale).min(section.width * fraction)
+        };
+        let status_level = dialog.widget_output_level();
+        let section_icon = if output {
+            None
+        } else if widget_editor {
+            dialog.widget_editor_page().and_then(navigation_icon)
+        } else if dialog.custom.sharing {
+            Some(WorkbenchIcon::Sharing)
+        } else {
+            navigation_icon(dialog.page_control())
+        };
+        let status_inset = if status_level.is_some() {
+            13. * scale
+        } else if section_icon.is_some() {
+            21. * scale
+        } else {
+            0.
         };
         line(
             &dialog.heading(),
             Rect {
-                width: section.width - count_width,
+                x: section.x + status_inset,
+                width: section.width - count_width - status_inset,
                 ..section
             },
-            super::MODAL_TITLE_FONT_SIZE_LOGICAL,
-            theme.text_primary,
+            if status_level.is_some() {
+                13.
+            } else {
+                super::MODAL_TITLE_FONT_SIZE_LOGICAL
+            },
+            match status_level {
+                Some(daedalus_proto::StatusLevel::Error) => theme.status_err,
+                Some(_) => theme.text_muted,
+                None => theme.text_primary,
+            },
             false,
             false,
         );
@@ -102,9 +163,28 @@ impl TextRenderer {
             );
         }
         let line_height = layout.guidance.height * 0.5;
+        let diagnostic_hint = dialog
+            .is_diagnostics_page()
+            .then(|| {
+                state
+                    .hovered_diagnostic_action
+                    .or(Some(dialog.focus))
+                    .filter(|control| {
+                        matches!(
+                            control,
+                            Control::DiagnosticRefresh | Control::DiagnosticCopy
+                        )
+                    })
+                    .map(|control| dialog.label(control))
+            })
+            .flatten();
         for (index, message) in dialog.guidance().into_iter().enumerate() {
             line(
-                message,
+                if index == 0 {
+                    diagnostic_hint.as_deref().unwrap_or(message)
+                } else {
+                    message
+                },
                 Rect {
                     y: layout.guidance.y + index as f32 * line_height,
                     height: line_height,
@@ -115,6 +195,18 @@ impl TextRenderer {
                 false,
                 false,
             );
+        }
+        for group in &layout.pane_widget_groups {
+            if let Some(heading) = group.heading {
+                line(
+                    group.group.label(),
+                    heading,
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    theme.text_muted,
+                    false,
+                    false,
+                );
+            }
         }
         if let Some(sample) = layout
             .preview
@@ -153,7 +245,66 @@ impl TextRenderer {
                 !widget.shows_status_light(),
             );
         }
+        let mut output_actions = Vec::new();
+        let mut navigation_icons = Vec::new();
+        let mut compact_navigation_labels = Vec::new();
+        let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
+            let stacked_caption = layout
+                .field_captions
+                .iter()
+                .find_map(|&(control, rect)| (c == control).then_some(rect));
+            let pane_widget_caption_width = (120. * scale).min(r.width * 0.60);
+            if c == Control::CloseSettings {
+                output_actions.push((c, r, WorkbenchIcon::Close));
+                continue;
+            }
+            if let Some(checked) = dialog.checkbox_checked(c) {
+                let square = modal_choice_box(r, scale);
+                if checked {
+                    line(
+                        "✓",
+                        Rect::new(
+                            square.x - 11. * scale,
+                            square.y,
+                            square.width + 22. * scale,
+                            square.height,
+                        ),
+                        12.,
+                        theme.bg_pane,
+                        false,
+                        true,
+                    );
+                }
+                let inset = square.width - 3. * scale;
+                let color = if dialog.enabled(c) {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                };
+                line(
+                    &dialog.label(c),
+                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
+                    CHROME_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if output {
+                let icon = match c {
+                    Control::Cancel => Some(WorkbenchIcon::Close),
+                    Control::ForwardOutput => Some(WorkbenchIcon::Forward),
+                    Control::CustomDetailPrev => Some(WorkbenchIcon::ChevronLeft),
+                    Control::CustomDetailNext => Some(WorkbenchIcon::ChevronRight),
+                    _ => None,
+                };
+                if let Some(icon) = icon {
+                    output_actions.push((c, r, icon));
+                    continue;
+                }
+            }
             if let Control::CustomDetail(index) = c
                 && let Some(row) = dialog.output_row(index)
             {
@@ -186,73 +337,131 @@ impl TextRenderer {
                         r,
                         CHROME_FONT_SIZE_LOGICAL,
                         theme.text_primary,
-                        true,
-                        false,
-                    ),
-                    OutputRow::Code(text) => line(
-                        text,
-                        r,
-                        CHROME_SUB_FONT_SIZE_LOGICAL,
-                        theme.text_primary,
                         false,
                         false,
                     ),
+                    OutputRow::Code(text) => line(text, r, 13., theme.text_primary, true, false),
                 }
+                continue;
+            }
+            let heading = dialog
+                .diagnostic_section(c)
+                .map(|section| {
+                    use crate::settings::DiagnosticSection::*;
+                    let icon = match section {
+                        Workspace => WorkbenchIcon::Folder,
+                        DaemonSession => WorkbenchIcon::Activity,
+                        RecentActivity | CachedActivity => WorkbenchIcon::History,
+                    };
+                    (section.title(), icon)
+                })
+                .or_else(|| {
+                    let icon = match c {
+                        Control::StatusExternalHeading => WorkbenchIcon::Activity,
+                        Control::StatusAgentHeading => WorkbenchIcon::TerminalActions,
+                        Control::StatusSourcesHeading => WorkbenchIcon::History,
+                        _ => return None,
+                    };
+                    Some((c.status_heading()?, icon))
+                });
+            if let Some((title, icon)) = heading {
+                let indent = 21. * scale;
+                navigation_icons.push((
+                    icon,
+                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                    theme.text_muted,
+                ));
+                line(
+                    title,
+                    Rect::new(r.x + indent, r.y, r.width - indent, r.height),
+                    CHROME_FONT_SIZE_LOGICAL,
+                    theme.text_primary,
+                    false,
+                    false,
+                );
                 continue;
             }
             let selected = dialog.page_selected(c);
-            if c.is_settings_navigation() {
-                let in_rail = layout.rail.is_some();
-                let dispatch = in_rail && c == crate::settings::Control::AgentDispatch;
-                let label_rect = if dispatch {
-                    Rect {
-                        width: r.width - 24. * scale,
-                        ..r
-                    }
+            if let Some(icon) = navigation_icon(c) {
+                let indent = 21. * scale;
+                let color = if !dialog.enabled(c) {
+                    theme.text_muted
+                } else if selected {
+                    theme.border_focused
                 } else {
-                    r
+                    theme.text_primary
                 };
+                navigation_icons.push((
+                    icon,
+                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                    color,
+                ));
+                if layout.rail.is_none() && c.is_settings_navigation() {
+                    compact_navigation_labels.push((dialog.label(c), r, color));
+                    continue;
+                }
                 line(
                     &dialog.label(c),
-                    label_rect,
+                    Rect::new(r.x + indent, r.y, r.width - indent, r.height),
                     CHROME_FONT_SIZE_LOGICAL,
-                    if !dialog.enabled(c) {
-                        theme.text_muted
-                    } else if dialog.page_selected(c) {
-                        theme.border_focused
-                    } else {
-                        theme.text_primary
-                    },
+                    color,
                     false,
-                    !in_rail,
+                    false,
                 );
-                if dispatch {
-                    line(
-                        "›",
-                        Rect {
-                            x: label_rect.right(),
-                            width: 24. * scale,
-                            ..r
-                        },
-                        CHROME_FONT_SIZE_LOGICAL,
-                        theme.text_muted,
-                        false,
-                        true,
-                    );
-                }
                 continue;
             }
 
-            if let Some(caption) = c
-                .field_label()
-                .or_else(|| (c == crate::settings::Control::Role).then(|| "Pane".to_owned()))
-            {
-                let caption_width = if dialog.is_custom_page() {
+            if let Some(caption) = c.field_label() {
+                if c == Control::CustomDefinition {
+                    let caption_height = crate::settings::DEFINITION_CAPTION_HEIGHT * scale;
+                    line(
+                        &caption,
+                        Rect::new(r.x, r.y, r.width, caption_height),
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        false,
+                    );
+                    let columns = ((r.width - 22. * scale) / glyph_width).max(1.) as usize;
+                    for (index, text) in dialog
+                        .multiline_display_lines(c, columns, r.height / scale)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        line(
+                            &text,
+                            Rect::new(
+                                r.x,
+                                r.y + caption_height
+                                    + index as f32 * crate::settings::ARGUMENT_LINE_HEIGHT * scale,
+                                r.width,
+                                crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
+                            ),
+                            CHROME_FONT_SIZE_LOGICAL,
+                            theme.text_primary,
+                            true,
+                            false,
+                        );
+                    }
+                    continue;
+                }
+                let caption_width = if stacked_caption.is_some() {
+                    0.
+                } else if assignments {
+                    assignment_caption_width
+                } else if dialog.is_workspace_page() {
+                    (182. * scale).min(r.width * 0.53)
+                } else if dialog.is_preferences_page() {
+                    preference_caption_width
+                } else if dialog.is_pane_widgets_page() {
+                    pane_widget_caption_width
+                } else if dialog.is_status_page() {
+                    status_caption_width
+                } else if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
-                    // The standalone import path and JSON field carry longer descriptions.
+                    // The standalone import path carries a longer description.
                     let width = match c {
-                        crate::settings::Control::CustomRoot
-                        | crate::settings::Control::CustomDefinition => {
+                        crate::settings::Control::CustomRoot => {
                             caption.chars().count() as f32 * 8.0 + 24.0
                         }
                         _ => 160.0,
@@ -263,13 +472,53 @@ impl TextRenderer {
                 };
                 let value = Rect::new(r.x + caption_width, r.y, r.width - caption_width, r.height);
                 let columns = ((value.width - 22.0 * scale) / glyph_width).max(1.0) as usize;
+                if matches!(c, Control::Argument(_)) {
+                    line(
+                        &caption,
+                        stacked_caption.unwrap_or(Rect::new(
+                            r.x,
+                            r.y,
+                            caption_width,
+                            crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
+                        )),
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        false,
+                    );
+                    for (index, text) in dialog
+                        .multiline_display_lines(c, columns, r.height / scale)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        line(
+                            &text,
+                            Rect::new(
+                                value.x,
+                                r.y + index as f32 * crate::settings::ARGUMENT_LINE_HEIGHT * scale,
+                                value.width,
+                                crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
+                            ),
+                            CHROME_FONT_SIZE_LOGICAL,
+                            theme.text_primary,
+                            false,
+                            false,
+                        );
+                    }
+                    continue;
+                }
                 let display = dialog.visible_label(c, columns + caption.len() + 3);
                 let value_text = display
                     .strip_prefix(&format!("{caption}   "))
                     .unwrap_or(&display);
+                let visible_caption = match c {
+                    Control::CustomPaneWidgetPreset(_) => "Custom preset",
+                    Control::ServiceLabel | Control::RunnerLabel => "Label",
+                    _ => &caption,
+                };
                 line(
-                    &caption,
-                    Rect::new(r.x, r.y, caption_width, r.height),
+                    visible_caption,
+                    stacked_caption.unwrap_or(Rect::new(r.x, r.y, caption_width, r.height)),
                     CHROME_SUB_FONT_SIZE_LOGICAL,
                     theme.text_muted,
                     false,
@@ -305,7 +554,7 @@ impl TextRenderer {
             ) && r.width < 170. * scale
                 && label.starts_with("Remove ")
             {
-                // The adjacent preset identifies the role on narrow layouts.
+                // The controls above identify the role on narrow layouts.
                 // AccessKit still exposes the full label.
                 label = "Remove".into();
             }
@@ -320,6 +569,226 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
+            if matches!(c, Control::ChooseStatusAgent(_))
+                && let Some((name, suffix)) = label.rsplit_once(" · ")
+            {
+                // Keep the pane ID visible even when the Agent name is shortened.
+                let columns = ((r.width - 44. * scale) / glyph_width).floor().max(1.) as usize;
+                label = super::label_with_trailing_detail(name, suffix, columns);
+            }
+            let picker = dialog.picker_expanded(c);
+            if let Some(expanded) = picker {
+                let icon = if expanded {
+                    WorkbenchIcon::ChevronUp
+                } else {
+                    WorkbenchIcon::ChevronDown
+                };
+                navigation_icons.push((
+                    icon,
+                    Rect::new(r.right() - 24. * scale, r.y, 14. * scale, r.height),
+                    theme.text_muted,
+                ));
+            }
+            let pane_caption = match c {
+                Control::PaneWidgetVisibility(_) => Some("Enabled"),
+                Control::ServicePreset | Control::RunnerPreset => Some("Preset"),
+                Control::RunnerDuration => Some("Show duration"),
+                Control::RunnerWarnings => Some("Show warnings"),
+                _ => None,
+            };
+            let aligned_assignment =
+                assignments && matches!(c, Control::Role | Control::ExecutablePreset);
+            let aligned_status = matches!(
+                c,
+                Control::StatusLevelChoice | Control::StatusAgentPane | Control::AgentStateChoice
+            );
+            let aligned_preferences =
+                matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
+            let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
+            if (pane_caption.is_some()
+                || aligned_assignment
+                || aligned_status
+                || aligned_preferences)
+                && let Some((caption, value)) = label.split_once(" · ")
+            {
+                let caption_width = if stacked_caption.is_some() {
+                    0.
+                } else if aligned_assignment {
+                    assignment_caption_width
+                } else if aligned_status {
+                    status_caption_width
+                } else if aligned_preferences {
+                    preference_caption_width
+                } else {
+                    pane_widget_caption_width
+                };
+                let value_width = r.width - caption_width - arrow_space;
+                let value = if pane_caption.is_some()
+                    && value_width < 112. * scale
+                    && value == "Project default"
+                {
+                    "Default"
+                } else {
+                    value
+                };
+                line(
+                    pane_caption.unwrap_or(caption),
+                    stacked_caption.unwrap_or(Rect {
+                        width: caption_width,
+                        ..r
+                    }),
+                    CHROME_SUB_FONT_SIZE_LOGICAL,
+                    theme.text_muted,
+                    false,
+                    false,
+                );
+                let shortened_agent;
+                let value = if c == Control::StatusAgentPane
+                    && let Some((name, suffix)) = value.rsplit_once(" · ")
+                {
+                    let columns =
+                        ((value_width - 22. * scale) / glyph_width).floor().max(1.) as usize;
+                    shortened_agent = super::label_with_trailing_detail(name, suffix, columns);
+                    &shortened_agent
+                } else {
+                    value
+                };
+                line(
+                    value,
+                    Rect::new(r.x + caption_width, r.y, value_width, r.height),
+                    CHROME_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if picker.is_some() {
+                line(
+                    &label,
+                    Rect {
+                        width: r.width - arrow_space,
+                        ..r
+                    },
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if let Some(selected) = dialog.picker_option_selected(c) {
+                if selected {
+                    navigation_icons.push((
+                        WorkbenchIcon::Check,
+                        Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                        color,
+                    ));
+                }
+                let inset = 21. * scale;
+                line(
+                    &label,
+                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if matches!(
+                c,
+                Control::ClearListedStatus(_) | Control::ClearAllStatusSources
+            ) {
+                let inset = 21. * scale;
+                navigation_icons.push((
+                    WorkbenchIcon::Close,
+                    Rect::new(r.x + 11. * scale, r.y, 14. * scale, r.height),
+                    color,
+                ));
+                line(
+                    &label,
+                    Rect::new(r.x + inset, r.y, r.width - inset, r.height),
+                    super::MODAL_BUTTON_FONT_SIZE_LOGICAL,
+                    color,
+                    false,
+                    false,
+                );
+                continue;
+            }
+            if matches!(c, Control::DropArgument(_)) {
+                navigation_icons.push((WorkbenchIcon::Close, r, color));
+                continue;
+            }
+            let icon = match c {
+                Control::AddArgument => Some(WorkbenchIcon::Add),
+                Control::Add
+                | Control::Agy
+                | Control::Claude
+                | Control::Codex
+                | Control::CustomNew
+                | Control::CustomElementAddLabel
+                | Control::CustomElementAddStatus
+                | Control::CustomElementAddCounter
+                | Control::CustomElementAddProgress
+                | Control::CustomElementAddButton => {
+                    if let Some(text) = label.strip_prefix("+ ") {
+                        label = text.to_owned();
+                    }
+                    Some(WorkbenchIcon::Add)
+                }
+                Control::CustomSharing => Some(WorkbenchIcon::Sharing),
+                Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
+                Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
+                Control::Remove | Control::CustomRemove | Control::CustomDiscardDefinition => {
+                    Some(WorkbenchIcon::Close)
+                }
+                Control::ServiceWidget | Control::RunnerWidget => {
+                    if let Some(text) = label.strip_prefix("+ ") {
+                        label = text.to_owned();
+                        Some(WorkbenchIcon::Add)
+                    } else {
+                        Some(WorkbenchIcon::Close)
+                    }
+                }
+                Control::Save | Control::CustomSave | Control::CustomSaveTemplate => {
+                    Some(WorkbenchIcon::Save)
+                }
+                Control::Launch => Some(WorkbenchIcon::Launch),
+                Control::Prev | Control::CustomBack | Control::StatusBack => {
+                    Some(WorkbenchIcon::ChevronLeft)
+                }
+                Control::Next => Some(WorkbenchIcon::ChevronRight),
+                Control::PublishStatus | Control::SetAgentStatus | Control::ApplyPreferenceFont => {
+                    Some(WorkbenchIcon::Check)
+                }
+                Control::ClearStatus => Some(WorkbenchIcon::Close),
+                Control::CustomPreview => Some(WorkbenchIcon::Search),
+                Control::CustomReloadDefinition | Control::WorkspaceLoadCurrent => {
+                    Some(WorkbenchIcon::History)
+                }
+                Control::DiagnosticRefresh | Control::DiagnosticCopy => {
+                    let icon = if c == Control::DiagnosticRefresh {
+                        WorkbenchIcon::Refresh
+                    } else {
+                        WorkbenchIcon::Copy
+                    };
+                    navigation_icons.push((icon, r, color));
+                    continue;
+                }
+                Control::DiagnosticPrev => Some(WorkbenchIcon::ChevronLeft),
+                Control::DiagnosticNext => Some(WorkbenchIcon::ChevronRight),
+                Control::DiagnosticTheme => Some(WorkbenchIcon::Sun),
+                Control::StatusPage => Some(WorkbenchIcon::Activity),
+                Control::CustomApplyDefinition | Control::CustomApplyImport => {
+                    Some(WorkbenchIcon::Check)
+                }
+                _ => None,
+            };
+            if let Some(icon) = icon {
+                labeled_actions.push((label, r, icon, color));
+                continue;
+            }
             line(
                 &label,
                 r,
@@ -333,8 +802,27 @@ impl TextRenderer {
                 !read_only,
             );
         }
+        let inline_result = dialog.inline_widget_output();
+        let inline_summary = inline_result.map(|result| result.status_text());
+        let forwarding = state.runner_forwarding_hint();
         let hint = if dialog.is_standalone_output() {
-            dialog.error.as_deref().unwrap_or_default()
+            dialog
+                .error
+                .as_deref()
+                .or(forwarding.as_deref())
+                .unwrap_or_default()
+        } else if dialog.status_feedback().is_some()
+            || dialog.preset_launch_feedback().is_some()
+            || dialog.widget_recovery_hint().is_some()
+            || dialog.widget_save_feedback().is_some()
+        {
+            dialog.hint()
+        } else if dialog.error.is_none() && state.widget_action_in_view() {
+            crate::state::WIDGET_ACTION_PROGRESS
+        } else if dialog.error.is_none()
+            && let Some(summary) = inline_summary.as_deref()
+        {
+            summary
         } else {
             dialog.hint()
         };
@@ -343,8 +831,21 @@ impl TextRenderer {
                 hint,
                 layout.hint,
                 CHROME_SUB_FONT_SIZE_LOGICAL,
-                if dialog.error.is_some() {
+                if dialog.error.is_some()
+                    || dialog.widget_recovery_hint().is_some()
+                    || dialog
+                        .status_feedback()
+                        .or_else(|| dialog.preset_launch_feedback())
+                        .is_some_and(|(_, failed)| failed)
+                {
                     theme.status_err
+                } else if let Some(result) =
+                    inline_result.filter(|_| !state.widget_action_in_view())
+                {
+                    match result.level {
+                        daedalus_proto::StatusLevel::Info => theme.text_muted,
+                        level => crate::renderer::external_status_color(level, theme),
+                    }
                 } else {
                     theme.text_muted
                 },
@@ -352,5 +853,91 @@ impl TextRenderer {
                 false,
             );
         }
+        if let Some(icon) = section_icon {
+            let rect = Rect::new(
+                section.x + 11. * scale,
+                section.y,
+                14. * scale,
+                section.height,
+            );
+            self.modal_icon(icon, rect, 14. * scale, theme.text_primary);
+        }
+        for (icon, rect, color) in navigation_icons {
+            self.modal_icon(icon, rect, 14. * scale, color);
+        }
+        for (label, rect, color) in compact_navigation_labels {
+            let line_height = 16. * scale;
+            let spec = ChromeLineSpec {
+                text: &label,
+                left: rect.x + 32. * scale,
+                top: rect.y,
+                max_w: rect.width - 43. * scale,
+                bounds: rect,
+                font_size_logical: super::MODAL_BUTTON_FONT_SIZE_LOGICAL * scale / dpi,
+                line_height_logical: line_height / dpi,
+                color,
+                bold: false,
+            };
+            if let Some(mut item) = self.build_chrome_text(spec, false, true) {
+                let text_height = item.buffer.layout_runs().count() as f32 * line_height;
+                item.top += (rect.height - text_height) * 0.5;
+                self.modal_items.push(item);
+            }
+        }
+        for (label, rect, icon, color) in labeled_actions {
+            self.modal_icon_button(&label, rect, icon, scale, color);
+        }
+        for (control, rect, icon) in output_actions {
+            let color = if !dialog.enabled(control) {
+                theme.text_muted
+            } else if control.primary() {
+                theme.border_focused
+            } else {
+                theme.text_primary
+            };
+            if matches!(control, Control::CloseSettings | Control::Cancel) {
+                self.modal_icon(icon, rect, 14. * scale, color);
+            } else {
+                self.modal_icon_button(&dialog.label(control), rect, icon, scale, color);
+            }
+        }
+    }
+
+    pub(super) fn modal_icon_button(
+        &mut self,
+        label: &str,
+        rect: Rect,
+        icon: WorkbenchIcon,
+        unit: f32,
+        color: crate::theme::Rgba,
+    ) {
+        let font = super::MODAL_BUTTON_FONT_SIZE_LOGICAL;
+        let ratio = unit / self.scale_factor;
+        let spec = ChromeLineSpec {
+            text: label,
+            left: rect.x + 5. * unit,
+            top: rect.y + (rect.height - font * 1.4 * unit) * 0.5,
+            max_w: (rect.width - 10. * unit).max(1.),
+            bounds: rect,
+            font_size_logical: font * ratio,
+            line_height_logical: font * 1.4 * ratio,
+            color,
+            bold: false,
+        };
+        let Some(mut item) = self.build_chrome_item(spec, true) else {
+            return;
+        };
+        let label_width = item
+            .buffer
+            .layout_runs()
+            .next()
+            .map_or(0., |run| run.line_w);
+        let icon_span = 21. * unit;
+        if label_width > 0. && label_width + icon_span <= spec.max_w {
+            item.left += icon_span * 0.5;
+            let icon_rect = Rect::new(item.left - icon_span, rect.y, 14. * unit, rect.height);
+            self.modal_icon(icon, icon_rect, 14. * unit, color);
+        }
+        self.modal_items.push(item);
     }
 }

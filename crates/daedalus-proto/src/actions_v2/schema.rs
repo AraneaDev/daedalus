@@ -261,6 +261,7 @@ fn description(kind: ActionKind) -> &'static str {
         OpenUrl => "Request approval to open an HTTP or HTTPS URL",
         OpenEditor => "Request approval to open a regular local file in the desktop editor",
         InspectSession => "Identify the calling UI session and its attribution",
+        LaunchAssignment => "Start a new terminal from a reviewed saved assignment",
         LaunchRunner => "Start a reviewed saved Runner assignment",
         CreateWorkspace => "Create a workspace and start default terminals",
         CreateManualWorkspace => "Create a workspace for reviewed setup",
@@ -472,7 +473,7 @@ fn output(kind: ActionKind) -> Value {
                     "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
-        Install | LaunchRunner | SpawnPane | ReplaceAgent => {
+        Install | LaunchAssignment | LaunchRunner | SpawnPane | ReplaceAgent => {
             rpc("PaneSpawned", PaneSummary::shape())
         }
         GetSettings => rpc("Workbench", WorkbenchState::reply_shape()),

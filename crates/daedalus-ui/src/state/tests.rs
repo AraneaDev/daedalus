@@ -80,6 +80,29 @@ fn terminal_tab_names_count_named_siblings_and_keep_workspace_order() {
 }
 
 #[test]
+fn daemon_session_names_override_local_names_and_survive_membership_refresh() {
+    let (mut workspace, agent, service, runner) = make_workspace_with_three_panes();
+    workspace.panes[0].session_name = Some("Saved Reviewer".into());
+    workspace.panes[1].session_name = Some("Named Service".into());
+    workspace.panes[2].session_name = Some("   ".into());
+    let mut state = AppState::new();
+    state.set_workspaces(vec![workspace.clone()]);
+    state.session_names.insert(agent, "Old Reviewer".into());
+    state.session_names.insert(runner, "Legacy Runner".into());
+    state.set_workspaces(vec![workspace]);
+
+    assert_eq!(state.recipient_name(agent), "Saved Reviewer");
+    assert_eq!(
+        state.terminal_tabs(state.active_workspace().unwrap()),
+        vec![
+            (agent, "Saved Reviewer".into()),
+            (service, "Named Service".into()),
+            (runner, "Legacy Runner".into()),
+        ]
+    );
+}
+
+#[test]
 fn membership_refresh_updates_agent_identity_without_selecting_its_tab() {
     let (mut workspace, first, _, _) = make_workspace_with_three_panes();
     let mut second = make_pane_summary(workspace.id, PaneRole::Agent);
@@ -1016,6 +1039,45 @@ fn close_workspace_modal_defaults_toggles_and_mutual_exclusion() {
     state.close_modal.toggle_worktree();
     assert!(!state.close_modal.remove_worktree);
     state.close_modal.toggle_force();
+    assert!(!state.close_modal.force_remove_worktree);
+}
+
+#[test]
+fn close_workspace_refreshes_dirty_consent_without_losing_reviewed_choices() {
+    let (mut workspace, _, _, _) = make_workspace_with_three_panes();
+    workspace.git_status = Some(GitWorkspaceStatus {
+        is_worktree: true,
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+    });
+    let mut state = AppState::new();
+    state.set_workspaces(vec![workspace.clone()]);
+    assert!(state.open_close_modal_for_workspace(workspace.id));
+    state.close_modal.toggle_worktree();
+    let session = state.close_modal.session();
+
+    workspace.git_status.as_mut().unwrap().dirty = true;
+    state.upsert_workspace(workspace.clone());
+    assert_eq!(state.close_modal.session(), session);
+    assert!(state.close_modal.is_dirty && state.close_modal.remove_worktree);
+    assert!(!state.close_modal.force_remove_worktree);
+    state.close_modal.toggle_force();
+
+    state.apply_workspace_runtime(
+        workspace.id,
+        Vec::new(),
+        Vec::new(),
+        workspace.git_status,
+        Some("updated".into()),
+    );
+    assert_eq!(state.close_modal.branch.as_deref(), Some("updated"));
+    assert!(state.close_modal.is_dirty && state.close_modal.remove_worktree);
+    assert!(!state.close_modal.force_remove_worktree);
+
+    workspace.git_status.as_mut().unwrap().dirty = false;
+    state.set_workspaces(vec![workspace]);
+    assert!(state.close_modal.remove_worktree);
     assert!(!state.close_modal.force_remove_worktree);
 }
 

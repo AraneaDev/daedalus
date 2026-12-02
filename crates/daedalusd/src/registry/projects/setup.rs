@@ -4,7 +4,9 @@ use crate::registry::persistence::PersistenceWriteState;
 use crate::workbench::store::next_revision;
 use daedalus_proto::actions_v2::{AssignmentOutcome, SetupLaunch};
 use daedalus_proto::workbench::WorkbenchState;
-use daedalus_proto::{Assignment, ProjectSetupBaseline, ProtoError, WorkspaceId, WorkspaceInfo};
+use daedalus_proto::{
+    Assignment, PaneSummary, ProjectSetupBaseline, ProtoError, WorkspaceId, WorkspaceInfo,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tokio::sync::OwnedMutexGuard;
@@ -203,6 +205,28 @@ impl Registry {
         self.save_setup_review(workspace_id, review, assignments, lifecycle, mode)
             .await?;
         Ok((None, true))
+    }
+
+    pub(crate) async fn launch_saved_assignment(
+        &self,
+        workspace_id: WorkspaceId,
+        expected: Assignment,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PaneSummary, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        let _mode = self.persist_lock.lock().await;
+        let reviewed = self.setup_review(workspace_id).await?.baseline();
+        if !reviewed
+            .assignments
+            .is_some_and(|assignments| assignments.contains(&expected))
+        {
+            return Err(ProtoError::InvalidRequest(
+                "The saved assignment changed. Open Launch again to review it.".into(),
+            ));
+        }
+        self.install_assignment(workspace_id, expected, cols, rows)
+            .await
     }
 
     async fn setup_review(&self, workspace_id: WorkspaceId) -> Result<SetupReview, ProtoError> {
