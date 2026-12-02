@@ -9,8 +9,10 @@ Direct dispatch queues work for the recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** records who canceled a task
 and who it was assigned to. It also shows results and lets you
-create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you
-were using.
+create a follow-up from an earlier task. When multiple workspaces are open, select the workspace
+name in the Board header to switch while keeping the Board open. On desktop, **Ctrl+Tab** and
+**Ctrl+Shift+Tab** also switch workspaces from the Board. Use **Back to terminals** to return
+to the selected workspace’s terminal.
 
 Use `daedalus-ctl workspace list --json` to find the workspace and pane IDs. Register your
 chosen model's pane as `lead`, register the other panes, and select the lead as orchestrator.

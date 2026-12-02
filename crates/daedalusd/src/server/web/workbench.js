@@ -979,24 +979,24 @@ async function loadWorkspace(read, recoveryEpoch) {
 }
 
 function refreshWorkspace(force = false) {
-  if (stateFlight) {
-    const needsReload = force || workspaceGeneration !== stateFlightGeneration;
-    return stateFlight.then(() => needsReload ? refreshWorkspace() : undefined);
+  const generation = workspaceGeneration;
+  if (stateFlight?.generation === generation) {
+    return stateFlight.promise.then(() => force && generation === workspaceGeneration ? refreshWorkspace() : undefined);
   }
   const read = beginWorkspaceRead();
-  stateFlightGeneration = read.generation;
-  stateFlight = loadWorkspace(read).catch((error) => {
+  const promise = loadWorkspace(read).catch((error) => {
     if (workspaceReadIsCurrent(read) && error.code !== "workspace_not_found") {
       updateConnectionNotice("workspace-connection-status", error.message);
       if (!activeWorkspace) renderWorkspaceEmptyState("unavailable");
     }
   }).finally(() => {
+    if (stateFlight?.promise !== promise) return;
     stateFlight = null;
     byId("workspaces").setAttribute("aria-busy", "false");
   });
-  return stateFlight;
+  stateFlight = { generation, promise };
+  return promise;
 }
-let stateFlightGeneration = -1;
 
 const actionLabels = {
   "workspace.create_manual": "Opened workspace", "workspace.create": "Opened workspace",

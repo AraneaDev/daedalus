@@ -36,8 +36,18 @@ function renderBoardWorkspace() {
   fillSelect(selector, choices, workspaceId);
 }
 
-on("board-workspace-select", "change", (event) => {
-  if (boardView && isCurrentBoard(boardView)) void chooseWorkspace(event.currentTarget.value);
+on("board-workspace-select", "change", async (event) => {
+  const view = boardView;
+  const id = event.currentTarget.value;
+  if (!view || !id || id === workspaceId) return;
+  byId("agent-board").setAttribute("data-switching-workspace", "");
+  boardStatus("Switching workspace…");
+  const selection = chooseWorkspace(id);
+  const generation = workspaceGeneration;
+  await selection;
+  if (view === boardView && generation === workspaceGeneration && !activeWorkspace) {
+    boardStatus("Could not load the workspace. Select another workspace or use Back to terminals to retry.", true);
+  }
 });
 
 function showAgentBoard(focus = true) {
@@ -55,6 +65,7 @@ function showAgentBoard(focus = true) {
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
   byId("terminals-view").hidden = true;
   byId("agent-board").hidden = false;
+  byId("agent-board").removeAttribute("data-switching-workspace");
   terminal.navigation++;
   widgetSurfaces.syncWidgetActionProgress();
   byId("board-workspace").textContent = activeWorkspace.name;
@@ -1362,9 +1373,10 @@ on("refresh-timeline", "click", () => void readTimeline(boardView));
 
 document.addEventListener("keydown", (event) => {
   const view = boardView;
-  if (event.key !== "Escape" || !view || !isCurrentBoard(view) || dialogs.some((dialog) => dialog.open)) return;
+  if (event.key !== "Escape" || !view || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
-  if (view.operation) backBoardOperation(view);
+  if (!isCurrentBoard(view)) leaveAgentBoard();
+  else if (view.operation) backBoardOperation(view);
   else if (view.resultDetail !== null) closeResultDetails(view);
   else if (view.details) closeTaskDetails(view);
   else if (view.attentionPlan && view.section === "tasks") closeAttentionPlan(view);

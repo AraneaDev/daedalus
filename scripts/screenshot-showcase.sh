@@ -633,8 +633,12 @@ xdotool key Escape
 settings_control "Tasks" activate
 settings_control "Check service restart handling" activate
 settings_control "Cancel task" activate
+# Settle the background Board read before freezing the cancellation reply.
+settings_control "Refresh board" activate
+settings_control "Board refreshed."
+settings_control "Confirm cancellation" focus
 kill -STOP "$daemon_pid"
-settings_control "Confirm cancellation" activate
+xdotool key Return
 settings_control "Canceling task…"
 capture agent-board-cancel-pending 1440x900+0+0
 read -r activity_x activity_y < <(settings_control "Activity" center)
@@ -706,6 +710,19 @@ settings_control "Edit Health API" activate
 settings_control "Preview widget" activate
 settings_control "Preview result"
 capture_settings widget-standalone-preview 852
+
+settings_control "Back to Settings" activate
+settings_control "Close" activate
+mkdir -p "$scratch/staging" "$scratch/release"
+"$bin/daedalus-ctl" workspace create --dir "$scratch/staging" "Staging workspace" >/dev/null
+"$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace" >/dev/null
+xdotool windowsize --sync "$window" 1440 900
+xdotool key ctrl+shift+g
+settings_control "Switch workspace" activate
+settings_control "Release workspace" activate
+settings_control "Switch workspace" focused
+settings_control "Choose an orchestrator in Participants"
+capture agent-board-workspace 1440x900+0+0
 
 install -m644 "$scratch/"*.png "$out/"
 printf 'Captured the workbench and feature screenshots in %s\n' "$out"

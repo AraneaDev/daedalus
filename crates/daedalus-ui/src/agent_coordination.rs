@@ -35,6 +35,7 @@ impl DaedalusApp {
             panel.attention_return = None;
         }
         panel.visible = Some(true);
+        panel.workspace_picker_return = None;
         panel.focused = Some(Action::Toggle);
         panel.first = 0;
         panel.refresh_at = None;
@@ -44,6 +45,17 @@ impl DaedalusApp {
     fn sync_agent_board_workspace(&mut self) {
         let id = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
+        if self.state.workspaces.len() < 2
+            && let Some(first) = panel.workspace_picker_return.take()
+        {
+            panel.first = first;
+            if matches!(
+                panel.focused,
+                Some(Action::WorkspacePicker | Action::ChooseWorkspace(_))
+            ) {
+                panel.focused = Some(Action::Toggle);
+            }
+        }
         if panel.workspace != id || !panel.scope.is_current() {
             panel.scope.retire();
             let initial = panel.workspace.is_none();
@@ -560,6 +572,11 @@ impl DaedalusApp {
         let visible = agent_board::is_visible(&self.state);
         let workspace = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
+        let choosing_workspace =
+            matches!(action, Action::WorkspacePicker | Action::ChooseWorkspace(_));
+        if choosing_workspace && (!visible || self.state.workspaces.len() < 2) {
+            return;
+        }
         if panel.editor_submitting()
             && matches!(
                 action,
@@ -572,14 +589,41 @@ impl DaedalusApp {
         {
             return;
         }
-        if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
-            panel.task_filter_open = false;
+        if !choosing_workspace {
+            if !matches!(action, Action::TaskFilter | Action::Filter(_)) {
+                panel.task_filter_open = false;
+            }
+            close_goal_lead_picker_unless(&mut panel.editor, &action);
         }
-        close_goal_lead_picker_unless(&mut panel.editor, &action);
         match action {
+            Action::WorkspacePicker => {
+                if let Some(first) = panel.workspace_picker_return.take() {
+                    panel.first = first;
+                } else {
+                    panel.workspace_picker_return = Some(std::mem::take(&mut panel.first));
+                }
+                panel.focused = Some(Action::WorkspacePicker);
+            }
+            Action::ChooseWorkspace(id) => {
+                if panel.workspace_picker_return.is_none()
+                    || !self
+                        .state
+                        .workspaces
+                        .iter()
+                        .any(|workspace| workspace.id == id)
+                {
+                    return;
+                }
+                if workspace == Some(id) {
+                    self.activate_agent_board(Action::WorkspacePicker);
+                } else {
+                    self.activate_workspace(id);
+                }
+            }
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
                 panel.visible = Some(false);
+                panel.workspace_picker_return = None;
                 panel.refresh_queued = false;
                 panel.activity_refresh_pending = false;
                 panel.focused = None;
@@ -592,6 +636,9 @@ impl DaedalusApp {
                     restore.filter(|pane| Some(*pane) != self.state.focused_pane_id())
                 {
                     self.activate_session(HitTarget::SelectSession(pane));
+                }
+                if let Some(id) = workspace {
+                    self.resume_setup_installer_review(id);
                 }
                 self.schedule_resize_flush();
             }
@@ -960,25 +1007,29 @@ impl DaedalusApp {
         }
         if *key == Key::Named(NamedKey::Escape) {
             let panel = &self.state.agent_board;
-            self.activate_agent_board(if panel.task_filter_open {
-                Action::TaskFilter
-            } else if let Some(editor) = panel.editor.as_ref() {
-                if editor.plan_lead_open {
-                    Action::Plan(PlanAction::GoalLeadPicker(editor.session))
-                } else if let Some(field) = editor.open_participant_picker
-                    && !panel.editor_submitting()
-                {
-                    Action::ParticipantPicker(field, editor.session)
+            self.activate_agent_board(
+                if self.state.workspaces.len() > 1 && panel.workspace_picker_return.is_some() {
+                    Action::WorkspacePicker
+                } else if panel.task_filter_open {
+                    Action::TaskFilter
+                } else if let Some(editor) = panel.editor.as_ref() {
+                    if editor.plan_lead_open {
+                        Action::Plan(PlanAction::GoalLeadPicker(editor.session))
+                    } else if let Some(field) = editor.open_participant_picker
+                        && !panel.editor_submitting()
+                    {
+                        Action::ParticipantPicker(field, editor.session)
+                    } else {
+                        Action::CancelEdit
+                    }
+                } else if panel.plans.view.is_some() {
+                    back_action(panel)
+                } else if panel.details.is_some() {
+                    Action::CloseDetails
                 } else {
-                    Action::CancelEdit
-                }
-            } else if panel.plans.view.is_some() {
-                back_action(panel)
-            } else if panel.details.is_some() {
-                Action::CloseDetails
-            } else {
-                Action::Toggle
-            });
+                    Action::Toggle
+                },
+            );
             return true;
         }
         let requested = self
@@ -1362,7 +1413,9 @@ impl DaedalusApp {
             }
             BoardScrollRegion::List => {
                 panel.first = first;
-                if panel.editor.as_ref().is_some_and(|editor| {
+                if panel.workspace_picker_return.is_some() {
+                    Action::WorkspacePicker
+                } else if panel.editor.as_ref().is_some_and(|editor| {
                     editor.kind.is_plan() && editor.kind != EditorKind::NewGoal
                 }) {
                     Action::CancelEdit

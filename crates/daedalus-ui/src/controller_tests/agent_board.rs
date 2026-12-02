@@ -1313,6 +1313,110 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
+fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
+    use daedalus_ui::agent_board::Tab;
+    use daedalus_ui::view_preferences::WorkspaceViewPreferences;
+
+    let mut w = Workbench::new();
+    let source = workspace("Staging workspace");
+    let destination = workspace("Release workspace");
+    let destination_pane = destination.panes[0].id;
+    let (source, destination) = {
+        let ids = (source.id, destination.id);
+        w.app.state.set_workspaces(vec![source, destination]);
+        ids
+    };
+    w.app.state.select_workspace(source);
+    w.app
+        .preferences
+        .save_workspace(
+            destination,
+            &WorkspaceViewPreferences {
+                board_tab: Tab::Participants,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let stale = board_request(&mut w, source, Request::Board);
+
+    w.app.switch_workspace_by(1);
+    assert_eq!(w.app.state.active_workspace_id, Some(destination));
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+    assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::WorkspacePicker)
+    );
+    w.app.poll_agent_board(Instant::now());
+    let current = board_request(&mut w, destination, Request::Board);
+    board_reply(&mut w, source, stale, Ok(Board::default()));
+    assert!(w.app.state.agent_board.snapshot.is_none());
+    board_reply(&mut w, destination, current, Ok(Board::default()));
+    assert!(w.app.state.agent_board.snapshot.is_some());
+    w.app.activate_agent_board(Action::Toggle);
+    assert_eq!(w.app.state.active_workspace_id, Some(destination));
+    assert!(!daedalus_ui::agent_board::is_visible(&w.app.state));
+    assert_eq!(w.app.state.focused_pane_id(), Some(destination_pane));
+}
+
+#[test]
+fn workspace_picker_switches_from_a_visible_board_and_escape_preserves_it() {
+    let mut w = Workbench::new();
+    let source = workspace("Staging workspace");
+    let destination = workspace("Release workspace");
+    let (source, destination) = {
+        let ids = (source.id, destination.id);
+        w.app.state.set_workspaces(vec![source, destination]);
+        ids
+    };
+    w.app.state.select_workspace(source);
+    show_board(&mut w, source, Board::default());
+
+    let find_action = |w: &Workbench, action| {
+        rendered_board(w)
+            .items
+            .into_iter()
+            .find(|item| item.action.as_ref() == Some(&action))
+    };
+    assert_eq!(
+        find_action(&w, Action::WorkspacePicker).unwrap().label,
+        "Staging workspace"
+    );
+    w.app.activate_agent_board(Action::WorkspacePicker);
+    let selected = find_action(&w, Action::ChooseWorkspace(source)).unwrap();
+    assert_eq!(
+        selected.appearance,
+        daedalus_ui::agent_board::Appearance::Selected
+    );
+    assert!(find_action(&w, Action::ChooseWorkspace(destination)).is_some());
+    assert!(
+        w.app
+            .agent_board_key(&Key::Named(NamedKey::Escape), None, false)
+    );
+    assert!(find_action(&w, Action::ChooseWorkspace(destination)).is_none());
+    assert_eq!(w.app.state.active_workspace_id, Some(source));
+    assert!(w.app.state.agent_board.snapshot.is_some());
+
+    w.app.activate_agent_board(Action::WorkspacePicker);
+    w.app.activate_agent_board(
+        find_action(&w, Action::ChooseWorkspace(destination))
+            .unwrap()
+            .action
+            .unwrap(),
+    );
+    assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
+    assert_eq!(w.app.state.active_workspace_id, Some(destination));
+    assert_eq!(
+        find_action(&w, Action::WorkspacePicker).unwrap().label,
+        "Release workspace"
+    );
+    assert!(find_action(&w, Action::ChooseWorkspace(source)).is_none());
+}
+
+#[test]
 fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::{EditorKind, Field};
@@ -3188,7 +3292,10 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         artifacts: vec!["report".into()],
         claimed: true,
     };
-    w.app.state.set_workspaces(vec![ws]);
+    w.app
+        .state
+        .set_workspaces(vec![ws, workspace("Another workspace")]);
+    w.app.state.select_workspace(id);
     show_board(
         &mut w,
         id,
@@ -3263,6 +3370,12 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     let bounds = Rect::new(0., 0., 820., 300.);
     let first = layout(&w.app.state, bounds, 2.);
     assert!(first.list_scroll.as_ref().unwrap().scrollbar.is_some());
+    assert!(
+        first
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::WorkspacePicker))
+    );
     let action_bounds = |layout: &daedalus_ui::agent_board::BoardLayout, action| {
         layout
             .items

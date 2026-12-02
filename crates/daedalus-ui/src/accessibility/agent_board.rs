@@ -221,6 +221,17 @@ pub(super) fn append(
                 }
                 child.add_action(AccessAction::Focus);
                 match action {
+                    Action::WorkspacePicker => {
+                        child.set_label("Switch workspace");
+                        child.set_description(item.label.clone());
+                        let expanded = state.agent_board.workspace_picker_return.is_some();
+                        child.set_expanded(expanded);
+                        child.add_action(if expanded {
+                            AccessAction::Collapse
+                        } else {
+                            AccessAction::Expand
+                        });
+                    }
                     Action::TaskFilter => {
                         child.set_expanded(state.agent_board.task_filter_open);
                     }
@@ -366,6 +377,13 @@ pub(super) fn action(
                     && editor.plan_lead_open == (desired == AccessAction::Collapse)
             })
             .then(|| action.clone()),
+        (
+            Some(Action::WorkspacePicker),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => (state.agent_board.workspace_picker_return.is_some()
+            == (desired == AccessAction::Collapse))
+            .then_some(Action::WorkspacePicker),
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }

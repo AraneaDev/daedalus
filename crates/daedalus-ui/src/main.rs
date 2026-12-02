@@ -489,9 +489,15 @@ impl DaedalusApp {
         {
             return;
         }
+        let keep_board = daedalus_ui::agent_board::is_visible(&self.state);
         self.cancel_divider_drag();
         self.state.select_workspace(id);
         self.pointer.retire_selection_gestures(&self.state);
+        if keep_board {
+            self.open_agent_board();
+            self.state.agent_board.focused =
+                Some(daedalus_ui::agent_board::Action::WorkspacePicker);
+        }
         self.resume_setup_installer_review(id);
         self.sync_bridge_workspace();
         self.prepare_active_workbench_layout();

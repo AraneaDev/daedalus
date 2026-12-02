@@ -36,6 +36,8 @@ pub enum Tab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Toggle,
+    WorkspacePicker,
+    ChooseWorkspace(WorkspaceId),
     Tab(Tab),
     Focus(PaneId),
     Lead(String),
@@ -152,6 +154,7 @@ pub struct AgentBoard {
     pub workspace: Option<WorkspaceId>,
     pub visible: Option<bool>,
     pub return_to: Option<PaneId>,
+    pub workspace_picker_return: Option<usize>,
     pub tab: Tab,
     pub first: usize,
     pub focused: Option<Action>,
@@ -1840,16 +1843,24 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
     let wide = bounds.width >= 860. * scale;
     let current = panel.workspace == state.active_workspace_id;
-    let goal_editor = panel
-        .editor
-        .as_ref()
-        .filter(|editor| current && panel.plans_supported && editor.kind == EditorKind::NewGoal);
+    let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
+    let current_workspace = state
+        .active_workspace()
+        .filter(|_| state.workspaces.len() > 1);
+    let workspace_label =
+        |workspace| crate::sidebar_content::workspace_display_label(workspace, &state.workspaces);
+    let goal_editor = panel.editor.as_ref().filter(|editor| {
+        !workspace_picker && current && panel.plans_supported && editor.kind == EditorKind::NewGoal
+    });
     let split_goal = wide
         && goal_editor.is_some()
         && panel.supported
         && panel.snapshot.is_some()
         && panel.plans.view.is_none();
-    let board_editor = panel.editor.as_ref().filter(|_| goal_editor.is_none());
+    let board_editor = panel
+        .editor
+        .as_ref()
+        .filter(|_| !workspace_picker && goal_editor.is_none());
 
     let pad = 8. * scale;
     let w = (bounds.width - 2. * pad).clamp(0., 1120. * scale);
@@ -1995,7 +2006,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
         }
     };
-    let show_refresh = current && (panel.supported || panel.plans_supported);
+    let show_refresh = !workspace_picker && current && (panel.supported || panel.plans_supported);
     let context_refresh = show_refresh
         && capacity >= 7
         && panel.supported
@@ -2015,6 +2026,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         0.
     };
     let back_span = (144. * scale).min(w * 0.55);
+    // Leave room for an editor heading, field, and footer when stacking the header.
+    let stacked_picker = current_workspace.is_some() && w < 520. * scale && capacity >= 5;
+    let title_space = (w - back_span - refresh_span).max(0.);
+    let picker_span = if current_workspace.is_some() && !stacked_picker {
+        (w * 0.32).min(240. * scale).min(title_space * 0.55)
+    } else {
+        0.
+    };
     push(
         vec![button("Back to terminals", Action::Toggle)],
         row_y(0),
@@ -2027,8 +2046,31 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         row_y(0),
         row_height,
         x,
-        w - back_span - refresh_span,
+        title_space - picker_span,
     );
+    let (picker_row, picker_left, picker_width) = if stacked_picker {
+        let start = if stacked_refresh {
+            w.min(134. * scale)
+        } else {
+            0.
+        };
+        (1, x + start, w - start)
+    } else {
+        (
+            0,
+            x + w - back_span - refresh_span - picker_span,
+            picker_span,
+        )
+    };
+    if let Some(workspace) = current_workspace {
+        push(
+            vec![button(workspace_label(workspace), Action::WorkspacePicker)],
+            row_y(picker_row),
+            row_height,
+            picker_left,
+            picker_width,
+        );
+    }
     if header_refresh {
         let (row, left, span) = if stacked_refresh {
             (1, x, w.min(134. * scale))
@@ -2047,8 +2089,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut inspector = None;
     let mut goal_submit = None;
     let mut editor_actions = None;
-    let mut top = if stacked_refresh { 2 } else { 1 };
-    if let Some((message, failed)) = feedback(state) {
+    let mut top = if stacked_refresh || stacked_picker {
+        2
+    } else {
+        1
+    };
+    if !workspace_picker && let Some((message, failed)) = feedback(state) {
         let row = vec![label(message, Appearance::BoardFeedback { failed })];
         let height = board_body_row_height(&row, row_height, scale, w);
         let count = (height / row_height).ceil() as usize;
@@ -2060,23 +2106,41 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
     }
     let mut context_extra = 0.;
-    let plan_page = if current && panel.plans_supported && goal_editor.is_none() {
-        if let Some(editor) = board_editor {
-            editor
-                .kind
-                .is_plan()
-                .then(|| plans::editor_rows(state, editor, width))
-        } else if let Some(view) = &panel.plans.view {
-            Some(plans::view_rows(panel, view, width, true))
-        } else if !panel.supported {
-            Some(plans::view_rows(panel, &PlanView::Overview, width, false))
+    let plan_page =
+        if !workspace_picker && current && panel.plans_supported && goal_editor.is_none() {
+            if let Some(editor) = board_editor {
+                editor
+                    .kind
+                    .is_plan()
+                    .then(|| plans::editor_rows(state, editor, width))
+            } else if let Some(view) = &panel.plans.view {
+                Some(plans::view_rows(panel, view, width, true))
+            } else if !panel.supported {
+                Some(plans::view_rows(panel, &PlanView::Overview, width, false))
+            } else {
+                None
+            }
         } else {
             None
-        }
-    } else {
-        None
-    };
-    if let Some((header, plan_rows)) = plan_page {
+        };
+    if workspace_picker {
+        rows.extend(
+            state
+                .workspaces_in_sidebar_order()
+                .into_iter()
+                .map(|workspace| {
+                    vec![control(
+                        workspace_label(workspace),
+                        Action::ChooseWorkspace(workspace.id),
+                        if Some(workspace.id) == state.active_workspace_id {
+                            Appearance::Selected
+                        } else {
+                            Appearance::Button
+                        },
+                    )]
+                }),
+        );
+    } else if let Some((header, plan_rows)) = plan_page {
         if capacity >= 4 {
             push(header, row_y(top), row_height, x, w);
             top += 1;
@@ -2345,13 +2409,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             span
         }
     };
-    let body_width = if split { list_span } else { w };
+    let (list_x, body_width) = if workspace_picker {
+        (picker_left, picker_width)
+    } else {
+        (x, if split { list_span } else { w })
+    };
     let list_bottom = if editor_actions.is_some() {
         row_y(capacity - 1)
     } else {
         bounds.bottom() - pad
     };
-    let list_view = Rect::new(x, list_y, body_width, (list_bottom - list_y).max(0.));
+    let list_view = Rect::new(list_x, list_y, body_width, (list_bottom - list_y).max(0.));
     let list_scroll = if rows.is_empty() || list_view.height <= 0. {
         None
     } else {
@@ -2399,7 +2467,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 line,
                 list_y + offsets[index] - offsets[first],
                 height,
-                x,
+                list_x,
                 line_span,
             );
         }

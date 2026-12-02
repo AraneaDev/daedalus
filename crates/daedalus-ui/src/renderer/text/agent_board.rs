@@ -362,6 +362,25 @@ impl TextRenderer {
                     .unwrap_or((caption, &item.label));
                 self.board_field_text(spec, caption, value, size + padding, theme);
             }
+            Some(Action::WorkspacePicker) => {
+                let icon = if state.agent_board.workspace_picker_return.is_some() {
+                    WorkbenchIcon::ChevronUp
+                } else {
+                    WorkbenchIcon::ChevronDown
+                };
+                let size = (14. * s).min(rect.height);
+                self.workspace_glyph(
+                    icon,
+                    rect.right() - padding - size,
+                    rect.y + (rect.height - size) / 2.,
+                    size,
+                    theme.text_muted,
+                );
+                self.push_chrome_line(ChromeLineSpec {
+                    max_w: (spec.max_w - size - padding).max(1.),
+                    ..spec
+                });
+            }
             Some(Action::Field(field, session)) => {
                 if let Some(editor) = state
                     .agent_board

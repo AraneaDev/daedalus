@@ -2258,6 +2258,9 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-sections [data-board-section="participants"] { --board-icon: url("/workbench-icons/participants.svg"); }
 #board-sections [data-board-section="inbox"] { --board-icon: url("/workbench-icons/inbox.svg"); }
 #board-sections [data-board-section="activity"] { --board-icon: url("/workbench-icons/activity.svg"); }
+#agent-board[data-switching-workspace] :is(#board-draft-controls, #board-context, #board-guidance, #board-sections, #board-content) {
+  display: none;
+}
 #board-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #board-status:not(:empty) {
   min-height: 29px; padding: 5px 9px;

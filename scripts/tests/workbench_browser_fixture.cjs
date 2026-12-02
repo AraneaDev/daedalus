@@ -10424,6 +10424,61 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   assert.equal(await recipient.getAttribute("aria-current"), "true");
 });
 
+test("Agent Board can switch again while a workspace is still loading", async (t) => {
+  const source = { ...userWorkspace, name: "Orbit" };
+  const { page, calls, state } = await start(t, source, undefined, { deviceScaleFactor: 1.5 });
+  await page.setViewportSize({ width: 960, height: 600 });
+  const slow = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Staging workspace", panes: [] };
+  const next = { ...userWorkspace, id: "88888888-8888-4888-8888-888888888888", name: "Release workspace", panes: [] };
+  const runner = { ...source.panes[1], id: replacementPane, workspace_id: next.id, session_name: "Release runner" };
+  next.panes = [{ ...runner, id: spawnedPane, role: "service", session_name: "Release service" }, runner];
+  state.workspaces = [source, slow, next];
+  await page.evaluate(({ workspace, pane }) => {
+    localStorage.setItem("daedalus.browser.pane." + workspace, pane);
+  }, { workspace: next.id, pane: runner.id });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => refreshWorkspace(true));
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  let pending = false;
+  await page.route("**/api/v2/actions/workspace.state", async (route) => {
+    if (route.request().postDataJSON().request.workspace_id !== slow.id) return route.continue();
+    const response = await route.fetch();
+    pending = true;
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const selector = board.getByLabel("Switch workspace");
+  await selector.focus();
+  await selector.selectOption(slow.id);
+  await poll(() => pending);
+  await board.getByRole("status").getByText("Switching workspace…", { exact: true }).waitFor();
+  assert.equal(await board.getByRole("button", { name: "Tasks", exact: true }).isVisible(), false);
+  await selector.selectOption(next.id);
+  const scope = board.locator("#board-workspace");
+  await page.waitForFunction((name) => document.getElementById("board-workspace").textContent === name, next.name);
+  const delayed = page.waitForResponse((response) => response.url().endsWith("/workspace.state") &&
+    response.request().postDataJSON().request.workspace_id === slow.id);
+  release();
+  await afterBrowserReply(page, await delayed);
+  assert.equal(await scope.textContent(), next.name);
+  assert.equal(await selector.inputValue(), next.id);
+  assert(await selector.evaluate((node) => node === document.activeElement));
+  await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
+  await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-workspace.png") });
+  await board.getByRole("button", { name: "Back to terminals", exact: true }).click();
+  await page.getByRole("heading", { name: next.name, exact: true }).waitFor();
+  const runnerTab = page.getByTestId("terminal-" + runner.id);
+  assert.equal(await runnerTab.getAttribute("aria-current"), "true");
+  await page.locator("#screen").getByText("Replacement output", { exact: true }).waitFor();
+  assert(await page.locator("#terminal-capture").evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board shows cancellation progress and the resulting Activity entry", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace, undefined, { deviceScaleFactor: 1.5 });
