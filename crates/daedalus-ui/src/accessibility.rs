@@ -359,6 +359,22 @@ fn text_run(text: &str) -> Node {
     run
 }
 
+fn text_position(run: &Node, run_id: NodeId, byte: usize) -> TextPosition {
+    let mut end = 0;
+    let character_index = run
+        .character_lengths()
+        .iter()
+        .take_while(|len| {
+            end += usize::from(**len);
+            end <= byte
+        })
+        .count();
+    TextPosition {
+        node: run_id,
+        character_index,
+    }
+}
+
 fn editable_field(
     label: &str,
     value: &str,
@@ -367,26 +383,11 @@ fn editable_field(
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> Node {
     let run = text_run(value);
-    let position = |byte| {
-        let mut end = 0;
-        let character_index = run
-            .character_lengths()
-            .iter()
-            .take_while(|len| {
-                end += usize::from(**len);
-                end <= byte
-            })
-            .count();
-        TextPosition {
-            node: run_id,
-            character_index,
-        }
-    };
     let mut node = named(Role::TextInput, label);
     node.set_required();
     node.set_text_selection(TextSelection {
-        anchor: position(selection.start),
-        focus: position(selection.end),
+        anchor: text_position(&run, run_id, selection.start),
+        focus: text_position(&run, run_id, selection.end),
     });
     node.add_action(Action::SetValue);
     node.push_child(run_id);

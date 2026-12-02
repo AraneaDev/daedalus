@@ -605,6 +605,24 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
 }
 
 #[test]
+fn settings_frame_draws_each_visible_argument_line() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.activate(Control::Claude);
+    frame.state.settings.activate(Control::AddArgument);
+    frame.state.settings.insert_text("first\n  second");
+    frame.labels(1200., 800.);
+    let lines: Vec<_> = frame
+        .renderer
+        .modal_items
+        .iter()
+        .filter_map(|item| item.buffer.lines.first().map(|line| line.text()))
+        .collect();
+    assert!(lines.contains(&"first"));
+    assert!(lines.contains(&"  second│"));
+}
+
+#[test]
 fn settings_frame_shows_selected_command_and_validation_feedback() {
     use crate::renderer::workbench_icons::WorkbenchIcon;
 

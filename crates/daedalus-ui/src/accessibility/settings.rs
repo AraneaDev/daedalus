@@ -1,9 +1,10 @@
-use super::{bounds, editable_field, named};
+use super::{bounds, editable_field, named, text_position, text_run};
 use accesskit::{
-    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, TextSelection, Toggled,
+    TreeId,
 };
 use daedalus_ui::layout::Rect;
-use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
+use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog, argument_line_ranges};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 fn id(dialog: &SettingsDialog, offset: u64) -> NodeId {
@@ -17,6 +18,36 @@ fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
         .position(|c| c == control)
         .unwrap_or_default();
     id(settings, offset as u64)
+}
+
+fn editable_argument(
+    label: &str,
+    value: &str,
+    selection: std::ops::Range<usize>,
+    next_run_id: &mut u64,
+    nodes: &mut Vec<(NodeId, Node)>,
+) -> Node {
+    let mut field = named(Role::MultilineTextInput, label);
+    let mut anchor = None;
+    let mut focus = None;
+    for range in argument_line_ranges(value) {
+        let id = NodeId(*next_run_id);
+        *next_run_id += 1;
+        let run = text_run(&value[range.clone()]);
+        if range.start <= selection.start {
+            anchor = Some(text_position(&run, id, selection.start - range.start));
+        }
+        if range.start <= selection.end {
+            focus = Some(text_position(&run, id, selection.end - range.start));
+        }
+        field.push_child(id);
+        nodes.push((id, run));
+    }
+    if let (Some(anchor), Some(focus)) = (anchor, focus) {
+        field.set_text_selection(TextSelection { anchor, focus });
+    }
+    field.add_action(Action::SetValue);
+    field
 }
 
 pub(super) fn fields(
@@ -85,6 +116,8 @@ pub(super) fn fields(
         nodes.push((error_id, status));
     }
     let controls = layout.controls;
+    // Multiline arguments use their own run IDs to leave the settings control offsets intact.
+    let mut next_argument_run_id = 1u64 << 63;
     for &(control, rect) in &controls {
         let index = settings
             .control_order()
@@ -127,7 +160,19 @@ pub(super) fn fields(
             }
             None if control.field_label().is_some() => {
                 let label = control.field_label().unwrap();
-                let mut field = if enabled {
+                let mut field = if matches!(control, Control::Argument(_)) {
+                    if enabled {
+                        editable_argument(
+                            &label,
+                            settings.value(control).unwrap_or_default(),
+                            settings.selection(control),
+                            &mut next_argument_run_id,
+                            nodes,
+                        )
+                    } else {
+                        named(Role::MultilineTextInput, label)
+                    }
+                } else if enabled {
                     editable_field(
                         &label,
                         settings.value(control).unwrap_or_default(),
@@ -277,6 +322,47 @@ mod tests {
     fn click(state: &mut AppState, control: Control) -> Option<SettingsAction> {
         let req = request(&state.settings, control, Action::Click, None);
         settings_action(state, &req)
+    }
+
+    #[test]
+    fn arguments_expose_preserved_multiline_text_runs_to_accessibility() {
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        click(&mut state, Control::Claude);
+        click(&mut state, Control::AddArgument);
+        set(&mut state, Control::Argument(0), "one\r\n二\n");
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let field_id = control_id(&state.settings, Control::Argument(0));
+        let field = &tree.nodes.iter().find(|(id, _)| *id == field_id).unwrap().1;
+        assert_eq!(field.role(), Role::MultilineTextInput);
+        assert!(!field.is_required());
+        let runs: Vec<_> = field
+            .children()
+            .iter()
+            .map(|id| {
+                &tree
+                    .nodes
+                    .iter()
+                    .find(|(candidate, _)| candidate == id)
+                    .unwrap()
+                    .1
+            })
+            .collect();
+        assert_eq!(
+            runs.iter()
+                .map(|node| node.value().unwrap())
+                .collect::<Vec<_>>(),
+            ["one\r\n", "二\n", ""]
+        );
+        assert_eq!(
+            field.text_selection().unwrap().focus.node,
+            field.children()[2]
+        );
+        assert_eq!(field.text_selection().unwrap().focus.character_index, 0);
+        let Some(SettingsAction::Save(entries)) = click(&mut state, Control::Save) else {
+            panic!("expected Save");
+        };
+        assert_eq!(entries[0].argv, ["claude", "one\r\n二\n"]);
     }
 
     #[test]

@@ -6214,7 +6214,10 @@ test("Launch presets change the executable without changing its arguments", asyn
   assert.equal(await settings.getByRole("textbox", { name: "Assignment name" }).inputValue(), "claude");
   assert.equal(await settings.getByRole("combobox", { name: "Role", exact: true }).inputValue(), "agent");
   await settings.getByRole("button", { name: "Add argument", exact: true }).click();
-  await settings.getByRole("textbox", { name: "Argument 2", exact: true }).fill("line one\nline two");
+  const multiline = settings.getByRole("textbox", { name: "Argument 2", exact: true });
+  await multiline.fill("line one");
+  await multiline.press("Enter");
+  await multiline.pressSequentially("line two");
   await remove.click();
   assert.equal(await argument.inputValue(), "line one\nline two");
   assert(await argument.evaluate((input) => input === document.activeElement));

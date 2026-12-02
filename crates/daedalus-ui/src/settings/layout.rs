@@ -1,4 +1,4 @@
-use super::{Control, SettingsDialog};
+use super::{Control, SettingsDialog, argument_text::ARGUMENT_FIELD_HEIGHT};
 use crate::layout::Rect;
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
@@ -120,16 +120,19 @@ impl SettingsDialog {
         let footer_top = modal.bottom() - FOOTER * unit;
 
         let inline_output = self.inline_widget_output().is_some();
+        let available = (footer_top - top) / unit;
+        let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;
         let mut offsets = vec![0.];
         for row in content {
-            let extent = if inline_output && matches!(row.as_slice(), [Control::CustomDetail(_)]) {
-                OUTPUT_ROW
-            } else {
-                ROW
+            let extent = match row.as_slice() {
+                [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
+                [argument @ Control::Argument(_), Control::DropArgument(_)] => {
+                    self.argument_height(*argument, available - argument_gap) + argument_gap
+                }
+                _ => ROW,
             };
             offsets.push(offsets.last().copied().unwrap_or_default() + extent);
         }
-        let available = (footer_top - top) / unit;
         let total = offsets.last().copied().unwrap_or_default();
         let max_first_row = offsets
             .partition_point(|offset| *offset < total - available)
@@ -217,7 +220,22 @@ impl SettingsDialog {
                 width
             };
             let y = top + (offsets[index] - offsets[first_row]) * unit;
-            if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
+            if let [
+                argument @ Control::Argument(_),
+                remove @ Control::DropArgument(_),
+            ] = row.as_slice()
+            {
+                let size = ARGUMENT_FIELD_HEIGHT * unit;
+                let height = (offsets[index + 1] - offsets[index] - argument_gap) * unit;
+                controls.push((
+                    *argument,
+                    Rect::new(content_left, y, row_width - size - 7. * unit, height),
+                ));
+                controls.push((
+                    *remove,
+                    Rect::new(content_left + row_width - size, y, size, size),
+                ));
+            } else if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
                 controls.push((
                     *control,
                     Rect::new(content_left, y, row_width, OUTPUT_ROW * unit),
@@ -535,13 +553,6 @@ fn push_row(
         let size = 36. * unit;
         controls.push((DiagnosticRefresh, Rect::new(x, y, size, size)));
         controls.push((DiagnosticCopy, Rect::new(x + 43. * unit, y, size, size)));
-        return;
-    }
-    if let [argument @ Argument(_), remove @ DropArgument(_)] = row {
-        let size = 36. * unit;
-        let gap = 7. * unit;
-        controls.push((*argument, Rect::new(x, y, width - size - gap, size)));
-        controls.push((*remove, Rect::new(x + width - size, y, size, size)));
         return;
     }
     let width = if matches!(row, [DiagnosticTheme, StatusPage]) {

@@ -395,6 +395,41 @@ impl TextRenderer {
                 };
                 let value = Rect::new(r.x + caption_width, r.y, r.width - caption_width, r.height);
                 let columns = ((value.width - 22.0 * scale) / glyph_width).max(1.0) as usize;
+                if matches!(c, Control::Argument(_)) {
+                    line(
+                        &caption,
+                        Rect::new(
+                            r.x,
+                            r.y,
+                            caption_width,
+                            crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
+                        ),
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        false,
+                    );
+                    for (index, text) in dialog
+                        .argument_display_lines(c, columns, r.height / scale)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        line(
+                            &text,
+                            Rect::new(
+                                value.x,
+                                r.y + index as f32 * crate::settings::ARGUMENT_LINE_HEIGHT * scale,
+                                value.width,
+                                crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
+                            ),
+                            CHROME_FONT_SIZE_LOGICAL,
+                            theme.text_primary,
+                            false,
+                            false,
+                        );
+                    }
+                    continue;
+                }
                 let display = dialog.visible_label(c, columns + caption.len() + 3);
                 let value_text = display
                     .strip_prefix(&format!("{caption}   "))

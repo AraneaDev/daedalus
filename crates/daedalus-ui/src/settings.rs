@@ -9,6 +9,9 @@ use daedalus_proto::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+mod argument_text;
+pub use argument_text::argument_line_ranges;
+pub(crate) use argument_text::{ARGUMENT_FIELD_HEIGHT, ARGUMENT_LINE_HEIGHT};
 mod assignments;
 pub use assignments::PresetExecutable;
 mod choices;
@@ -1019,9 +1022,12 @@ impl SettingsDialog {
     }
 
     pub fn set_value(&mut self, control: Control, value: &str) {
+        let argument = self.is_assignments_page() && matches!(control, Argument(_));
         if self.enabled(control)
             && self.value(control).is_some()
-            && !value.chars().any(char::is_control)
+            && !value
+                .chars()
+                .any(|ch| ch.is_control() && !(argument && matches!(ch, '\r' | '\n' | '\t')))
         {
             self.set_focus(control);
             self.select_all = true;
@@ -1167,11 +1173,28 @@ impl SettingsDialog {
                 }
                 return SettingsAction::Cancel;
             }
+            Key::Named(NamedKey::Enter)
+                if self.is_assignments_page() && matches!(self.focus, Argument(_)) =>
+            {
+                self.insert_text("\n");
+            }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
                 if self.picker_trigger().is_some() =>
             {
                 self.focus_picker_option(*direction == NamedKey::ArrowDown);
+            }
+            Key::Named(
+                direction @ (NamedKey::ArrowDown
+                | NamedKey::ArrowUp
+                | NamedKey::Home
+                | NamedKey::End),
+            ) if self.is_assignments_page()
+                && matches!(self.focus, Argument(_))
+                && !mods.control_key()
+                && !mods.super_key() =>
+            {
+                self.move_argument_caret(*direction);
             }
             Key::Named(NamedKey::Tab) => {
                 let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
@@ -1195,13 +1218,22 @@ impl SettingsDialog {
             ) => {
                 let from_end = self.from_end;
                 let all = self.select_all;
+                let argument = self.is_assignments_page() && matches!(self.focus, Argument(_));
                 if let Some(field) = self.field() {
                     let caret = field.len() - from_end;
-                    let prev = field[..caret]
-                        .char_indices()
-                        .next_back()
-                        .map_or(0, |(i, _)| i);
-                    let next = caret + field[caret..].chars().next().map_or(0, char::len_utf8);
+                    let prev = if argument && field[..caret].ends_with("\r\n") {
+                        caret - 2
+                    } else {
+                        field[..caret]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(i, _)| i)
+                    };
+                    let next = if argument && field[caret..].starts_with("\r\n") {
+                        caret + 2
+                    } else {
+                        caret + field[caret..].chars().next().map_or(0, char::len_utf8)
+                    };
                     let new_caret = match key {
                         NamedKey::ArrowLeft if all => 0,
                         NamedKey::ArrowRight if all => field.len(),
@@ -1898,6 +1930,73 @@ mod tests {
             panic!("could not save corrected arguments");
         };
         assert_eq!(entries[0].argv.len(), 1 + PAGE_SIZE);
+    }
+
+    #[test]
+    fn enter_edits_one_multiline_argument_without_splitting_argv() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(Claude);
+        dialog.activate(AddArgument);
+        dialog.insert_text("first");
+        dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty());
+        dialog.insert_text("second");
+        assert_eq!(dialog.value(Argument(0)), Some("first\nsecond"));
+        assert_eq!(
+            dialog.argument_display_lines(Argument(0), 30, 56.),
+            ["first", "second│"]
+        );
+        let key = |dialog: &mut SettingsDialog, key| {
+            dialog.key(&Key::Named(key), ModifiersState::empty())
+        };
+        key(&mut dialog, NamedKey::Home);
+        assert_eq!(dialog.selection(Argument(0)), 6..6);
+        key(&mut dialog, NamedKey::ArrowUp);
+        assert_eq!(dialog.selection(Argument(0)), 0..0);
+        key(&mut dialog, NamedKey::End);
+        key(&mut dialog, NamedKey::ArrowDown);
+        assert_eq!(dialog.selection(Argument(0)), 11..11);
+        let modal = dialog.modal_rect(470., 360., 1.);
+        let layout = dialog.layout(modal, 1.);
+        let argument = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == Argument(0))
+            .unwrap()
+            .1;
+        assert!(argument.bottom() <= layout.hint.y);
+        assert!(
+            dialog
+                .argument_display_lines(Argument(0), 30, argument.height / layout.unit)
+                .iter()
+                .any(|line| line.contains("secon│d"))
+        );
+        let SettingsAction::Save(entries) = dialog.activate(Save) else {
+            panic!("expected Save")
+        };
+        assert_eq!(entries[0].argv, ["claude", "first\nsecond"]);
+    }
+
+    #[test]
+    fn multiline_argument_navigation_treats_crlf_as_one_break() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.activate(Claude);
+        dialog.activate(AddArgument);
+        let key = |dialog: &mut SettingsDialog, key| {
+            dialog.key(&Key::Named(key), ModifiersState::empty())
+        };
+        dialog.set_value(Argument(0), "a\r\nβ");
+        key(&mut dialog, NamedKey::Home);
+        key(&mut dialog, NamedKey::ArrowLeft);
+        assert_eq!(dialog.selection(Argument(0)), 1..1);
+        key(&mut dialog, NamedKey::Delete);
+        assert_eq!(dialog.value(Argument(0)), Some("aβ"));
+
+        dialog.set_value(Argument(0), "a\r\nβ");
+        key(&mut dialog, NamedKey::Home);
+        key(&mut dialog, NamedKey::Backspace);
+        assert_eq!(dialog.value(Argument(0)), Some("aβ"));
     }
 
     #[test]
