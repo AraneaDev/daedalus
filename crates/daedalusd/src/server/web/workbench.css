@@ -110,7 +110,7 @@ button {
 :where(button:not(
   [data-icon], [data-board-section], .utility-button, .rail-icon, .terminal-icon-button,
   .terminal-tab-select, .terminal-tab-close, .terminal-tab-attention, .split-pane-focus,
-  .widget-strip-action, .widget-strip-detail-icon, .terminal-add-agent
+  .widget-strip-action, .widget-strip-detail-icon, .terminal-add-agent, .workspace-row-open
 ):not(:has(svg, img)))::before {
   content: ""; display: inline-block; flex: 0 0 12px; inline-size: 12px; block-size: 12px;
   margin-inline-end: 4px; vertical-align: -2px; background-color: currentColor;
@@ -305,6 +305,12 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
   overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 12px;
 }
 .workspace-row {
+  --row-action-inset: 4px;
+  --row-action-gap: 4px;
+  --row-close-width: 24px;
+  --row-action-height: var(--button-height);
+  --row-result-width: 60px;
+  --row-result-inset: calc(var(--row-action-inset) + var(--row-close-width) + var(--row-action-gap));
   position: relative; min-width: 0; margin: 0 6px var(--space-1); border-inline-start: 2px solid transparent;
   border-radius: 4px;
 }
@@ -354,9 +360,14 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 .workspace-row-name, .workspace-row-branch.rail-icon, .workspace-row-state {
   display: flex; align-items: center; gap: 6px;
 }
-.workspace-row-name { padding-inline-end: 28px; font: 14px/19px system-ui, sans-serif; }
+.workspace-row-open > :is(.workspace-row-name, .workspace-row-branch) {
+  padding-inline-end: calc(var(--row-action-inset) + var(--row-close-width));
+}
+.workspace-row-name { font: 14px/19px system-ui, sans-serif; }
 .workspace-row-name > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
-.workspace-row:has(.workspace-row-result) .workspace-row-name { padding-inline-end: 88px; }
+.workspace-row:has(.workspace-row-result) .workspace-row-open > :is(.workspace-row-name, .workspace-row-branch) {
+  padding-inline-end: calc(var(--row-result-inset) + var(--row-result-width));
+}
 .workspace-row-branch, .workspace-row-state { margin-inline-start: 20px; }
 .workspace-row-branch { color: var(--secondary); font: 11px/16px var(--mono); }
 .workspace-row-branch.rail-icon { column-gap: 0; }
@@ -385,12 +396,18 @@ kbd { margin-inline-start: var(--space-1); font-size: .75rem; }
 }
 .workspace-docker-badge[data-tone="danger"] { color: var(--danger); }
 .workspace-row-close, .workspace-row-result {
-  position: absolute; inset-block-start: 4px; min-height: 20px; border: 0; border-radius: 4px;
+  position: absolute; inset-block-start: var(--row-action-inset); min-height: 20px; border: 0; border-radius: 4px;
   background: transparent; color: var(--muted);
 }
-.workspace-row-close { inset-inline-end: 4px; display: flex; align-items: center; justify-content: center; width: 24px; padding: 0; }
-.workspace-row-result { inset-inline-end: 32px; padding: 0 4px; font-size: 11px; line-height: 20px; }
-.workspace-row-result[data-result="failed"] { color: var(--danger); }
+.workspace-row-close {
+  inset-inline-end: var(--row-action-inset); display: flex; align-items: center; justify-content: center;
+  inline-size: var(--row-close-width); min-height: var(--row-action-height); padding: 0;
+}
+.workspace-row-result {
+  inset-inline-end: var(--row-result-inset); inline-size: var(--row-result-width); padding: 0 4px;
+  display: inline-flex; gap: 4px; align-items: center; justify-content: center; font-size: 11px; line-height: 20px;
+}
+.workspace-row-result[data-result="failed"] { min-height: var(--row-action-height); color: var(--danger); }
 .workspace-row-result[data-result="failed"]:hover:not(:disabled) {
   color: var(--danger); background: var(--chrome-highlight);
 }
@@ -1086,7 +1103,13 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 @media (max-width: 360px) {
   #publish-status-form .workspace-status-actions button { padding-inline: var(--space-1); gap: var(--space-1); }
-  #settings-actions:has(#settings-save-launch:not([hidden])) > button { padding-inline: var(--space-2); gap: var(--space-1); }
+  #settings-actions:has(#settings-save-launch:not([hidden])) {
+    display: grid; grid-template-columns: auto auto minmax(0, 1fr);
+  }
+  #settings-actions:has(#settings-save-launch:not([hidden])) > #settings-notice { grid-column: 1 / -1; }
+  #settings-actions:has(#settings-save-launch:not([hidden])) > button {
+    justify-content: center; padding-inline: var(--space-1); gap: var(--space-1); white-space: nowrap;
+  }
   .workspace-status-form :is(.status-agent-field, .workspace-composer-field:has(#status-agent-state)) {
     grid-template-columns: minmax(0, 1fr); gap: 0; min-height: 44px; padding-block-start: var(--space-1);
   }
@@ -1708,17 +1731,18 @@ summary { cursor: pointer; padding-block: var(--space-2); }
 }
 @media (max-width: 780px), (pointer: coarse) {
   .topbar .utility-button, .rail-header button, .rail-tools button,
-  .rail-actions button, button.workspace-row-result, .workspace-row-close { min-height: 44px; }
+  .rail-actions button { min-height: var(--control-touch-height); }
   .topbar .icon-control .utility-button { width: 44px; }
   .rail-tools .rail-icon { min-width: 44px; }
-  .workspace-row-close { width: 44px; }
-  .workspace-row-result { inset-inline-end: 52px; }
-  .workspace-row-open > :is(.workspace-row-name, .workspace-row-branch, .workspace-row-state) {
-    padding-inline-end: 50px;
+  .workspace-row {
+    --row-close-width: var(--control-touch-height);
+    --row-action-height: var(--control-touch-height);
   }
-  .workspace-row:has(.workspace-row-result) .workspace-row-open >
-    :is(.workspace-row-name, .workspace-row-branch, .workspace-row-state) {
-    padding-inline-end: 108px;
+  .workspace-row-open > .workspace-row-state {
+    padding-inline-end: calc(var(--row-action-inset) + var(--row-close-width));
+  }
+  .workspace-row:has(.workspace-row-result) .workspace-row-open > .workspace-row-state {
+    padding-inline-end: calc(var(--row-result-inset) + var(--row-result-width));
   }
 }
 @media (max-width: 420px) {

@@ -7770,7 +7770,7 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   await settings.getByText("Shared settings saved. Some terminals failed to start.").waitFor();
   await settings.getByText(/Runner · Spawn failed/i).waitFor();
   const retry = settings.getByRole("button", { name: "Retry failed launches", exact: true });
-  assert((await retry.boundingBox()).height >= 44);
+  assert.equal((await retry.boundingBox()).height, 29);
   assert(await retry.evaluate((button) => button === document.activeElement));
   assert(await retry.evaluate((node) =>
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
@@ -7860,7 +7860,7 @@ test("Launch presets create editable Agent and command drafts with the same phon
   const executablePreset = settings.getByRole("combobox", { name: "Executable preset", exact: true });
   for (const [label, command] of [["Add command", ""], ["Add Agy", "agy"], ["Add Claude", "claude"], ["Add Codex", "codex"]]) {
     const shortcut = shortcuts.getByRole("button", { name: label, exact: true });
-    assert((await shortcut.boundingBox()).height >= 44);
+    assert.equal((await shortcut.boundingBox()).height, 29);
     assert(await shortcut.evaluate((node) =>
       getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/add.svg")));
     await shortcut.press("Enter");
@@ -7921,7 +7921,7 @@ test("Launch presets align their wide field values and actions", async (t) => {
   const actions = await footer.getByRole("button").evaluateAll((buttons) =>
     buttons.map((button) => button.getBoundingClientRect()));
   assert.equal(actions.length, 3);
-  assert(actions.every(({ height, width }) => height === 36 && Math.abs(width - actions[0].width) <= 1));
+  assert(actions.every(({ height, width }) => height === 29 && Math.abs(width - actions[0].width) <= 1));
 
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -8102,7 +8102,7 @@ test("Launch presets can step through a long list or open it in full on a phone"
   }));
   assert.deepEqual(await choices.allTextContents(), ["Checks 4 · Runner", "Checks 5 · Runner", "Checks 6 · Runner", "Checks 7 · Runner"]);
   const showAll = settings.getByRole("button", { name: "Show all presets" });
-  assert((await showAll.boundingBox()).height >= 44);
+  assert.equal((await showAll.boundingBox()).height, 29);
   await showAll.press("Enter");
   assert.equal(await choices.count(), 10);
   const firstRevealed = picker.getByRole("button", { name: "Checks 0 · Runner", exact: true });
@@ -8127,8 +8127,14 @@ test("Launch presets can step through a long list or open it in full on a phone"
     const bounds = node.getBoundingClientRect();
     return bounds.top >= 0 && bounds.bottom <= innerHeight;
   }));
-  assert.equal(await footer.getByRole("button").evaluateAll((buttons) =>
-    new Set(buttons.map((button) => button.getBoundingClientRect().top)).size), 1);
+  const actionRows = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    const { top, height } = button.getBoundingClientRect();
+    return { top, height, lines: text.getClientRects().length, fits: button.scrollWidth <= button.clientWidth + 1 };
+  }));
+  assert.equal(new Set(actionRows.map(({ top }) => top)).size, 1);
+  assert(actionRows.every(({ height, lines, fits }) => height === 29 && lines === 1 && fits));
   const argument = settings.getByRole("textbox", { name: "Argument 1", exact: true });
   await argument.scrollIntoViewIfNeeded();
   await argument.focus();

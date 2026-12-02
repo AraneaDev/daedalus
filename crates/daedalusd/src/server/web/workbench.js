@@ -497,8 +497,10 @@ function renderWorkspaceRow(model) {
   }
   row.append(open, dockerDescription, publisherDescription);
   if (failed || passed) {
-    const result = failed ? button("Failed →", () => void inspectWorkspaceFailure(id, failed)) : element("span", "Passed");
-    result.className = "workspace-row-result";
+    const result = failed
+      ? button("Failed", () => void inspectWorkspaceFailure(id, failed), undefined, "chevron-right")
+      : element("span", "Passed");
+    result.classList.add("workspace-row-result");
     result.dataset.result = failed ? "failed" : "passed";
     if (failed) {
       result.dataset.rowAction = "failure";
