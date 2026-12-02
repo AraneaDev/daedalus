@@ -381,16 +381,48 @@ impl TextRenderer {
             }
 
             if let Some(caption) = c.field_label() {
+                if c == Control::CustomDefinition {
+                    let caption_height = crate::settings::DEFINITION_CAPTION_HEIGHT * scale;
+                    line(
+                        &caption,
+                        Rect::new(r.x, r.y, r.width, caption_height),
+                        CHROME_SUB_FONT_SIZE_LOGICAL,
+                        theme.text_muted,
+                        false,
+                        false,
+                    );
+                    let columns = ((r.width - 22. * scale) / glyph_width).max(1.) as usize;
+                    for (index, text) in dialog
+                        .multiline_display_lines(c, columns, r.height / scale)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        line(
+                            &text,
+                            Rect::new(
+                                r.x,
+                                r.y + caption_height
+                                    + index as f32 * crate::settings::ARGUMENT_LINE_HEIGHT * scale,
+                                r.width,
+                                crate::settings::ARGUMENT_FIELD_HEIGHT * scale,
+                            ),
+                            CHROME_FONT_SIZE_LOGICAL,
+                            theme.text_primary,
+                            true,
+                            false,
+                        );
+                    }
+                    continue;
+                }
                 let caption_width = if wide_assignment {
                     assignment_caption_width
                 } else if dialog.is_pane_widgets_page() {
                     (120. * scale).min(r.width * 0.42)
                 } else if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
-                    // The standalone import path and JSON field carry longer descriptions.
+                    // The standalone import path carries a longer description.
                     let width = match c {
-                        crate::settings::Control::CustomRoot
-                        | crate::settings::Control::CustomDefinition => {
+                        crate::settings::Control::CustomRoot => {
                             caption.chars().count() as f32 * 8.0 + 24.0
                         }
                         _ => 160.0,
@@ -416,7 +448,7 @@ impl TextRenderer {
                         false,
                     );
                     for (index, text) in dialog
-                        .argument_display_lines(c, columns, r.height / scale)
+                        .multiline_display_lines(c, columns, r.height / scale)
                         .into_iter()
                         .enumerate()
                     {
@@ -634,7 +666,9 @@ impl TextRenderer {
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
-                Control::CustomRemove => Some(WorkbenchIcon::Close),
+                Control::CustomRemove | Control::CustomDiscardDefinition => {
+                    Some(WorkbenchIcon::Close)
+                }
                 Control::ServiceWidget | Control::RunnerWidget => {
                     if let Some(text) = label.strip_prefix("+ ") {
                         label = text.to_owned();

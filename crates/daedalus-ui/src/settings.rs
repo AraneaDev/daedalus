@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 mod argument_text;
 pub use argument_text::argument_line_ranges;
-pub(crate) use argument_text::{ARGUMENT_FIELD_HEIGHT, ARGUMENT_LINE_HEIGHT};
+pub(crate) use argument_text::{
+    ARGUMENT_FIELD_HEIGHT, ARGUMENT_LINE_HEIGHT, DEFINITION_CAPTION_HEIGHT,
+};
 mod assignments;
 pub use assignments::PresetExecutable;
 mod choices;
@@ -242,6 +244,10 @@ impl Control {
         }
     }
 
+    pub fn is_multiline_field(self) -> bool {
+        matches!(self, Self::Argument(_) | Self::CustomDefinition)
+    }
+
     pub fn field_label(self) -> Option<String> {
         Some(match self {
             Name => "Name".into(),
@@ -329,6 +335,7 @@ pub struct SettingsDialog {
     pub invalid_field: Option<Control>,
     revision: u64,
     first_row: usize,
+    definition_scroll_line: Option<usize>,
     select_all: bool,
     // Byte offset from the end keeps the caret at the end when switching fields.
     from_end: usize,
@@ -957,6 +964,9 @@ impl SettingsDialog {
     }
 
     pub fn insert_text(&mut self, text: &str) {
+        if self.focus == CustomDefinition {
+            self.definition_scroll_line = None;
+        }
         let replace = self.select_all;
         let from_end = self.from_end;
         if let Some(field) = self.field() {
@@ -1030,12 +1040,12 @@ impl SettingsDialog {
     }
 
     pub fn set_value(&mut self, control: Control, value: &str) {
-        let argument = self.is_assignments_page() && matches!(control, Argument(_));
+        let multiline = control.is_multiline_field();
         if self.enabled(control)
             && self.value(control).is_some()
             && !value
                 .chars()
-                .any(|ch| ch.is_control() && !(argument && matches!(ch, '\r' | '\n' | '\t')))
+                .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\r' | '\n' | '\t')))
         {
             self.set_focus(control);
             self.select_all = true;
@@ -1090,6 +1100,9 @@ impl SettingsDialog {
     }
 
     fn apply_control(&mut self, c: Control) -> SettingsAction {
+        if c == CustomBack && self.guard_definition_exit() {
+            return SettingsAction::None;
+        }
         self.dismiss_picker_outside(c);
         self.focus = c;
         self.from_end = 0;
@@ -1179,11 +1192,12 @@ impl SettingsDialog {
                 if let Some(trigger) = self.picker_trigger() {
                     return self.activate(trigger);
                 }
+                if self.guard_definition_exit() {
+                    return SettingsAction::None;
+                }
                 return SettingsAction::Cancel;
             }
-            Key::Named(NamedKey::Enter)
-                if self.is_assignments_page() && matches!(self.focus, Argument(_)) =>
-            {
+            Key::Named(NamedKey::Enter) if self.focus.is_multiline_field() => {
                 self.insert_text("\n");
             }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
@@ -1197,12 +1211,8 @@ impl SettingsDialog {
                 | NamedKey::ArrowUp
                 | NamedKey::Home
                 | NamedKey::End),
-            ) if self.is_assignments_page()
-                && matches!(self.focus, Argument(_))
-                && !mods.control_key()
-                && !mods.super_key() =>
-            {
-                self.move_argument_caret(*direction);
+            ) if self.focus.is_multiline_field() && !mods.control_key() && !mods.super_key() => {
+                self.move_multiline_caret(*direction);
             }
             Key::Named(NamedKey::Tab) => {
                 let enabled: Vec<_> = self.control_order().filter(|&c| self.enabled(c)).collect();
@@ -1216,6 +1226,11 @@ impl SettingsDialog {
                 self.select_all = self.focus.field_label().is_some();
                 self.from_end = 0;
             }
+            Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
+                if self.focus == CustomDefinition =>
+            {
+                self.move_multiline_caret(*direction);
+            }
             Key::Named(
                 key @ (NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
@@ -1226,10 +1241,13 @@ impl SettingsDialog {
             ) => {
                 let from_end = self.from_end;
                 let all = self.select_all;
-                let argument = self.is_assignments_page() && matches!(self.focus, Argument(_));
+                let multiline = self.focus.is_multiline_field();
+                if self.focus == CustomDefinition {
+                    self.definition_scroll_line = None;
+                }
                 if let Some(field) = self.field() {
                     let caret = field.len() - from_end;
-                    let prev = if argument && field[..caret].ends_with("\r\n") {
+                    let prev = if multiline && field[..caret].ends_with("\r\n") {
                         caret - 2
                     } else {
                         field[..caret]
@@ -1237,7 +1255,7 @@ impl SettingsDialog {
                             .next_back()
                             .map_or(0, |(i, _)| i)
                     };
-                    let next = if argument && field[caret..].starts_with("\r\n") {
+                    let next = if multiline && field[caret..].starts_with("\r\n") {
                         caret + 2
                     } else {
                         caret + field[caret..].chars().next().map_or(0, char::len_utf8)
@@ -1376,6 +1394,95 @@ mod tests {
         dialog.activate(CustomBack);
         assert_eq!(dialog.dialog_title(), "Workspace settings");
         assert_eq!(nav(&dialog), parents);
+    }
+
+    #[test]
+    fn advanced_widget_definition_edits_multiple_lines_and_returns_to_invalid_json() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.custom_supported = true;
+        dialog.widget_workspace = Some(WorkspaceId::new());
+        dialog.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        dialog.open_custom_page();
+        dialog.activate(CustomNew);
+        dialog.activate(CustomAdvanced);
+        assert!(dialog.value(CustomDefinition).unwrap().starts_with("{\n"));
+        let layout = dialog.layout(dialog.modal_rect(940., 710., 1.), 1.);
+        let panel = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == CustomDefinition)
+            .unwrap()
+            .1;
+        assert!(panel.height >= 240.);
+        assert!(panel.bottom() < layout.hint.y);
+        dialog.activate(CustomAppearance);
+        assert!(
+            dialog.page_selected(CustomAppearance),
+            "unchanged JSON should allow switching"
+        );
+        dialog.activate(CustomAdvanced);
+
+        dialog.set_value(
+            CustomDefinition,
+            "{\r\n  \"display\": {\n    \"icon\": \"二\"\n  }\n}",
+        );
+        let raw = dialog.value(CustomDefinition).unwrap().to_owned();
+        assert!(raw.contains("\r\n"));
+        let key = |dialog: &mut SettingsDialog, key, mods| dialog.key(&Key::Named(key), mods);
+        key(&mut dialog, NamedKey::Home, ModifiersState::CONTROL);
+        key(&mut dialog, NamedKey::ArrowDown, ModifiersState::empty());
+        assert_eq!(dialog.selection(CustomDefinition), 3..3);
+        key(&mut dialog, NamedKey::End, ModifiersState::empty());
+        key(&mut dialog, NamedKey::Enter, ModifiersState::empty());
+        assert!(
+            dialog
+                .value(CustomDefinition)
+                .unwrap()
+                .contains("{\n\n    \"icon\"")
+        );
+        let lines = (1..=28)
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        dialog.set_value(CustomDefinition, &lines);
+        key(&mut dialog, NamedKey::Home, ModifiersState::CONTROL);
+        let before_scroll = dialog.selection(CustomDefinition);
+        dialog.scroll_at(-4, 940., 710., 1.);
+        assert_eq!(dialog.selection(CustomDefinition), before_scroll);
+        assert!(
+            dialog.multiline_display_lines(CustomDefinition, 60, panel.height)[0]
+                .contains("line 5")
+        );
+        key(&mut dialog, NamedKey::ArrowDown, ModifiersState::empty());
+        assert!(
+            dialog.multiline_display_lines(CustomDefinition, 60, panel.height)[0]
+                .contains("line 1")
+        );
+        dialog.set_value(CustomDefinition, "{\n  invalid");
+        let before = dialog.value(CustomDefinition).unwrap().to_owned();
+        assert!(matches!(
+            key(&mut dialog, NamedKey::Escape, ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        dialog.activate(CustomBack);
+        assert!(dialog.page_selected(CustomAdvanced));
+        assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
+
+        dialog.activate(CustomApplyDefinition);
+        assert_eq!(dialog.focus, CustomDefinition);
+        assert_eq!(dialog.invalid_field, Some(CustomDefinition));
+        assert_eq!(dialog.value(CustomDefinition), Some(before.as_str()));
+        dialog.set_value(CustomDefinition, &raw);
+        dialog.activate(CustomApplyDefinition);
+        assert!(dialog.page_selected(CustomEditorDefinition));
+        assert_eq!(dialog.value(CustomIcon), Some("二"));
     }
 
     #[test]
@@ -1951,7 +2058,7 @@ mod tests {
         dialog.insert_text("second");
         assert_eq!(dialog.value(Argument(0)), Some("first\nsecond"));
         assert_eq!(
-            dialog.argument_display_lines(Argument(0), 30, 56.),
+            dialog.multiline_display_lines(Argument(0), 30, 56.),
             ["first", "second│"]
         );
         let key = |dialog: &mut SettingsDialog, key| {
@@ -1975,7 +2082,7 @@ mod tests {
         assert!(argument.bottom() <= layout.hint.y);
         assert!(
             dialog
-                .argument_display_lines(Argument(0), 30, argument.height / layout.unit)
+                .multiline_display_lines(Argument(0), 30, argument.height / layout.unit)
                 .iter()
                 .any(|line| line.contains("secon│d"))
         );

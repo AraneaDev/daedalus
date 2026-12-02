@@ -1,4 +1,4 @@
-use super::{Control, SettingsDialog, argument_text::ARGUMENT_FIELD_HEIGHT};
+use super::{ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, SettingsDialog};
 use crate::layout::Rect;
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
@@ -16,6 +16,7 @@ const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
+const DEFINITION_EDITOR_HEIGHT: f32 = 280.;
 const OUTPUT_HEADER: f32 = 44.;
 const OUTPUT_ROW: f32 = 22.;
 const OUTPUT_FOOTER: f32 = 64.;
@@ -89,7 +90,13 @@ impl SettingsDialog {
         };
         // Scroll at the normal UI scale. Shrink only when the viewport is too
         // small to fit one complete row alongside the navigation and actions.
-        let min_height = section_y + SECTION_TITLE + GUIDANCE + 10. + preview_height + FOOTER + ROW;
+        let row_height = if self.custom.advanced {
+            ROW + DEFINITION_CAPTION_HEIGHT
+        } else {
+            ROW
+        };
+        let min_height =
+            section_y + SECTION_TITLE + GUIDANCE + 10. + preview_height + FOOTER + row_height;
         let unit = dpi.min(modal.height / min_height).min(modal.width / 320.);
         let (actions, content) = content.split_last().expect("settings actions");
         let title = Rect::new(
@@ -126,6 +133,7 @@ impl SettingsDialog {
         for row in content {
             let extent = match row.as_slice() {
                 [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
+                [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap) + argument_gap
                 }
@@ -234,6 +242,12 @@ impl SettingsDialog {
                 controls.push((
                     *remove,
                     Rect::new(content_left + row_width - size, y, size, size),
+                ));
+            } else if let [Control::CustomDefinition] = row.as_slice() {
+                let height = (offsets[index + 1] - offsets[index] - argument_gap) * unit;
+                controls.push((
+                    Control::CustomDefinition,
+                    Rect::new(content_left, y, row_width, height),
                 ));
             } else if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
                 controls.push((
@@ -434,6 +448,14 @@ impl SettingsDialog {
     pub fn scroll_at(&mut self, steps: isize, w: f32, h: f32, dpi: f32) {
         let modal = self.modal_rect(w, h, dpi);
         let layout = self.layout(modal, dpi);
+        if let Some((_, rect)) = layout
+            .controls
+            .iter()
+            .find(|(control, _)| *control == Control::CustomDefinition)
+        {
+            self.scroll_definition(steps.saturating_neg(), rect.height / layout.unit);
+            return;
+        }
         let first_row = layout
             .first_row
             .saturating_add_signed(steps.saturating_neg());

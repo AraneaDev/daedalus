@@ -20,7 +20,7 @@ fn control_id(settings: &SettingsDialog, control: Control) -> NodeId {
     id(settings, offset as u64)
 }
 
-fn editable_argument(
+fn editable_multiline_field(
     label: &str,
     value: &str,
     selection: std::ops::Range<usize>,
@@ -160,9 +160,9 @@ pub(super) fn fields(
             }
             None if control.field_label().is_some() => {
                 let label = control.field_label().unwrap();
-                let mut field = if matches!(control, Control::Argument(_)) {
+                let mut field = if control.is_multiline_field() {
                     if enabled {
-                        editable_argument(
+                        editable_multiline_field(
                             &label,
                             settings.value(control).unwrap_or_default(),
                             settings.selection(control),
@@ -363,6 +363,51 @@ mod tests {
             panic!("expected Save");
         };
         assert_eq!(entries[0].argv, ["claude", "one\r\n二\n"]);
+    }
+
+    #[test]
+    fn advanced_widget_definition_exposes_real_accessible_lines() {
+        use daedalus_proto::workbench::{WorkbenchState, WorkspaceDocument};
+        let mut state = AppState::new();
+        state.settings.begin(vec![]);
+        state.settings.custom_supported = true;
+        state.settings.widget_workspace = Some(daedalus_proto::WorkspaceId::new());
+        state.settings.custom.accept_snapshot(WorkbenchState {
+            revision: 1,
+            document: WorkspaceDocument::new("Project".into()),
+            repo_baseline: None,
+        });
+        state.settings.open_custom_page();
+        click(&mut state, Control::CustomNew);
+        click(&mut state, Control::CustomAdvanced);
+        set(
+            &mut state,
+            Control::CustomDefinition,
+            "{\r\n  \"rules\": []\n}\n",
+        );
+        let tree = crate::accessibility::tree(&state, 1200., 900., 1.);
+        let node = |id| {
+            &tree
+                .nodes
+                .iter()
+                .find(|(candidate, _)| id == *candidate)
+                .unwrap()
+                .1
+        };
+        let field = node(control_id(&state.settings, Control::CustomDefinition));
+        assert_eq!(field.role(), Role::MultilineTextInput);
+        assert_eq!(
+            field
+                .children()
+                .iter()
+                .map(|id| node(*id).value().unwrap())
+                .collect::<Vec<_>>(),
+            ["{\r\n", "  \"rules\": []\n", "}\n", ""]
+        );
+        assert_eq!(
+            field.text_selection().unwrap().focus.node,
+            field.children()[3]
+        );
     }
 
     #[test]

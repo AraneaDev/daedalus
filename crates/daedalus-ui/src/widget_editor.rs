@@ -40,6 +40,7 @@ pub struct WidgetEditor {
     pub(crate) detail_action_page: usize,
     pub advanced: bool,
     pub definition_json: String,
+    pub(crate) definition_json_baseline: String,
     pub path: String,
     pub new_root: String,
     pub creation: Option<daedalus_proto::workbench::WorkspaceCreationPreview>,

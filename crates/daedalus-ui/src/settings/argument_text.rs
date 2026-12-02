@@ -4,6 +4,7 @@ use winit::keyboard::NamedKey;
 
 pub(crate) const ARGUMENT_LINE_HEIGHT: f32 = 20.;
 pub(crate) const ARGUMENT_FIELD_HEIGHT: f32 = 36.;
+pub(crate) const DEFINITION_CAPTION_HEIGHT: f32 = 24.;
 const MAX_VISIBLE_LINES: usize = 3;
 
 /// Byte ranges include the original line ending and a final empty line after a trailing break.
@@ -43,7 +44,7 @@ impl SettingsDialog {
         ARGUMENT_FIELD_HEIGHT + ((lines - 1) as f32).min(allowed) * ARGUMENT_LINE_HEIGHT
     }
 
-    pub(crate) fn argument_display_lines(
+    pub(crate) fn multiline_display_lines(
         &self,
         control: Control,
         columns: usize,
@@ -51,11 +52,10 @@ impl SettingsDialog {
     ) -> Vec<String> {
         let value = self.value(control).unwrap_or_default();
         let lines: Vec<_> = argument_line_ranges(value).collect();
-        let capacity =
-            1 + ((height - ARGUMENT_FIELD_HEIGHT).max(0.) / ARGUMENT_LINE_HEIGHT).round() as usize;
+        let capacity = multiline_capacity(control, height);
         let caret = self.selection(control).end;
         let active = caret_line(&lines, caret);
-        let first = active.saturating_sub(capacity - 1);
+        let first = self.multiline_first_line(control, capacity, lines.len(), active);
         lines
             .iter()
             .enumerate()
@@ -63,7 +63,10 @@ impl SettingsDialog {
             .take(capacity)
             .map(|(index, range)| {
                 let text = content(value, range);
-                if self.focus == control && index == active {
+                if self.focus == control
+                    && index == active
+                    && !(control == Control::CustomDefinition && self.select_all)
+                {
                     let offset = (caret - range.start).min(text.len());
                     let display =
                         crate::renderer::text::editable_label("", text, offset, columns + 3);
@@ -75,7 +78,43 @@ impl SettingsDialog {
             .collect()
     }
 
-    pub(super) fn move_argument_caret(&mut self, direction: NamedKey) {
+    fn multiline_first_line(
+        &self,
+        control: Control,
+        capacity: usize,
+        length: usize,
+        active: usize,
+    ) -> usize {
+        if control == Control::CustomDefinition {
+            let first = self.definition_scroll_line.unwrap_or_else(|| {
+                if self.select_all && self.focus == control {
+                    return 0;
+                }
+                active.saturating_sub(capacity - 1)
+            });
+            return first.min(length.saturating_sub(capacity));
+        }
+        active.saturating_sub(capacity - 1)
+    }
+
+    pub(super) fn scroll_definition(&mut self, steps: isize, height: f32) {
+        let control = Control::CustomDefinition;
+        let value = self.value(control).unwrap_or_default();
+        let lines: Vec<_> = argument_line_ranges(value).collect();
+        let capacity = multiline_capacity(control, height);
+        let active = caret_line(&lines, self.selection(control).end);
+        let first = self.multiline_first_line(control, capacity, lines.len(), active);
+        self.definition_scroll_line = Some(
+            first
+                .saturating_add_signed(steps)
+                .min(lines.len().saturating_sub(capacity)),
+        );
+    }
+
+    pub(super) fn move_multiline_caret(&mut self, direction: NamedKey) {
+        if self.focus == Control::CustomDefinition {
+            self.definition_scroll_line = None;
+        }
         let Some(value) = self.value(self.focus) else {
             return;
         };
@@ -94,11 +133,25 @@ impl SettingsDialog {
             NamedKey::ArrowDown if current + 1 < lines.len() => {
                 column_in_line(value, &lines[current + 1], column)
             }
+            NamedKey::PageUp => column_in_line(value, &lines[current.saturating_sub(10)], column),
+            NamedKey::PageDown => {
+                column_in_line(value, &lines[(current + 10).min(lines.len() - 1)], column)
+            }
             _ => caret,
         };
         self.from_end = value.len() - next;
         self.select_all = false;
     }
+}
+
+fn multiline_capacity(control: Control, height: f32) -> usize {
+    if control == Control::CustomDefinition {
+        return 1
+            + ((height - DEFINITION_CAPTION_HEIGHT - ARGUMENT_FIELD_HEIGHT).max(0.)
+                / ARGUMENT_LINE_HEIGHT)
+                .floor() as usize;
+    }
+    1 + ((height - ARGUMENT_FIELD_HEIGHT).max(0.) / ARGUMENT_LINE_HEIGHT).round() as usize
 }
 
 fn column_in_line(value: &str, range: &Range<usize>, column: usize) -> usize {
