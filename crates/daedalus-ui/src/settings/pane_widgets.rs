@@ -3,6 +3,62 @@ use crate::workspace_widgets::WorkspaceWidgets;
 use Control::*;
 use daedalus_proto::PaneRole;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneWidgetPreset {
+    ProjectDefault,
+    Service,
+    Command,
+    CargoTest,
+    CargoCheck,
+    Custom,
+}
+
+impl PaneWidgetPreset {
+    pub(super) fn choices(role: PaneRole) -> &'static [Self] {
+        use PaneWidgetPreset::*;
+        match role {
+            PaneRole::Service => &[ProjectDefault, Service, Command, Custom],
+            PaneRole::Runner => &[ProjectDefault, CargoTest, CargoCheck, Command, Custom],
+            PaneRole::Agent => &[],
+        }
+    }
+
+    pub(super) fn trigger(role: PaneRole) -> Option<Control> {
+        match role {
+            PaneRole::Service => Some(ServicePreset),
+            PaneRole::Runner => Some(RunnerPreset),
+            PaneRole::Agent => None,
+        }
+    }
+
+    fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Service => "service",
+            Self::Command => "command",
+            Self::CargoTest => "cargo-test",
+            Self::CargoCheck => "cargo-check",
+            Self::ProjectDefault | Self::Custom => return None,
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ProjectDefault => "Project default",
+            Self::Service => "Service",
+            Self::Command => "Command",
+            Self::CargoTest => "Cargo Test",
+            Self::CargoCheck => "Cargo Check",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct CustomPresetDraft {
+    active: bool,
+    previous: Option<String>,
+}
+
 impl SettingsDialog {
     pub fn set_automatic_widgets(&mut self, service: bool, runner: bool) {
         self.automatic_service_widget = service;
@@ -10,15 +66,22 @@ impl SettingsDialog {
     }
 
     pub fn reset_pane_widget_draft(&mut self, widgets: WorkspaceWidgets) {
-        if self.is_pane_widgets_page() && self.widgets != widgets {
+        let controls = self
+            .is_pane_widgets_page()
+            .then(|| self.control_order().collect::<Vec<_>>());
+        if controls.is_some() && self.widgets != widgets {
             self.from_end = 0;
         }
         self.pane_widget_baseline.clone_from(&widgets);
         self.widgets = widgets;
+        self.custom_pane_presets.clear();
+        if let Some(controls) = controls {
+            self.reconcile_controls(&controls);
+        }
     }
 
     pub fn receive_pane_widget_snapshot(&mut self, widgets: WorkspaceWidgets) {
-        if self.widgets == self.pane_widget_baseline {
+        if self.widgets == self.pane_widget_baseline && self.custom_pane_presets.is_empty() {
             self.reset_pane_widget_draft(widgets);
         }
     }
@@ -80,11 +143,13 @@ impl SettingsDialog {
         let service = PaneWidgetVisibility(PaneRole::Service);
         rows.push(vec![service, ServicePreset]);
         self.append_picker_options(&mut rows, service);
+        self.append_pane_widget_preset_rows(&mut rows, PaneRole::Service, ServicePreset);
         rows.extend([vec![ServiceLabel], vec![ServiceWidget]]);
 
         let runner = PaneWidgetVisibility(PaneRole::Runner);
         rows.push(vec![runner, RunnerPreset]);
         self.append_picker_options(&mut rows, runner);
+        self.append_pane_widget_preset_rows(&mut rows, PaneRole::Runner, RunnerPreset);
         rows.extend([
             vec![RunnerLabel],
             vec![RunnerDuration, RunnerWarnings],
@@ -92,6 +157,39 @@ impl SettingsDialog {
         ]);
         rows.push(vec![Cancel, Save]);
         rows
+    }
+
+    fn append_pane_widget_preset_rows(
+        &self,
+        rows: &mut Vec<Vec<Control>>,
+        role: PaneRole,
+        trigger: Control,
+    ) {
+        self.append_picker_options(rows, trigger);
+        if self.selected_pane_widget_preset(role) == Some(PaneWidgetPreset::Custom) {
+            rows.push(vec![CustomPaneWidgetPreset(role)]);
+        }
+    }
+
+    pub(super) fn selected_pane_widget_preset(&self, role: PaneRole) -> Option<PaneWidgetPreset> {
+        let config = self.widgets.for_role(role)?;
+        if self
+            .custom_pane_presets
+            .get(&role)
+            .is_some_and(|draft| draft.active)
+        {
+            return Some(PaneWidgetPreset::Custom);
+        }
+        let Some(key) = config.preset.as_deref() else {
+            return Some(PaneWidgetPreset::ProjectDefault);
+        };
+        Some(
+            PaneWidgetPreset::choices(role)
+                .iter()
+                .copied()
+                .find(|preset| preset.key() == Some(key))
+                .unwrap_or(PaneWidgetPreset::Custom),
+        )
     }
 
     pub fn checkbox_checked(&self, control: Control) -> Option<bool> {
@@ -140,17 +238,21 @@ impl SettingsDialog {
                 };
                 format!("{action} {name} widget")
             }
-            ServicePreset => format!(
-                "Service preset   {}   ↻",
-                preset_label(self.widgets.service.preset.as_deref())
-            ),
-            RunnerPreset => format!(
-                "Runner preset   {}   ↻",
-                preset_label(self.widgets.runner.preset.as_deref())
-            ),
-            ServiceLabel | RunnerLabel => format!(
+            ServicePreset | RunnerPreset => {
+                let (role, label) = if c == ServicePreset {
+                    (PaneRole::Service, "Service preset")
+                } else {
+                    (PaneRole::Runner, "Runner preset")
+                };
+                format!(
+                    "{label} · {}",
+                    self.selected_pane_widget_preset(role)?.label()
+                )
+            }
+            ChoosePaneWidgetPreset(_, choice) => choice.label().into(),
+            ServiceLabel | RunnerLabel | CustomPaneWidgetPreset(_) => format!(
                 "{}   {}",
-                c.field_label().unwrap(),
+                c.field_label()?,
                 self.value(c).unwrap_or_default()
             ),
             RunnerDuration => format!(
@@ -175,6 +277,14 @@ impl SettingsDialog {
             ChoosePaneWidgetVisibility(role, _) => {
                 self.picker_trigger() == Some(PaneWidgetVisibility(role))
             }
+            ChoosePaneWidgetPreset(role, choice) => {
+                PaneWidgetPreset::trigger(role)
+                    .is_some_and(|trigger| self.picker_trigger() == Some(trigger))
+                    && PaneWidgetPreset::choices(role).contains(&choice)
+            }
+            CustomPaneWidgetPreset(role) => {
+                self.selected_pane_widget_preset(role) == Some(PaneWidgetPreset::Custom)
+            }
             _ => true,
         }
     }
@@ -184,6 +294,20 @@ impl SettingsDialog {
         match self.focus {
             ServiceLabel => Some(self.widgets.service.label.get_or_insert_with(String::new)),
             RunnerLabel => Some(self.widgets.runner.label.get_or_insert_with(String::new)),
+            CustomPaneWidgetPreset(role)
+                if self.selected_pane_widget_preset(role) == Some(PaneWidgetPreset::Custom) =>
+            {
+                self.custom_pane_presets.entry(role).or_default().active = true;
+                match role {
+                    PaneRole::Service => {
+                        Some(self.widgets.service.preset.get_or_insert_with(String::new))
+                    }
+                    PaneRole::Runner => {
+                        Some(self.widgets.runner.preset.get_or_insert_with(String::new))
+                    }
+                    PaneRole::Agent => None,
+                }
+            }
             _ => None,
         }
     }
@@ -192,6 +316,17 @@ impl SettingsDialog {
         match control {
             ServiceLabel => Some(self.widgets.service.label.as_deref().unwrap_or_default()),
             RunnerLabel => Some(self.widgets.runner.label.as_deref().unwrap_or_default()),
+            CustomPaneWidgetPreset(role)
+                if self.selected_pane_widget_preset(role) == Some(PaneWidgetPreset::Custom) =>
+            {
+                Some(
+                    self.widgets
+                        .for_role(role)?
+                        .preset
+                        .as_deref()
+                        .unwrap_or_default(),
+                )
+            }
             _ => None,
         }
     }
@@ -202,8 +337,7 @@ impl SettingsDialog {
             ServiceWidget
                 | RunnerWidget
                 | ChoosePaneWidgetVisibility(_, _)
-                | ServicePreset
-                | RunnerPreset
+                | ChoosePaneWidgetPreset(_, _)
                 | RunnerDuration
                 | RunnerWarnings
                 | CargoTestShortcut
@@ -226,6 +360,7 @@ impl SettingsDialog {
                 self.widgets.service_enabled = Some(add);
                 if !add {
                     self.widgets.service = Default::default();
+                    self.custom_pane_presets.remove(&PaneRole::Service);
                 }
             }
             RunnerWidget => {
@@ -233,23 +368,36 @@ impl SettingsDialog {
                 self.widgets.runner_enabled = Some(add);
                 if !add {
                     self.widgets.runner = Default::default();
+                    self.custom_pane_presets.remove(&PaneRole::Runner);
                 }
             }
-            ServicePreset => {
-                cycle_preset(&mut self.widgets.service.preset, &["service", "command"])
+            ServicePreset | RunnerPreset => self.toggle_picker(c),
+            ChoosePaneWidgetPreset(role, choice) => {
+                let Some(trigger) = PaneWidgetPreset::trigger(role) else {
+                    return SettingsAction::None;
+                };
+                self.choose_pane_widget_preset(role, choice);
+                self.finish_picker_choice(trigger);
             }
-            RunnerPreset => cycle_preset(
-                &mut self.widgets.runner.preset,
-                &["cargo-test", "cargo-check", "command"],
-            ),
             RunnerDuration => cycle_detail(&mut self.widgets.runner.show_duration),
             RunnerWarnings => cycle_detail(&mut self.widgets.runner.show_warnings),
             CargoTestShortcut => self.widgets.hide_cargo_test = !self.widgets.hide_cargo_test,
             CargoCheckShortcut => self.widgets.hide_cargo_check = !self.widgets.hide_cargo_check,
-            ServiceLabel | RunnerLabel => self.select_all = true,
+            ServiceLabel | RunnerLabel | CustomPaneWidgetPreset(_) => self.select_all = true,
             Save => {
                 let mut widgets = self.widgets.clone();
-                for config in [&mut widgets.service, &mut widgets.runner] {
+                for (config, baseline) in [
+                    (&mut widgets.service, &self.pane_widget_baseline.service),
+                    (&mut widgets.runner, &self.pane_widget_baseline.runner),
+                ] {
+                    if config.preset != baseline.preset {
+                        config.preset = config
+                            .preset
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned);
+                    }
                     config.label = config
                         .label
                         .as_deref()
@@ -263,6 +411,28 @@ impl SettingsDialog {
         }
         SettingsAction::None
     }
+
+    fn choose_pane_widget_preset(&mut self, role: PaneRole, choice: PaneWidgetPreset) {
+        let current = self.selected_pane_widget_preset(role);
+        if current == Some(choice) {
+            return;
+        }
+        let value = match role {
+            PaneRole::Service => &mut self.widgets.service.preset,
+            PaneRole::Runner => &mut self.widgets.runner.preset,
+            PaneRole::Agent => return,
+        };
+        if current == Some(PaneWidgetPreset::Custom) || choice == PaneWidgetPreset::Custom {
+            let custom = self.custom_pane_presets.entry(role).or_default();
+            custom.active = choice == PaneWidgetPreset::Custom;
+            if custom.active {
+                *value = Some(custom.previous.take().unwrap_or_default());
+                return;
+            }
+            custom.previous = value.take();
+        }
+        *value = choice.key().map(str::to_owned);
+    }
 }
 
 fn merge_role<T: Eq>(baseline: T, draft: T, requested: T, saved: T) -> Option<T> {
@@ -273,24 +443,6 @@ fn merge_role<T: Eq>(baseline: T, draft: T, requested: T, saved: T) -> Option<T>
     } else {
         None
     }
-}
-
-fn preset_label(preset: Option<&str>) -> &'static str {
-    match preset {
-        Some("service") => "Service",
-        Some("command") => "Command",
-        Some("cargo-test") => "Cargo Test",
-        Some("cargo-check") => "Cargo Check",
-        _ => "Default",
-    }
-}
-
-fn cycle_preset(preset: &mut Option<String>, choices: &[&str]) {
-    let next = preset
-        .as_deref()
-        .and_then(|current| choices.iter().position(|&choice| choice == current))
-        .map_or(0, |index| index + 1);
-    *preset = choices.get(next).map(|choice| (*choice).to_owned());
 }
 
 fn visibility_label(value: Option<bool>) -> &'static str {
@@ -373,6 +525,92 @@ mod tests {
             dialog.activate(action);
             assert_eq!(dialog.pane_widget_visibility(role), Some(false));
             assert_eq!(dialog.value(label), Some(""));
+        }
+    }
+
+    #[test]
+    fn custom_preset_drafts_survive_named_choices_and_clean_snapshots() {
+        use PaneWidgetPreset::{CargoCheck, Command, Custom, ProjectDefault};
+
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        dialog.set_automatic_widgets(true, true);
+        let mut baseline = WorkspaceWidgets::default();
+        baseline.service.preset = Some("command".into());
+        baseline.runner.preset = Some("  imported  ".into());
+        dialog.reset_pane_widget_draft(baseline.clone());
+        dialog.activate(WidgetsPage);
+
+        let choose = |dialog: &mut SettingsDialog, role, preset| {
+            let trigger = PaneWidgetPreset::trigger(role).unwrap();
+            dialog.activate(trigger);
+            assert_eq!(dialog.picker_expanded(trigger), Some(true));
+            dialog.activate(ChoosePaneWidgetPreset(role, preset));
+            assert_eq!(dialog.focus, trigger);
+        };
+
+        let service = CustomPaneWidgetPreset(PaneRole::Service);
+        let runner = CustomPaneWidgetPreset(PaneRole::Runner);
+        choose(&mut dialog, PaneRole::Service, Custom);
+        dialog.set_value(service, "preview");
+        choose(&mut dialog, PaneRole::Service, Command);
+        assert!(dialog.value(service).is_none());
+        dialog.receive_pane_widget_snapshot(baseline);
+        choose(&mut dialog, PaneRole::Service, Custom);
+        assert_eq!(dialog.value(service), Some("preview"));
+        dialog.set_value(service, "command");
+        assert_eq!(dialog.value(service), Some("command"));
+        assert_eq!(
+            dialog.selected_pane_widget_preset(PaneRole::Service),
+            Some(Custom)
+        );
+
+        assert_eq!(dialog.value(runner), Some("  imported  "));
+        let SettingsAction::SaveWidgets(saved) = dialog.activate(Save) else {
+            panic!("expected a pane widget save");
+        };
+        assert_eq!(saved.runner.preset.as_deref(), Some("  imported  "));
+        dialog.set_value(runner, "  checker  ");
+        choose(&mut dialog, PaneRole::Runner, CargoCheck);
+        choose(&mut dialog, PaneRole::Runner, ProjectDefault);
+        let SettingsAction::SaveWidgets(saved) = dialog.activate(Save) else {
+            panic!("expected a pane widget save");
+        };
+        assert_eq!(saved.runner.preset, None);
+        choose(&mut dialog, PaneRole::Runner, Custom);
+        assert_eq!(dialog.value(runner), Some("  checker  "));
+        let SettingsAction::SaveWidgets(saved) = dialog.activate(Save) else {
+            panic!("expected a pane widget save");
+        };
+        assert_eq!(saved.runner.preset.as_deref(), Some("checker"));
+
+        dialog.set_value(runner, " ");
+        let SettingsAction::SaveWidgets(saved) = dialog.activate(Save) else {
+            panic!("expected a pane widget save");
+        };
+        assert_eq!(saved.runner.preset, None);
+        dialog.activate(RunnerWidget);
+        choose(&mut dialog, PaneRole::Runner, Custom);
+        assert_eq!(dialog.value(runner), Some(""));
+    }
+
+    #[test]
+    fn legacy_custom_presets_are_shown_as_editable_values() {
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(Vec::new());
+        let mut widgets = WorkspaceWidgets::default();
+        widgets.service.preset = Some("custom".into());
+        widgets.runner.preset = Some("service".into());
+        dialog.reset_pane_widget_draft(widgets);
+        dialog.activate(WidgetsPage);
+        assert!(dialog.label(ServicePreset).contains("Custom"));
+        assert!(dialog.label(RunnerPreset).contains("Custom"));
+        for value in ["custom", "service"] {
+            assert!(
+                dialog
+                    .control_order()
+                    .any(|control| dialog.value(control) == Some(value))
+            );
         }
     }
 

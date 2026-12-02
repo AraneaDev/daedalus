@@ -22,6 +22,7 @@ pub use diagnostics::DiagnosticSection;
 mod layout;
 pub use layout::SettingsLayout;
 mod pane_widgets;
+pub use pane_widgets::PaneWidgetPreset;
 
 #[derive(Debug)]
 pub enum SettingsAction {
@@ -171,6 +172,8 @@ pub enum Control {
     ServicePreset,
     ServiceLabel,
     RunnerPreset,
+    ChoosePaneWidgetPreset(PaneRole, PaneWidgetPreset),
+    CustomPaneWidgetPreset(PaneRole),
     RunnerLabel,
     RunnerDuration,
     RunnerWarnings,
@@ -246,6 +249,8 @@ impl Control {
             Argument(i) => format!("Argument {}", i + 1),
             ServiceLabel => "Service label".into(),
             RunnerLabel => "Runner label".into(),
+            CustomPaneWidgetPreset(PaneRole::Service) => "Service custom preset".into(),
+            CustomPaneWidgetPreset(PaneRole::Runner) => "Runner custom preset".into(),
             CustomName => "Widget name".into(),
             CustomExecutable => "Executable".into(),
             CustomArguments => "Arguments (JSON)".into(),
@@ -311,6 +316,7 @@ pub struct SettingsDialog {
     pub diagnostics: diagnostics::Diagnostics,
     pub widgets: WorkspaceWidgets,
     pane_widget_baseline: WorkspaceWidgets,
+    custom_pane_presets: std::collections::HashMap<PaneRole, pane_widgets::CustomPresetDraft>,
     pub widget_workspace: Option<WorkspaceId>,
     pub setup_baseline: ProjectSetupBaseline,
     initial_preset_defaults: Vec<Assignment>,

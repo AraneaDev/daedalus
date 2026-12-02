@@ -383,6 +383,8 @@ impl TextRenderer {
             if let Some(caption) = c.field_label() {
                 let caption_width = if wide_assignment {
                     assignment_caption_width
+                } else if dialog.is_pane_widgets_page() {
+                    (120. * scale).min(r.width * 0.42)
                 } else if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
                     // The standalone import path and JSON field carry longer descriptions.
@@ -438,8 +440,13 @@ impl TextRenderer {
                 let value_text = display
                     .strip_prefix(&format!("{caption}   "))
                     .unwrap_or(&display);
+                let visible_caption = if matches!(c, Control::CustomPaneWidgetPreset(_)) {
+                    "Custom preset"
+                } else {
+                    &caption
+                };
                 line(
-                    &caption,
+                    visible_caption,
                     Rect::new(r.x, r.y, caption_width, r.height),
                     CHROME_SUB_FONT_SIZE_LOGICAL,
                     theme.text_muted,
@@ -499,6 +506,13 @@ impl TextRenderer {
                 label = super::label_with_trailing_detail(name, suffix, columns);
             }
             if let Some(expanded) = dialog.picker_expanded(c) {
+                if matches!(c, Control::ServicePreset | Control::RunnerPreset)
+                    && r.width < 220. * scale
+                {
+                    label = label
+                        .replace(" preset · ", " · ")
+                        .replace("Project default", "Default");
+                }
                 if matches!(c, Control::PaneWidgetVisibility(_)) && r.width < 220. * scale {
                     label = label
                         .replace(" visibility · ", " · ")

@@ -228,6 +228,10 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
     settings.activate(Control::WidgetsPage);
     settings.set_value(Control::ServiceLabel, "  API on WSL  ");
     settings.activate(Control::ServicePreset);
+    settings.activate(Control::ChoosePaneWidgetPreset(
+        PaneRole::Service,
+        daedalus_ui::settings::PaneWidgetPreset::Service,
+    ));
     settings.activate(Control::RunnerWarnings);
     settings.activate(Control::RunnerWarnings);
     let action = settings.activate(Control::Save);
@@ -246,6 +250,7 @@ fn widget_page_updates_the_current_workspace_and_saves_per_profile() {
     );
     let persisted = daedalus_ui::workspace_widgets::load_all(&workbench.app.widget_directory);
     assert_eq!(persisted[&id], workbench.app.state.workspace_widgets[&id]);
+    assert_eq!(persisted[&id].service.preset.as_deref(), Some("service"));
     assert_eq!(persisted[&id].runner.show_warnings, Some(false));
     assert!(workbench.idle());
 }

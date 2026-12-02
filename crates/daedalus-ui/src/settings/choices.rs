@@ -1,4 +1,4 @@
-use super::{Control, Page, PresetExecutable, SettingsDialog};
+use super::{Control, Page, PaneWidgetPreset, PresetExecutable, SettingsDialog};
 use daedalus_proto::{AgentState, PaneRole, StatusLevel};
 
 const STATUS_LEVELS: [StatusLevel; 4] = [
@@ -22,6 +22,8 @@ impl Control {
             Self::PaneWidgetVisibility(role) | Self::ChoosePaneWidgetVisibility(role, _) => {
                 Self::PaneWidgetVisibility(role)
             }
+            Self::ServicePreset | Self::RunnerPreset => self,
+            Self::ChoosePaneWidgetPreset(role, _) => PaneWidgetPreset::trigger(role)?,
             Self::StatusAgentPane | Self::ChooseStatusAgent(_) => Self::StatusAgentPane,
             Self::StatusLevelChoice | Self::ChooseStatusLevel(_) => Self::StatusLevelChoice,
             Self::AgentStateChoice | Self::ChooseAgentState(_) => Self::AgentStateChoice,
@@ -34,7 +36,9 @@ impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
         self.open_picker.filter(|control| match control {
             Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
-            Control::PaneWidgetVisibility(_) => self.is_pane_widgets_page(),
+            Control::PaneWidgetVisibility(_) | Control::ServicePreset | Control::RunnerPreset => {
+                self.is_pane_widgets_page()
+            }
             _ => self.is_status_page(),
         })
     }
@@ -75,6 +79,18 @@ impl SettingsDialog {
                 .into_iter()
                 .map(|value| Control::ChoosePaneWidgetVisibility(role, value))
                 .collect(),
+            Control::ServicePreset | Control::RunnerPreset => {
+                let role = if trigger == Control::ServicePreset {
+                    PaneRole::Service
+                } else {
+                    PaneRole::Runner
+                };
+                PaneWidgetPreset::choices(role)
+                    .iter()
+                    .copied()
+                    .map(|preset| Control::ChoosePaneWidgetPreset(role, preset))
+                    .collect()
+            }
             Control::StatusAgentPane => (0..self.diagnostics.agents.len())
                 .map(Control::ChooseStatusAgent)
                 .collect(),
@@ -119,6 +135,9 @@ impl SettingsDialog {
             Control::ChooseExecutablePreset(preset) => self.selected_executable_preset() == preset,
             Control::ChoosePaneWidgetVisibility(role, value) => {
                 self.pane_widget_visibility(role) == value
+            }
+            Control::ChoosePaneWidgetPreset(role, preset) => {
+                self.selected_pane_widget_preset(role) == Some(preset)
             }
             Control::ChooseStatusAgent(index) => panel
                 .agents
