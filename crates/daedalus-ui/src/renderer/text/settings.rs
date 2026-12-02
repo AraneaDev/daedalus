@@ -226,6 +226,9 @@ impl TextRenderer {
         let mut compact_navigation_labels = Vec::new();
         let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
+            if c == Control::CustomDetail(0) && layout.live_widget_preview.is_some() {
+                continue;
+            }
             let stacked_caption = layout
                 .field_captions
                 .iter()
@@ -870,6 +873,12 @@ impl TextRenderer {
             );
             let items = self.standalone_widget_text(Some(&widget), sample.bounds, theme, scale);
             self.modal_items.extend(items.into_iter().flatten());
+        }
+        if let Some(preview) = &layout.live_widget_preview {
+            for row in &preview.rows {
+                let items = self.widget_row_text(row, theme, scale);
+                self.modal_items.extend(items);
+            }
         }
         for (label, rect, icon, color) in labeled_actions {
             self.modal_icon_button(&label, rect, icon, scale, color);

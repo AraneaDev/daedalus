@@ -1,7 +1,7 @@
 use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, PaneWidgetGroup, SettingsDialog,
 };
-use crate::layout::Rect;
+use crate::layout::{Rect, footer::WidgetFooterPreview};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 use winit::keyboard::{Key, NamedKey};
@@ -37,6 +37,7 @@ pub struct SettingsLayout {
     pub hint: Rect,
     pub rail: Option<Rect>,
     pub preview: Option<Rect>,
+    pub live_widget_preview: Option<WidgetFooterPreview>,
     pub scrollbar: Option<(Rect, Rect)>,
     pub controls: Vec<(Control, Rect)>,
     pub(crate) field_captions: Vec<(Control, Rect)>,
@@ -229,6 +230,31 @@ impl SettingsDialog {
         let content = stacked_rows.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
+        let composed = self.composed_detail_count();
+        let mut live_widget_preview = if self.custom.detail_page == 0
+            && composed <= self.detail_page_size()
+            && content
+                .iter()
+                .any(|row| row.as_slice() == [Control::CustomPreviewHeading])
+            && let Some((name, definition, result)) = self.custom.tested_widget_sample()
+        {
+            WidgetFooterPreview::build(name, definition, result, width - 10. * unit, unit)
+                .filter(|preview| preview.bounds.height / unit + ROW + 8. <= available)
+        } else {
+            None
+        };
+        let preview_rows = live_widget_preview.as_ref().map(|_| {
+            content
+                .iter()
+                .filter(|row| {
+                    !matches!(row.as_slice(),
+                        [Control::CustomDetail(index)] if *index > 0 && *index < composed
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let content = preview_rows.as_deref().unwrap_or(content);
         let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;
         let field_caption_height = |row: &[Control]| {
             if stacked_form_fields
@@ -257,6 +283,9 @@ impl SettingsDialog {
         for row in content {
             let caption_height = field_caption_height(row);
             let extent = match row.as_slice() {
+                [Control::CustomDetail(0)] if live_widget_preview.is_some() => {
+                    live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
+                }
                 [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
@@ -371,6 +400,7 @@ impl SettingsDialog {
             }
         }
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
+        let mut preview_visible = false;
         let mut field_captions = Vec::new();
         for (index, row) in content.iter().enumerate().take(end_row).skip(first_row) {
             let row_width = if max_first_row > 0 {
@@ -427,6 +457,12 @@ impl SettingsDialog {
                     Control::CustomDefinition,
                     Rect::new(content_left, y, row_width, height),
                 ));
+            } else if row.as_slice() == [Control::CustomDetail(0)]
+                && let Some(preview) = &mut live_widget_preview
+            {
+                preview.place(content_left, y + 4. * unit);
+                controls.push((Control::CustomDetail(0), preview.bounds));
+                preview_visible = true;
             } else if inline_output && let [control @ Control::CustomDetail(_)] = row.as_slice() {
                 controls.push((
                     *control,
@@ -506,6 +542,7 @@ impl SettingsDialog {
             hint: Rect::new(content_left, footer_top, width, 29. * unit),
             rail,
             preview,
+            live_widget_preview: live_widget_preview.filter(|_| preview_visible),
             scrollbar,
             controls,
             field_captions,
@@ -631,6 +668,7 @@ impl SettingsDialog {
             ),
             rail: None,
             preview: None,
+            live_widget_preview: None,
             scrollbar,
             controls,
             field_captions: Vec::new(),

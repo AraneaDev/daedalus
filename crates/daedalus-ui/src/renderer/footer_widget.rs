@@ -125,6 +125,23 @@ impl<'a> FooterWidget<'a> {
         theme: &Theme,
         scale: f32,
     ) {
+        self.paint_rows(
+            quads,
+            bounds,
+            row.map(std::slice::from_ref).unwrap_or_default(),
+            theme,
+            scale,
+        );
+    }
+
+    pub(super) fn paint_rows(
+        &self,
+        quads: &mut Vec<QuadInstance>,
+        bounds: Rect,
+        rows: &[WidgetFooterRow],
+        theme: &Theme,
+        scale: f32,
+    ) {
         let (surface, custom_accent) =
             self.display
                 .map_or((WidgetSurface::Automatic, None), |display| {
@@ -150,9 +167,10 @@ impl<'a> FooterWidget<'a> {
         if let Some(edge) = edge {
             quads.push(QuadInstance::new(bounds, edge).rounded(radius, scale, 0.));
         }
-        if let Some(row) = row {
+        for row in rows {
             paint_cells(quads, row, theme, accent, scale);
-        } else if self.shows_status_light() {
+        }
+        if rows.is_empty() && self.shows_status_light() {
             paint_status_light(
                 quads,
                 bounds,

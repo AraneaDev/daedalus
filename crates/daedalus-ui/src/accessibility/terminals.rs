@@ -877,7 +877,7 @@ fn agent_header_bounds(layout: &WorkspaceLayout) -> Option<Rect> {
     layout.pane(PaneRole::Agent)?.action_pill
 }
 
-fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {
+pub(super) fn widget_cell_node(rect: Rect, text: &str, kind: WidgetFooterCellKind) -> Node {
     let mut node = match kind {
         WidgetFooterCellKind::Text
         | WidgetFooterCellKind::Counter

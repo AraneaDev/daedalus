@@ -67,6 +67,108 @@ pub struct WidgetFooterRow {
     pub(crate) status: WidgetStatusPresentation,
 }
 
+pub struct WidgetFooterPreview {
+    pub bounds: Rect,
+    pub rows: Vec<WidgetFooterRow>,
+}
+
+impl WidgetFooterPreview {
+    pub(crate) fn build(
+        name: &str,
+        definition: &WidgetDefinition,
+        result: &WidgetResult,
+        available_width: f32,
+        scale: f32,
+    ) -> Option<Self> {
+        if definition.display.elements.is_empty() || available_width <= 0. {
+            return None;
+        }
+        let mut definition = definition.clone();
+        let elements = &mut definition.display.elements;
+        let mut initial = 0;
+        if !elements
+            .iter()
+            .any(|element| matches!(element, WidgetElement::Label { text } if text == name))
+        {
+            elements.insert(0, WidgetElement::Label { text: name.into() });
+            initial += 1;
+        }
+        if !elements.contains(&WidgetElement::Status) {
+            elements.insert(initial, WidgetElement::Status);
+        }
+        if let Some(action) = &definition.display.primary_action
+            && !elements
+                .iter()
+                .any(|element| element.action_id() == Some(action.as_str()))
+        {
+            elements.push(WidgetElement::Button {
+                action: action.clone(),
+            });
+        }
+        let content = RowContent::build(name, &definition, Some(result))?;
+        let width = definition
+            .display
+            .appearance
+            .width
+            .map_or_else(|| content.width(scale), |width| f32::from(width) * scale)
+            .min(available_width);
+        let RowContent {
+            cells,
+            gutter,
+            text_inset,
+            status,
+        } = content;
+        let inset = 2. * gutter;
+        let row_height = 24. * scale;
+        let usable = (width / scale - inset).max(0.);
+        let mut rows = Vec::new();
+        let mut line = Vec::new();
+        let mut used = 0.;
+        let append = |cells, rows: &mut Vec<WidgetFooterRow>| {
+            let y = rows.len() as f32 * row_height;
+            rows.push(
+                RowContent {
+                    cells,
+                    gutter,
+                    text_inset,
+                    status,
+                }
+                .into_row(0, Rect::new(0., y, width, row_height), scale),
+            );
+        };
+        for mut cell in cells {
+            cell.min_logical_width = cell.min_logical_width.min(usable);
+            if !line.is_empty() && used + gutter + cell.min_logical_width > usable {
+                append(std::mem::take(&mut line), &mut rows);
+                used = 0.;
+            }
+            if !line.is_empty() {
+                used += gutter;
+            }
+            used += cell.min_logical_width;
+            line.push(cell);
+        }
+        if !line.is_empty() {
+            append(line, &mut rows);
+        }
+        Some(Self {
+            bounds: Rect::new(0., 0., width, rows.len() as f32 * row_height),
+            rows,
+        })
+    }
+
+    pub(crate) fn place(&mut self, x: f32, y: f32) {
+        self.bounds.x = x;
+        self.bounds.y = y;
+        for row in &mut self.rows {
+            for cell in &mut row.cells {
+                cell.bounds.x += x;
+                cell.bounds.y += y;
+            }
+        }
+    }
+}
+
 struct FooterSlot {
     widget: Option<usize>,
     width: f32,

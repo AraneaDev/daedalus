@@ -120,6 +120,29 @@ pub(super) fn fields(
             .position(|current| current == control)
             .unwrap_or_default();
 
+        if control == Control::CustomDetail(0)
+            && let Some(preview) = &layout.live_widget_preview
+        {
+            let group_id = id(settings, index as u64);
+            let mut group = named(Role::Group, "Widget preview");
+            group.set_bounds(bounds(preview.bounds));
+            for cell in preview.rows.iter().flat_map(|row| &row.cells) {
+                let mut node =
+                    super::terminals::widget_cell_node(cell.bounds, &cell.text, cell.kind);
+                if node.role() == Role::Button {
+                    node.clear_actions();
+                    node.set_disabled();
+                }
+                let child = NodeId(next_argument_run_id);
+                next_argument_run_id += 1;
+                group.push_child(child);
+                nodes.push((child, node));
+            }
+            dialog.push_child(group_id);
+            nodes.push((group_id, group));
+            continue;
+        }
+
         let enabled = settings.enabled(control);
         let read_only = settings.is_read_only_text(control);
         let mut node = match settings.checkbox_checked(control) {

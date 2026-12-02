@@ -162,6 +162,10 @@ impl SettingsDialog {
         )
     }
 
+    pub(in crate::settings) fn composed_detail_count(&self) -> usize {
+        self.composed_details().count()
+    }
+
     pub(in crate::settings) fn is_composed_detail(&self, index: usize) -> bool {
         self.composed_details().nth(index).is_some()
     }
@@ -206,7 +210,7 @@ impl SettingsDialog {
             });
         }
         let mut composed = self.composed_details();
-        let count = self.composed_details().count();
+        let count = self.composed_detail_count();
         let result = self.custom.preview.as_ref();
         if index < count {
             return composed
@@ -243,7 +247,7 @@ impl SettingsDialog {
         if self.custom.sharing {
             return self.custom.import_lines().len();
         }
-        self.composed_details().count()
+        self.composed_detail_count()
             + self.custom.preview.as_ref().map_or(0, |result| {
                 result
                     .details

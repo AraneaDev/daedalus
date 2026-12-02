@@ -169,10 +169,14 @@ impl WidgetEditor {
     }
 
     pub(crate) fn tested_widget_definition(&self) -> Option<&WidgetDefinition> {
-        self.preview.as_ref()?;
-        let (_, definition) = self.tested_widget.as_ref()?;
+        self.tested_widget_sample()
+            .map(|(_, definition, _)| definition)
+    }
+
+    pub(crate) fn tested_widget_sample(&self) -> Option<(&str, &WidgetDefinition, &WidgetResult)> {
+        let (name, definition) = self.tested_widget.as_ref()?;
         self.draft.as_ref()?;
-        Some(definition)
+        Some((name, definition, self.preview.as_ref()?))
     }
 
     pub(crate) fn has_current_widget_test(&self) -> bool {

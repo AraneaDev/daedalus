@@ -1911,8 +1911,8 @@ fn widget_preview_shows_the_tested_elements_before_saving() {
     use daedalus_proto::{
         StatusLevel,
         workbench::{
-            WidgetDefinition, WidgetDisplay, WidgetElement, WidgetField, WidgetInstance,
-            WidgetResult,
+            NamedAction, WidgetAction, WidgetDefinition, WidgetDisplay, WidgetElement, WidgetField,
+            WidgetInstance, WidgetResult,
         },
     };
 
@@ -1945,9 +1945,17 @@ fn widget_preview_shows_the_tested_elements_before_saving() {
                         field: metric("pending", "Pending"),
                         max: 10,
                     },
+                    WidgetElement::Button {
+                        action: "diff".into(),
+                    },
                 ],
                 ..Default::default()
             },
+            actions: vec![NamedAction {
+                id: "diff".into(),
+                label: "View diff".into(),
+                action: WidgetAction::Diff,
+            }],
             ..Default::default()
         }),
     });
@@ -2002,14 +2010,34 @@ fn widget_preview_shows_the_tested_elements_before_saving() {
             "Source · Release checks",
         ]
     );
-    assert!(settings.is_read_only_text(Control::CustomDetail(2)));
-    let layout = settings.layout(settings.modal_rect(1000., 720., 1.), 1.);
-    assert!(
-        layout
-            .controls
-            .iter()
-            .any(|(control, _)| *control == Control::CustomDetail(2))
-    );
+    let preview_rows = |width| {
+        let layout = settings.layout(settings.modal_rect(width, 720., 1.), 1.);
+        let preview = layout
+            .live_widget_preview
+            .expect("preview fits the settings dialog");
+        for cell in preview.rows.iter().flat_map(|row| &row.cells) {
+            assert!(cell.bounds.right() <= preview.bounds.right() + 0.1);
+        }
+        preview.rows.len()
+    };
+    assert!(preview_rows(390.) > preview_rows(1000.));
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree(&w.app.state, 1000., 720., 1., &mut controls);
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::ProgressIndicator
+            && node.numeric_value() == Some(7.5)
+            && node.max_numeric_value() == Some(10.)
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Label && node.value() == Some("Pending: Unavailable")
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Button
+            && node.label() == Some("View diff")
+            && node.is_disabled()
+            && !node.supports_action(accesskit::Action::Click)
+    }));
+    let settings = &mut w.app.state.settings;
     settings.set_value(Control::CustomName, "Edited checklist");
     assert!(report(settings).is_empty());
 }

@@ -276,8 +276,21 @@ impl OverlayQuads<'_> {
             )
             .paint(quads, sample.bounds, None, theme, unit);
         }
+        if let Some(preview) = &layout.live_widget_preview
+            && let Some((name, definition, result)) = state.settings.custom.tested_widget_sample()
+        {
+            super::footer_widget::FooterWidget::appearance_sample(
+                name,
+                &definition.display,
+                result,
+            )
+            .paint_rows(quads, preview.bounds, &preview.rows, theme, unit);
+        }
         let mut output_well: Option<Rect> = None;
         for (control, rect) in layout.controls {
+            if control == Control::CustomDetail(0) && layout.live_widget_preview.is_some() {
+                continue;
+            }
             if control == Control::CloseSettings {
                 if state.settings.focus == control {
                     quads.push(QuadInstance::new(rect, theme.text_muted).rounded(

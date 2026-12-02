@@ -33,7 +33,8 @@ impl TextRenderer {
         }
         for &(index, bounds) in &layout.widget_buttons {
             if let Some(row) = layout.widget_row(index) {
-                self.build_widget_row_text(row, theme);
+                let items = self.widget_row_text(row, theme, s);
+                self.chrome_items.extend(items);
                 continue;
             }
             let widget = FooterWidget::get(state, index);
@@ -122,9 +123,14 @@ impl TextRenderer {
         [label, detail]
     }
 
-    fn build_widget_row_text(&mut self, row: &WidgetFooterRow, theme: &Theme) {
-        let scale = self.scale_factor;
+    pub(in crate::renderer::text) fn widget_row_text(
+        &mut self,
+        row: &WidgetFooterRow,
+        theme: &Theme,
+        scale: f32,
+    ) -> Vec<crate::renderer::text::ChromeTextItem> {
         let trailing = row.text_inset * scale;
+        let mut items = Vec::new();
         for cell in &row.cells {
             if matches!(cell.kind, WidgetFooterCellKind::Status(_))
                 && row.status == WidgetStatusPresentation::Light
@@ -167,18 +173,18 @@ impl TextRenderer {
                 top: bounds.y + (bounds.height - CHROME_LINE_HEIGHT_LOGICAL * scale) * 0.5
                     - if progress { 1.5 * scale } else { 0. },
                 max_w: bounds.width - leading - trailing,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * scale / self.scale_factor,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * scale / self.scale_factor,
                 color,
                 bold: false,
             };
-            if button {
-                self.push_chrome_button(spec);
+            let item = if button {
+                self.build_chrome_item(spec, true)
             } else if let Some(start) = cell.value_start
                 && let Some((label, value)) = text.split_at_checked(start)
                 && !value.is_empty()
             {
-                let item = self.build_chrome_text_with(
+                self.build_chrome_text_with(
                     spec,
                     false,
                     false,
@@ -197,11 +203,12 @@ impl TextRenderer {
                             None,
                         );
                     },
-                );
-                self.chrome_items.extend(item);
+                )
             } else {
-                self.push_chrome_line(spec);
-            }
+                self.build_chrome_item(spec, false)
+            };
+            items.extend(item);
         }
+        items
     }
 }
