@@ -497,25 +497,82 @@ function createWidgetSurfaces({
     }
   }
 
-  function renderPaneSummary({ workspace, config, role, insight }) {
-    const parent = byId("pane-widget-summary");
-    const signature = JSON.stringify([workspace?.id, role, insight, config]);
-    const nodes = [];
-    if (["service", "runner"].includes(role) && insight && config[role + "_enabled"] !== false) {
-      const display = config[role] ?? {};
-      const details = [display.label ?? roleLabels[role], insight.phase];
-      if (role === "runner") {
-        details.push(insight.passed + " passed", insight.failed + " failed");
-        if (display.show_warnings !== false && insight.warnings) details.push(insight.warnings + " warnings");
+  function inferredPanePreset(workspace, pane) {
+    if (terminalRunnerLabels.has(pane.launch_preset)) return pane.launch_preset;
+    const [program, first, second] = workspace.manifest?.[pane.role + "_command"] ?? [];
+    const executable = program?.split(/[/\\]/).at(-1).toLowerCase();
+    if (executable !== "cargo" && executable !== "cargo.exe") return null;
+    const subcommand = first?.startsWith("+") && first.length > 1 ? second : first;
+    const key = "cargo-" + subcommand;
+    return terminalRunnerLabels.has(key) ? key : null;
+  }
+
+  function paneWidgetSummary(workspace, pane, config, insight) {
+    const role = pane?.role;
+    if ((role !== "runner" && role !== "service") || config[role + "_enabled"] === false) return null;
+    const saved = config[role];
+    const defaults = workspace.manifest?.[role + "_widget"];
+    const preset = saved?.preset ?? defaults?.preset ?? inferredPanePreset(workspace, pane);
+    const name = saved?.label?.trim() || defaults?.label?.trim() || paneSessionName(pane) ||
+      terminalRunnerLabels.get(pane.launch_preset) ||
+      (preset === "cargo-test" ? "Workspace tests" : preset === "cargo-check" ? "Compiler" : roleLabels[role]);
+    const exited = typeof pane.status !== "string";
+    const code = pane.status?.exited?.code;
+    const status = exited ? (code == null ? "Stopped" : code === 0 ? "Completed" : "Failed")
+      : { starting: "Starting", idle: "Idle", busy: "Running" }[pane.status];
+    const phase = !exited && role === "runner" && insight?.phase &&
+      (preset !== "command" || ["Failed", "Passed", "Stopped"].includes(insight.phase))
+      ? insight.phase : status;
+    const details = [name, phase];
+    const extra = [];
+    let warnings = 0;
+    let failed = 0;
+    if (role === "runner") {
+      const counts = preset === "command" ? extra : details;
+      if (insight?.passed > 0) counts.push(insight.passed + " passed");
+      if (insight?.failed > 0) counts.push(insight.failed + " failed");
+      failed = preset !== "command" && insight?.failed;
+      const showWarnings = saved?.show_warnings ?? defaults?.show_warnings;
+      if (showWarnings !== false && insight?.warnings > 0) {
+        const inline = preset !== "command" && (showWarnings === true || preset !== "cargo-test");
+        (inline ? details : extra).push(insight.warnings + " warnings");
+        warnings = inline ? insight.warnings : 0;
       }
-      if (display.show_duration !== false && insight.elapsed_secs) details.push(insight.elapsed_secs + "s");
-      const level = insight.phase === "Failed" || insight.failed ? "error"
-        : insight.phase === "Passed" && !insight.warnings ? "ok"
-          : insight.warnings ? "warn" : "info";
-      nodes.push(renderWidgetStatus(details.join(" · "), level));
+    } else {
+      const port = workspace.bound_ports?.[0]?.host_port;
+      if (!exited && preset !== "command" && port != null) details.push("workspace :" + port);
+      if (!exited && insight?.phase && insight.phase !== status) extra.push(insight.phase);
     }
-    parent.hidden = !nodes.length;
-    stableList(parent, signature, () => nodes);
+    if ((saved?.show_duration ?? defaults?.show_duration) !== false && insight?.elapsed_secs > 0) {
+      details.push(insight.elapsed_secs + "s");
+    }
+    if (role === "runner" && status === "Failed" && details.length === 2 && !extra.length &&
+        config.runner_enabled !== true && ![saved, defaults].some((entry) =>
+          entry && Object.values(entry).some((value) => value != null)) &&
+        labeledPanes(workspace.panes).some(([candidate, label]) => candidate.id === pane.id && label === name)) {
+      return null;
+    }
+    const level = phase === "Failed" || (!exited && failed) ? "error"
+      : warnings ? "warn" : phase === "Completed" || phase === "Passed" ? "ok" : "info";
+    return { label: details.join(" · "), level, extra: extra.join(" · ") };
+  }
+
+  function renderPaneSummary({ workspace, config, pane, insight }) {
+    const parent = byId("pane-widget-summary");
+    const summary = paneWidgetSummary(workspace, pane, config, insight);
+    const signature = JSON.stringify([pane?.id, summary]);
+    const wasOpen = parent.dataset.pane === pane?.id && Boolean(parent.querySelector("details[open]"));
+    parent.dataset.pane = pane?.id ?? "";
+    parent.hidden = !summary;
+    stableList(parent, signature, () => {
+      if (!summary) return [];
+      const status = renderWidgetStatus(summary.label, summary.level);
+      if (!summary.extra) return [status];
+      const details = element("details");
+      details.open = wasOpen;
+      details.append(element("summary", "Run details"), element("p", summary.extra));
+      return [status, details];
+    }, "summary", byId("terminal-capture"));
   }
 
   function syncCargoPending() {

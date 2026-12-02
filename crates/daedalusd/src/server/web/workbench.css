@@ -1545,12 +1545,22 @@ dialog input[type="number"], #preference-font { width: auto; }
 }
 #cargo-shortcuts button:hover { background: var(--chrome-highlight); }
 #cargo-shortcuts button[aria-disabled="true"] { opacity: .7; cursor: default; }
-#pinned-widgets, #pane-widget-summary {
+#pinned-widgets {
   display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
   padding: 4px 5px 5px;
   font-size: .8rem;
 }
-#pane-widget-summary { border-block-start: 1px solid var(--line); }
+#terminal-area > .terminal-footer { justify-content: flex-start; align-items: center; }
+#pane-widget-summary {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-1);
+  min-inline-size: 0; overflow-wrap: anywhere; font: .8rem/1.4 system-ui, sans-serif;
+}
+#pane-widget-summary > details { color: var(--muted); }
+#pane-widget-summary summary { line-height: 28px; padding-inline: var(--space-1); cursor: pointer; }
+#pane-widget-summary details > p { margin: 0 0 0 var(--space-2); }
+@media (max-width: 780px), (pointer: coarse) {
+  #pane-widget-summary summary { line-height: 44px; }
+}
 #pinned-widgets { flex: 1; min-inline-size: 0; min-block-size: 34px; padding-inline: 0; }
 #pinned-widgets > .widget-strip-item { flex: none; }
 .widget-strip-more, .widget-strip-detail {

@@ -1446,6 +1446,7 @@ async function refreshWorkspaceSurface(workspace, force = false) {
   }
 }
 document.addEventListener("workbench:workspace", ({ detail }) => {
+  renderPaneWidgetSummary();
   void refreshWorkspaceSurface(detail?.id ?? null);
 });
 document.addEventListener("workbench:events", ({ detail }) => {
@@ -1484,7 +1485,7 @@ function renderPaneWidgetSummary() {
   widgetSurfaces.renderPaneSummary({
     workspace: activeWorkspace,
     config: cachedSettingsState(workspaceId)?.document.pane_widgets ?? {},
-    role: paneSummary()?.role,
-    insight: terminal.grid?.insight,
+    pane: paneSummary(),
+    insight: terminal.grid?.pane_id === paneId ? terminal.grid.insight : null,
   });
 }

@@ -537,6 +537,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
           { ...snapshot.terminal_modes, application_cursor: state.applicationCursor };
         const activeSnapshot = {
           ...snapshot, pane_id: data.pane_id, terminal_modes: terminalModes,
+          insight: state.paneInsights?.get(data.pane_id),
           rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
         };
         if (state.copyRows) activeSnapshot.rows_data = state.copyRows;
@@ -7589,6 +7590,84 @@ test("pane widget settings offer desktop presets and preserve custom values", as
   await dialog.getByRole("button", { name: "Save shared settings" }).press("Enter");
   await poll(() => state.settings.document.pane_widgets.runner.preset === null);
   assert.equal(state.settings.document.pane_widgets.runner_enabled, false);
+});
+
+test("focused pane summaries apply saved presets, manifest defaults and current status", async (t) => {
+  const workspace = {
+    ...userWorkspace,
+    manifest: {
+      runner_command: ["/usr/bin/cargo", "+stable", "test"],
+      runner_widget: { show_duration: false },
+      service_widget: { label: "Preview server", show_duration: true },
+    },
+    bound_ports: [{ host_port: 3141 }],
+    panes: [
+      ...userWorkspace.panes.map((pane) => pane.role === "runner" ? { ...pane, status: "busy" } : pane),
+      { ...userWorkspace.panes[1], id: spawnedPane, role: "service", status: "busy" },
+    ],
+  };
+  const { page, state } = await start(t, workspace, (_, state) => {
+    state.paneInsights = new Map([
+      [secondPane, { phase: "Testing", passed: 3, failed: 0, warnings: 2, elapsed_secs: 7 }],
+      [spawnedPane, { phase: "Running", elapsed_secs: 4 }],
+    ]);
+  });
+  const tabs = page.locator("#terminals");
+  const summary = page.locator("#pane-widget-summary");
+  const status = summary.locator(".widget-status-line");
+  await tabs.getByRole("button", { name: "Runner", exact: true }).click();
+  await status.getByText("Workspace tests · Testing · 3 passed", { exact: true }).waitFor();
+  await summary.getByText("Run details", { exact: true }).press("Enter");
+  await summary.getByText("2 warnings", { exact: true }).waitFor();
+
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  await settings.getByRole("button", { name: "Pane widgets", exact: true }).click();
+  const runner = settings.getByRole("group", { name: "Runner", exact: true });
+  await runner.getByRole("combobox", { name: "Preset" }).selectOption("command");
+  await runner.getByRole("combobox", { name: "Show duration" }).selectOption("true");
+  await settings.getByRole("button", { name: "Save shared settings" }).press("Enter");
+  await settings.getByText("Shared settings saved.").waitFor();
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await status.getByText("Runner · Running · 7s", { exact: true }).waitFor();
+  await summary.getByText("3 passed · 2 warnings", { exact: true }).waitFor();
+
+  state.workspace = {
+    ...workspace,
+    panes: workspace.panes.map((pane) => pane.id === secondPane
+      ? { ...pane, status: { exited: { code: 9 } } } : pane),
+  };
+  await page.evaluate(() => refreshWorkspace(true));
+  await status.getByText("Runner · Failed · 7s", { exact: true }).waitFor();
+  assert.equal(await status.getAttribute("data-level"), "error");
+
+  state.workspace.panes[1] = {
+    ...state.workspace.panes[1], status: { exited: { code: null } }, last_exit_code: 9,
+  };
+  await page.evaluate(() => refreshWorkspace(true));
+  await status.getByText("Runner · Stopped · 7s", { exact: true }).waitFor();
+  assert.equal(await status.getAttribute("data-level"), "info");
+
+  await tabs.getByRole("button", { name: "Service", exact: true }).click();
+  await status.getByText("Preview server · Running · workspace :3141 · 4s", { exact: true }).waitFor();
+  await tabs.getByRole("button", { name: "Agent", exact: true }).click();
+  assert.equal(await summary.isVisible(), false);
+});
+
+test("an unconfigured Runner failure does not repeat below the terminal tab", async (t) => {
+  const { page, state } = await start(t);
+  const tab = page.getByTestId("terminal-" + secondPane);
+  const summary = page.locator("#pane-widget-summary");
+  await tab.click();
+  await summary.getByText("Runner · Idle", { exact: true }).waitFor();
+  state.workspace = {
+    ...state.workspace,
+    panes: state.workspace.panes.map((pane) => pane.id === secondPane
+      ? { ...pane, status: { exited: { code: 9 } } } : pane),
+  };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await tab.getAttribute("data-exit"), "failed");
+  assert.equal(await summary.isVisible(), false);
 });
 
 test("Cargo footer shortcuts launch and select a runner in the current workspace", async (t) => {
