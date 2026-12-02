@@ -191,8 +191,10 @@
             <p id="board-lead"></p>
             <p id="board-approval"></p>
             <div id="board-header-actions" class="controls">
-              <button id="reload-board" class="dialog-icon" data-icon="refresh" type="button"
-                aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board"></button>
+              <button id="reload-board" class="dialog-icon board-compact-action" data-icon="refresh" type="button"
+                aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
+                <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
+              </button>
               <div id="board-task-actions">
                 <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
                 <button id="board-new-goal" class="primary dialog-icon" data-icon="add" type="button" data-agent-action="agent.plan.apply" hidden disabled>New goal</button>
@@ -253,7 +255,7 @@
               <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
               <div id="inbox-thread" class="board-thread-heading" hidden>
                 <h2 id="inbox-thread-heading" tabindex="-1"></h2>
-                <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+                <button id="refresh-inbox" class="dialog-icon board-compact-action" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
               </div>
               <p id="inbox-status" class="board-meta" role="status"></p>
               <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>

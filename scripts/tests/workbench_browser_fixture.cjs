@@ -8894,7 +8894,7 @@ test("Agent Board permits custom registration and reads persisted inbox and time
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
   const refreshBox = await refresh.boundingBox();
   assert.equal(refreshBox.width, 128);
-  assert(refreshBox.height >= 44);
+  assert.equal(refreshBox.height, 29);
   await board.getByRole("button", { name: "Send a message" }).click();
   const message = board.getByRole("region", { name: "Send a message" });
   await assertResponsiveBoardFields(page, message, ["From", "Recipient", "Message"]);
@@ -10600,7 +10600,7 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   await refresh.press("Tab");
   await page.keyboard.press("Shift+Tab");
   assert(await refresh.evaluate((button) => button.matches(":focus-visible")));
-  assert.equal(await refresh.evaluate((button) => getComputedStyle(button, "::after").content), '"Refresh board"');
+  await refresh.locator(".board-refresh-tooltip").waitFor();
   await refresh.click();
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   await opener.click();
@@ -10826,7 +10826,7 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   state.agentAfterRequest = (request) => request.action === "agent.board" ? held : undefined;
   const reads = () => calls.filter(({ request }) => request.action === "agent.board").length;
   const initialReads = reads();
-  assert((await refresh.boundingBox()).height >= 44);
+  assert.equal((await refresh.boundingBox()).height, 29);
   await refresh.press("Enter");
   await board.getByText("Refreshing board…", { exact: true }).waitFor();
   await poll(() => reads() > initialReads);
@@ -10907,17 +10907,22 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
 test("Agent Board opening an Inbox reveals the thread below a long roster", async (t) => {
   const { page, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
   await page.emulateMedia({ colorScheme: "dark" });
-  state.board.orchestrator = "member-1";
-  state.board.participants = Array.from({ length: 25 }, (_, index) => ({
-    name: "member-" + (index + 1), pane: fixture.pane, online: true,
+  await page.evaluate((workspace) => localStorage.setItem("daedalus.browser.inbox." + workspace, "reviewer"), fixture.workspace);
+  state.board.orchestrator = "lead";
+  const members = ["lead", ...Array.from({ length: 23 }, (_, index) => "member-" + String(index + 1).padStart(2, "0")), "reviewer"];
+  state.board.participants = members.map((name) => ({
+    name, pane: fixture.pane, online: true,
   }));
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Inbox", exact: true }).press("Enter");
   const inbox = board.getByRole("region", { name: "Inbox", exact: true });
-  const choice = inbox.getByRole("button", { name: "Open inbox · member-2", exact: true });
+  await inbox.getByRole("heading", { name: "Inbox for reviewer", exact: true }).waitFor();
+  const choice = inbox.getByRole("button", { name: "Open inbox · lead", exact: true });
+  const inboxRefresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
+  const boardRefresh = board.getByRole("button", { name: "Refresh board", exact: true });
   await choice.press("Enter");
-  const heading = inbox.getByRole("heading", { name: "Inbox for member-2", exact: true });
+  const heading = inbox.getByRole("heading", { name: "Inbox for lead", exact: true });
   const status = inbox.getByRole("status");
   await status.getByText("No messages or tasks in this inbox.").waitFor();
   assert(await heading.evaluate((node) => {
@@ -10927,18 +10932,32 @@ test("Agent Board opening an Inbox reveals the thread below a long roster", asyn
       top >= scrollport.top - 1 && bottom <= scrollport.bottom;
   }));
   assert.equal(await choice.getAttribute("aria-current"), "true");
+  assert.equal((await choice.boundingBox()).height, 29);
+  assert.equal((await inboxRefresh.boundingBox()).height, 29);
+  const refreshBox = await boardRefresh.boundingBox();
+  assert.equal(refreshBox.height, 29);
+  assert.equal(refreshBox.x, (await board.boundingBox()).x + 8);
   assert(await status.evaluate((node) => node.getBoundingClientRect().bottom <=
     node.closest("#board-destinations").getBoundingClientRect().bottom));
   assert(await board.getByRole("heading", { name: "Agent Board", exact: true })
     .evaluate((node) => node.getBoundingClientRect().top >= 0));
   await page.keyboard.press("Tab");
-  assert(await inbox.getByRole("button", { name: "Refresh inbox", exact: true })
-    .evaluate((node) => {
-      const style = getComputedStyle(node);
-      return node === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
-    }));
+  assert(await inboxRefresh.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return node === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+  }));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inbox-reveal.png") });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  for (const control of [choice, inboxRefresh, boardRefresh]) {
+    assert(await control.evaluate((node) => {
+      const face = getComputedStyle(node, "::after");
+      const faceHeight = parseFloat(face.height) + parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth);
+      return faceHeight === 29 && node.getBoundingClientRect().height >= 44;
+    }));
+  }
 });
 
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {

@@ -1200,6 +1200,7 @@ function describeAgentEvent(event) {
 function inboxOpener(view, name, fromParticipants = false) {
   const open = button("Open inbox", () => openInbox(view, name, fromParticipants), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
+  if (!fromParticipants) open.classList.add("board-compact-action");
   return open;
 }
 

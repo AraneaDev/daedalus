@@ -2284,6 +2284,29 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board button:is(.primary, [aria-current="true"]) {
   border-color: var(--accent); background: var(--board-active); color: var(--accent);
 }
+#agent-board .board-compact-action { background-color: var(--header); }
+#agent-board .board-compact-action:is(:hover:not(:disabled), [aria-current="true"]) {
+  background-color: var(--board-active);
+}
+@media (pointer: coarse) {
+  #agent-board .board-compact-action,
+  #agent-board .board-compact-action:is(:hover:not(:disabled), [aria-current="true"]) {
+    position: relative; isolation: isolate; min-height: 44px;
+    background: transparent; border: 0; box-shadow: none;
+  }
+  .board-compact-action::after {
+    content: ""; z-index: -1; position: absolute; pointer-events: none;
+    inset: calc((100% - 29px) / 2) 0; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--header);
+  }
+  .board-compact-action:is(:hover:not(:disabled), [aria-current="true"])::after { background: var(--board-active); }
+  .board-compact-action[aria-current="true"]::after { border-color: var(--accent); }
+  .board-compact-action:focus-visible::after { box-shadow: var(--focus-underline); }
+}
+@media (pointer: coarse) and (forced-colors: active) {
+  .board-compact-action[aria-current="true"]::after { border-inline-start-color: Highlight; }
+  .board-compact-action:focus-visible::after { border-block-end-color: Highlight; }
+}
 .board-header, #board-destinations > section { display: grid; gap: 4px; }
 .board-heading-row { display: flex; align-items: center; gap: 8px; min-height: 29px; }
 .board-heading-row h1 { flex: 1; padding-inline-start: 9px; }
@@ -2310,8 +2333,10 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   justify-content: center; color: var(--muted);
 }
 #agent-board #reload-board:hover:not([aria-disabled="true"]) { color: var(--accent); }
-#reload-board:focus-visible::after {
-  content: attr(aria-label); position: absolute; z-index: 3;
+.board-refresh-tooltip { display: none; }
+#reload-board:focus-visible { z-index: 1; }
+#reload-board:focus-visible > .board-refresh-tooltip {
+  display: block; position: absolute; z-index: 3;
   inset-block-start: calc(100% + var(--space-1)); inset-inline-start: 0;
   padding: var(--space-1) var(--space-2); white-space: nowrap; pointer-events: none;
   color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
@@ -2321,7 +2346,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   .board-heading-row > #reload-board { margin-inline-end: auto; }
 }
 @media (max-width: 630px), (pointer: coarse) {
-  #agent-board :is(#reload-board, #board-setup) { min-height: 44px; }
+  #agent-board #board-setup { min-height: 44px; }
   #agent-board #reload-board { inline-size: 44px; }
 }
 #board-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding-inline: 9px; color: var(--muted); }
@@ -2605,6 +2630,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-policy-choices { grid-template-columns: repeat(2, minmax(0, 148px)); }
 #inbox-chooser li { grid-template-columns: minmax(0, 1fr) min(144px, 50%); }
+#inbox-chooser { row-gap: 3px; }
 .board-thread-heading { grid-template-columns: minmax(0, 1fr) min(128px, 50%); }
 .board-thread-heading h2 { overflow-wrap: anywhere; }
 #send-agent-message { inline-size: min(152px, 100%); }
@@ -2639,7 +2665,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #inbox-tasks li { white-space: pre-wrap; }
 .inbox-message-body { margin: 3px 0 0; white-space: pre-wrap; font: 13px/18px var(--mono); }
 @media (max-width: 520px), (pointer: coarse) {
-  #agent-board #board-inbox button { min-height: 44px; }
+  #agent-board #send-agent-message { min-height: 44px; }
 }
 #agent-join-form { max-width: 32rem; }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
@@ -2707,7 +2733,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 @media (max-width: 630px) {
   .board-context-row { grid-template-columns: minmax(0, 1fr) auto; }
-  #board-header-actions { grid-column: 1 / -1; justify-content: start; }
+  #board-header-actions { grid-column: 1 / -1; justify-content: start; margin-inline-start: -9px; }
 }
 @media (max-width: 460px) {
   .board-heading-row:has(#board-workspace-select:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
