@@ -7647,6 +7647,54 @@ for (const outcome of ["success", "failure"]) {
   });
 }
 
+test("workspace success notices keep their remaining time across nested modals", async (t) => {
+  const { page } = await start(t);
+  await page.clock.install();
+  const status = page.getByTestId("workbench-status");
+  await page.evaluate(() => announce("Workspace notice"));
+  await page.clock.runFor(2000);
+  await page.evaluate(() => {
+    showDialog("settings");
+    showDialog("widget-editor");
+  });
+  await page.clock.runFor(6000);
+  assert.equal(await status.textContent(), "Workspace notice");
+  assert(!await status.isVisible());
+  await page.evaluate(() => byId("widget-editor").close());
+  await page.clock.runFor(6000);
+  assert.equal(await status.textContent(), "Workspace notice");
+  assert(!await status.isVisible());
+  await page.evaluate(() => swapDialog("settings", "workspace-menu"));
+  await page.clock.runFor(600);
+  assert(!await status.isVisible());
+  await page.evaluate(() => byId("workspace-menu").close());
+  await status.waitFor({ state: "visible" });
+  await page.clock.runFor(2400);
+  assert.equal(await status.textContent(), "Workspace notice");
+  await page.clock.runFor(900);
+  assert.equal(await status.textContent(), "");
+
+  await page.evaluate(() => {
+    showDialog("settings");
+    announce("Workspace notice received during a dialog");
+  });
+  await page.clock.runFor(6000);
+  assert.equal(await status.textContent(), "Workspace notice received during a dialog");
+  await page.evaluate(() => byId("settings").close());
+  await page.clock.runFor(4400);
+  assert.equal(await status.textContent(), "Workspace notice received during a dialog");
+  await page.clock.runFor(900);
+  assert.equal(await status.textContent(), "");
+
+  await page.evaluate(() => {
+    showDialog("settings");
+    announce("Persistent workspace error", true);
+    byId("settings").close();
+  });
+  await page.clock.runFor(6000);
+  assert.equal(await status.textContent(), "Persistent workspace error");
+});
+
 test("a pending Widget action blocks duplicate activation and leaves Agent Board in control", async (t) => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -7671,6 +7719,17 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   assert.equal(await action.getAttribute("aria-disabled"), "true");
   assert(await action.evaluate((node) => node === document.activeElement));
   await progress.waitFor();
+  await page.evaluate(() => announce("A remote workspace action returned a long error message. ".repeat(5), true));
+  const status = page.getByTestId("workbench-status");
+  for (const width of [320, 743, 744, 780, 781, 1440]) {
+    await page.setViewportSize({ width, height: 420 });
+    const [notice, running] = await Promise.all([status.boundingBox(), progress.boundingBox()]);
+    assert(running.y + running.height + 3 <= notice.y, "notices overlap at " + width + " px");
+    assert(notice.x >= 0 && notice.x + notice.width <= width);
+    assert(running.y >= 0 && notice.y + notice.height <= 420);
+  }
+  await page.evaluate(() => announce(""));
+  await page.setViewportSize({ width: 1100, height: 800 });
   await action.press("Enter");
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   assert.equal(calls.filter(({ request }) => request.action === "widget.activate").length, 1);

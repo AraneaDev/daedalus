@@ -47,7 +47,7 @@ let eventCursor = null;
 let daemonEpoch = null;
 let actionEvents = [];
 let eventsFlight;
-let noticeTimer;
+let noticeExpiry = null;
 const roleLabels = { agent: "Agent", service: "Service", runner: "Runner" };
 const errorLabels = { spawn_failed: "Spawn failed", invalid_request: "Invalid request", io_error: "I/O error" };
 const knownReads = new Set([
@@ -61,14 +61,39 @@ const knownReads = new Set([
 ]);
 
 function announce(message, error = false, widgetLevel = null) {
-  clearTimeout(noticeTimer);
+  clearTimeout(noticeExpiry?.timer);
+  noticeExpiry = error || !message ? null : { remaining: 5000 };
   const status = byId("status");
   delete status.dataset.widgetActionError;
   if (widgetLevel === null) delete status.dataset.widgetLevel;
   else status.dataset.widgetLevel = widgetLevel;
   status.textContent = message;
   status.dataset.error = String(error);
-  if (!error) noticeTimer = setTimeout(() => { status.textContent = ""; }, 5000);
+  syncWorkspaceNoticeTimer();
+}
+
+function syncWorkspaceNoticeTimer() {
+  const expiry = noticeExpiry;
+  if (!expiry) return;
+  if (document.querySelector("dialog[open]")) {
+    if (expiry.timer !== undefined) {
+      clearTimeout(expiry.timer);
+      expiry.timer = undefined;
+      expiry.remaining = Math.max(0, expiry.remaining - (performance.now() - expiry.startedAt));
+    }
+    return;
+  }
+  if (expiry.timer !== undefined) return;
+  expiry.startedAt = performance.now();
+  expiry.timer = setTimeout(() => {
+    if (noticeExpiry !== expiry) return;
+    if (document.querySelector("dialog[open]")) {
+      syncWorkspaceNoticeTimer();
+      return;
+    }
+    noticeExpiry = null;
+    byId("status").textContent = "";
+  }, expiry.remaining);
 }
 
 function updateConnectionNotice(id, message) {
@@ -1893,6 +1918,8 @@ function focusTerminalCapture(event) {
   }
 }
 const dialogs = [...document.querySelectorAll("dialog")];
+const noticeVisibility = new MutationObserver(syncWorkspaceNoticeTimer);
+for (const dialog of dialogs) noticeVisibility.observe(dialog, { attributeFilter: ["open"] });
 const dialogOrigins = new WeakMap();
 function showDialog(id, origin = document.activeElement) {
   const dialog = byId(id);
