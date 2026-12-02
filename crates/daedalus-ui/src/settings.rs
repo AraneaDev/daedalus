@@ -1823,7 +1823,9 @@ mod tests {
                         *rect == close
                             && rect.y >= layout.title.y
                             && rect.bottom() <= layout.title.bottom()
-                            && rect.right() == layout.title.right()
+                            && (layout.modal.right() - rect.x - rect.width / 2. - 24. * layout.unit)
+                                .abs()
+                                < 0.001
                     } else if control.is_settings_navigation() {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y
                     } else {

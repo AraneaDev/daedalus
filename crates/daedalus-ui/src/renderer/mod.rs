@@ -1763,19 +1763,25 @@ pub(crate) mod tests {
                 state.settings.set_focus(CloseSettings);
             }
             let (quads, base) = collect_quads(&state, &layout, &theme, w, h, 1., (8., 19.));
-            let surfaces = quads[base as usize..]
-                .iter()
-                .filter(|quad| quad.rect == [close.x, close.y, close.width, close.height])
-                .collect::<Vec<_>>();
-            // Close uses a fill as its only focus indicator.
-            assert_eq!(surfaces.len(), usize::from(focused));
-            if let Some(surface) = surfaces.first() {
-                assert_eq!(surface.style[1], 0.);
-                assert_eq!(
-                    surface.color,
-                    theme.text_primary.with_alpha(0.16).to_array()
-                );
-            }
+            let quads = &quads[base as usize..];
+            assert!(
+                !quads
+                    .iter()
+                    .any(|quad| { quad.rect == [close.x, close.y, close.width, close.height] })
+            );
+            let scale = state.settings.layout(settings_rect, 1.).unit;
+            let underline = [
+                close.x + (close.width - 10. * scale) * 0.5,
+                close.y + close.height * 0.5 + 9. * scale,
+                10. * scale,
+                scale,
+            ];
+            assert_eq!(
+                quads.iter().any(|quad| {
+                    quad.rect == underline && quad.color == theme.text_primary.to_array()
+                }),
+                focused
+            );
         }
     }
 }

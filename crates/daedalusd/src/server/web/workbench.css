@@ -795,17 +795,25 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #commands > :is(header, .command-query-row) { flex: none; }
 #commands > header { min-height: 26px; padding-block: 0; margin-bottom: 0; border: 0; }
 #commands h2, #settings h2, #widget-editor h2, #create-workspace h2 { font-weight: 400; }
-:is(#commands, #settings) > header > button {
+#commands > header > button {
   min-width: 26px; min-height: 26px; justify-content: center; padding: 0; border: 0; background: transparent;
 }
-:is(#commands, #settings) > header > button:hover { background: var(--tint); }
-#settings > header > button:focus-visible {
-  outline: none; background: color-mix(in srgb-linear, var(--text) 16%, var(--header));
+#commands > header > button:hover { background: var(--tint); }
+#settings > header { min-height: 54px; padding-inline-end: 7px; }
+#settings > header > button {
+  position: relative; min-width: 32px; min-height: 32px;
+  color: var(--muted); justify-content: center; padding: 0; border: 0; background: transparent;
+}
+#settings > header > button::before { flex-basis: 16px; height: 16px; }
+#settings > header > button:is(:hover, :focus-visible) {
+  color: var(--text); background: transparent; outline: none;
+}
+#settings > header > button:focus-visible::after {
+  content: ""; position: absolute; inset: calc(50% + 9px) auto auto 50%;
+  width: 10px; height: 1px; transform: translateX(-50%); background: currentColor;
 }
 @media (forced-colors: active) {
-  #settings > header > button:focus-visible {
-    forced-color-adjust: none; background: Highlight; color: HighlightText;
-  }
+  #settings > header > button:focus-visible::after { forced-color-adjust: none; background: ButtonText; }
 }
 .command-query-row { display: flex; align-items: center; gap: 6px; min-height: 24px; color: var(--muted); }
 .command-query-row #command-query {
@@ -1031,6 +1039,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #commands #command-results button, .command-query-row #command-query,
   :is(#commands, #settings) > header > button { min-height: 44px; }
   :is(#commands, #settings) > header > button { min-width: 44px; }
+  #settings > header { padding-inline-end: 1px; }
 }
 @media (max-width: 780px), (pointer: coarse) {
   .workspace-composer-field :is(input, select) { min-height: 44px; }
@@ -1245,7 +1254,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
     display: grid; grid-template-columns: 186px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
     column-gap: 18px; height: min(710px, calc(100dvh - 24px)); overflow: hidden;
   }
-  #settings > header { grid-column: 1 / -1; min-height: 54px; }
+  #settings > header { grid-column: 1 / -1; }
   #settings-sections { grid-row: 2 / span 3; }
   .settings-rail {
     display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;

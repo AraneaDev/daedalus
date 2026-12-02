@@ -463,7 +463,7 @@ impl SettingsDialog {
             controls.push((
                 Control::CloseSettings,
                 Rect::new(
-                    title.right() - size,
+                    modal.right() - 8. * unit - size,
                     title.y + (title.height - size) / 2.,
                     size,
                     size,

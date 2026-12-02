@@ -412,7 +412,7 @@ else:
 PY_SETTINGS
 }
 capture_settings() {
-    local settings_width=1224
+    local settings_width=${3:-1224}
     local settings_height=$2
     local margin=18
     xdotool windowsize "$window" "$settings_width" "$settings_height"
@@ -487,6 +487,8 @@ xdotool key ctrl+shift+s
 # Verify each page through its accessible controls before taking the image.
 settings_control "Save and launch selected"
 capture_settings workspace-settings 840
+settings_control "Close" focus
+capture_settings workspace-settings-close 960 1446
 settings_control "Preferences" activate
 settings_control "Open recent actions by default"
 capture_settings workspace-preferences 840

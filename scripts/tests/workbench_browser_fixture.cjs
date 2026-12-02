@@ -4502,11 +4502,7 @@ test("short widget reports respond to paging keys from the settings header", asy
     const scroller = page.locator("#" + scrollerId);
     await close.focus();
     await page.keyboard.press("Home");
-    assert(await close.evaluate((node) => {
-      const style = getComputedStyle(node);
-      return node.matches(":focus-visible") && style.outlineStyle === "none" &&
-        style.borderTopWidth === "0px" && style.backgroundColor !== "rgba(0, 0, 0, 0)";
-    }));
+    assert(await close.evaluate((node) => node.matches(":focus-visible")));
     await page.keyboard.press("PageDown");
     await page.waitForFunction((id) => document.getElementById(id).scrollTop > 0, scrollerId, { timeout: 5000 });
     await page.keyboard.press("End");
@@ -4676,8 +4672,10 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
 
 test("Workspace settings stack labels on phones and align fields at wider widths", async (t) => {
   const { page } = await start(t);
-  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).press("Enter");
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const close = settings.getByRole("button", { name: "Close", exact: true });
   const name = settings.getByRole("textbox", { name: "Workspace name" });
   const percent = settings.getByRole("spinbutton", { name: "Agent column width (%)" });
   await percent.waitFor();
@@ -4691,7 +4689,35 @@ test("Workspace settings stack labels on phones and align fields at wider widths
     const fields = await Promise.all([position(name), position(percent)]);
     assert.equal(fields[0].x, fields[1].x);
     assert(fields.every((field) => compact ? field.above : field.beside), `${width}px`);
+    await close.focus();
+    const button = await close.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const header = node.parentElement.getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const icon = getComputedStyle(node, "::before");
+      const underline = getComputedStyle(node, "::after");
+      return {
+        target: Math.min(rect.width, rect.height),
+        inset: dialog.right - rect.x - rect.width / 2,
+        verticalOffset: rect.y + rect.height / 2 - header.y - header.height / 2,
+        usesCloseIcon: icon.maskImage.includes("/workbench-icons/close.svg") && icon.height === "16px",
+        focusUnderlined: node.matches(":focus-visible") && underline.width === "10px" &&
+          style.outlineStyle === "none" && style.borderTopWidth === "0px" &&
+          style.backgroundColor === "rgba(0, 0, 0, 0)",
+      };
+    });
+    assert(button.target >= (compact ? 44 : 32));
+    assert(Math.abs(button.inset - 24) <= 1, JSON.stringify(button));
+    assert(Math.abs(button.verticalOffset) <= 1, JSON.stringify(button));
+    assert(button.usesCloseIcon && button.focusUnderlined, JSON.stringify(button));
+    const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+    if (capture && !compact) {
+      await settings.screenshot({ path: join(capture, "browser-workspace-settings-close.png") });
+    }
   }
+  await close.press("Enter");
+  await settings.waitFor({ state: "hidden" });
 });
 
 test("settings opens the current workspace Agent Board with keyboard focus", async (t) => {

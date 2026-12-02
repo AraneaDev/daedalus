@@ -989,10 +989,14 @@ impl TextRenderer {
                 theme.text_muted
             } else if control.primary() {
                 theme.border_focused
+            } else if control == Control::CloseSettings && dialog.focus != control {
+                theme.text_muted
             } else {
                 theme.text_primary
             };
-            if matches!(control, Control::CloseSettings | Control::Cancel) {
+            if control == Control::CloseSettings {
+                self.modal_icon(icon, rect, 16. * scale, color);
+            } else if control == Control::Cancel {
                 self.modal_icon(icon, rect, 14. * scale, color);
             } else {
                 self.modal_icon_button(&dialog.label(control), rect, icon, scale, color);
