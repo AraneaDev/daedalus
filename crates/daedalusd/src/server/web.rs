@@ -315,6 +315,14 @@ impl Routes {
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/copy.svg"),
                 )),
+                "/workbench-icons/edit.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/edit.svg"),
+                )),
+                "/workbench-icons/pin.svg" => Some((
+                    "image/svg+xml; charset=utf-8",
+                    include_bytes!("../../../../assets/workbench-icons/pin.svg"),
+                )),
                 "/workbench-icons/clipboard.svg" => Some((
                     "image/svg+xml; charset=utf-8",
                     include_bytes!("../../../../assets/workbench-icons/clipboard.svg"),

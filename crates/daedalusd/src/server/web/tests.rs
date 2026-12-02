@@ -568,6 +568,8 @@ async fn live_http_assets_and_sessions_respect_workbench_origin_and_bearer_roles
         ("/workbench-icons/warning.svg", "image/svg+xml", "<svg"),
         ("/workbench-icons/output.svg", "image/svg+xml", "<svg"),
         ("/workbench-icons/forward.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/edit.svg", "image/svg+xml", "<svg"),
+        ("/workbench-icons/pin.svg", "image/svg+xml", "<svg"),
         ("/workbench.css", "text/css", "--accent:"),
         ("/workbench.js", "text/javascript", "terminal.updates"),
         (

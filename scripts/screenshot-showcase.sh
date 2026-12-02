@@ -693,13 +693,14 @@ settings_control "Close" focus
 settings_control "Deployment readiness" scroll
 settings_control "Deployment readiness" activate
 capture widget-chooser-scroll 600x960+0+0
-xdotool windowsize --sync "$window" 1224 780
+xdotool windowsize --sync "$window" 1224 852
 settings_control "Close" focus
 xdotool key Home
 settings_control "Worktree" activate
 settings_control "Close" focus
 settings_control "Edit Worktree" scroll
-capture_settings custom-widgets 780
+settings_control "Unpin" scroll
+capture_settings custom-widgets 852
 settings_control "Edit Worktree" activate
 settings_control "Widget name"
 capture_settings widget-editor 1020

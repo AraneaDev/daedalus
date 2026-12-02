@@ -234,6 +234,57 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
 }
 
 #[test]
+fn widget_management_draws_shared_icons_next_to_action_labels() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+    use daedalus_proto::workbench::{WidgetInstance, WorkbenchState, WorkspaceDocument};
+
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.custom_supported = true;
+    frame.state.settings.widget_workspace = frame.state.active_workspace_id;
+    let mut document = WorkspaceDocument::new("Orbit".into());
+    document.widgets.push(WidgetInstance {
+        id: "worktree".into(),
+        name: "Worktree".into(),
+        pinned: false,
+        template: None,
+        definition: Some(Default::default()),
+    });
+    frame.state.settings.custom.accept_snapshot(WorkbenchState {
+        revision: 1,
+        document,
+        repo_baseline: None,
+    });
+    frame.state.settings.open_custom_page();
+    let labels = frame.labels(1000., 800.);
+    let settings = &frame.state.settings;
+    let layout = settings.layout(settings.modal_rect(1000., 800., 1.), 1.);
+
+    for (control, icon) in [
+        (Control::CustomEdit, WorkbenchIcon::Edit),
+        (Control::CustomDuplicate, WorkbenchIcon::Copy),
+        (Control::CustomPin, WorkbenchIcon::Pin),
+        (Control::CustomRemove, WorkbenchIcon::Close),
+    ] {
+        let rect = layout
+            .controls
+            .iter()
+            .find(|(kind, _)| *kind == control)
+            .unwrap()
+            .1;
+        assert!(labels.contains(&settings.label(control)));
+        assert!(
+            frame
+                .renderer
+                .modal_glyphs
+                .iter()
+                .any(|glyph| { glyph.id == icon as u16 && rect.contains(glyph.left, glyph.top) }),
+            "missing {icon:?} for {control:?}"
+        );
+    }
+}
+
+#[test]
 fn terminal_footer_follows_viewport_capacity_independently_of_the_daemon_grid() {
     use crate::layout::{LayoutInput, compute_layout};
 

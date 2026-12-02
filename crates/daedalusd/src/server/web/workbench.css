@@ -668,6 +668,8 @@ button[data-role="runner"] { --role-color: var(--runner); }
 .dialog-icon[data-icon="activity"] { --dialog-icon: url("/workbench-icons/activity.svg"); }
 .dialog-icon[data-icon="interrupt"] { --dialog-icon: url("/workbench-icons/interrupt.svg"); }
 .dialog-icon[data-icon="copy"] { --dialog-icon: url("/workbench-icons/copy.svg"); }
+.dialog-icon[data-icon="edit"] { --dialog-icon: url("/workbench-icons/edit.svg"); }
+.dialog-icon[data-icon="pin"] { --dialog-icon: url("/workbench-icons/pin.svg"); }
 .dialog-icon[data-icon="clipboard"] { --dialog-icon: url("/workbench-icons/clipboard.svg"); }
 .dialog-icon[data-icon="image"] { --dialog-icon: url("/workbench-icons/image.svg"); }
 .dialog-icon[data-icon="terminal-actions"] { --dialog-icon: url("/workbench-icons/terminal-actions.svg"); }
@@ -1088,7 +1090,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #settings[open]:has(#settings-widgets:not([hidden])) > :not(#settings-content) { flex: none; }
   #settings:has(#settings-widgets:not([hidden])) > #settings-content {
     /* Keep room for long readings and their actions when the dialog is short. */
-    flex: 1 1 auto; min-block-size: min(18rem, 65dvh);
+    flex: 1 1 auto; min-block-size: min(20rem, 65dvh);
     overflow: auto; scrollbar-gutter: stable;
   }
 }
@@ -1726,6 +1728,10 @@ dialog input[type="number"], #preference-font { width: auto; }
 #widget-settings-list > article { gap: var(--space-2); }
 #widget-settings-list > article > h3 { font-weight: 400; }
 #widget-settings-list button[data-agent-action="widget.remove"] { color: var(--danger); }
+@media (max-width: 743px) {
+  #widget-settings-list > article > .controls { gap: var(--space-1); }
+  #widget-settings-list > article > .controls > button { padding-inline: var(--space-2); }
+}
 @media (max-width: 780px), (pointer: coarse) {
   #widget-settings-picker > button { min-height: 44px; }
 }

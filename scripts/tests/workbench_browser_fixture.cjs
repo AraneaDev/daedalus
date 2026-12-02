@@ -124,6 +124,8 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       "/workbench-icons/history.svg": ["../../../../../assets/workbench-icons/history.svg", "image/svg+xml"],
       "/workbench-icons/clipboard.svg": ["../../../../../assets/workbench-icons/clipboard.svg", "image/svg+xml"],
       "/workbench-icons/copy.svg": ["../../../../../assets/workbench-icons/copy.svg", "image/svg+xml"],
+      "/workbench-icons/edit.svg": ["../../../../../assets/workbench-icons/edit.svg", "image/svg+xml"],
+      "/workbench-icons/pin.svg": ["../../../../../assets/workbench-icons/pin.svg", "image/svg+xml"],
       "/workbench-icons/image.svg": ["../../../../../assets/workbench-icons/image.svg", "image/svg+xml"],
       "/workbench-icons/sharing.svg": ["../../../../../assets/workbench-icons/sharing.svg", "image/svg+xml"],
       "/workbench-icons/warning.svg": ["../../../../../assets/workbench-icons/warning.svg", "image/svg+xml"],
@@ -8708,6 +8710,7 @@ test("a pending Widget action blocks duplicate activation and leaves Agent Board
   const status = page.getByTestId("workbench-status");
   for (const width of [320, 743, 744, 780, 781, 1440]) {
     await page.setViewportSize({ width, height: 420 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const [notice, running] = await Promise.all([status.boundingBox(), progress.boundingBox()]);
     assert(running.y + running.height + 3 <= notice.y, "notices overlap at " + width + " px");
     assert(notice.x >= 0 && notice.x + notice.width <= width);
@@ -8946,7 +8949,7 @@ test("Custom widgets scroll to later choices and open the selected editor", asyn
     "Dependency audit", "Static analysis", "Deployment readiness"];
   const { page } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.widgets = names.map((name, index) => ({
-      id: "widget-" + index, name, pinned: false, definition: { sources: [], rules: [], actions: [], display: {} },
+      id: "widget-" + index, name, pinned: index === 0, definition: { sources: [], rules: [], actions: [], display: {} },
     }));
   }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
   await page.setViewportSize({ width: 960, height: 480 });
@@ -8982,6 +8985,13 @@ test("Custom widgets scroll to later choices and open the selected editor", asyn
   if (capture) {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(capture, "browser-widget-chooser-scroll.png") });
+    await page.setViewportSize({ width: 816, height: 568 });
+    await picker.getByRole("button", { name: "Worktree", exact: true }).click();
+    await settings.getByRole("button", { name: "Remove widget", exact: true }).scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await settings.screenshot({ path: join(capture, "browser-widget-management-actions.png") });
+    await page.setViewportSize({ width: 400, height: 640 });
+    await last.press("Enter");
   }
   await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget", exact: true });
@@ -12068,6 +12078,16 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert.deepEqual(await cards.getByRole("heading").allTextContents(), ["Quality"]);
   await chooser.getByRole("button", { name: "Health", exact: true }).click();
   const health = cards.filter({ has: page.getByRole("heading", { name: "Health", exact: true }) });
+  for (const [label, icon] of [
+    ["Edit widget", "edit"], ["Duplicate", "copy"], ["Pin", "pin"],
+    ["Refresh result", "refresh"], ["Save as template", "save"], ["Remove widget", "close"],
+  ]) {
+    const control = health.getByRole("button", { name: label, exact: true });
+    assert(await control.evaluate((node, id) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${id}.svg`), icon),
+    `${label} should render the shared ${icon} icon`);
+    assert(await control.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+  }
   await health.getByRole("button", { name: "Edit widget" }).click();
   const editor = page.getByRole("dialog", { name: "Edit widget" });
   await editor.getByLabel("Widget name").fill("Build health");

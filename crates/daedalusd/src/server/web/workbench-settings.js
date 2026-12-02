@@ -888,10 +888,10 @@ function renderWidgetSettings() {
     later.disabled = selected === widgets.length - 1;
     const definition = currentDefinition(state.document, widget);
     controls.append(
-      button("Edit widget", () => openWidgetEditor("widget", widget, definition), "widget.update"),
-      button("Duplicate", (event) => widgetOperation("widget.duplicate", { widget_id: widget.id, new_id: crypto.randomUUID() }, event.currentTarget, "Widget duplicated."), "widget.duplicate"),
+      button("Edit widget", () => openWidgetEditor("widget", widget, definition), "widget.update", "edit"),
+      button("Duplicate", (event) => widgetOperation("widget.duplicate", { widget_id: widget.id, new_id: crypto.randomUUID() }, event.currentTarget, "Widget duplicated."), "widget.duplicate", "copy"),
       button(widget.pinned ? "Unpin" : "Pin", (event) =>
-        widgetOperation("widget.pin", { widget_id: widget.id, pinned: !widget.pinned }, event.currentTarget, widget.pinned ? "Widget unpinned." : "Widget pinned."), "widget.pin"),
+        widgetOperation("widget.pin", { widget_id: widget.id, pinned: !widget.pinned }, event.currentTarget, widget.pinned ? "Widget unpinned." : "Widget pinned."), "widget.pin", "pin"),
       earlier, later,
       button("Refresh result", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const workspace = currentSettingsWorkspace();
@@ -910,9 +910,9 @@ function renderWidgetSettings() {
         } finally {
           if (read.cache.manual === read) read.cache.manual = null;
         }
-      }, "Refreshing widget result…"), "widget.refresh"),
-      button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update"),
-      button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove"),
+      }, "Refreshing widget result…"), "widget.refresh", "refresh"),
+      button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update", "save"),
+      button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove", "close"),
     );
     if (definition?.actions?.length) {
       const { elements = [], primary_action: primary } = definition.display ?? {};

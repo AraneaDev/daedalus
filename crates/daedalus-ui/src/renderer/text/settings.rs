@@ -795,7 +795,9 @@ impl TextRenderer {
                     Some(WorkbenchIcon::Add)
                 }
                 Control::CustomSharing => Some(WorkbenchIcon::Sharing),
+                Control::CustomEdit => Some(WorkbenchIcon::Edit),
                 Control::CustomDuplicate => Some(WorkbenchIcon::Copy),
+                Control::CustomPin => Some(WorkbenchIcon::Pin),
                 Control::CustomMove => Some(WorkbenchIcon::ChevronUp),
                 Control::CustomMoveLater => Some(WorkbenchIcon::ChevronDown),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
