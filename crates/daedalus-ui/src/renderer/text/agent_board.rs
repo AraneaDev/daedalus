@@ -138,6 +138,7 @@ impl TextRenderer {
         }
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
+            Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
             Some(Action::CheckBoard) if rect.width < 60. * s => {
                 let size = (14. * s).min(rect.width).min(rect.height);
                 self.workspace_glyph(

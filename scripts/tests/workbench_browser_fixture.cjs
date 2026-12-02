@@ -8936,15 +8936,29 @@ test("Agent Board lists participants and removes them after rejection or cancell
   state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
   state.agentList = [...state.board.participants, { name: "worker", pane: secondPane, online: true }];
   state.board.proposals = [{ ...task, id: rejected, goal: "Review notes" }];
-  state.board.tasks = [{ ...task, id: canceled, goal: "Collect notes" }];
+  state.board.tasks = [
+    { ...task, id: canceled, goal: "Collect notes" },
+    { ...task, id: "aaaa8888-8888-4888-8888-888888888888", to: "lead", goal: "Lead review" },
+  ];
 
+  await page.setViewportSize({ width: 375, height: 800 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
   const remove = board.getByRole("button", { name: "Remove participant worker" });
   await remove.waitFor();
   assert(await remove.isDisabled());
-  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  const workerTasks = board.getByRole("button", { name: "View tasks for worker, 2 assignments" });
+  assert.equal(await workerTasks.textContent(), "Tasks · 2");
+  await workerTasks.press("Enter");
+  const filter = board.getByLabel("Participant filter");
+  assert.equal(await filter.inputValue(), "worker");
+  assert(await filter.evaluate((node) => node === document.activeElement));
+  const leadTask = board.getByRole("button", { name: "Lead review", exact: true });
+  assert.equal(await leadTask.count(), 0);
+  await filter.selectOption("");
+  await leadTask.waitFor();
+  await filter.selectOption("worker");
   await board.getByRole("button", { name: "Review notes", exact: true }).click();
   await board.getByRole("button", { name: "Reject task", exact: true }).click();
   await board.getByText("Task rejected.").waitFor();

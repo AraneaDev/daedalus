@@ -518,7 +518,20 @@ impl DaedalusApp {
                 self.schedule_resize_flush();
             }
             Action::Toggle => self.open_agent_board(),
-            Action::Tab(tab) => {
+            Action::Tab(_) | Action::ParticipantTasks(_) => {
+                let (tab, focus) = match action {
+                    Action::Tab(tab) => (tab, Action::Tab(tab)),
+                    Action::ParticipantTasks(name)
+                        if panel.tab == Tab::Participants
+                            && panel.snapshot.as_ref().is_some_and(|board| {
+                                board.participants.iter().any(|member| member.name == name)
+                            }) =>
+                    {
+                        panel.filter = Some(name.clone());
+                        (Tab::Tasks, Action::Filter(Some(name)))
+                    }
+                    _ => return,
+                };
                 panel.attention_return = None;
                 panel.tab = tab;
                 panel.first = 0;
@@ -527,7 +540,7 @@ impl DaedalusApp {
                 panel.editor = None;
                 panel.suspended_goal = None;
                 panel.inbox_load_pending = false;
-                panel.focused = Some(Action::Tab(tab));
+                panel.focused = Some(focus);
                 let request = match tab {
                     Tab::Activity => Some(Request::Timeline {
                         after: panel.timeline_cursor,

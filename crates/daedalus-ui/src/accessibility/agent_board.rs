@@ -159,6 +159,7 @@ pub(super) fn append(
                     }
                     Action::Lead(name)
                     | Action::Inbox(name)
+                    | Action::ParticipantTasks(name)
                     | Action::Edit(EditorKind::Reconnect(name))
                     | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
                         child.set_description(name.clone());

@@ -17,7 +17,8 @@ snapshots change.
   tasks for In progress. A participant filter uses the recipient name. Details show goal, completion
   condition, artifacts, sender and recipient before presenting approve, reject, cancel, or report
   actions. Wide views display details alongside tasks. Narrow views provide an in-board Back
-  control.
+  control. In Participants, **Tasks** shows the count of standalone assignments for each participant.
+  Open it to apply their filter and focus the participant filter control in Tasks.
 - **Needs you** appears at the top of Tasks when there is an outstanding decision or recovery.
   It links to standalone proposals, the exact managed revision awaiting approval, blocked or
   interrupted managed attempts, offline participants with pending or claimed standalone work, and

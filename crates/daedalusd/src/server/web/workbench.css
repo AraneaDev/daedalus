@@ -619,6 +619,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
 .dialog-icon[data-icon="folder"] { --dialog-icon: url("/workbench-icons/folder.svg"); }
 .dialog-icon[data-icon="branch"] { --dialog-icon: url("/workbench-icons/branch.svg"); }
 .dialog-icon[data-icon="board"] { --dialog-icon: url("/workbench-icons/board.svg"); }
+.dialog-icon[data-icon="tasks"] { --dialog-icon: url("/workbench-icons/tasks.svg"); }
 .dialog-icon[data-icon="split"] { --dialog-icon: url("/workbench-icons/split.svg"); }
 .dialog-icon[data-icon="focus"] { --dialog-icon: url("/workbench-icons/focus.svg"); }
 .dialog-icon[data-icon="sun"] { --dialog-icon: url("/workbench-icons/sun.svg"); }

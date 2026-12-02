@@ -57,6 +57,7 @@ pub enum Action {
     RefreshActivity,
     CheckBoard,
     Filter(Option<String>),
+    ParticipantTasks(String),
     TaskDetails(Uuid),
     ResultDetails(u64),
     CloseDetails,
@@ -629,7 +630,20 @@ fn participants_rows(state: &AppState, board: &Board) -> Rows {
             ),
             Appearance::Section,
         )]);
-        let mut actions = vec![button("Open inbox", Action::Inbox(member.name.clone()))];
+        let assignments = board
+            .tasks
+            .iter()
+            .chain(&board.proposals)
+            .filter(|task| task.to == member.name)
+            .count();
+        rows.push(vec![
+            button("Open inbox", Action::Inbox(member.name.clone())),
+            button(
+                format!("Tasks · {assignments}"),
+                Action::ParticipantTasks(member.name.clone()),
+            ),
+        ]);
+        let mut actions = Vec::new();
         if member.online {
             if board.orchestrator.as_ref() != Some(&member.name) {
                 actions.push(button(
@@ -644,20 +658,15 @@ fn participants_rows(state: &AppState, board: &Board) -> Rows {
                 Action::Edit(EditorKind::Reconnect(member.name.clone())),
             ));
         }
-        rows.push(actions);
-        if !board
-            .tasks
-            .iter()
-            .chain(&board.proposals)
-            .any(|task| task.to == member.name)
-        {
-            rows.push(vec![button(
+        if assignments == 0 {
+            actions.push(button(
                 "Leave participant",
                 Action::Request(Request::Leave {
                     name: member.name.clone(),
                 }),
-            )]);
+            ));
         }
+        rows.push(actions);
     }
     rows
 }

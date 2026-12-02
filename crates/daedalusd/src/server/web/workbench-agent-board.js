@@ -649,7 +649,19 @@ function renderMembers(view) {
       card.append(heading);
       const controls = element("div");
       controls.className = "controls";
-      controls.append(inboxOpener(view, name, true));
+      const assignments = [...view.state.proposals, ...view.state.tasks].filter(({ to }) => to === name).length;
+      const tasks = button("Tasks · " + assignments, () => {
+        if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
+        selectBoardSection(view, "tasks");
+        const filter = byId("board-task-filter");
+        filter.value = view.filter = name;
+        renderTasks(view);
+        filter.focus();
+      }, null, "tasks");
+      tasks.setAttribute("aria-label", "View tasks for " + name + ", " + assignments +
+        (assignments === 1 ? " assignment" : " assignments"));
+      tasks.dataset.focusKey = "participant-tasks";
+      controls.append(inboxOpener(view, name, true), tasks);
       if (online) {
         if (view.state.orchestrator !== name) {
           const lead = button("Set orchestrator", () =>
@@ -673,7 +685,7 @@ function renderMembers(view) {
         return { name };
       }, () => "Participant removed."), "agent.leave");
       leave.setAttribute("aria-label", "Remove participant " + name);
-      leave.disabled = hasAssignments(view, name);
+      leave.disabled = assignments > 0;
       controls.append(leave);
       card.append(controls);
       return card;

@@ -3,7 +3,9 @@
 Open **Agent Board** from the toolbar or **Workspace settings** in either client. On desktop,
 **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. In **Participants**,
 register an available Agent terminal and select an online orchestrator. In **Tasks**, review
-proposals, queued work, and active claims. Direct dispatch queues work for the recipient to claim.
+proposals, queued work, and active claims. In Participants, select a participant’s **Tasks** count
+to see their proposals and assignments. Choose **All participants** to clear the filter.
+Direct dispatch queues work for the recipient to claim.
 
 **Inbox** shows messages and assignments per participant. **Activity** shows results and lets you
 create a follow-up from an earlier task. Use **Back to terminals** to return to the terminal you

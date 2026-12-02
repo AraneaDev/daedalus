@@ -402,6 +402,9 @@ xdotool windowsize "$window" 1560 820
 sleep .6
 click 120 225
 capture agent-coordination 1560x820+0+0
+settings_control "Participants" activate
+settings_control "Tasks · 2"
+capture agent-board-participants 1560x820+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

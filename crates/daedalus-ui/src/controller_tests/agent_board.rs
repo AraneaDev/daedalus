@@ -690,11 +690,33 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         panic!("opening board did not read its snapshot");
     };
     let board = Board {
-        participants: vec![Participant {
-            name: "builder".into(),
-            pane,
-            online: true,
-        }],
+        participants: vec![
+            Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            },
+            Participant {
+                name: "lead".into(),
+                pane: PaneId::new(),
+                online: false,
+            },
+        ],
+        proposals: [
+            ("builder", "Review the changes"),
+            ("lead", "Review the plan"),
+        ]
+        .into_iter()
+        .map(|(to, goal)| Task {
+            id: uuid::Uuid::new_v4(),
+            from: "lead".into(),
+            to: to.into(),
+            goal: goal.into(),
+            done_when: "Review recorded".into(),
+            artifacts: Vec::new(),
+            claimed: false,
+        })
+        .collect(),
         ..Default::default()
     };
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
@@ -712,6 +734,16 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     };
     assert_eq!(workspace_id, id);
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+
+    click(&mut w.app, "Tasks · 1");
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.tab, daedalus_ui::agent_board::Tab::Tasks);
+    assert_eq!(panel.filter.as_deref(), Some("builder"));
+    assert_eq!(panel.focused, Some(Action::Filter(Some("builder".into()))));
+    let items = w.app.layout_for(metrics).agent_board.unwrap().items;
+    assert!(items.iter().any(|item| item.label == "Review the changes"));
+    assert!(!items.iter().any(|item| item.label == "Review the plan"));
+    assert!(w.idle(), "filtering the current board needs no RPC");
 
     click(&mut w.app, "Inbox");
     let UiCommand::AgentBoard {

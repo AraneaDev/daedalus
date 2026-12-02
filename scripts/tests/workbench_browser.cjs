@@ -365,6 +365,15 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const saved = (await read("settings.get", { workspace_id: workspace })).Workbench;
   assert.equal(saved.revision, before.revision + 1);
   assert.equal(saved.document.widgets[0].definition.display.elements[0].text, "Browser marker");
+  if (capture) {
+    await settings.getByRole("button", { name: "Duplicate", exact: true }).click();
+    await settings.getByRole("heading", { name: "Browser widget copy", exact: true }).waitFor();
+    await settings.getByRole("button", { name: "Browser widget", exact: true }).click();
+    await settings.screenshot({ path: join(capture, "browser-custom-widgets.png") });
+    await settings.getByRole("button", { name: "Browser widget copy", exact: true }).click();
+    await settings.getByRole("button", { name: "Remove widget", exact: true }).click();
+    await settings.getByText("Widget removed.", { exact: true }).waitFor();
+  }
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("region", { name: "Pinned widgets" }).getByText("Browser marker").waitFor();
 
@@ -414,6 +423,14 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.mode, "require_approval");
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
+  await control("Participants").click();
+  const participantTasks = control("View tasks for browser-worker, 2 assignments");
+  if (capture) {
+    await participantTasks.waitFor();
+    await board.screenshot({ path: join(capture, "browser-agent-board-participants.png") });
+  }
+  await participantTasks.click();
+  assert.equal(await board.getByLabel("Participant filter").inputValue(), "browser-worker");
   const review = board.getByRole("region", { name: "Needs you", exact: true })
     .getByRole("article").filter({ has: page.getByRole("heading", { name: "Check terminal output", exact: true }) })
     .getByRole("button", { name: "Review task", exact: true });
