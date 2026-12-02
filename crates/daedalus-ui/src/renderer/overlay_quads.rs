@@ -264,6 +264,16 @@ impl OverlayQuads<'_> {
         if let Some((track, thumb)) = layout.scrollbar {
             super::frame_quads::paint_scrollbar(quads, track, thumb, theme, unit);
         }
+        for &(_, card) in &layout.element_cards {
+            push_control(
+                quads,
+                card,
+                theme.bg_header,
+                theme.border_unfocused,
+                border_w,
+                5. * unit,
+            );
+        }
         if let Some(preview) = layout.preview
             && let Some(sample) = state.settings.appearance_sample(preview, unit)
         {
@@ -443,7 +453,7 @@ impl OverlayQuads<'_> {
                 continue;
             }
             if state.settings.is_read_only_text(control) {
-                if control == Control::CustomElementPosition {
+                if control.element_base() == Control::CustomElementPosition {
                     continue;
                 }
                 let inset = 11.0 * unit;

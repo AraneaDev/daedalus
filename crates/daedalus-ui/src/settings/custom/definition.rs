@@ -1,5 +1,5 @@
 use super::{Control, SettingsAction, SettingsDialog};
-use crate::settings::WidgetOutputChoice;
+use crate::settings::{ElementCardControl, WidgetElementKind, WidgetOutputChoice};
 use crate::widget_editor::AppearanceInputError;
 use Control::*;
 use daedalus_proto::workbench::{
@@ -113,7 +113,7 @@ impl SettingsDialog {
         let draft = self.custom.draft.as_mut().expect("visible widget editor");
         self.custom.advanced = false;
         draft.editing_appearance = control == CustomAppearance;
-        draft.editing_element = (control == CustomElements).then_some(0);
+        draft.set_elements_active(control == CustomElements);
         SettingsAction::None
     }
 
@@ -279,18 +279,37 @@ impl SettingsDialog {
         if (matches!(control, CustomSave | CustomSaveTemplate | CustomPreview)
             || (control == CustomAdvanced && !editor.advanced))
             && let Some(draft) = &mut editor.draft
-            && let Err(error) = draft.validated_appearance()
         {
-            let field = match error {
-                AppearanceInputError::Accent => CustomAccent,
-                AppearanceInputError::Width => CustomWidth,
-            };
-            draft.editing_appearance = true;
-            draft.editing_element = None;
-            self.focus = field;
-            self.select_all = true;
-            self.invalid_field = Some(field);
-            return Err(error.to_string());
+            if let Err(error) = draft.validated_appearance() {
+                let field = match error {
+                    AppearanceInputError::Accent => CustomAccent,
+                    AppearanceInputError::Width => CustomWidth,
+                };
+                draft.editing_appearance = true;
+                draft.set_elements_active(false);
+                self.focus = field;
+                self.select_all = true;
+                self.invalid_field = Some(field);
+                return Err(error.to_string());
+            }
+            if draft.show_all_elements
+                && let Some((index, error)) = draft
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, element)| element.element_kind() == WidgetElementKind::Progress)
+                    .find_map(|(index, element)| {
+                        element.progress_maximum().err().map(|error| (index, error))
+                    })
+            {
+                let field = ElementCard(index, ElementCardControl::Maximum);
+                draft.editing_element = Some(index);
+                draft.editing_appearance = false;
+                self.focus = field;
+                self.select_all = true;
+                self.invalid_field = Some(field);
+                return Err(error);
+            }
         }
         match control {
             CustomReloadDefinition if self.template_edit.is_some() => {
@@ -389,7 +408,7 @@ impl SettingsDialog {
                         .definition_json_baseline
                         .clone_from(&editor.definition_json);
                     draft.editing_appearance = false;
-                    draft.editing_element = None;
+                    draft.set_elements_active(false);
                     editor.advanced = true;
                     self.focus = CustomDefinition;
                     self.from_end = editor.definition_json.len();

@@ -114,15 +114,18 @@ impl ElementDraft {
             field.label = (!self.caption.is_empty()).then(|| self.caption.clone());
         }
         if let WidgetElement::Progress { max, .. } = &mut element {
-            *max = self
-                .maximum
-                .trim()
-                .parse::<u64>()
-                .ok()
-                .filter(|value| (1..=i64::MAX as u64).contains(value))
-                .ok_or_else(|| format!("Enter a progress maximum between 1 and {}.", i64::MAX))?;
+            *max = self.progress_maximum()?;
         }
         Ok(element)
+    }
+
+    pub fn progress_maximum(&self) -> Result<u64, String> {
+        self.maximum
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|value| (1..=i64::MAX as u64).contains(value))
+            .ok_or_else(|| format!("Enter a progress maximum between 1 and {}.", i64::MAX))
     }
 
     pub fn value_field_mut(&mut self) -> Option<&mut WidgetField> {
@@ -138,12 +141,16 @@ fn value_field_mut(element: &mut WidgetElement) -> Option<&mut WidgetField> {
 }
 
 impl WidgetDraft {
-    pub(crate) fn selected_element(&self) -> Option<&ElementDraft> {
-        self.elements.get(self.editing_element?)
+    pub(crate) fn set_elements_active(&mut self, active: bool) {
+        if active {
+            self.editing_element = Some(self.last_element);
+        } else if let Some(index) = self.editing_element.take() {
+            self.last_element = index;
+        }
     }
 
-    pub(crate) fn selected_element_mut(&mut self) -> Option<&mut ElementDraft> {
-        self.elements.get_mut(self.editing_element?)
+    pub(crate) fn selected_element(&self) -> Option<&ElementDraft> {
+        self.elements.get(self.editing_element?)
     }
 
     pub(crate) fn add_element(&mut self, element: WidgetElement) {

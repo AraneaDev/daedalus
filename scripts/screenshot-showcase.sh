@@ -730,11 +730,19 @@ settings_control "Width (px)"
 capture_settings widget-appearance 852
 xdotool windowsize --sync "$window" 1380 852
 settings_control "Elements" activate
+settings_control "Show selected element" activate
 settings_control "Go to element · Choose element" activate
 settings_control "Element 4 · Button" activate
 settings_control "Go to selected element" activate
 settings_control "Action · View diff" focus
 capture_settings widget-elements 852 1380
+settings_control "Show all elements" activate
+settings_control "Element 1"
+settings_control "Element 2"
+capture_settings widget-elements-all 852 1380
+settings_control "Go to selected element" activate
+settings_control "Action ID" focused
+capture_settings widget-elements-scroll 852 1380
 xdotool windowsize --sync "$window" 1224 852
 settings_control "Back to Settings" activate
 settings_control "Release checklist" activate

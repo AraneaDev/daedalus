@@ -59,6 +59,12 @@ impl WidgetOutputChoice {
 
 impl Control {
     pub fn picker(self) -> Option<Self> {
+        if let Some(index) = self.element_card_index() {
+            return self
+                .element_base()
+                .picker()
+                .map(|picker| picker.in_element_card(index));
+        }
         Some(match self {
             Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
             Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
@@ -89,25 +95,26 @@ impl Control {
 
 impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
-        self.open_picker.filter(|control| match control {
-            Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
-            Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
-            Control::CustomTemplate => self.widget_template_picker_available(),
-            Control::CustomOutput | Control::CustomPrimaryAction => {
-                self.widget_editor_page() == Some(Control::CustomEditorDefinition)
-            }
-            Control::CustomElementTarget
-            | Control::CustomElementType
-            | Control::CustomElementAction => {
-                self.widget_editor_page() == Some(Control::CustomElements)
-            }
-            Control::PaneWidgetVisibility(_)
-            | Control::ServicePreset
-            | Control::RunnerPreset
-            | Control::RunnerDuration
-            | Control::RunnerWarnings => self.is_pane_widgets_page(),
-            _ => self.is_status_page(),
-        })
+        self.open_picker
+            .filter(|control| match control.element_base() {
+                Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
+                Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+                Control::CustomTemplate => self.widget_template_picker_available(),
+                Control::CustomOutput | Control::CustomPrimaryAction => {
+                    self.widget_editor_page() == Some(Control::CustomEditorDefinition)
+                }
+                Control::CustomElementTarget
+                | Control::CustomElementType
+                | Control::CustomElementAction => {
+                    self.widget_editor_page() == Some(Control::CustomElements)
+                }
+                Control::PaneWidgetVisibility(_)
+                | Control::ServicePreset
+                | Control::RunnerPreset
+                | Control::RunnerDuration
+                | Control::RunnerWarnings => self.is_pane_widgets_page(),
+                _ => self.is_status_page(),
+            })
     }
 
     pub(super) fn dismiss_picker_outside(&mut self, control: Control) {
@@ -133,6 +140,13 @@ impl SettingsDialog {
     }
 
     fn picker_options(&self, trigger: Control) -> Vec<Control> {
+        if let Some(index) = trigger.element_card_index() {
+            return self
+                .picker_options(trigger.element_base())
+                .into_iter()
+                .map(|control| control.in_element_card(index))
+                .collect();
+        }
         match trigger {
             Control::PreferenceTheme => super::preferences::preference_theme_choices().collect(),
             Control::PreferenceAgent => [
@@ -257,7 +271,10 @@ impl SettingsDialog {
 
     pub fn picker_option_selected(&self, control: Control) -> Option<bool> {
         let panel = &self.diagnostics;
-        Some(match control {
+        let current_element = |draft: &crate::widget_editor::WidgetDraft| {
+            control.element_card_index().or(draft.editing_element)
+        };
+        Some(match control.element_base() {
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
@@ -285,12 +302,13 @@ impl SettingsDialog {
                 .custom
                 .draft
                 .as_ref()
-                .and_then(|draft| draft.selected_element())
+                .and_then(|draft| draft.elements.get(current_element(draft)?))
                 .is_some_and(|element| element.element_kind() == kind),
             Control::ChooseWidgetElementAction(index) => {
                 self.custom.draft.as_ref().is_some_and(|draft| {
-                    let Some(WidgetElement::Button { action }) =
-                        draft.selected_element().map(|entry| &entry.element)
+                    let Some(WidgetElement::Button { action }) = current_element(draft)
+                        .and_then(|index| draft.elements.get(index))
+                        .map(|entry| &entry.element)
                     else {
                         return false;
                     };

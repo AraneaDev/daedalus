@@ -221,6 +221,141 @@ fn element_navigation_reviews_a_target_and_converts_a_counter_in_place() {
 }
 
 #[test]
+fn all_elements_are_editable_and_the_active_element_survives_reordering() {
+    use daedalus_ui::settings::{ElementCardControl as Card, WidgetElementKind};
+
+    let mut dialog = SettingsDialog::default();
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Editor".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomName, "Widget");
+    dialog.activate(CustomElements);
+    for label in ["First", "Second", "Third"] {
+        dialog.activate(CustomElementAddLabel);
+        dialog.set_value(CustomElementText, label);
+    }
+
+    dialog.activate(ToggleAllWidgetElements);
+    assert_eq!(
+        dialog.label(ToggleAllWidgetElements),
+        "Show selected element"
+    );
+    let text = |index| ElementCard(index, Card::Text);
+    dialog.set_value(text(0), "Edited first");
+    dialog.set_value(text(2), "Edited third");
+    assert_eq!(dialog.value(text(0)), Some("Edited first"));
+    assert_eq!(dialog.value(text(1)), Some("Second"));
+    assert_eq!(dialog.value(text(2)), Some("Edited third"));
+
+    let selector = ElementCard(1, Card::Type);
+    dialog.activate(selector);
+    let choice = ElementCard(1, Card::ChooseKind(WidgetElementKind::Status));
+    assert!(dialog.enabled(choice));
+    assert!(!dialog.enabled(ElementCard(0, Card::ChooseKind(WidgetElementKind::Status))));
+    dialog.activate(choice);
+    assert_eq!(dialog.label(selector), "Element type · Status");
+    assert_eq!(dialog.value(text(0)), Some("Edited first"));
+    dialog.activate(ElementCard(0, Card::MoveDown));
+    assert_eq!(dialog.value(text(1)), Some("Edited first"));
+
+    dialog.activate(CustomAppearance);
+    dialog.activate(CustomElements);
+    dialog.activate(ToggleAllWidgetElements);
+    assert_eq!(dialog.value(CustomElementText), Some("Edited third"));
+    assert!(!dialog.enabled(text(0)));
+    let SettingsAction::Workbench { request, .. } = dialog.activate(CustomSave) else {
+        panic!("expected the workspace update")
+    };
+    let ClientMessage::UpdateWorkbench { document, .. } = *request else {
+        panic!("expected the saved widget")
+    };
+    assert_eq!(
+        document.widgets[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .display
+            .elements,
+        [
+            WidgetElement::Status,
+            WidgetElement::Label {
+                text: "Edited first".into()
+            },
+            WidgetElement::Label {
+                text: "Edited third".into()
+            },
+        ]
+    );
+    let mut reopened = SettingsDialog::default();
+    reopened.custom_supported = true;
+    reopened.widget_workspace = Some(WorkspaceId::new());
+    reopened.custom.state = Some(WorkbenchState {
+        revision: 2,
+        document,
+        repo_baseline: None,
+    });
+    reopened.open_custom_page();
+    reopened.activate(SelectWidget(0));
+    reopened.activate(CustomEdit);
+    reopened.activate(CustomElements);
+    assert_eq!(
+        reopened.label(ToggleAllWidgetElements),
+        "Show selected element"
+    );
+    assert_eq!(reopened.value(text(1)), Some("Edited first"));
+    assert_eq!(reopened.value(text(2)), Some("Edited third"));
+}
+
+#[test]
+fn all_elements_scroll_to_an_invalid_maximum_and_keep_the_actions_visible() {
+    use daedalus_ui::settings::ElementCardControl as Card;
+
+    let mut dialog = SettingsDialog::default();
+    dialog.custom_supported = true;
+    dialog.widget_workspace = Some(WorkspaceId::new());
+    dialog.custom.state = Some(WorkbenchState {
+        revision: 1,
+        document: WorkspaceDocument::new("Editor".into()),
+        repo_baseline: None,
+    });
+    dialog.open_custom_page();
+    dialog.activate(CustomNew);
+    dialog.set_value(CustomName, "Widget");
+    dialog.activate(CustomElements);
+    for _ in 0..14 {
+        dialog.activate(CustomElementAddStatus);
+    }
+    dialog.activate(CustomElementAddProgress);
+    dialog.activate(ToggleAllWidgetElements);
+    let maximum = ElementCard(14, Card::Maximum);
+    dialog.set_value(maximum, "0");
+    dialog.activate(CustomAppearance);
+    assert!(matches!(dialog.activate(CustomSave), SettingsAction::None));
+    assert_eq!(dialog.focus, maximum);
+    let layout = dialog.layout(dialog.modal_rect(350., 650., 1.), 1.);
+    assert!(layout.scrollbar.is_some());
+    assert!(
+        layout
+            .controls
+            .iter()
+            .any(|(control, _)| *control == maximum)
+    );
+    assert!(
+        layout
+            .controls
+            .iter()
+            .any(|(control, _)| *control == CustomSave)
+    );
+    assert!(!layout.element_cards.iter().any(|(index, _)| *index == 0));
+}
+
+#[test]
 fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     let mut dialog = SettingsDialog::default();
     dialog.custom_supported = true;

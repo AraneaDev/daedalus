@@ -86,6 +86,8 @@ Choose the click action separately. **Save as template** saves the style, source
 actions together for reuse.
 
 In **Elements**, choose an entry under **Go to element** and press **Go** to jump to it.
+Definitions with multiple elements open as one scrollable list. Use **Show selected element**
+for a focused view, or **Show all elements** to return to the list.
 Use **Element type** to change an entry in place. Switching between **Counter** and
 **Progress** keeps its source, field, and label. For a button, choose an **Action** by
 name or enter its **Action ID**.

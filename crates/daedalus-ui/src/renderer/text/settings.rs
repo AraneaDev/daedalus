@@ -625,7 +625,7 @@ impl TextRenderer {
             }
             let read_only = dialog.is_read_only_text(c);
             let enabled = dialog.enabled(c) && !state.settings_widget_action_pending(c);
-            let color = if c == Control::CustomElementPosition {
+            let color = if c.element_base() == Control::CustomElementPosition {
                 theme.text_muted
             } else if read_only {
                 theme.text_primary
@@ -672,7 +672,7 @@ impl TextRenderer {
             let aligned_preferences =
                 matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
             let aligned_widget = matches!(
-                c,
+                c.element_base(),
                 Control::CustomTemplate
                     | Control::CustomOutput
                     | Control::CustomPrimaryAction
@@ -808,7 +808,7 @@ impl TextRenderer {
                 navigation_icons.push((WorkbenchIcon::Close, r, color));
                 continue;
             }
-            let icon = match c {
+            let icon = match c.element_base() {
                 Control::AddArgument => Some(WorkbenchIcon::Add),
                 Control::Add
                 | Control::Agy
@@ -841,6 +841,7 @@ impl TextRenderer {
                     Some(WorkbenchIcon::ChevronDown)
                 }
                 Control::GoToWidgetElement => Some(WorkbenchIcon::Forward),
+                Control::ToggleAllWidgetElements => Some(WorkbenchIcon::Split),
                 Control::CustomRefresh | Control::RetryPresetLaunch => Some(WorkbenchIcon::Refresh),
                 Control::Remove
                 | Control::CustomRemove

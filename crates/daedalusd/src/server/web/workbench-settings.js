@@ -1203,7 +1203,7 @@ function populateWidgetDefinition({ display = {}, sources = [], rules = [], acti
   byId("widget-elements").replaceChildren();
   (display.elements ?? []).forEach((entry) => addWidgetElement(entry));
   selectedWidgetElement = byId("widget-elements").firstElementChild;
-  showAllWidgetElements = false;
+  showAllWidgetElements = byId("widget-elements").children.length > 1;
   updateElementOrder();
   renderWidgetAppearanceSample();
 }

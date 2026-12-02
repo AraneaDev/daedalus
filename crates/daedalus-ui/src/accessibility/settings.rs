@@ -3,13 +3,14 @@ use accesskit::{
     Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Role, Toggled, TreeId,
 };
 use daedalus_ui::layout::Rect;
-use daedalus_ui::settings::{Control, SettingsAction, SettingsDialog};
+use daedalus_ui::settings::{Control, ElementCardControl, SettingsAction, SettingsDialog};
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
 const FIRST_CONTROL: u32 = 16;
 const PANE_WIDGET_GROUP_START: u32 = 4;
 const APPEARANCE_GROUP_START: u32 = 7;
 const APPEARANCE_PREVIEW: u32 = 11;
+const ELEMENT_CARD_START: u32 = 1 << 31;
 
 fn id(dialog: &SettingsDialog, offset: u32) -> NodeId {
     // The high nibble identifies Settings, followed by the revision and the local node ID.
@@ -147,6 +148,11 @@ pub(super) fn fields(
             node,
         )
     }));
+    groups.extend(layout.element_cards.into_iter().map(|(index, card)| {
+        let mut node = named(Role::Group, format!("Element {}", index + 1));
+        node.set_bounds(bounds(card));
+        (id(settings, ELEMENT_CARD_START + index as u32), node)
+    }));
     let controls = layout.controls;
     let control_order: Vec<_> = settings.control_order().collect();
     let node_offset = |control| {
@@ -196,6 +202,10 @@ pub(super) fn fields(
         let mut node = match settings.checkbox_checked(control) {
             _ if settings.is_output_heading(control)
                 || matches!(control, Control::DiagnosticHeading(_))
+                || matches!(
+                    control,
+                    Control::ElementCard(_, ElementCardControl::Heading)
+                )
                 || control.status_heading().is_some() =>
             {
                 named(Role::Heading, settings.label(control))
@@ -340,6 +350,11 @@ pub(super) fn fields(
                 control
                     .widget_appearance_group()
                     .map(|group| APPEARANCE_GROUP_START + group as u32)
+            })
+            .or_else(|| {
+                control
+                    .element_card_index()
+                    .map(|index| ELEMENT_CARD_START + index as u32)
             })
             && let Some((group_id, parent)) = groups
                 .iter_mut()

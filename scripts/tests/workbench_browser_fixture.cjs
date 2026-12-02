@@ -5140,12 +5140,23 @@ test("widget Elements can add by type and jump to the same draft after reorderin
     await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
     const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
     await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
+    await savedEditor.getByRole("group", { name: "Element 1", exact: true }).getByLabel("Label text").waitFor();
+    await savedEditor.getByRole("button", { name: "Show selected element", exact: true }).click();
     await savedEditor.getByRole("combobox", { name: "Go to element", exact: true })
       .selectOption({ label: "Element 4 · Button" });
     await savedEditor.getByRole("button", { name: "Go to selected element", exact: true }).click();
     await savedEditor.getByRole("combobox", { name: "Action", exact: true }).focus();
     await page.mouse.move(0, 0);
     await savedEditor.screenshot({ path: join(capture, "browser-widget-elements.png") });
+    await savedEditor.getByRole("button", { name: "Show all elements", exact: true }).click();
+    await savedEditor.getByRole("group", { name: "Element 1", exact: true }).getByLabel("Label text").waitFor();
+    await page.mouse.move(0, 0);
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-all.png") });
+    await savedEditor.getByRole("button", { name: "Go to selected element", exact: true }).click();
+    const actionId = savedEditor.getByRole("group", { name: "Element 4", exact: true }).getByLabel("Action ID");
+    assert(await actionId.evaluate((input) => input === document.activeElement));
+    await page.mouse.move(0, 0);
+    await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-scroll.png") });
     await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
     await page.setViewportSize({ width: 320, height: 720 });
   }

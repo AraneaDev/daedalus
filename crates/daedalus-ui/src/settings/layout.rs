@@ -170,6 +170,7 @@ pub struct SettingsLayout {
     pub(crate) field_captions: Vec<(Control, Rect)>,
     pub pane_widget_groups: Vec<PaneWidgetGroupLayout>,
     pub widget_appearance_groups: Vec<WidgetAppearanceGroupLayout>,
+    pub element_cards: Vec<(usize, Rect)>,
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
     end_row: usize,
@@ -337,7 +338,7 @@ impl SettingsDialog {
         let picker = self.picker_trigger();
         let show_first_picker_option = (self.is_preferences_page() && picker.is_some())
             || matches!(
-                picker,
+                picker.map(Control::element_base),
                 Some(
                     Control::CustomTemplate
                         | Control::CustomOutput
@@ -412,6 +413,8 @@ impl SettingsDialog {
         };
         let stack_element_additions = self.widget_editor_page() == Some(Control::CustomElements)
             && element_addition_columns < 5;
+        let stack_element_view =
+            self.widget_editor_page() == Some(Control::CustomElements) && width / unit < 420.;
         let stack_widget_choices =
             (self.is_widget_chooser() || self.is_templates_page()) && modal.width <= 396. * dpi;
         let stacked_rows = (split_preset_shortcuts
@@ -420,6 +423,7 @@ impl SettingsDialog {
             || stack_widget_source
             || stack_widget_template
             || stack_element_additions
+            || stack_element_view
             || stack_widget_choices)
             .then(|| {
                 content
@@ -432,6 +436,16 @@ impl SettingsDialog {
                             .chunks(element_addition_columns)
                             .map(<[_]>::to_vec)
                             .collect(),
+                        [
+                            Control::CustomElementPosition,
+                            Control::ToggleAllWidgetElements,
+                        ] if stack_element_view => {
+                            row.iter().map(|&control| vec![control]).collect()
+                        }
+                        [
+                            Control::ElementCard(_, super::ElementCardControl::MoveUp),
+                            ..,
+                        ] if stack_element_view => row.chunks(2).map(<[_]>::to_vec).collect(),
                         [Control::CustomTemplate, ..]
                         | [Control::LoadWidgetTemplate, Control::CustomPin]
                             if stack_widget_template =>
@@ -449,7 +463,7 @@ impl SettingsDialog {
                                     && *first == Control::AgentStateChoice)
                                 || (stack_widget_source
                                     && matches!(
-                                        first,
+                                        first.element_base(),
                                         Control::CustomExecutable
                                             | Control::CustomInterval
                                             | Control::CustomElementSource
@@ -590,10 +604,17 @@ impl SettingsDialog {
                     live_widget_preview.as_ref().unwrap().bounds.height / unit + 8.
                 }
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
-                [Control::CustomElementPosition] => 24.,
+                [control] if control.element_base() == Control::CustomElementPosition => 26.,
                 [argument @ Control::Argument(_), Control::DropArgument(_)] => {
                     self.argument_height(*argument, available - argument_gap - caption_height)
                         + argument_gap
+                }
+                _ if row.last().is_some_and(|control| {
+                    control.element_card_index().is_some()
+                        && control.element_base() == Control::CustomElementRemove
+                }) =>
+                {
+                    ROW + 8.
                 }
                 _ => ROW,
             };
@@ -712,6 +733,7 @@ impl SettingsDialog {
         }
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
         let mut widget_appearance_groups = Vec::new();
+        let mut element_cards: Vec<(usize, Rect)> = Vec::new();
         let mut preview_visible = false;
         let mut field_captions = Vec::new();
         let mut report_readings = Vec::new();
@@ -744,6 +766,32 @@ impl SettingsDialog {
                 width
             };
             let row = row.controls;
+            let card = row[0].element_card_index();
+            if let Some(card_index) = card {
+                let gap = if row
+                    .last()
+                    .is_some_and(|control| control.element_base() == Control::CustomElementRemove)
+                {
+                    8.
+                } else {
+                    0.
+                };
+                let bottom = top + (offsets[index + 1] - offsets[first_row] - gap) * unit;
+                if let Some((_, bounds)) = element_cards
+                    .last_mut()
+                    .filter(|(index, _)| *index == card_index)
+                {
+                    bounds.height = bottom - bounds.y;
+                } else {
+                    element_cards.push((
+                        card_index,
+                        Rect::new(content_left, row_top, row_width, bottom - row_top),
+                    ));
+                }
+            }
+            let card_inset = if card.is_some() { 8. * unit } else { 0. };
+            let row_left = content_left + card_inset;
+            let row_width = row_width - 2. * card_inset;
             let heading_height = row_heading_height(row) * unit;
             let caption_height = field_caption_height(row) * unit;
             let y = row_top + heading_height + caption_height;
@@ -785,11 +833,8 @@ impl SettingsDialog {
                     heading: Rect::new(content_left, row_top, row_width, heading_height),
                 });
             }
-            if row == [Control::CustomElementPosition] {
-                controls.push((
-                    Control::CustomElementPosition,
-                    Rect::new(content_left, y, row_width, 22. * unit),
-                ));
+            if row.len() == 1 && row[0].element_base() == Control::CustomElementPosition {
+                controls.push((row[0], Rect::new(row_left, y, row_width, 22. * unit)));
             } else if let [
                 argument @ Control::Argument(_),
                 remove @ Control::DropArgument(_),
@@ -836,7 +881,7 @@ impl SettingsDialog {
                 push_row(
                     &mut controls,
                     row,
-                    content_left + inset,
+                    row_left + inset,
                     y,
                     row_width - inset,
                     unit,
@@ -922,6 +967,7 @@ impl SettingsDialog {
             field_captions,
             pane_widget_groups,
             widget_appearance_groups,
+            element_cards,
             first_row,
             max_first_row,
             end_row,
@@ -1046,6 +1092,7 @@ impl SettingsDialog {
             field_captions: Vec::new(),
             pane_widget_groups: Vec::new(),
             widget_appearance_groups: Vec::new(),
+            element_cards: Vec::new(),
             first_row,
             max_first_row,
             end_row: (first_row + visible).min(rows.len()),
@@ -1151,21 +1198,23 @@ impl SettingsDialog {
         {
             self.focus = previous_focus;
         } else {
-            if let Some(
-                trigger @ (Control::Role
-                | Control::ExecutablePreset
-                | Control::PreferenceTheme
-                | Control::PreferenceAgent
-                | Control::CustomTemplate
-                | Control::CustomOutput
-                | Control::CustomPrimaryAction
-                | Control::CustomElementTarget
-                | Control::CustomElementType
-                | Control::CustomElementAction),
-            ) = self.picker_trigger()
-                && let Some((control, _)) = visible
-                    .iter()
-                    .find(|(control, _)| control.picker() == Some(trigger))
+            if let Some(trigger) = self.picker_trigger().filter(|control| {
+                matches!(
+                    control.element_base(),
+                    Control::Role
+                        | Control::ExecutablePreset
+                        | Control::PreferenceTheme
+                        | Control::PreferenceAgent
+                        | Control::CustomTemplate
+                        | Control::CustomOutput
+                        | Control::CustomPrimaryAction
+                        | Control::CustomElementTarget
+                        | Control::CustomElementType
+                        | Control::CustomElementAction
+                )
+            }) && let Some((control, _)) = visible
+                .iter()
+                .find(|(control, _)| control.picker() == Some(trigger))
             {
                 self.focus = *control;
             }
@@ -1244,7 +1293,13 @@ fn push_row(
         controls.push((DiagnosticCopy, Rect::new(x + 43. * unit, y, size, size)));
         return;
     }
-    let width = if matches!(row, [DiagnosticTheme, StatusPage]) {
+    let card_actions = matches!(
+        row,
+        [ElementCard(_, super::ElementCardControl::MoveUp), _, _]
+    );
+    let width = if card_actions {
+        width.min(374. * unit)
+    } else if matches!(row, [DiagnosticTheme, StatusPage]) {
         width.min(400. * unit)
     } else {
         width
@@ -1265,6 +1320,8 @@ fn push_row(
         (Some(Cancel), 36. * unit)
     } else if matches!(row, [CustomElementTarget, GoToWidgetElement]) {
         (Some(GoToWidgetElement), 80. * unit)
+    } else if matches!(row, [CustomElementPosition, ToggleAllWidgetElements]) {
+        (Some(ToggleAllWidgetElements), 192. * unit)
     } else if matches!(row, [Cancel, Save, Launch]) && available / count < launch_width {
         (Some(Launch), launch_width)
     } else {
@@ -1279,6 +1336,8 @@ fn push_row(
         CustomSave if row.len() == 3 => 0.93,
         CustomTemplate if row.len() == 3 => 2.5,
         CustomPin if row.contains(&CustomTemplate) => 1.3,
+        ElementCard(_, super::ElementCardControl::MoveDown) if card_actions => 1.15,
+        ElementCard(_, super::ElementCardControl::Remove) if card_actions => 1.5,
         _ => 1.,
     };
     let total = row.iter().copied().map(weights).sum::<f32>();

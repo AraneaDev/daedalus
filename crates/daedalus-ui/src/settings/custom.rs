@@ -6,6 +6,7 @@ use daedalus_proto::ClientMessage;
 mod definition;
 mod details;
 mod elements;
+pub use elements::ElementCardControl;
 mod sharing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

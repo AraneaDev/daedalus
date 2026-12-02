@@ -21,7 +21,7 @@ mod choices;
 pub use choices::WidgetOutputChoice;
 mod custom;
 pub use crate::widget_editor::WidgetElementKind;
-pub use custom::WidgetAppearanceGroup;
+pub use custom::{ElementCardControl, WidgetAppearanceGroup};
 mod diagnostics;
 mod preset_launch;
 mod templates;
@@ -177,6 +177,8 @@ pub enum Control {
     CustomElementTarget,
     ChooseWidgetElement(usize),
     GoToWidgetElement,
+    ToggleAllWidgetElements,
+    ElementCard(usize, ElementCardControl),
     CustomElementPosition,
     CustomElementType,
     ChooseWidgetElementKind(WidgetElementKind),
@@ -310,7 +312,7 @@ impl Control {
     }
 
     pub fn field_label(self) -> Option<String> {
-        Some(match self {
+        Some(match self.element_base() {
             WorkspaceName => "Workspace name".into(),
             WorkspaceSplitWidth => "Agent column width (%)".into(),
             PreferenceFont => "Terminal font size".into(),
@@ -627,7 +629,7 @@ impl SettingsDialog {
 
     pub fn is_read_only_text(&self, control: Control) -> bool {
         matches!(
-            control,
+            control.element_base(),
             DiagnosticHeading(_)
                 | DiagnosticLine(_)
                 | StatusNoAgents
