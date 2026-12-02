@@ -18,8 +18,8 @@ Compose, Cargo, npm, Composer, Python, and Make, and preserves the commands you 
 In **Workspace settings → Launch presets**, add a named agent or command. You could save a
 Codex agent named “Reviewer” and a Runner named “Unit tests”. For the Runner, enter `cargo` as
 the executable and `test` as its first argument. Each argument has its own field, so a value
-containing spaces stays a single argument. Use **Previous**, **Next**, or **Show all** to
-switch between presets.
+containing spaces stays a single argument. Scroll through the fields or use **Tab** to move to
+the next argument. Use **Previous**, **Next**, or **Show all** to switch between presets.
 **Save** records the presets on the daemon so its clients share them. With an older daemon that
 lacks project setup support, Daedalus saves them in the client’s local configuration.
 **Save & launch** starts the presets marked **Launch after saving**, or the open preset if none

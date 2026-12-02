@@ -147,7 +147,7 @@ argv = ["codex"]
 id = "unit-tests"
 name = "Unit tests"
 role = "runner"
-argv = ["python3", "-B", "-m", "unittest", "-v"]
+argv = ["python3", "-B", "-m", "unittest", "-v", "-b", "-f", "--locals", "test_service.HealthTests.test_address"]
 
 [layout]
 split_view = true
@@ -645,6 +645,12 @@ settings_control "Save and launch selected"
 capture_settings workspace-settings 840
 settings_control "Close" focus
 capture_settings workspace-settings-close 960 1446
+xdotool windowsize --sync "$window" 1440 900
+settings_control "Unit tests · Runner" activate
+settings_control "Close" focus
+xdotool key Page_Down
+settings_control "Argument 8" scroll
+capture launch-arguments-scroll 1440x900+0+0
 settings_control "Preferences" activate
 settings_control "Open recent actions by default"
 capture_settings workspace-preferences 840

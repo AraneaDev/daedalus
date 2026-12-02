@@ -229,8 +229,6 @@ pub enum Control {
     Argument(usize),
     DropArgument(usize),
     AddArgument,
-    PreviousArguments,
-    NextArguments,
     CloseSettings,
     Cancel,
     Save,
@@ -1242,7 +1240,6 @@ impl SettingsDialog {
             return SettingsAction::None;
         }
         let previous = (self.assignments.selected, self.assignments.len());
-        let previous_page = self.assignments.argument_page;
         let previous_dialog_page = self.page;
         let previous_editor_page = self.widget_editor_page();
         let was_widget_report = self.is_widget_report();
@@ -1261,13 +1258,9 @@ impl SettingsDialog {
             self.first_row = 0;
         }
         if previous != (self.assignments.selected, self.assignments.len()) {
-            self.assignments.argument_page = match self.focus {
-                Argument(i) => i / PAGE_SIZE,
-                _ => 0,
-            };
+            self.first_row = 0;
         }
         if previous != (self.assignments.selected, self.assignments.len())
-            || previous_page != self.assignments.argument_page
             || previous_dialog_page != self.page
             || self.is_custom_page()
             || matches!(
@@ -2419,43 +2412,64 @@ mod tests {
     }
 
     #[test]
-    fn argument_pagination_tracks_focus_and_returns_to_invalid_argument_on_save() {
+    fn arguments_scroll_with_keyboard_focus_and_reveal_validation_errors() {
         let mut dialog = SettingsDialog::default();
         dialog.begin(vec![]);
         dialog.activate(Codex);
-        for i in 0..=PAGE_SIZE {
+        let last = 11;
+        for i in 0..=last {
             dialog.activate(AddArgument);
             dialog.insert_text(&format!("arg{i}"));
         }
-        assert_eq!(dialog.focus, Argument(PAGE_SIZE));
-        let last_page = dialog.revision();
-        assert!(!dialog.enabled(NextArguments));
-        dialog.activate(PreviousArguments);
-        assert_ne!(dialog.revision(), last_page);
-        assert_eq!(dialog.focus, Argument(0));
-        assert!(dialog.control_order().any(|c| c == Argument(0)));
-        assert!(!dialog.control_order().any(|c| c == Argument(PAGE_SIZE)));
-        dialog.activate(NextArguments);
-        assert_eq!(dialog.focus, Argument(PAGE_SIZE));
+        let visible = |dialog: &SettingsDialog, control| {
+            let modal = dialog.modal_rect(640., 480., 1.);
+            dialog
+                .layout(modal, 1.)
+                .controls
+                .iter()
+                .any(|(item, _)| *item == control)
+        };
+        assert_eq!(dialog.focus, Argument(last));
+        assert!(visible(&dialog, Argument(last)));
+        let arguments: Vec<_> = dialog
+            .control_order()
+            .filter_map(|control| match control {
+                Argument(index) => Some(index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arguments, (0..=last).collect::<Vec<_>>());
+
+        dialog.activate(Argument(0));
+        assert!(visible(&dialog, Argument(0)));
+        assert!(!visible(&dialog, Argument(last)));
+        for _ in 0..(2 * last) {
+            dialog.key(&Key::Named(NamedKey::Tab), ModifiersState::empty());
+        }
+        assert_eq!(dialog.focus, Argument(last));
+        assert!(visible(&dialog, Argument(last)));
+        assert!(!visible(&dialog, Argument(0)));
+
         let SettingsAction::Save(mut saved) = dialog.activate(Save) else {
             panic!("valid arguments should save");
         };
-        saved[0].argv[1 + PAGE_SIZE] = "bad\0argument".into();
+        saved[0].argv[1 + last] = "bad\0argument".into();
         dialog.begin(saved);
         dialog.activate(Save);
-        assert_eq!(dialog.focus, Argument(PAGE_SIZE));
-        assert!(dialog.control_order().any(|c| c == Argument(PAGE_SIZE)));
+        assert_eq!(dialog.focus, Argument(last));
+        assert!(visible(&dialog, Argument(last)));
         assert!(
             dialog
                 .accessibility_description()
                 .contains("null character")
         );
-        dialog.activate(DropArgument(PAGE_SIZE));
-        assert_eq!(dialog.focus, Argument(PAGE_SIZE - 1));
+        dialog.activate(DropArgument(last));
+        assert_eq!(dialog.focus, Argument(last - 1));
+        assert!(visible(&dialog, Argument(last - 1)));
         let SettingsAction::Save(entries) = dialog.activate(Save) else {
             panic!("could not save corrected arguments");
         };
-        assert_eq!(entries[0].argv.len(), 1 + PAGE_SIZE);
+        assert_eq!(entries[0].argv.len(), 1 + last);
     }
 
     #[test]

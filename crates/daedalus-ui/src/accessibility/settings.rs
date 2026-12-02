@@ -237,8 +237,6 @@ pub(super) fn fields(
             }
             _ => {
                 let label = match control {
-                    Control::PreviousArguments => "Previous arguments".into(),
-                    Control::NextArguments => "Next arguments".into(),
                     Control::Prev => "Previous assignment".into(),
                     Control::Next => "Next assignment".into(),
                     Control::Add => "Add command".into(),
@@ -990,7 +988,9 @@ mod tests {
     }
 
     #[test]
-    fn argument_pages_expose_current_rows_and_reject_stale_remove_actions() {
+    fn argument_scrolling_exposes_current_rows_and_rejects_stale_remove_actions() {
+        use winit::keyboard::{Key, NamedKey};
+
         let mut state = AppState::new();
         state.settings.begin(vec![]);
         click(&mut state, Control::Codex);
@@ -999,14 +999,33 @@ mod tests {
             let field = state.settings.focus;
             set(&mut state, field, value);
         }
+        state.settings.set_focus(Control::CloseSettings);
+        assert!(
+            state
+                .settings
+                .scroll_output_key(&Key::Named(NamedKey::End), 320., 480., 1.)
+        );
+        state.settings.set_focus(Control::Argument(3));
+        let tree = crate::accessibility::tree(&state, 320., 480., 1.);
+        assert_eq!(
+            tree.focus,
+            control_id(&state.settings, Control::Argument(3))
+        );
         let stale = request(
             &state.settings,
             Control::DropArgument(3),
             Action::Click,
             None,
         );
-        click(&mut state, Control::PreviousArguments);
+        state.settings.set_focus(Control::CloseSettings);
+        assert!(
+            state
+                .settings
+                .scroll_output_key(&Key::Named(NamedKey::Home), 320., 480., 1.)
+        );
         assert!(settings_action(&mut state, &stale).is_none());
+        let first = request(&state.settings, Control::Argument(0), Action::Focus, None);
+        settings_action(&mut state, &first);
         let tree = crate::accessibility::tree(&state, 320., 480., 1.);
         assert_eq!(
             tree.focus,

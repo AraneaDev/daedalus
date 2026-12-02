@@ -7360,6 +7360,42 @@ test("Launch presets align their wide field values and actions", async (t) => {
   }));
 });
 
+test("Launch presets scroll to later arguments and retain argv order", async (t) => {
+  const argv = ["python3", "-B", "-m", "unittest", "-v", "-b", "-f", "--locals", "test_service.HealthTests.test_address"];
+  const assignment = { id: "unit-tests", name: "Unit tests", role: "runner", argv };
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: [assignment] }, undefined,
+    { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  state.settings.document.assignments = [assignment];
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const content = settings.locator("#settings-content");
+  const scroll = () => content.evaluate((node) => node.scrollTop);
+  const close = settings.getByRole("button", { name: "Close", exact: true });
+  const first = await scroll();
+  await close.press("PageDown");
+  assert(await scroll() > first, "Page Down scrolls the preset fields from the header");
+  const last = settings.getByLabel("Argument 8", { exact: true });
+  await last.focus();
+  assert.equal(await last.inputValue(), argv.at(-1));
+  assert(await last.evaluate((node) => {
+    const field = node.getBoundingClientRect();
+    const area = node.closest("#settings-content").getBoundingClientRect();
+    return node === document.activeElement && field.top >= area.top && field.bottom <= area.bottom;
+  }));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await page.screenshot({ path: join(capture, "browser-launch-arguments-scroll.png") });
+  const edited = "test one\ntest two";
+  await last.fill(edited);
+  await settings.getByRole("button", { name: "Save shared settings", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "setup.save_and_launch"));
+  const { request } = calls.find(({ request }) => request.action === "setup.save_and_launch");
+  assert.deepEqual(request.launch, []);
+  assert.deepEqual(request.assignments[0].argv, [...argv.slice(0, -1), edited]);
+});
+
 test("Launch presets change the executable without changing its arguments", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 320, height: 640 });

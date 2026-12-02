@@ -272,8 +272,9 @@ function openWidgetSettings(widgetId, origin) {
 
 on("settings", "keydown", (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      !event.target.matches("button, summary") || !currentWidgetSettingsView() ||
-      !byId("widget-settings-list").querySelector("details[open]")) return;
+      !event.target.matches("button, summary")) return;
+  if (browserSettings.section !== "launch" &&
+      !(currentWidgetSettingsView() && byId("widget-settings-list").querySelector("details[open]"))) return;
   const content = byId("settings-content");
   const area = getComputedStyle(content).overflowY === "auto" ? content : event.currentTarget;
   const maximum = area.scrollHeight - area.clientHeight;

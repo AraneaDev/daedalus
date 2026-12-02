@@ -971,6 +971,7 @@ impl SettingsDialog {
         if !self.is_standalone_output()
             && !self.is_widget_report()
             && !self.is_diagnostics_page()
+            && !self.is_assignments_page()
             && !custom_readings
         {
             return false;

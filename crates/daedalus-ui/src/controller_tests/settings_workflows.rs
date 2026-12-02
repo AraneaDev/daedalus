@@ -3603,9 +3603,11 @@ fn stale_painted_assignment_picker_option_does_not_activate_the_field_beneath_it
 fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
     let mut w = modern_client(workspace("Launch presets"));
     apply_control(&mut w, Control::Claude);
-    for (index, value) in ["first", "second", "third", "fourth"]
-        .into_iter()
-        .enumerate()
+    for (index, value) in [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+    ]
+    .into_iter()
+    .enumerate()
     {
         apply_control(&mut w, Control::AddArgument);
         w.app
@@ -3613,8 +3615,7 @@ fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
             .settings
             .set_value(Control::Argument(index), value);
     }
-    apply_control(&mut w, Control::PreviousArguments);
-    w.app.state.settings.set_focus(Control::NextArguments);
+    w.app.state.settings.set_focus(Control::Argument(0));
     let metrics = ViewportMetrics {
         size: (1200, 700).into(),
         scale_factor: 1.,
@@ -3641,26 +3642,35 @@ fn keyboard_scrolling_cannot_retarget_a_queued_remove_argument_click() {
     let (x, y) = (first.x + 5., first.y + 5.);
     w.app.pointer.position = (x, y);
     w.app.record_painted_settings_controls(metrics);
-    w.app.settings_key(&Key::Named(NamedKey::Tab));
-    let settings = &w.app.state.settings;
-    assert_eq!(settings.focus, Control::LaunchAfterSaving);
-    assert!(
+    let retargeted = |settings: &daedalus_ui::settings::SettingsDialog| {
         settings
             .layout(modal, 1.)
             .controls
             .iter()
-            .any(|(control, rect)| *control == Control::DropArgument(1) && rect.contains(x, y))
-    );
+            .any(|(control, rect)| {
+                matches!(control, Control::DropArgument(index) if *index > 0) && rect.contains(x, y)
+            })
+    };
+    for _ in 0..16 {
+        w.app.settings_key(&Key::Named(NamedKey::Tab));
+        if retargeted(&w.app.state.settings) {
+            break;
+        }
+    }
+    assert!(retargeted(&w.app.state.settings));
 
     w.app.click_at(metrics);
-    assert_eq!(
-        w.app.state.settings.value(Control::Argument(1)),
-        Some("second")
-    );
-    assert_eq!(
-        w.app.state.settings.value(Control::Argument(3)),
-        Some("fourth")
-    );
+    for (index, expected) in [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            w.app.state.settings.value(Control::Argument(index)),
+            Some(expected)
+        );
+    }
 }
 
 #[test]
