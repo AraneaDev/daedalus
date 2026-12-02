@@ -6,7 +6,7 @@ use daedalus_proto::{WorkspaceId, agent_bus::Request};
 use daedalus_ui::{
     agent_board::{self, Action, Appearance, EditorKind, Item, PlanAction},
     layout::{WorkspaceControl, WorkspaceLayout},
-    state::AppState,
+    state::{AppState, ConnectionState},
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -119,7 +119,14 @@ pub(super) fn append(
             );
             child.set_bounds(bounds(item.rect));
             if let Some(action) = &item.action {
-                child.add_action(AccessAction::Click);
+                if *action == Action::CheckBoard
+                    && (!state.agent_board.can_refresh_board()
+                        || state.connection != ConnectionState::Connected)
+                {
+                    child.set_disabled();
+                } else {
+                    child.add_action(AccessAction::Click);
+                }
                 if is_outcome
                     || matches!(
                         action,

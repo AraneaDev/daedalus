@@ -856,6 +856,85 @@ fn board_request(w: &Workbench, id: WorkspaceId, expected: Request) -> uuid::Uui
 }
 
 #[test]
+fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
+    let mut w = Workbench::new();
+    let workspace = workspace("Board refresh");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    show_board(&mut w, id, Board::default());
+    let short = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 320., 176.),
+        1.,
+    );
+    assert!(
+        short
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::CheckBoard))
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::CheckBoard))
+    );
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let read = board_request(&w, id, Request::Board);
+    w.app.focus_agent_board(Action::CheckBoard);
+    w.app.activate_agent_board(Action::CheckBoard);
+    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(w.app.state.agent_board.checking);
+    assert!(w.idle());
+    board_reply(&mut w, id, read, Ok(Board::default()));
+    assert!(!w.app.state.agent_board.checking);
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
+    assert_eq!(
+        w.app.state.agent_board.notice.as_deref(),
+        Some("Board refreshed.")
+    );
+}
+
+#[test]
+fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_read() {
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let workspace = workspace("Board refresh recovery");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    show_board(&mut w, id, Board::default());
+    w.app.state.agent_board.needs_review = true;
+    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(w.app.state.agent_board.refresh_queued);
+    assert!(!w.app.state.agent_board.checking);
+    assert!(w.idle());
+    board_reply(&mut w, id, timeline, Ok(Board::default()));
+    let read = board_request(&w, id, Request::Board);
+    assert!(w.app.state.agent_board.needs_review);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
+    assert!(w.app.state.agent_board.needs_review);
+    assert!(w.app.state.agent_board.can_refresh_board());
+    w.app.activate_agent_board(Action::CheckBoard);
+    let retry = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, retry, Ok(Board::default()));
+    assert!(!w.app.state.agent_board.needs_review);
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    w.app.activate_agent_board(Action::CheckBoard);
+    let mode = ApprovalMode::AutoStart;
+    w.app.activate_agent_board(Action::Mode(mode));
+    board_reply(&mut w, id, timeline, Ok(Board::default()));
+    let write = board_request(&w, id, Request::SetApprovalMode { mode });
+    board_reply(&mut w, id, write, Err("Write was not confirmed".into()));
+    assert!(w.app.state.agent_board.needs_review);
+    assert!(!w.app.state.agent_board.refresh_queued);
+    assert!(w.idle());
+}
+
+#[test]
 fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::Tab;

@@ -1270,7 +1270,9 @@ fn register_existing_terminal_preserves_the_goal_editor() {
 
     click(&mut w, Action::CheckBoard);
     let checked = board_request(&w, id, Request::Board);
+    let plan_refresh = plan_read(&w, id);
     board_reply(&mut w, id, checked, Ok(board.clone()));
+    snapshot(&mut w, id, plan_refresh, plan_board.clone());
     click_label(&mut w, &add_reviewer);
     w.app.commit_text("reviewer".into());
     click_label(&mut w, "Register participant");

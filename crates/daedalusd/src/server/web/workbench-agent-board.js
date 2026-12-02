@@ -59,6 +59,7 @@ function showAgentBoard(focus = true) {
   byId("board-guidance").hidden = true;
   for (const id of ["dispatch-task", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
+  byId("reload-board").removeAttribute("aria-disabled");
   for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
     const list = byId(id);
     list.replaceChildren();
@@ -142,29 +143,50 @@ function readBoard(view) {
   return view.read;
 }
 
-async function refreshBoard(view, explicit = false) {
+async function refreshBoard(view, explicit = false, fromButton = false) {
   if (!view || !isCurrentBoard(view) || view.writing) return;
+  const checking = view.requireCheck;
   const planRefresh = readPlanBoard(view).then(() => true, () => false);
   try {
     await readBoard(view);
-    if (explicit && view.requireCheck === "plan" && !await planRefresh) return;
-    if (!isCurrentBoard(view)) return;
+    if (explicit && checking === "plan" && !await planRefresh) {
+      if (fromButton && isCurrentBoard(view)) boardStatus("Could not refresh goal plans. Try Refresh board again.");
+      return;
+    }
+    if (!isCurrentBoard(view) || view.writing) return;
     if (explicit) {
-      if (view.requireCheck) {
+      if (checking && view.requireCheck === checking) {
         boardStatus("Board refreshed. Check the current assignments before taking another action.");
         view.requireCheck = false;
-      } else {
-        boardStatus("");
+      } else if (!view.requireCheck) {
+        boardStatus(fromButton ? "Board refreshed." : "");
       }
     }
     if (view.section === "participants" && explicit) void readAgentList(view);
     if (view.section === "inbox") void readInbox(view);
     if (view.section === "activity") void readTimeline(view);
   } catch (error) {
-    if (isCurrentBoard(view) && !view.writing && !view.requireCheck) boardStatus(error.message);
+    if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
+      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message);
+    }
   }
 }
-on("reload-board", "click", () => void refreshBoard(boardView, true));
+on("reload-board", "click", async () => {
+  const view = boardView;
+  if (!view || !isCurrentBoard(view) || view.writing || view.refreshingFromButton) return;
+  view.refreshingFromButton = true;
+  byId("reload-board").setAttribute("aria-disabled", "true");
+  boardStatus("Refreshing board…");
+  try {
+    await refreshBoard(view, true, true);
+  } finally {
+    view.refreshingFromButton = false;
+    if (isCurrentBoard(view)) {
+      byId("reload-board").removeAttribute("aria-disabled");
+      if (byId("board-status").textContent === "Refreshing board…") boardStatus("");
+    }
+  }
+});
 
 async function readAgentList(view) {
   if (!view.state || view.writing) return;

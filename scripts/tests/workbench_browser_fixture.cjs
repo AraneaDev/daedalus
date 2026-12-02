@@ -8937,6 +8937,41 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   assert(!calls.some(({ request }) => request.action === "agent.cancel"));
 });
 
+test("Agent Board manual refresh preserves focus and coalesces repeated activation", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await board.getByText("Loading Agent Board…", { exact: true }).waitFor({ state: "hidden" });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentAfterRequest = (request) => request.action === "agent.board" ? held : undefined;
+  const reads = () => calls.filter(({ request }) => request.action === "agent.board").length;
+  const initialReads = reads();
+  assert((await refresh.boundingBox()).height >= 44);
+  await refresh.press("Enter");
+  await board.getByText("Refreshing board…", { exact: true }).waitFor();
+  await poll(() => reads() > initialReads);
+  assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  assert(await refresh.evaluate((button) => {
+    button.click();
+    return button === document.activeElement;
+  }));
+  release();
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  assert.equal(reads(), initialReads + 1);
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  state.agentBeforeRequest = (request) => request.action === "agent.board" ? "Board unavailable" : undefined;
+  await refresh.press("Enter");
+  await board.getByText(/^Could not refresh board\./).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  state.agentBeforeRequest = null;
+  await refresh.press("Enter");
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+});
+
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {
   const { page, state, calls } = await start(t);
   const preference = "daedalus.browser.inbox." + fixture.workspace;

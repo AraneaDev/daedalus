@@ -158,11 +158,23 @@ pub struct AgentBoard {
     pub confirmed: bool,
     pub needs_review: bool,
     pub checking: bool,
+    pub refresh_queued: bool,
+    pub activity_refresh_pending: bool,
     pub details: Option<Details>,
     pub filter: Option<String>,
 }
 
 impl AgentBoard {
+    pub fn can_refresh_board(&self) -> bool {
+        (self.supported || self.plans_supported)
+            && !self.checking
+            && !self.refresh_queued
+            && !self.active_request.as_ref().is_some_and(is_write)
+            && !self.deferred.as_ref().is_some_and(is_write)
+            && !self.plans.busy()
+            && (self.supported || self.plans.pending.is_none())
+    }
+
     pub fn select_default_inbox(&mut self) -> bool {
         if self.tab != Tab::Inbox || self.inbox_member.is_some() {
             return false;
@@ -1387,6 +1399,26 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             }
         }
     };
+    let current = panel.workspace == state.active_workspace_id;
+    let show_refresh = current && (panel.supported || panel.plans_supported);
+    let context_refresh = show_refresh
+        && capacity >= 7
+        && panel.supported
+        && panel.snapshot.is_some()
+        && panel.editor.is_none()
+        && panel.plans.view.is_none()
+        && (panel.details.is_none() || wide);
+    let header_refresh = show_refresh && !context_refresh;
+    let stacked_refresh = header_refresh && w < 460. * scale && capacity >= 7;
+    let refresh_span = if header_refresh && !stacked_refresh {
+        if w < 460. * scale {
+            (40. * scale).min(w * 0.22)
+        } else {
+            134. * scale
+        }
+    } else {
+        0.
+    };
     let back_span = (144. * scale).min(w * 0.55);
     push(
         vec![button("Back to terminals", Action::Toggle)],
@@ -1400,13 +1432,26 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         row_y(0),
         row_height,
         x,
-        w - back_span,
+        w - back_span - refresh_span,
     );
+    if header_refresh {
+        let (row, left, span) = if stacked_refresh {
+            (1, x, w.min(134. * scale))
+        } else {
+            (0, x + w - back_span - refresh_span, refresh_span)
+        };
+        push(
+            vec![button("Refresh board", Action::CheckBoard)],
+            row_y(row),
+            row_height,
+            left,
+            span,
+        );
+    }
     let mut rows = Vec::new();
     let mut details = None;
     let mut editor_actions = None;
-    let mut top = 1;
-    let current = panel.workspace == state.active_workspace_id;
+    let mut top = if stacked_refresh { 2 } else { 1 };
     let plan_page = if current && panel.plans_supported {
         if let Some(editor) = &panel.editor {
             editor
@@ -1451,6 +1496,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             label(lead, Appearance::Section),
             label(policy_label(snapshot.mode), Appearance::Muted),
         ];
+        if context_refresh {
+            status.push(button("Refresh board", Action::CheckBoard));
+        }
         if lead_online {
             status.push(control(
                 submit_label(snapshot.mode),
@@ -1485,7 +1533,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         })
         .collect();
         let actions = status.split_off(2);
-        let compact_status = w < 630. * scale && !actions.is_empty();
+        let compact_status =
+            !actions.is_empty() && w < (380. + 134. * actions.len() as f32) * scale;
         if panel.editor.is_none() && (panel.details.is_none() || wide) && capacity >= 7 {
             let actions_span = 134. * scale * actions.len() as f32;
             if compact_status {
@@ -1518,12 +1567,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         if let Some(notice) = &panel.notice {
             append_wrapped(&mut rows, notice, width);
         }
-        if panel.needs_review {
-            rows.push(vec![if panel.pending.is_none() {
-                button("Refresh board", Action::CheckBoard)
-            } else {
-                label("Refreshing board…", Appearance::Muted)
-            }]);
+        if panel.checking || panel.refresh_queued {
+            rows.push(vec![label("Refreshing board…", Appearance::Muted)]);
         }
         if let Some(editor) = &panel.editor {
             let (body, actions) = editor_rows(editor, state, snapshot, width);
@@ -1589,7 +1634,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
     } else {
         rows.push(vec![label(
-            panel.error.as_deref().unwrap_or(if panel.supported {
+            panel.error.as_deref().unwrap_or(if panel.checking {
+                "Refreshing board…"
+            } else if panel.supported {
                 "Loading workspace participants…"
             } else {
                 "Update the daemon to use the Agent Board."

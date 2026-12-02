@@ -755,6 +755,8 @@ def exercise_agent_board(ui, cli):
     ui.wait_focus("Back to terminals")
     ui.wait_control("New goal")
     ui.key("Tab")
+    ui.wait_focus("Refresh board")
+    ui.key("Tab")
     ui.wait_focus("New goal")
     ui.key("Tab")
     ui.wait_focus("Tasks")

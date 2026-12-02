@@ -81,6 +81,9 @@ impl TextRenderer {
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
             Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
+            Appearance::Button if item.action == Some(Action::CheckBoard) => {
+                (13., theme.text_muted, false)
+            }
             Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
                 (13., theme.border_focused, false)
@@ -135,6 +138,19 @@ impl TextRenderer {
         }
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
+            Some(Action::CheckBoard) if rect.width < 60. * s => {
+                let size = (14. * s).min(rect.width).min(rect.height);
+                self.workspace_glyph(
+                    WorkbenchIcon::Refresh,
+                    rect.x + (rect.width - size) / 2.,
+                    rect.y + (rect.height - size) / 2.,
+                    size,
+                    fg,
+                );
+            }
+            Some(Action::CheckBoard) => {
+                self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
+            }
             Some(Action::Edit(EditorKind::Message)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Forward, true);
             }

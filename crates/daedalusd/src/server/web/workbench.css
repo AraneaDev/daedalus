@@ -2123,7 +2123,10 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-task-actions { display: contents; }
 #board-header-actions .primary { min-width: 128px; }
 #agent-board #reload-board { color: var(--muted); }
-#agent-board #reload-board:hover { color: var(--accent); }
+#agent-board #reload-board:hover:not([aria-disabled="true"]) { color: var(--accent); }
+@media (max-width: 630px), (pointer: coarse) {
+  #agent-board #reload-board { min-height: 44px; }
+}
 #board-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding-inline: 9px; }
 #board-sections {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));

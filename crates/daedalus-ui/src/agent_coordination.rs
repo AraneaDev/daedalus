@@ -75,6 +75,11 @@ impl DaedalusApp {
             && self.state.agent_board.refresh_at.is_none_or(|at| at <= now)
         {
             let panel = &self.state.agent_board;
+            if panel.refresh_queued {
+                self.start_board_check();
+                self.poll_agent_plan(now);
+                return;
+            }
             let request = match panel.tab {
                 Tab::Activity => Request::Timeline {
                     after: panel.timeline_cursor,
@@ -87,6 +92,13 @@ impl DaedalusApp {
             self.request_agent_board(request);
         }
         self.poll_agent_plan(now);
+    }
+
+    fn start_board_check(&mut self) {
+        let panel = &mut self.state.agent_board;
+        panel.refresh_queued = false;
+        panel.checking = true;
+        self.request_agent_board(Request::Board);
     }
 
     pub(super) fn agent_board_deadline(&self) -> Option<Instant> {
@@ -139,10 +151,13 @@ impl DaedalusApp {
         let ticket = Uuid::new_v4();
         let current_inbox = matches!(&request, Request::Inbox { name, .. }
             if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name));
+        let current_activity =
+            panel.tab == Tab::Activity && matches!(request, Request::Timeline { .. });
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
         panel.confirmed = false;
         if agent_board::is_write(&request) {
+            panel.refresh_queued = false;
             panel.notice = None;
             panel.write_view = Some((panel.tab, panel.details));
         }
@@ -176,8 +191,13 @@ impl DaedalusApp {
             self.state.agent_board.submitted_editor = None;
             self.state.agent_board.redispatch = None;
             self.state.agent_board.cancel_stage = None;
-        } else if current_inbox {
-            self.state.agent_board.inbox_load_pending = false;
+        } else {
+            if current_inbox {
+                self.state.agent_board.inbox_load_pending = false;
+            }
+            if current_activity {
+                self.state.agent_board.activity_refresh_pending = false;
+            }
         }
     }
 
@@ -320,6 +340,18 @@ impl DaedalusApp {
                     panel.first = 0;
                 }
                 panel.sync_attention_focus();
+                if checked {
+                    panel.notice = Some(if panel.needs_review {
+                        "Board refreshed. Check the current assignments before taking another action."
+                    } else {
+                        "Board refreshed."
+                    }.into());
+                    if panel.tab == Tab::Inbox {
+                        panel.inbox_load_pending = panel.inbox_member.is_some();
+                    } else if panel.tab == Tab::Activity {
+                        panel.activity_refresh_pending = true;
+                    }
+                }
                 if checked || !panel.needs_review {
                     panel.error = None;
                     panel.needs_review = false;
@@ -389,14 +421,21 @@ impl DaedalusApp {
                 panel.first = 0;
             }
         }
+        let queued_refresh = visible && panel.refresh_queued;
         let next = next
             .filter(|request| {
                 !matches!(request, Request::Inbox { name, .. }
                 if panel.tab != Tab::Inbox || panel.inbox_member.as_ref() != Some(name))
             })
             .or_else(|| {
-                if visible && roster_ready && panel.inbox_load_pending && panel.tab == Tab::Inbox {
+                if queued_refresh || !visible || !roster_ready {
+                    None
+                } else if panel.inbox_load_pending && panel.tab == Tab::Inbox {
                     panel.inbox_request()
+                } else if panel.activity_refresh_pending && panel.tab == Tab::Activity {
+                    Some(Request::Timeline {
+                        after: panel.timeline_cursor,
+                    })
                 } else {
                     None
                 }
@@ -410,6 +449,8 @@ impl DaedalusApp {
                     true,
                 );
             }
+        } else if queued_refresh {
+            self.start_board_check();
         } else if failed_refresh {
             self.show_toast(
                 "Operation succeeded. Refresh the Agent Board to see the latest state.",
@@ -461,6 +502,8 @@ impl DaedalusApp {
             Action::Toggle if visible => {
                 let restore = panel.return_to.take();
                 panel.visible = Some(false);
+                panel.refresh_queued = false;
+                panel.activity_refresh_pending = false;
                 panel.focused = None;
                 panel.details = None;
                 panel.attention_return = None;
@@ -562,10 +605,24 @@ impl DaedalusApp {
                 self.request_agent_board(Request::Timeline { after });
             }
             Action::CheckBoard => {
-                if panel.needs_review && panel.pending.is_none() {
-                    panel.checking = true;
-                    self.request_agent_board(Request::Board);
+                if !visible
+                    || self.state.connection != ConnectionState::Connected
+                    || !panel.can_refresh_board()
+                {
+                    return;
                 }
+                if panel.plans_supported {
+                    panel.plans.refresh_at = Some(Instant::now());
+                }
+                if panel.supported {
+                    panel.notice = None;
+                    match &panel.active_request {
+                        Some(Request::Board) => panel.checking = true,
+                        Some(_) => panel.refresh_queued = true,
+                        None => self.start_board_check(),
+                    }
+                }
+                self.poll_agent_plan(Instant::now());
             }
             Action::Edit(kind) => {
                 if let Some(snapshot) = panel.snapshot.as_ref() {
