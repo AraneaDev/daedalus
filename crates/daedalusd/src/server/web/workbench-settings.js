@@ -895,10 +895,13 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   editorState = {
     kind, item, existing, originalId: existing ? item.id : null,
     workspace: browserSettings.workspace, revision: baseline?.revision, conflict: null, connection,
+    document: kind === "widget" ? baseline.document : null,
+    templateId: item?.template ?? null, templateVersion: 0,
     urlActionId: crypto.randomUUID(),
   };
   updateEditorMode();
   byId("widget-pinned-label").hidden = kind === "template";
+  byId("widget-template-field").hidden = kind !== "widget";
   byId("preview-widget-editor").disabled = !editorState.workspace;
   byId("preview-widget-editor").title = editorState.workspace ? "" : "Open a workspace to preview a widget.";
   populateEditor(item, definition);
@@ -908,7 +911,63 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   byId("widget-preview-result").replaceChildren();
   if (byId("settings").open) swapDialog("settings", "widget-editor");
   else showDialog("widget-editor");
+  if (kind === "widget") void loadWidgetTemplateChoices(editorState);
 }
+const widgetTemplateSelect = byId("widget-template");
+function syncLoadWidgetTemplate() {
+  const selected = widgetTemplateSelect.value;
+  byId("load-widget-template").disabled = selected
+    ? !editorState?.templateOptions?.has(selected) : !editorState?.templateId;
+}
+function renderWidgetTemplateChoices(editor, templates, preferred, emptyLabel) {
+  const options = new Map(templates.map((template) => [template.id, template]));
+  for (const template of editor.document.templates) options.set(template.id, template);
+  editor.templateOptions = options;
+  widgetTemplateSelect.replaceChildren(new Option(options.size || editor.templateId ? "No template" : emptyLabel, ""));
+  for (const template of options.values()) widgetTemplateSelect.add(new Option(template.name, template.id));
+  if (editor.templateId && !options.has(editor.templateId)) widgetTemplateSelect.add(new Option(editor.templateId, editor.templateId));
+  widgetTemplateSelect.value = options.has(preferred) || preferred === "" ? preferred : editor.templateId ?? "";
+  widgetTemplateSelect.disabled = !options.size && !editor.templateId;
+  syncLoadWidgetTemplate();
+}
+async function loadWidgetTemplateChoices(editor, preferred = editor.templateId ?? "") {
+  const connection = currentLibraryConnection();
+  const generation = workspaceGeneration;
+  editor.templateConnection = connection;
+  renderWidgetTemplateChoices(editor, connection.library?.templates ?? [], preferred, "Loading templates…");
+  const isCurrent = () => editorState === editor && byId("widget-editor").open &&
+    editor.workspace === workspaceId && generation === workspaceGeneration && libraryConnectionIsCurrent(connection);
+  try {
+    const library = await readLibrary(connection);
+    if (library && isCurrent()) {
+      renderWidgetTemplateChoices(editor, library.templates, widgetTemplateSelect.value, "No templates available");
+    }
+  } catch {
+    if (isCurrent()) renderWidgetTemplateChoices(editor, [], widgetTemplateSelect.value, "Templates unavailable");
+  }
+}
+on("widget-template", "change", syncLoadWidgetTemplate);
+on("load-widget-template", "click", () => {
+  const editor = editorState;
+  if (editor.workspace !== workspaceId || !libraryConnectionIsCurrent(editor.templateConnection)) return;
+  const selected = widgetTemplateSelect.value;
+  const template = editor.templateOptions.get(selected);
+  if (selected && !template) return;
+  editor.templateId = template?.id ?? null;
+  editor.templateVersion++;
+  editor.appliedTemplate = null;
+  if (template) {
+    populateEditor({
+      id: valueOf("widget-id"), name: template.name, pinned: byId("widget-pinned").checked,
+    }, template.definition);
+    editor.appliedTemplate = { template, definition: stringifyWorkbenchJson(editorDefinition()) };
+  }
+  byId("widget-preview-result").replaceChildren();
+  byId("widget-editor-status").textContent = template ? "Template loaded. Review the draft before saving." : "Template link removed.";
+  syncLoadWidgetTemplate();
+  if (!template) widgetTemplateSelect.focus({ preventScroll: true });
+});
+
 function updateEditorMode() {
   const { kind, existing } = editorState;
   byId("widget-editor-heading").textContent = (existing ? "Edit " : "New ") + kind;
@@ -1206,8 +1265,14 @@ on("preview-widget-editor", "click", (event) => {
     if (editorState.workspace !== workspaceId) throw new Error("Select the original workspace before previewing.");
     const name = valueOf("widget-name").trim();
     const definition = editorDefinition();
-    const result = await actionRpc("widget.preview", { workspace_id: editorState.workspace, name, definition }, "WidgetResult");
-    byId("widget-preview-result").replaceChildren(widgetSurfaces.renderWidgetStripItem(name, definition, result));
+    const editor = editorState;
+    const version = editor.templateVersion;
+    const isCurrent = () => editorState === editor && editor.templateVersion === version && byId("widget-editor").open;
+    const result = await actionRpc("widget.preview", { workspace_id: editor.workspace, name, definition }, "WidgetResult")
+      .catch((error) => { if (isCurrent()) throw error; });
+    if (isCurrent()) {
+      byId("widget-preview-result").replaceChildren(widgetSurfaces.renderWidgetStripItem(name, definition, result));
+    }
   });
 });
 
@@ -1224,8 +1289,33 @@ on("back-widget-editor", "click", () => {
 });
 function editorDraft() {
   // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
-  return JSON.stringify([...byId("widget-form").querySelectorAll("input, select, textarea")].map((field) =>
-    ["checkbox", "radio"].includes(field.type) ? field.checked : [field.value, field.validity.badInput]));
+  return JSON.stringify([editorState.templateId,
+    ...[...byId("widget-form").querySelectorAll("input, select, textarea")]
+      .filter((field) => field !== widgetTemplateSelect)
+      .map((field) => ["checkbox", "radio"].includes(field.type) ? field.checked : [field.value, field.validity.badInput]),
+  ]);
+}
+function saveWidgetDraft(editor, widget) {
+  const { workspace, revision, document, appliedTemplate } = editor;
+  if (editor.templateId) widget.template = editor.templateId;
+  if (appliedTemplate) {
+    const { template, definition } = appliedTemplate;
+    const embedded = document.templates.find(({ id }) => id === template.id);
+    if (stringifyWorkbenchJson(widget.definition) === definition &&
+        (!embedded || stringifyWorkbenchJson(embedded.definition) === stringifyWorkbenchJson(template.definition))) {
+      delete widget.definition;
+    }
+    if (!embedded) {
+      // Save the reviewed template and widget together so library updates cannot change the reviewed definition.
+      const widgets = editor.existing ? document.widgets.map((item) => item.id === widget.id ? widget : item)
+        : [...document.widgets, widget];
+      return execute("settings.update", {
+        workspace_id: workspace, revision, scope: "widgets",
+        document: { ...document, widgets, templates: [...document.templates, template] },
+      });
+    }
+  }
+  return execute(editor.existing ? "widget.update" : "widget.create", { workspace_id: workspace, revision, widget });
 }
 on("widget-form", "submit", (event) => {
   event.preventDefault();
@@ -1251,10 +1341,7 @@ on("widget-form", "submit", (event) => {
       saved = committed;
     } else {
       const widget = { ...item, pinned: byId("widget-pinned").checked };
-      if (previous.item?.template) widget.template = previous.item.template;
-      const result = await execute(previous.existing ? "widget.update" : "widget.create", {
-        workspace_id: previous.workspace, revision: previous.revision, widget,
-      });
+      const result = await saveWidgetDraft(previous, widget);
       if (result.WorkbenchConflict) {
         recordSettings(previous.workspace, result.WorkbenchConflict);
         if (isCurrent()) markEditorConflict(result.WorkbenchConflict);
@@ -1272,6 +1359,7 @@ on("widget-form", "submit", (event) => {
       const current = item.id === valueOf("widget-id").trim() ? entries.find(({ id }) => id === item.id) : undefined;
       editorState = {
         ...previous, item: current, existing: Boolean(current), originalId: current?.id ?? null, revision: saved.revision,
+        document: saved.document ?? null,
       };
       updateEditorMode();
       byId("widget-editor-status").textContent = message + " Your newer edits are still in this draft.";
@@ -1305,7 +1393,15 @@ on("widget-editor-reload", "click", () => {
   const item = entries.find(({ id }) => id === editorState.originalId);
   editorState = { ...editorState, item, existing: Boolean(item), revision: conflict.revision, conflict: null };
   updateEditorMode();
-  if (item) populateEditor(item, editorKind === "template" ? item.definition : currentDefinition(conflict.document, item));
+  if (item) {
+    editorState.templateId = item.template ?? null;
+    editorState.appliedTemplate = null;
+    populateEditor(item, editorKind === "template" ? item.definition : currentDefinition(conflict.document, item));
+  }
+  if (editorKind === "widget") {
+    editorState.document = conflict.document;
+    void loadWidgetTemplateChoices(editorState);
+  }
   byId("widget-editor-reload").hidden = true;
   byId("widget-editor-status").textContent = item ? "Current definition loaded." : "The original definition is unavailable. Saving creates a new definition.";
 });
@@ -1508,6 +1604,9 @@ document.addEventListener("workbench:workspace", ({ detail }) => {
 document.addEventListener("workbench:events", ({ detail }) => {
   const previousLibraryConnection = templateLibrary;
   if (currentLibraryConnection() !== previousLibraryConnection) {
+    if (byId("widget-editor").open && editorState?.kind === "widget" && editorState.workspace === workspaceId) {
+      void loadWidgetTemplateChoices(editorState, widgetTemplateSelect.value);
+    }
     if (browserSettings.section === "templates" && browserSettings.view && isCurrentSettingsView(browserSettings.view)) {
       renderLibrary();
       void refreshLibrary();

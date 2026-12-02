@@ -4503,6 +4503,109 @@ test("widget Definition edits common sources and Appearance previews locally", a
   assert.equal(definition.display.appearance.surface, "outline");
 });
 
+test("the widget Definition editor can review a library template before saving", async (t) => {
+  const definition = {
+    sources: [{ id: "health", kind: "published", key: "ci.health" }],
+    rules: [], actions: [],
+    display: { style: "led", elements: [{ kind: "label", text: "Build status" }] },
+  };
+  const reviewed = { id: "health-template", name: "Team health", definition };
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    state.library.templates = [reviewed];
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  const template = editor.getByRole("combobox", { name: "Template", exact: true });
+  const load = editor.getByRole("button", { name: "Load template", exact: true });
+  const id = await editor.getByLabel("Widget ID").inputValue();
+  const name = editor.getByLabel("Widget name");
+  await name.fill("My draft");
+  await editor.getByLabel("Pin to workspace").check();
+  await template.selectOption("health-template");
+  assert.equal(await name.inputValue(), "My draft");
+  assert((await load.boundingBox()).height >= 44);
+  let previewPending = false;
+  await page.route("**/api/v2/actions/widget.preview", async (route) => {
+    previewPending = true;
+    await held;
+    await route.abort();
+  }, { times: 1 });
+  await editor.getByRole("button", { name: "Preview widget", exact: true }).press("Enter");
+  await poll(() => previewPending);
+  await load.press("Enter");
+  release();
+  await page.waitForFunction(() => !document.getElementById("widget-editor").dataset.busy);
+  assert.equal(await editor.getByRole("status").innerText(), "Template loaded. Review the draft before saving.");
+  assert.equal(await name.inputValue(), "Team health");
+  assert.equal(await editor.getByLabel("Published status key").inputValue(), "ci.health");
+  assert.equal(await editor.getByLabel("Widget ID").inputValue(), id);
+  assert(await editor.getByLabel("Pin to workspace").isChecked());
+  assert.equal(calls.filter(({ request }) => ["settings.update", "widget.create", "widget.template.update"].includes(request.action)).length, 0);
+  await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+  assert(await editor.getByRole("radio", { name: "LED", exact: true }).isChecked());
+  await editor.getByRole("button", { name: "Definition", exact: true }).click();
+  await name.fill("Pinned team status");
+  state.library = { revision: state.library.revision + 1, templates: [
+    { ...reviewed, definition: { ...definition, sources: [{ id: "new", kind: "published", key: "unreviewed" }] } },
+  ] };
+  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  const request = calls.find(({ request }) => request.action === "settings.update").request;
+  assert.equal(request.scope, "widgets");
+  assert.deepEqual(request.document.templates, [reviewed]);
+  assert.deepEqual(request.document.widgets, [
+    { id, name: "Pinned team status", pinned: true, template: "health-template" },
+  ]);
+});
+
+test("loading another widget template during Save preserves the newer draft", async (t) => {
+  const sources = (key) => [{ id: "status", kind: "published", key }];
+  const first = { id: "first-template", name: "First template", definition: { sources: sources("ci.first") } };
+  const second = { id: "second-template", name: "Second template", definition: { sources: sources("ci.second") } };
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+    state.library.templates = [first, second];
+    state.beforeActionReply = (data) => data.action === "settings.update" &&
+      data.document.widgets[0]?.template === first.id ? held : undefined;
+  });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.locator("#widget-editor");
+  const template = editor.getByRole("combobox", { name: "Template", exact: true });
+  const load = editor.getByRole("button", { name: "Load template", exact: true });
+  const save = editor.getByRole("button", { name: "Save widget", exact: true });
+  const writes = () => calls.filter(({ request }) => request.action === "settings.update").map(({ request }) => request);
+  await template.selectOption(first.id);
+  await load.press("Enter");
+  await save.press("Enter");
+  await poll(() => writes().length === 1);
+  await template.selectOption(second.id);
+  await load.press("Enter");
+  await editor.getByLabel("Published status key").fill("ci.custom");
+  release();
+  await editor.getByText("Widget saved. Your newer edits are still in this draft.", { exact: true }).waitFor();
+  assert.equal(await editor.getByLabel("Widget name").inputValue(), second.name);
+  await save.press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  assert.deepEqual(writes().map(({ scope, revision }) => [scope, revision]), [["widgets", 3], ["widgets", 4]]);
+  assert.deepEqual(state.settings.document.templates, [first, second]);
+  assert.equal(state.settings.document.widgets.length, 1);
+  const [widget] = state.settings.document.widgets;
+  assert.equal(widget.template, second.id);
+  assert.deepEqual(widget.definition.sources, sources("ci.custom"));
+});
+
 test("widget Definition retains advanced source metadata and compound definitions", async (t) => {
   const command = {
     id: "cargo", kind: "command", command: { argv: ["cargo", "check", "one two", ""], env: ["RUST_LOG"], timeout_seconds: 30 },

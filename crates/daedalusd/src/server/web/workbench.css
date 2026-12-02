@@ -1099,6 +1099,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   margin: 0 0 6px; padding: 0; border: 0;
 }
 .widget-definition-grid .widget-definition-wide { grid-column: 1 / -1; }
+#load-widget-template { align-self: stretch; justify-content: center; min-height: 36px; }
+@media (max-width: 780px), (pointer: coarse) {
+  #load-widget-template { min-height: 44px; }
+}
 #widget-quick-source-note { color: var(--muted); margin: 0 0 var(--space-2); }
 #widget-appearance-preview {
   --widget-background: var(--base);
