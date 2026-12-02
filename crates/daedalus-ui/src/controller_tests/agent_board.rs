@@ -936,9 +936,106 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
     assert!(!w.app.state.agent_board.checking);
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     assert_eq!(
-        w.app.state.agent_board.notice.as_deref(),
+        w.app
+            .state
+            .agent_board
+            .notice
+            .as_ref()
+            .map(|(message, _)| message.as_str()),
         Some("Board refreshed.")
     );
+}
+
+#[test]
+fn board_refresh_feedback_updates_one_live_region_without_moving_focus() {
+    let mut w = Workbench::new();
+    let workspace = workspace("Board refresh announcements");
+    let id = workspace.id;
+    w.app.state.set_workspaces(vec![workspace]);
+    show_board(&mut w, id, Board::default());
+    w.app.focus_agent_board(Action::CheckBoard);
+    let status = |w: &Workbench, text, role, live| {
+        let layout = w.app.layout_for(ViewportMetrics {
+            size: (1000, 660).into(),
+            scale_factor: 1.,
+            cell: (8., 16.),
+        });
+        let tree = accessibility::workbench_tree_with_layout(
+            &w.app.state,
+            1000.,
+            660.,
+            1.,
+            &mut Default::default(),
+            None,
+            Some(&layout),
+        );
+        let mut messages = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label().is_some_and(|label| label.contains(text)));
+        let (id, message) = messages.next().expect("board feedback is exposed");
+        assert!(messages.next().is_none());
+        assert_eq!(message.role(), role);
+        assert_eq!(message.live(), Some(live));
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .unwrap()
+                .1
+                .label(),
+            Some("Refresh board")
+        );
+        *id
+    };
+    w.app.activate_agent_board(Action::CheckBoard);
+    let read = board_request(&w, id, Request::Board);
+    let feedback = status(
+        &w,
+        "Refreshing board…",
+        accesskit::Role::Status,
+        accesskit::Live::Polite,
+    );
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
+    assert_eq!(
+        status(
+            &w,
+            "Could not refresh board. Board unavailable",
+            accesskit::Role::Alert,
+            accesskit::Live::Assertive
+        ),
+        feedback
+    );
+    w.app.activate_agent_board(Action::CheckBoard);
+    let read = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, read, Ok(Board::default()));
+    assert_eq!(
+        status(
+            &w,
+            "Board refreshed.",
+            accesskit::Role::Status,
+            accesskit::Live::Polite
+        ),
+        feedback
+    );
+    w.app.state.agent_board.notice = Some(("Lead command copied.".into(), false));
+    assert_eq!(
+        status(
+            &w,
+            "Lead command copied.",
+            accesskit::Role::Status,
+            accesskit::Live::Polite
+        ),
+        feedback
+    );
+    w.app.state.agent_board.error =
+        Some("Read failed.\nTry again.\nKeep the draft.\nCheck the connection.".into());
+    let short = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 320., 240.),
+        1.,
+    );
+    assert!(short.list_scroll.unwrap().viewport.height > 0.);
 }
 
 #[test]
@@ -1363,7 +1460,12 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
     );
     board_detail(&mut w, id, ticket, Reply::Claimed { task: None });
     assert_eq!(
-        w.app.state.agent_board.notice.as_deref(),
+        w.app
+            .state
+            .agent_board
+            .notice
+            .as_ref()
+            .map(|(message, _)| message.as_str()),
         Some("No standalone task is ready to claim.")
     );
     snapshot.managed_busy.push("builder".into());
@@ -2122,7 +2224,12 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     let pending = board_request(&w, id, claim);
     board_detail(&mut w, id, pending, Reply::Claimed { task: None });
     assert_eq!(
-        w.app.state.agent_board.notice.as_deref(),
+        w.app
+            .state
+            .agent_board
+            .notice
+            .as_ref()
+            .map(|(message, _)| message.as_str()),
         Some("No standalone task is ready to claim.")
     );
     w.app

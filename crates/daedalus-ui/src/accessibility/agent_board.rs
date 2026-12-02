@@ -15,6 +15,7 @@ const TOGGLE: NodeId = NodeId(29);
 const EDITOR_FEEDBACK: NodeId = NodeId(32);
 const OUTCOME_GROUP: NodeId = NodeId(33);
 const GOAL_LEAD_OPTIONS: NodeId = NodeId(34);
+const BOARD_FEEDBACK: NodeId = NodeId(35);
 
 fn item_id(
     workspace: WorkspaceId,
@@ -58,6 +59,22 @@ pub(super) fn append(
     if let Some(board) = &layout.agent_board {
         let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
+        let (message, failed) = agent_board::feedback(state).unwrap_or_default();
+        let mut feedback = named(if failed { Role::Alert } else { Role::Status }, message);
+        feedback.set_live(if failed {
+            Live::Assertive
+        } else {
+            Live::Polite
+        });
+        if let Some(item) = board
+            .items
+            .iter()
+            .find(|item| matches!(item.appearance, Appearance::BoardFeedback { .. }))
+        {
+            feedback.set_bounds(bounds(item.rect));
+        }
+        node.push_child(BOARD_FEEDBACK);
+        nodes.push((BOARD_FEEDBACK, feedback));
         let mut next_editor_run = 1u64 << 63;
         let mut outcome_group = None;
         let mut lead_options = None;
@@ -68,7 +85,9 @@ pub(super) fn append(
         for (index, item) in board.items.iter().enumerate() {
             if matches!(
                 item.appearance,
-                Appearance::EditorFeedback | Appearance::AttentionSurface
+                Appearance::EditorFeedback
+                    | Appearance::AttentionSurface
+                    | Appearance::BoardFeedback { .. }
             ) {
                 continue;
             }
@@ -134,10 +153,7 @@ pub(super) fn append(
                     )
                 {
                     Role::Button
-                } else if matches!(
-                    item.appearance,
-                    Appearance::ActivityStatus { .. } | Appearance::Notice
-                ) {
+                } else if matches!(item.appearance, Appearance::ActivityStatus { .. }) {
                     Role::Status
                 } else if matches!(
                     item.appearance,
@@ -154,10 +170,7 @@ pub(super) fn append(
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.rect));
-            if matches!(
-                item.appearance,
-                Appearance::ActivityStatus { .. } | Appearance::Notice
-            ) {
+            if matches!(item.appearance, Appearance::ActivityStatus { .. }) {
                 child.set_live(Live::Polite);
             }
             if let Appearance::DisabledRemove(blocker) = item.appearance {

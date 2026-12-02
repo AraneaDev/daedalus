@@ -2251,11 +2251,16 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-sections [data-board-section="participants"] { --board-icon: url("/workbench-icons/participants.svg"); }
 #board-sections [data-board-section="inbox"] { --board-icon: url("/workbench-icons/inbox.svg"); }
 #board-sections [data-board-section="activity"] { --board-icon: url("/workbench-icons/activity.svg"); }
-#board-status:not(:empty), #board-operation-status:not(:empty) {
+#board-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#board-status:not(:empty) {
+  min-height: 29px; padding: 5px 9px;
+  border-inline-start: 2px solid var(--accent); background: var(--header);
+}
+#board-operation-status:not(:empty) {
   padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--accent); background: var(--panel);
   margin-block-end: var(--space-3);
 }
-#board-status[data-error]:not(:empty) { border-inline-start-color: var(--danger); }
+#board-status[data-error]:not(:empty) { color: var(--danger); border-inline-start-color: var(--danger); }
 #refresh-timeline { justify-self: start; inline-size: min(176px, 100%); justify-content: center; }
 #timeline-status[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; }

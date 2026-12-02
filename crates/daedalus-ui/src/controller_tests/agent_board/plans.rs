@@ -87,6 +87,28 @@ fn participant(name: &str, pane: PaneId, online: bool) -> Participant {
 }
 
 #[test]
+fn refresh_in_plans_reports_a_failed_plan_read_after_the_board_reply() {
+    let mut w = Workbench::new();
+    let ws = workspace("Plan refresh feedback");
+    let id = start_managed_board(&mut w, ws, agent_plan::Board::default());
+    show_standalone_snapshot(&mut w, id, Board::default());
+    open(&mut w, PlanView::Overview);
+    click(&mut w, Action::CheckBoard);
+    let read = board_request(&w, id, Request::Board);
+    let plan = plan_read(&w, id);
+    board_reply(&mut w, id, read, Ok(Board::default()));
+    assert!(shown(&w, "Refreshing board…"));
+    assert!(!shown(&w, "Board refreshed."));
+    w.app.handle_daemon_event(UiEvent::AgentPlan {
+        workspace_id: id,
+        ticket: plan,
+        result: Box::new(Err("Plan unavailable.".into())),
+    });
+    assert!(shown(&w, "Could not refresh goal plans. Plan unavailable."));
+    assert!(!shown(&w, "Board refreshed."));
+}
+
+#[test]
 fn send_back_requires_a_note_and_refresh_retires_a_superseded_draft() {
     let mut w = Workbench::new();
     let mut plan = managed_plan(

@@ -10,7 +10,8 @@ const agentRead = (view, action, fields = {}) =>
 function boardStatus(message, failed = false) {
   const notice = byId("board-status");
   notice.toggleAttribute("data-error", failed);
-  notice.textContent = message;
+  notice.setAttribute("aria-live", failed ? "assertive" : "polite");
+  if (notice.textContent !== message) notice.textContent = message;
 }
 const boardParticipants = (view) => view.state?.participants ?? [];
 const onlineMembers = (view) => boardParticipants(view).filter(({ online }) => online);
@@ -159,8 +160,8 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
   const planRefresh = readPlanBoard(view).then(() => true, () => false);
   try {
     await readBoard(view);
-    if (explicit && checking === "plan" && !await planRefresh) {
-      if (fromButton && isCurrentBoard(view)) boardStatus("Could not refresh goal plans. Try Refresh board again.");
+    if (explicit && (checking === "plan" || (fromButton && view.planOverview)) && !await planRefresh) {
+      if (fromButton && isCurrentBoard(view)) boardStatus("Could not refresh goal plans. Try Refresh board again.", true);
       return;
     }
     if (!isCurrentBoard(view) || view.writing) return;
@@ -218,16 +219,16 @@ async function readAgentList(view) {
       renderBoard(view);
     }
   } catch (error) {
-    if (isCurrentBoard(view) && view.section === "participants") boardStatus(error.message);
+    if (isCurrentBoard(view) && view.section === "participants") boardStatus(error.message, true);
   }
 }
 
 async function writeBoard(view, action, fields, success, operation = null) {
   if (!isCurrentBoard(view) || view.writing) return;
-  const status = (message) => {
+  const status = (message, failed = false) => {
     if (!isCurrentBoard(view)) return;
     if (operation && view.operation === operation) byId("board-operation-status").textContent = message;
-    else boardStatus(message);
+    else boardStatus(message, failed);
   };
   if (view.requireCheck) {
     setBoardDraftControls(true);
@@ -307,7 +308,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (view.section === "inbox") void readInbox(view);
     if (view.section === "activity") void readTimeline(view);
   } catch (error) {
-    status(error.message);
+    status(error.message, true);
     if (!confirmed && !view.requireCheck && isCurrentBoard(view)) {
       // Catch transitions made between preflight and the daemon applying the write.
       void readCurrent().then(() => {

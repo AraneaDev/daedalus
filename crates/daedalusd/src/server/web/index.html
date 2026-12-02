@@ -186,6 +186,7 @@
               aria-controls="board-context board-guidance board-sections" hidden></button>
             <button id="back-to-terminals" type="button">Back to terminals</button>
           </div>
+          <p id="board-status" role="status" aria-live="polite"></p>
           <div id="board-context" class="board-context-row">
             <p id="board-lead"></p>
             <p id="board-approval"></p>
@@ -208,7 +209,6 @@
           <button type="button" data-board-section="inbox" data-agent-action="agent.inbox">Inbox</button>
           <button type="button" data-board-section="activity" data-agent-action="agent.timeline">Activity</button>
         </nav>
-        <p id="board-status" role="status"></p>
         <div id="board-content">
           <div id="board-destinations">
             <section id="board-tasks" aria-label="Tasks">

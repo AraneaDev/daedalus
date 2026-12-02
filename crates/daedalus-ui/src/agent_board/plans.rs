@@ -44,6 +44,7 @@ pub struct Plans {
     pub view: Option<PlanView>,
     pub created_goal: Option<Uuid>,
     pub pending: Option<Pending>,
+    pub checking: bool,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
     pub write_error: bool,
@@ -60,6 +61,7 @@ impl Plans {
     pub fn disconnected(&mut self) {
         self.board = None;
         self.pending = None;
+        self.checking = false;
         self.refresh_at = None;
         self.error = Some("Reconnect to review workspace plans.".into());
         self.write_error = false;

@@ -235,6 +235,21 @@ pub(super) fn collect_prepared_quads(
             return;
         }
 
+        if let Appearance::BoardFeedback { failed } = item.appearance {
+            quads.push(QuadInstance::new(item.rect, theme.bg_header));
+            quads.push(QuadInstance::from_xywh(
+                item.rect.x,
+                item.rect.y,
+                (2. * s).min(item.rect.width),
+                item.rect.height,
+                if failed {
+                    theme.status_err
+                } else {
+                    theme.border_focused
+                },
+            ));
+            return;
+        }
         let focused =
             item.action.is_some() && state.agent_board.focused.as_ref() == item.action.as_ref();
         if let Appearance::Checkbox { checked } = item.appearance {

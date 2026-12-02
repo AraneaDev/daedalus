@@ -162,7 +162,7 @@ pub struct AgentBoard {
     pub deferred: Option<Request>,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
-    pub notice: Option<String>,
+    pub notice: Option<(String, bool)>,
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
     pub inbox_member: Option<String>,
@@ -196,6 +196,7 @@ impl AgentBoard {
         (self.supported || self.plans_supported)
             && !self.checking
             && !self.refresh_queued
+            && !self.plans.checking
             && !self.active_request.as_ref().is_some_and(is_write)
             && !self.deferred.as_ref().is_some_and(is_write)
             && !self.plans.busy()
@@ -365,7 +366,7 @@ pub enum Appearance {
     Context,
     Explanation,
     ActivityStatus { failed: bool },
-    Notice,
+    BoardFeedback { failed: bool },
     DisabledRemove(ParticipantRemovalBlocker),
     InboxMeta,
     BriefLine,
@@ -977,7 +978,7 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
                 BOARD_CONTEXT_FONT_SIZE,
                 BOARD_CONTEXT_LINE_HEIGHT,
             ),
-            Appearance::ActivityStatus { .. } => (
+            Appearance::ActivityStatus { .. } | Appearance::BoardFeedback { .. } => (
                 activity_status,
                 BOARD_EXPLANATION_FONT_SIZE,
                 BOARD_EXPLANATION_LINE_HEIGHT,
@@ -1660,7 +1661,9 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         [
             (
                 text,
-                appearance @ (Appearance::Explanation | Appearance::ActivityStatus { .. }),
+                appearance @ (Appearance::Explanation
+                | Appearance::ActivityStatus { .. }
+                | Appearance::BoardFeedback { .. }),
                 None,
             ),
         ] => {
@@ -1806,6 +1809,29 @@ fn layout_inspector(
 }
 
 pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
+
+pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
+    let panel = &state.agent_board;
+    if panel.workspace != state.active_workspace_id {
+        return None;
+    }
+    if panel.checking || panel.refresh_queued || panel.plans.checking {
+        return Some(("Refreshing board…", false));
+    }
+    if let Some(error) = &panel.error {
+        return Some((error, true));
+    }
+    if let Some((message, failed)) = &panel.notice {
+        return Some((message, *failed));
+    }
+    if panel.snapshot.is_none() && panel.supported {
+        Some(("Loading workspace participants…", false))
+    } else if !panel.supported && !panel.plans_supported {
+        Some(("Update the daemon to use the Agent Board.", false))
+    } else {
+        None
+    }
+}
 
 pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let panel = &state.agent_board;
@@ -2019,6 +2045,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut goal_submit = None;
     let mut editor_actions = None;
     let mut top = if stacked_refresh { 2 } else { 1 };
+    if let Some((message, failed)) = feedback(state) {
+        let row = vec![label(message, Appearance::BoardFeedback { failed })];
+        let height = board_body_row_height(&row, row_height, scale, w);
+        let count = (height / row_height).ceil() as usize;
+        if top + count + 4 <= capacity {
+            push(row, row_y(top), count as f32 * row_height, x, w);
+            top += count;
+        } else {
+            rows.push(row);
+        }
+    }
     let mut context_extra = 0.;
     let plan_page = if current && panel.plans_supported && goal_editor.is_none() {
         if let Some(editor) = board_editor {
@@ -2152,25 +2189,6 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 rows.push(actions);
             }
         }
-        if let Some(error) = &panel.error {
-            append_wrapped(&mut rows, error, width);
-        }
-        if let Some(notice) = &panel.notice {
-            let mut notice_rows = Vec::new();
-            append_wrapped_as(&mut notice_rows, notice, width, Appearance::Notice);
-            let reserved = top + notice_rows.len() + 2;
-            if reserved as f32 * row_height + context_extra <= bounds.height - pad * 2. {
-                for line in notice_rows {
-                    push(line, row_y(top) + context_extra, row_height, x, w);
-                    top += 1;
-                }
-            } else {
-                rows.extend(notice_rows);
-            }
-        }
-        if panel.checking || panel.refresh_queued {
-            rows.push(vec![label("Refreshing board…", Appearance::Muted)]);
-        }
         if let Some(editor) = board_editor {
             let (mut body, actions) = editor_rows(editor, state, snapshot, width, w, scale);
             if capacity >= 4 {
@@ -2258,21 +2276,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 }
             }
         }
-    } else if goal_editor.is_none() {
-        rows.push(vec![label(
-            panel.error.as_deref().unwrap_or(if panel.checking {
-                "Refreshing board…"
-            } else if panel.supported {
-                "Loading workspace participants…"
-            } else {
-                "Update the daemon to use the Agent Board."
-            }),
-            Appearance::Muted,
-        )]);
     }
     if let Some(editor) = goal_editor {
         let span = if split_goal { inspector_span } else { w };
         let (header, mut draft) = plans::editor_rows(state, editor, text_columns(span));
+        if !split_goal && !rows.is_empty() {
+            rows.append(&mut draft);
+            draft = std::mem::take(&mut rows);
+        }
         if matches!(
             draft.last().map(Vec::as_slice),
             Some([(_, _, Some(Action::Submit))])
@@ -2346,7 +2357,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let mut offsets = Vec::with_capacity(rows.len() + 1);
         offsets.push(0.);
         for line in &rows {
-            let height = if variable {
+            let height = if variable
+                || matches!(
+                    line.as_slice(),
+                    [(_, Appearance::BoardFeedback { .. }, None)]
+                ) {
                 board_body_row_height(line, row_height, scale, span)
             } else {
                 row_height

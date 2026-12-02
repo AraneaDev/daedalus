@@ -587,14 +587,12 @@ function planHandoff(view, plan) {
   const copy = button("Copy lead brief", async () => {
     const brief = plan.goal + "\nWorkspace: " + view.workspace + "\nPlan: " + plan.id +
       "\n\ndaedalus-ctl agent plan status --workspace " + view.workspace;
-    let message;
     try {
       await localClipboardWrite(brief);
-      message = "Lead brief copied.";
+      if (isCurrentBoard(view)) boardStatus("Lead brief copied.");
     } catch {
-      message = "Could not copy the lead brief.";
+      if (isCurrentBoard(view)) boardStatus("Could not copy the lead brief.", true);
     }
-    if (isCurrentBoard(view)) boardStatus(message);
   });
   controls.append(open, copy);
   return controls;

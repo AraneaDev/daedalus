@@ -9674,6 +9674,18 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   if (capture) {
     await page.setViewportSize({ width: 960, height: 600 });
     await page.screenshot({ path: join(capture, "browser-agent-board-plans-empty.png") });
+    let releasePlanRead;
+    const planRead = new Promise((resolve) => { releasePlanRead = resolve; });
+    t.after(releasePlanRead);
+    state.afterPlanRead = () => planRead;
+    await board.getByRole("button", { name: "Refresh board", exact: true })
+      .evaluate((button) => button.click());
+    await board.getByText("Refreshing board…", { exact: true }).waitFor();
+    assert.equal(await board.getByText("Board refreshed.", { exact: true }).count(), 0);
+    releasePlanRead();
+    state.afterPlanRead = null;
+    await board.getByText("Board refreshed.", { exact: true }).waitFor();
+    await page.screenshot({ path: join(capture, "browser-agent-board-plans-feedback.png") });
     await page.setViewportSize({ width: 320, height: 780 });
   }
 
@@ -9997,6 +10009,8 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   await board.getByText("Refreshing board…", { exact: true }).waitFor();
   await poll(() => reads() > initialReads);
   assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  const feedback = board.locator("#board-status");
+  assert.equal(await feedback.getAttribute("aria-live"), "polite");
   assert(await refresh.evaluate((button) => {
     button.click();
     return button === document.activeElement;
@@ -10009,6 +10023,7 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   state.agentBeforeRequest = (request) => request.action === "agent.board" ? "Board unavailable" : undefined;
   await refresh.press("Enter");
   await board.getByText(/^Could not refresh board\./).waitFor();
+  assert.equal(await feedback.getAttribute("aria-live"), "assertive");
   assert.equal(await refresh.getAttribute("aria-disabled"), null);
   state.agentBeforeRequest = null;
   await refresh.press("Enter");

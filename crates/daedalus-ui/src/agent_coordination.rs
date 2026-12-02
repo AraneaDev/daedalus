@@ -268,7 +268,7 @@ impl DaedalusApp {
                 panel.timeline_cursor = merge_events(&mut panel.timeline, page);
             }
             Reply::Claimed { task: Some(task) } => {
-                panel.notice = Some(format!("Claimed · {}", task.goal));
+                panel.notice = Some((format!("Claimed · {}", task.goal), false));
                 if panel.tab == Tab::Tasks
                     && panel.editor.is_none()
                     && panel.write_view == Some((panel.tab, panel.details))
@@ -280,7 +280,7 @@ impl DaedalusApp {
                 }
             }
             Reply::Claimed { task: None } => {
-                panel.notice = Some("No standalone task is ready to claim.".into())
+                panel.notice = Some(("No standalone task is ready to claim.".into(), false))
             }
             _ => {}
         }
@@ -410,11 +410,14 @@ impl DaedalusApp {
                 }
                 panel.sync_attention_focus();
                 if checked {
-                    panel.notice = Some(if panel.needs_review {
+                    let message = if panel.needs_review {
                         "Board refreshed. Check the current assignments before taking another action."
                     } else {
                         "Board refreshed."
-                    }.into());
+                    };
+                    if !panel.notice.as_ref().is_some_and(|(_, failed)| *failed) {
+                        panel.notice = Some((message.into(), false));
+                    }
                     if panel.tab == Tab::Inbox {
                         panel.inbox_load_pending = panel.inbox_member.is_some();
                     } else if panel.tab == Tab::Activity {
@@ -441,6 +444,8 @@ impl DaedalusApp {
                     format!(
                         "Operation succeeded. Refresh the board to see the latest state. {error}"
                     )
+                } else if checked {
+                    format!("Could not refresh board. {error}")
                 } else {
                     error
                 });
@@ -458,7 +463,7 @@ impl DaedalusApp {
                     _ => None,
                 };
                 if let Some(notice) = notice {
-                    panel.notice = Some(notice.into());
+                    panel.notice = Some((notice.into(), false));
                 }
             }
             if matches!(active, Some(Request::Join { .. })) && panel.plans_supported {
@@ -703,11 +708,17 @@ impl DaedalusApp {
                 {
                     return;
                 }
+                panel.notice = None;
                 if panel.plans_supported {
                     panel.plans.refresh_at = Some(Instant::now());
+                    panel.plans.checking = !panel.supported
+                        || panel.plans.view.is_some()
+                        || panel
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.kind.is_plan());
                 }
                 if panel.supported {
-                    panel.notice = None;
                     match &panel.active_request {
                         Some(Request::Board) => panel.checking = true,
                         Some(_) => panel.refresh_queued = true,

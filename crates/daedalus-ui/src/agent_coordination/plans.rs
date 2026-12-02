@@ -56,6 +56,7 @@ impl DaedalusApp {
         });
         panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
         if write {
+            panel.plans.checking = false;
             panel.plans.error = None;
             panel.plans.write_error = false;
         }
@@ -65,10 +66,14 @@ impl DaedalusApp {
             request,
             scope,
         }) {
-            let plans = &mut self.state.agent_board.plans;
-            plans.pending = None;
-            plans.error = Some("The agent plan request could not be sent.".into());
-            plans.write_error = write;
+            let panel = &mut self.state.agent_board;
+            let error = "The agent plan request could not be sent.";
+            panel.plans.pending = None;
+            if std::mem::take(&mut panel.plans.checking) {
+                panel.notice = Some((format!("Could not refresh goal plans. {error}"), true));
+            }
+            panel.plans.error = Some(error.into());
+            panel.plans.write_error = write;
         } else if let Some(editor) = self
             .state
             .agent_board
@@ -104,8 +109,12 @@ impl DaedalusApp {
             .take()
             .expect("validated pending plan action");
         panel.plans.refresh_at = Some(Instant::now() + Duration::from_secs(2));
+        let checked = std::mem::take(&mut panel.plans.checking);
         match result {
             Ok(board) => {
+                if checked && !panel.supported {
+                    panel.notice = Some(("Board refreshed.".into(), false));
+                }
                 let mut closed_editor = false;
                 if pending.write {
                     panel.plans.refresh_at = Some(Instant::now());
@@ -191,6 +200,9 @@ impl DaedalusApp {
                 panel.sync_attention_focus();
             }
             Err(error) => {
+                if checked {
+                    panel.notice = Some((format!("Could not refresh goal plans. {error}"), true));
+                }
                 panel.plans.error = Some(error);
                 panel.plans.write_error = pending.write;
                 if pending.write {
@@ -486,21 +498,21 @@ impl DaedalusApp {
                     && let Some(plan) = plans::created_goal(&panel.plans, id)
                 {
                     let brief = plans::lead_brief(workspace, plan);
-                    match self.write_clipboard_text(brief) {
-                        Ok(()) => self.show_toast("Lead brief copied.", false),
-                        Err(error) => self.show_toast(error, true),
-                    }
+                    self.copy_board_text(brief, "Lead brief copied.");
                 }
             }
             PlanAction::CopyLeadCommand => {
                 if let Some(workspace) = self.state.active_workspace_id {
-                    match self.write_clipboard_text(plans::lead_command(workspace)) {
-                        Ok(()) => self.show_toast("Lead command copied.", false),
-                        Err(error) => self.show_toast(error, true),
-                    }
+                    self.copy_board_text(plans::lead_command(workspace), "Lead command copied.");
                 }
             }
         }
+    }
+    fn copy_board_text(&mut self, text: String, success: &str) {
+        self.state.agent_board.notice = Some(match self.write_clipboard_text(text) {
+            Ok(()) => (success.into(), false),
+            Err(error) => (error, true),
+        });
     }
 }
 

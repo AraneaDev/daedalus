@@ -97,7 +97,11 @@ impl TextRenderer {
             | Appearance::ActivityStatus { failed: false } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false)
             }
-            Appearance::ActivityStatus { failed: true } => {
+            Appearance::BoardFeedback { failed: false } => {
+                (BOARD_EXPLANATION_FONT_SIZE, theme.text_primary, false)
+            }
+            Appearance::ActivityStatus { failed: true }
+            | Appearance::BoardFeedback { failed: true } => {
                 (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
             }
             Appearance::DisabledRemove(_)
@@ -109,9 +113,7 @@ impl TextRenderer {
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
             }
-            Appearance::Muted | Appearance::Notice | Appearance::EditorFeedback => {
-                (12., theme.text_muted, false)
-            }
+            Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
             Appearance::Button if compact_navigation => (12., theme.text_primary, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
@@ -128,7 +130,8 @@ impl TextRenderer {
             Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
             Appearance::AttentionReason
             | Appearance::Explanation
-            | Appearance::ActivityStatus { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
+            | Appearance::ActivityStatus { .. }
+            | Appearance::BoardFeedback { .. } => BOARD_EXPLANATION_LINE_HEIGHT,
             _ => font * 1.35,
         };
         let padding = if compact_navigation {
@@ -290,7 +293,10 @@ impl TextRenderer {
             }
             None if matches!(
                 item.appearance,
-                Appearance::Context | Appearance::Explanation | Appearance::ActivityStatus { .. }
+                Appearance::Context
+                    | Appearance::Explanation
+                    | Appearance::ActivityStatus { .. }
+                    | Appearance::BoardFeedback { .. }
             ) =>
             {
                 let spec = ChromeLineSpec {
