@@ -5001,10 +5001,12 @@ test("Settings and Sharing keep full-size fields and actions on wide touch scree
   await targets(["#settings-workspace-name", "#settings-split-width"]);
   await settings.getByRole("button", { name: "Preferences", exact: true }).click();
   await targets(["#preference-theme", "#preference-agent"]);
+  await settings.getByRole("button", { name: "Templates", exact: true }).click();
+  await targets(['[data-file-picker="template-file"]']);
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await targets(["#open-settings-sharing"]);
   await settings.getByRole("button", { name: "Import / export", exact: true }).click();
-  await targets(["#sharing-target", "#sharing-file", "#sharing-preview", "#export-workspace", "#sharing-back"]);
+  await targets(["#sharing-target", "#sharing-file-picker", "#sharing-preview", "#export-workspace", "#sharing-back"]);
 });
 
 test("the widget Definition form aligns captions on wide screens and groups template controls", async (t) => {
@@ -5617,7 +5619,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   assert.deepEqual(calls.find(({ request }) => request.action === "sharing.repo_status").request,
     { action: "sharing.repo_status", workspace_id: fixture.workspace });
   const contents = 'version = 1\nname = "Imported project"\n';
-  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+  await sharing.locator("#sharing-file").setInputFiles({
     name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + contents),
   });
   await sharing.getByText("shared.toml", { exact: true }).waitFor();
@@ -5657,7 +5659,7 @@ test("sharing previews a browser file and requires a reviewed conflict resolutio
   await rail.getByRole("button", { name: "Custom widgets", exact: true }).click();
   await internalEntry.click();
   await panel.getByText("Select TOML file", { exact: true }).waitFor();
-  assert.equal(await sharing.getByLabel("Workspace TOML file").inputValue(), "");
+  assert.equal(await sharing.locator("#sharing-file").inputValue(), "");
 });
 
 test("a delayed Sharing preview cannot publish after leaving its settings section", async (t) => {
@@ -5708,7 +5710,7 @@ for (const conflict of [false, true]) {
     }, { times: 1 });
     await page.getByRole("button", { name: "Sharing", exact: true }).click();
     const sharing = page.getByRole("dialog", { name: "Workspace settings" });
-    await sharing.getByLabel("Workspace TOML file").setInputFiles({
+    await sharing.locator("#sharing-file").setInputFiles({
       name: "shared.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Imported project"\n'),
     });
     await sharing.getByRole("button", { name: "Preview import" }).click();
@@ -5744,25 +5746,30 @@ for (const template of [false, true]) {
     await page.getByRole("button", { name: template ? "Workspace settings" : "Sharing", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Workspace settings" });
     if (template) await dialog.getByRole("button", { name: "Templates", exact: true }).click();
-    const input = dialog.getByLabel(template ? "Template TOML file" : "Workspace TOML file");
-    const field = dialog.locator(".file-field:visible");
+    const input = dialog.locator(template ? "#template-file" : "#sharing-file");
+    const field = dialog.getByRole("button", {
+      name: template ? "Select TOML file for template import" : "Select TOML file for workspace import",
+    });
     const filename = field.locator("[data-file-name]");
+    const submit = dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" });
     const chrome = () => field.evaluate((control) => {
       const row = control.closest(".workspace-composer-field");
       const style = getComputedStyle(row ?? control);
       return row ? style.borderColor : style.outlineStyle;
     });
     const unfocused = await chrome();
-    await input.focus();
+    assert.equal(await input.isVisible(), false, "the native file input should not be rendered");
+    await submit.click();
+    await dialog.getByText(template ? "Choose a template file first." : "Choose a workspace TOML file.", { exact: true }).waitFor();
+    await field.focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await filename.textContent(), "Select TOML file");
-    assert(await input.evaluate((control) => control.matches(":focus-visible")));
+    assert(await field.evaluate((control) => control.matches(":focus-visible")));
     assert.notEqual(await chrome(), unfocused);
-    assert.equal(await input.evaluate((control) => getComputedStyle(control).opacity), "0");
     const [picker] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 10000 }),
-      input.press("Enter"),
+      field.press("Enter"),
     ]);
     await picker.setFiles(file);
     assert.equal(await filename.textContent(), "bad.toml");
@@ -5770,10 +5777,16 @@ for (const template of [false, true]) {
     assert.equal(await filename.textContent(), "Select TOML file");
     const [pointerPicker] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 10000 }),
-      input.click(),
+      (template ? field : dialog.getByText("Workspace TOML file", { exact: true })).click(),
     ]);
-    await pointerPicker.setFiles(file);
-    await dialog.getByRole("button", { name: template ? "Review template file" : "Preview import" }).click();
+    await pointerPicker.setFiles([]);
+    await field.evaluate((control) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array([0xff])], "dropped.toml", { type: "application/toml" }));
+      control.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+    });
+    assert.equal(await filename.textContent(), "dropped.toml");
+    await submit.click();
     await dialog.getByText("The selected file is not UTF-8.", { exact: true }).waitFor();
     assert(!calls.some(({ request }) => request.action === (template ? "widget.template.decode" : "sharing.preview_import")));
   });
@@ -12335,9 +12348,13 @@ test("template controls decode a local file, commit the reviewed definition and 
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Templates", exact: true }).click();
-  await settings.getByLabel("Template TOML file").setInputFiles({
+  await settings.locator("#template-file").setInputFiles({
     name: "widget.toml", mimeType: "application/toml", buffer: Buffer.from("\ufeff" + templateToml),
   });
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await settings.screenshot({ path: join(capture, "browser-template-file.png") });
+  }
   await settings.getByRole("button", { name: "Review template file" }).click();
   const editor = page.getByRole("dialog", { name: "New template" });
   assert.equal(await editor.getByLabel("Widget ID").inputValue(), "review-health");

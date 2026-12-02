@@ -379,7 +379,7 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
 
   await page.getByRole("button", { name: "Sharing", exact: true }).click();
   const sharing = page.getByRole("dialog", { name: "Workspace settings" });
-  await sharing.getByLabel("Workspace TOML file").setInputFiles({
+  await sharing.locator("#sharing-file").setInputFiles({
     name: "import.toml", mimeType: "application/toml", buffer: Buffer.from('version = 1\nname = "Browser import"\n'),
   });
   await sharing.getByRole("button", { name: "Preview import" }).click();

@@ -1970,21 +1970,34 @@ function swapDialog(from, to) {
   dialog.close();
   showDialog(to, origin);
 }
-for (const field of document.querySelectorAll(".file-field")) {
-  const input = field.querySelector('input[type="file"]');
-  const filename = field.querySelector("[data-file-name]");
+for (const picker of document.querySelectorAll("[data-file-picker]")) {
+  const input = byId(picker.dataset.filePicker);
+  const filename = picker.querySelector("[data-file-name]");
   const placeholder = filename.textContent;
   const syncFilename = () => {
     const name = input.files[0]?.name;
     filename.textContent = name ?? placeholder;
-    field.title = name ?? "";
+    picker.title = name ?? "";
+    if (name) picker.setAttribute("aria-describedby", filename.id);
+    else picker.removeAttribute("aria-describedby");
   };
-  input.addEventListener("change", syncFilename);
-  input.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    if (!event.repeat) input.click();
+  picker.addEventListener("click", () => input.click());
+  picker.addEventListener("dragover", (event) => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
   });
+  picker.addEventListener("drop", (event) => {
+    const file = event.dataTransfer.files[0];
+    if (!file) return;
+    event.preventDefault();
+    const selection = new DataTransfer();
+    selection.items.add(file);
+    input.files = selection.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  input.addEventListener("change", syncFilename);
   input.form?.addEventListener("reset", () => requestAnimationFrame(syncFilename));
   syncFilename();
 }

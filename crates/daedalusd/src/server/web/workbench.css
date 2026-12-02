@@ -1969,26 +1969,17 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .sharing-source-choices { display: flex; flex-wrap: wrap; column-gap: var(--space-4); }
 #sharing-form .checkbox { min-height: 32px; }
 .file-field {
-  position: relative; display: flex; align-items: center; min-width: 0; min-height: 36px;
-  padding-inline: var(--space-2); border: 1px solid var(--control-line);
-  border-radius: var(--radius); background: var(--panel);
+  min-width: 0; min-height: 36px; padding: 0 var(--space-2); text-align: start;
 }
-.file-field:hover { background: var(--tint); }
-.file-field:has(> input:focus-visible) { outline: 1px solid var(--focus); outline-offset: -1px; }
+.file-field:focus-visible { outline-offset: -1px; }
 .workspace-composer-field > .file-field {
-  padding-inline: var(--space-1); border: 0; background: transparent;
+  min-height: 34px; padding-inline: var(--space-1); border: 0; background: transparent;
 }
-.workspace-composer-field > .file-field:has(> input:focus-visible) { outline: none; }
+.workspace-composer-field > .file-field:focus-visible { outline: none; }
 .workspace-composer-field:has(> .file-field:hover) { background: var(--tint); }
-.file-field > .dialog-icon { min-width: 0; }
 .file-field [data-file-name] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.file-field > input[type="file"] {
-  position: absolute; inset: 0; inline-size: 100%; block-size: 100%; margin: 0; padding: 0;
-  opacity: 0; cursor: pointer;
-}
-.file-field > input::file-selector-button { inline-size: 100%; block-size: 100%; cursor: pointer; }
 @media (max-width: 780px), (pointer: coarse) {
-  .file-field { min-height: 44px; }
+  .file-field, .workspace-composer-field > .file-field { min-height: 44px; }
 }
 #settings-sharing .dialog-actions { margin-top: 0; gap: var(--space-1); }
 #settings-sharing .dialog-actions button { min-height: 36px; flex: 1 1 12rem; padding-block: 3px; }

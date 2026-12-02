@@ -687,11 +687,12 @@
               <label class="checkbox"><input name="sharing-source" type="radio" value="repo"> Repository configuration</label>
             </div>
             <div id="sharing-file-field" class="workspace-composer-field">
-              <label for="sharing-file">Workspace TOML file</label>
-              <div class="file-field">
-                <span class="dialog-icon" data-icon="folder" aria-hidden="true"><span data-file-name>Select TOML file</span></span>
-                <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain">
-              </div>
+              <label for="sharing-file-picker">Workspace TOML file</label>
+              <button id="sharing-file-picker" class="file-field dialog-icon" type="button" data-icon="folder"
+                      data-file-picker="sharing-file" aria-label="Select TOML file for workspace import">
+                <span id="sharing-file-name" data-file-name>Select TOML file</span>
+              </button>
+              <input id="sharing-file" type="file" accept=".toml,application/toml,text/plain" hidden>
             </div>
             <label class="checkbox" id="sharing-linked-label" hidden><input id="sharing-linked" type="checkbox"> Link to repository for updates</label>
           </fieldset>
@@ -781,11 +782,11 @@
       <section id="settings-templates" aria-label="Widget template library" hidden>
         <h3 class="dialog-icon" data-icon="copy">Widget templates</h3>
         <form id="template-import-form" data-agent-action="widget.template.decode">
-          <label for="template-file" class="sr-only">Template TOML file</label>
-          <div class="file-field">
-            <span class="dialog-icon" data-icon="folder" aria-hidden="true"><span data-file-name>Select TOML file</span></span>
-            <input id="template-file" type="file" accept=".toml,application/toml,text/plain" required>
-          </div>
+          <button class="file-field dialog-icon" type="button" data-icon="folder"
+                  data-file-picker="template-file" aria-label="Select TOML file for template import">
+            <span id="template-file-name" data-file-name>Select TOML file</span>
+          </button>
+          <input id="template-file" type="file" accept=".toml,application/toml,text/plain" hidden>
           <div class="template-management">
             <button id="new-template" type="button" data-agent-action="widget.template.update" class="dialog-icon" data-icon="add">New template</button>
             <button type="submit" class="dialog-icon" data-icon="folder">Review template file</button>
