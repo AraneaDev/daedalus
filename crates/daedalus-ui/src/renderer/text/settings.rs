@@ -1031,16 +1031,18 @@ impl TextRenderer {
             self.modal_icon_button(&label, rect, icon, scale, color);
         }
         for (control, rect, icon) in output_actions {
+            let header_close = control == Control::CloseSettings
+                || (control == Control::Cancel && output && !runner_output);
             let color = if !dialog.enabled(control) {
                 theme.text_muted
             } else if control.primary() {
                 theme.border_focused
-            } else if control == Control::CloseSettings && dialog.focus != control {
+            } else if header_close && dialog.focus != control {
                 theme.text_muted
             } else {
                 theme.text_primary
             };
-            if control == Control::CloseSettings {
+            if header_close {
                 self.modal_icon(icon, rect, 16. * scale, color);
             } else if control == Control::Cancel {
                 self.modal_icon(icon, rect, 14. * scale, color);

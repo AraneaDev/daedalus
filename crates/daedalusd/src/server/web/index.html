@@ -932,8 +932,9 @@
     </form>
   </dialog>
 
-  <dialog id="widget-result-dialog" class="tool-output-dialog" aria-labelledby="widget-result-heading">
+  <dialog id="widget-result-dialog" class="tool-output-dialog" aria-labelledby="widget-result-heading" aria-describedby="widget-action-status">
     <header><h2 id="widget-result-heading" class="dialog-icon" data-icon="output">Widget output</h2><button class="dialog-icon" data-icon="close" type="button" data-close aria-label="Close" title="Close"></button></header>
+    <div id="widget-action-status" hidden></div>
     <div id="widget-action-result" class="tool-output-content widget-action-output" role="region" aria-label="Output details" tabindex="0"></div>
   </dialog>
 

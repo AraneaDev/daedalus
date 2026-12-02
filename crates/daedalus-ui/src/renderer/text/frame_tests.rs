@@ -665,6 +665,42 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
     assert!(close.y >= layout.title.y && close.bottom() <= layout.title.bottom());
     assert_eq!(settings.label(Control::Cancel), "Close");
     assert_eq!(settings.focus, Control::Cancel);
+    let theme = Theme::dark();
+    let (quads, base) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &theme,
+        1000.,
+        700.,
+        1.,
+        frame.renderer.cell_size(),
+    );
+    let focus = [
+        close.x + (close.width - 10.) * 0.5,
+        close.y + close.height * 0.5 + 9.,
+        10.,
+        1.,
+    ];
+    let overlay = &quads[base as usize..];
+    let code_row = layout
+        .controls
+        .iter()
+        .find(|(control, _)| *control == Control::CustomDetail(1))
+        .unwrap()
+        .1;
+    assert!(overlay.iter().any(|quad| {
+        quad.color == theme.bg_pane.to_array()
+            && quad.rect[0] == code_row.x
+            && quad.rect[1] <= code_row.y
+            && quad.rect[2] == code_row.width
+            && quad.rect[3] >= 2. * code_row.height
+    }));
+    assert!(overlay.iter().any(|quad| quad.rect == focus));
+    assert!(
+        !overlay
+            .iter()
+            .any(|quad| { quad.rect == [close.x, close.y, close.width, close.height] })
+    );
     assert_eq!(layout.hint.height, 0.);
     let status = frame
         .renderer

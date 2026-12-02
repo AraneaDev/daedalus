@@ -290,18 +290,6 @@ impl OverlayQuads<'_> {
             if control == Control::CustomDetail(0) && layout.live_widget_preview.is_some() {
                 continue;
             }
-            if control == Control::CloseSettings {
-                if state.settings.focus == control {
-                    let underline = Rect::new(
-                        rect.x + (rect.width - 10. * unit) * 0.5,
-                        rect.y + rect.height * 0.5 + 9. * unit,
-                        10. * unit,
-                        unit,
-                    );
-                    quads.push(QuadInstance::new(underline, theme.text_primary));
-                }
-                continue;
-            }
             if let Some(checked) = state.settings.checkbox_checked(control) {
                 let square = modal_choice_box(rect, unit);
                 let (fill, edge) = if checked {
@@ -358,19 +346,19 @@ impl OverlayQuads<'_> {
             if output_row.is_some() || matches!(control, Control::PresetLaunchFailure(_)) {
                 continue;
             }
-            if control == Control::Cancel
-                && state.settings.is_standalone_output()
-                && !state.settings.is_runner_output()
+            if control == Control::CloseSettings
+                || (control == Control::Cancel
+                    && state.settings.is_standalone_output()
+                    && !state.settings.is_runner_output())
             {
                 if state.settings.focus == control {
-                    push_control(
-                        quads,
-                        rect,
-                        theme.bg_header,
-                        theme.text_muted,
-                        border_w,
-                        4. * unit,
+                    let underline = Rect::new(
+                        rect.x + (rect.width - 10. * unit) * 0.5,
+                        rect.y + rect.height * 0.5 + 9. * unit,
+                        10. * unit,
+                        unit,
                     );
+                    quads.push(QuadInstance::new(underline, theme.text_primary));
                 }
                 continue;
             }

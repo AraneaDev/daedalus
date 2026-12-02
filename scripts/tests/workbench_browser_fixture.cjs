@@ -8798,7 +8798,9 @@ test("pinned widget errors and a successful retry use notices while retaining fo
 });
 
 test("template instantiation keeps the reference and separates displayed and other widget actions", async (t) => {
-  const { page, calls, state } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  const { page, calls, state } = await start(t, userWorkspace, undefined, {
+    deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
   state.library.templates = [{
     id: "health", name: "Team health", definition: {
       sources: [], rules: [],
@@ -8869,7 +8871,8 @@ test("template instantiation keeps the reference and separates displayed and oth
   const action = pinned.getByRole("button", { name: "Show result" });
   const originalAction = await action.elementHandle();
   await action.click();
-  await result.getByText(/Action performed/).waitFor();
+  const resultStatus = result.getByText("OK · Action performed", { exact: true });
+  await resultStatus.waitFor();
   await result.getByRole("heading", { name: "Output", exact: true }).waitFor();
   const console = result.locator("pre[aria-labelledby]");
   assert.equal(await result.getByRole("heading", { name: "Widget output", exact: true }).getAttribute("data-icon"), "output");
@@ -8895,8 +8898,24 @@ test("template instantiation keeps the reference and separates displayed and oth
   }
   await page.setViewportSize({ width: 320, height: 190 });
   const outputBody = result.locator(".tool-output-content");
+  await closeOutput.press("Home");
+  assert(await closeOutput.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    const underline = getComputedStyle(node, "::after");
+    return Math.min(rect.width, rect.height) >= 44 && node.matches(":focus-visible") &&
+      underline.width === "10px" && style.outlineStyle === "none" && style.borderTopWidth === "0px";
+  }));
+  const [statusBefore, outputBounds, closeBefore] = await Promise.all([
+    resultStatus.boundingBox(), outputBody.boundingBox(), closeOutput.boundingBox(),
+  ]);
+  assert(statusBefore.y + statusBefore.height <= outputBounds.y, "status belongs above the scrolling output");
+  assert(outputBounds.height >= 44, "the short dialog should still show at least two lines of output");
+  assert(await outputBody.evaluate((body) => body.offsetWidth > body.clientWidth));
   await closeOutput.press("End");
   assert(await outputBody.evaluate((body) => body.scrollHeight - body.clientHeight - body.scrollTop < 1));
+  assert.deepEqual(await resultStatus.boundingBox(), statusBefore);
+  assert.deepEqual(await closeOutput.boundingBox(), closeBefore);
   await closeOutput.press("Home");
   assert.equal(await outputBody.evaluate((body) => body.scrollTop), 0);
   await closeOutput.press("PageDown");
@@ -8908,6 +8927,13 @@ test("template instantiation keeps the reference and separates displayed and oth
     return active?.matches("#pinned-widgets button[data-focus-key='visible']") &&
       active.textContent.includes("Show result");
   });
+  await page.route("**/api/v2/actions/widget.activate", (route) => route.fulfill({ json: {
+    result: rpc("WidgetAction", { OpenUrl: "https://example.test/report" }), cursor: fixture.cursor,
+  } }), { times: 1 });
+  await action.press("Enter");
+  await result.getByRole("link", { name: "Open https://example.test/report" }).waitFor();
+  assert.equal(await resultStatus.count(), 0, "a link action must not inherit the previous result status");
+  await closeOutput.press("Enter");
   const { widget } = calls.find(({ request }) => request.action === "widget.create").request;
   assert.equal(widget.template, "health");
   const direct = calls.find(({ request }) => request.action === "widget.invoke").request;

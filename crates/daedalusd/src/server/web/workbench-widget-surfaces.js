@@ -9,6 +9,8 @@ function createWidgetSurfaces({
   const cargoShortcuts = byId("cargo-shortcuts");
   const pendingCargo = new Set();
   const outputDialog = byId("widget-result-dialog");
+  const outputStatus = byId("widget-action-status");
+  const outputBody = byId("widget-action-result");
   const settingsOutput = byId("widget-settings-action-output");
   const settingsResultStatus = byId("widget-settings-output-status");
   const settingsResultBody = byId("widget-settings-output-body");
@@ -448,9 +450,8 @@ function createWidgetSurfaces({
     return metric;
   }
 
-  function renderWidgetActionOutput(result, showSummary = true) {
+  function renderWidgetActionDetails(result) {
     const output = document.createDocumentFragment();
-    if (showSummary) output.append(renderWidgetResult(result, "light_and_text", false));
     let metadata;
     for (const [index, [label, value]] of (result.details ?? []).entries()) {
       if (value.includes("\n")) {
@@ -513,7 +514,7 @@ function createWidgetSurfaces({
         const output = result.Output;
         settingsOutputOwner = stillEditing;
         settingsResultStatus.replaceChildren(renderWidgetStatus(widgetStatusText(output), output.level));
-        settingsResultBody.replaceChildren(renderWidgetActionOutput(output, false));
+        settingsResultBody.replaceChildren(renderWidgetActionDetails(output));
         settingsOutput.hidden = !output.details?.length;
         return;
       }
@@ -523,7 +524,6 @@ function createWidgetSurfaces({
         if (output.level === "error") notice.dataset.widgetActionError = noticeKey();
         return;
       }
-      const body = byId("widget-action-result");
       if (result.OpenUrl) {
         const href = safeTerminalLink(result.OpenUrl);
         if (!href) throw new Error("Open a supported HTTP or HTTPS address.");
@@ -531,10 +531,17 @@ function createWidgetSurfaces({
         link.href = href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        body.replaceChildren(link);
-      } else if (result.Output) body.replaceChildren(renderWidgetActionOutput(result.Output));
-      else throw new Error("The widget did not return output.");
-      body.scrollTop = 0;
+        outputBody.replaceChildren(link);
+        outputStatus.replaceChildren();
+        outputStatus.hidden = true;
+      } else if (result.Output) {
+        const output = result.Output;
+        outputStatus.replaceChildren(renderWidgetResult(output, "light_and_text", false));
+        outputStatus.hidden = false;
+        outputStatus.scrollTop = 0;
+        outputBody.replaceChildren(renderWidgetActionDetails(output));
+      } else throw new Error("The widget did not return output.");
+      outputBody.scrollTop = 0;
       if (view) swapDialog("settings", "widget-result-dialog");
       else {
         pinnedOutputOrigin = origin;

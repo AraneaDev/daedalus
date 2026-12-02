@@ -64,8 +64,9 @@ move through a widget report, including wrapped lines in long readings. **Home**
 and **End** jump to the first and last readings. **Refresh** keeps the recorded
 result visible until the refresh finishes.
 An action on the bottom bar shows a short status notice or opens **Widget output** for a
-detailed result, such as a Git patch. Scroll through longer output. In **Custom widgets**,
-action results appear in the widget details.
+detailed result, such as a Git patch. Long lines wrap, and the result status stays
+visible as you scroll. Press **Home** or **End** to jump to the beginning or end of
+the output. In **Custom widgets**, action results appear in the widget details.
 
 Under **Appearance**, choose a **Badge**, a **Button**, or an **LED** with
 a status light and label. The LED uses the widget's current status and theme colors.
