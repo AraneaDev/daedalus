@@ -292,7 +292,7 @@ impl TextRenderer {
             Some(Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Forward, true);
             }
-            Some(Action::Plan(PlanAction::NewGoal)) => {
+            Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
                 self.board_editor_label(spec, WorkbenchIcon::Add, true);
             }
             Some(Action::Inbox(_)) => {
@@ -969,6 +969,12 @@ mod tests {
                 Action::Plan(PlanAction::NewGoal),
                 Appearance::Primary,
             ),
+            (
+                172.,
+                "Register participant",
+                Action::Edit(EditorKind::Join(daedalus_proto::PaneId::new())),
+                Appearance::Button,
+            ),
         ] {
             renderer.board_label(
                 &Item {
@@ -993,7 +999,8 @@ mod tests {
             [
                 WorkbenchIcon::Refresh as u16,
                 WorkbenchIcon::Forward as u16,
-                WorkbenchIcon::Add as u16
+                WorkbenchIcon::Add as u16,
+                WorkbenchIcon::Add as u16,
             ]
         );
         let labels: Vec<_> = renderer
@@ -1001,7 +1008,7 @@ mod tests {
             .iter()
             .map(|item| item.buffer.layout_runs().next().unwrap().text)
             .collect();
-        assert_eq!(labels, ["Propose task", "New goal"]);
+        assert_eq!(labels, ["Propose task", "New goal", "Register participant"]);
     }
 
     #[test]

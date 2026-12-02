@@ -396,10 +396,12 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   const control = (name, parent = board) => parent.getByRole("button", { name, exact: true });
   const readBoard = async () => (await read("agent.board", { workspace_id: workspace })).AgentBus;
   await control("Participants").click();
+  const registration = board.getByRole("region", { name: "Register participant", exact: true });
   for (const [name, pane] of [["browser-lead", lead], ["browser-worker", worker]]) {
-    await board.getByLabel("Agent terminal").selectOption(pane);
-    await board.getByLabel("Participant name").fill(name);
-    await control("Register participant").click();
+    await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
+    assert.equal(await registration.getByLabel("Agent terminal").inputValue(), pane);
+    await registration.getByLabel("Participant name").fill(name);
+    await control("Register participant", registration).click();
     await board.getByRole("heading", { name, exact: true }).waitFor();
   }
   await control("Make browser-lead orchestrator").click();

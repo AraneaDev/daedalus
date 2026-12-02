@@ -2144,7 +2144,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
             _ => None,
         }
-        .map(|width| width.min(span / 2.));
+        .map(|width| width.min(span / 2.))
+        .or_else(|| {
+            matches!(
+                line.as_slice(),
+                [_, (_, _, Some(Action::Edit(EditorKind::Join(_))))]
+            )
+            .then(|| (172. * scale).min(span * 0.65))
+        });
         let refresh_column = match line.as_slice() {
             [(_, _, Some(Action::CheckBoard | Action::Request(Request::List)))] => {
                 refresh_span.min(span)

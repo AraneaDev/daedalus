@@ -74,13 +74,14 @@ function showAgentBoard(focus = true) {
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
   renderDispatchEntry(view);
-  for (const id of ["join-agent", "send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
+  for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
   byId("send-agent-message").hidden = true;
-  byId("agent-join-form").hidden = true;
+  byId("board-registration").hidden = true;
+  byId("board-registration-empty").hidden = true;
   byId("reload-board").removeAttribute("aria-disabled");
   byId("refresh-participants").removeAttribute("aria-disabled");
   participantsStatus("");
-  for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
+  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
     const list = byId(id);
     list.replaceChildren();
     delete list.dataset.signature;
@@ -91,10 +92,6 @@ function showAgentBoard(focus = true) {
   byId("timeline-status").textContent = "";
   byId("board-task-filter").parentElement.hidden = true;
   fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
-  resetAgentPicker("join-agent-pane");
-  fillSelect(byId("join-agent-pane"), []);
-  setValue("join-agent-name", "");
-  byId("join-agent-hint").textContent = "";
   byId("board-detail").hidden = true;
   byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = true;
@@ -295,6 +292,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
   const progress = action === "agent.cancel" ? "Canceling task…" : "";
   status("");
   if (progress) boardStatus(progress);
+  let dispatched = false;
   let confirmed = false;
   let checkedDispatchRejected = false;
   try {
@@ -309,6 +307,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (!isCurrentBoard(view) || (operation && view.operation !== operation)) return;
     let reply;
     try {
+      dispatched = true;
       reply = rpc(await execute(checkedDispatch ? "agent.dispatch_checked" : action, {
         workspace_id: view.workspace, ...values,
       }, { replayUnconfirmed: false }), planAction ? "AgentPlan" : "AgentBus");
@@ -360,6 +359,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (view.section === "inbox") void readInbox(view);
     if (view.section === "activity") void readTimeline(view);
   } catch (error) {
+    if (!dispatched && operation && view.operation !== operation) return;
     status(error.message, true);
     if (!confirmed && !view.requireCheck && isCurrentBoard(view)) {
       // Catch transitions made between preflight and the daemon applying the write.
@@ -767,15 +767,26 @@ function availableAgentPanes(view, workspace = activeWorkspace) {
   const bound = new Set(boardParticipants(view).map(({ pane }) => pane));
   return eligibleAgentPanes(workspace).filter(({ id }) => !bound.has(id));
 }
-function renderJoinPicker(view, workspace = activeWorkspace) {
-  const available = availableAgentPanes(view, workspace);
-  byId("join-agent").disabled = !updateAgentPicker("join-agent-pane", paneOptions(available));
-  byId("join-agent-hint").textContent = available.length ? "Choose an open Agent terminal." :
-    "Start an Agent terminal in the workspace to register another participant.";
+function registrationOptions(view, workspace = activeWorkspace) {
+  const available = new Set(availableAgentPanes(view, workspace).map(({ id }) => id));
+  return paneOptions(eligibleAgentPanes(workspace)).filter(([id]) => available.has(id));
 }
-on("join-agent-pane", "change", () => {
-  if (boardView && isCurrentBoard(boardView)) renderJoinPicker(boardView);
-});
+function renderRegistrationEntries(view, workspace) {
+  const list = byId("board-registration");
+  const entries = registrationOptions(view, workspace);
+  const fallback = view.section === "participants" ? byId("refresh-participants") : boardDestination(view);
+  stableList(list, JSON.stringify(entries), () => entries.map(([pane, name]) => {
+    const row = element("li");
+    const control = button("Register participant", () => openRegistration(view, pane), "agent.join", "add");
+    control.setAttribute("aria-label", "Register participant · " + name);
+    control.dataset.focusKey = pane;
+    control.classList.add("board-compact-action");
+    row.append(element("span", name), control);
+    return row;
+  }), "button", fallback);
+  list.hidden = entries.length === 0;
+  byId("board-registration-empty").hidden = entries.length > 0 || view.state.participants.length > 0;
+}
 function renderParticipantCards(view, { participants, orchestrator }) {
   const active = view.plans?.active;
   stableList(byId("board-agent-list"), JSON.stringify([
@@ -853,10 +864,9 @@ function renderParticipantCards(view, { participants, orchestrator }) {
 }
 function renderMembers(view) {
   const { participants } = view.state;
-  byId("agent-join-form").hidden = false;
   renderApprovalPolicy(view);
   renderParticipantCards(view, view.state);
-  renderJoinPicker(view);
+  renderRegistrationEntries(view);
   const compose = byId("send-agent-message");
   compose.disabled = !onlineMembers(view).length;
   compose.hidden = compose.disabled;
@@ -943,22 +953,46 @@ async function registrationFields(view, name, pane, updatePicker) {
   await requireAvailablePane(view, pane, updatePicker);
   return { name, pane };
 }
-on("agent-join-form", "submit", (event) => {
-  event.preventDefault();
-  const view = boardView;
-  const name = valueOf("join-agent-name").trim();
-  const pane = valueOf("join-agent-pane");
-  void writeBoard(view, "agent.join", () => registrationFields(view, name, pane, (workspace) => {
-    renderJoinPicker(view, workspace);
-    requireBoard(valueOf("join-agent-pane") === pane, "Choose an open, unbound Agent terminal.");
-  }), (_, selected) => {
-    if (selected && valueOf("join-agent-name").trim() === name) {
-      setValue("join-agent-name", "");
-      if (valueOf("join-agent-pane") === pane) resetAgentPicker("join-agent-pane");
-    }
-    return "Participant registered.";
+function openRegistration(view, pane) {
+  if (!isCurrentBoard(view) || view.operation || !view.state || view.section !== "participants") return;
+  const entries = registrationOptions(view);
+  if (!entries.some(([id]) => id === pane)) return;
+  let submitted;
+  const readDraft = () => ({
+    name: valueOf("join-agent-name").trim(), pane: valueOf("join-agent-pane"),
   });
-});
+  const sameDraft = ({ name, pane }) => name === valueOf("join-agent-name").trim() && pane === valueOf("join-agent-pane");
+  const refreshPicker = (workspace) => {
+    const confirm = byId("board-operation-submit");
+    const hadFocus = document.activeElement === confirm;
+    confirm.disabled = !updateAgentPicker("join-agent-pane", registrationOptions(view, workspace));
+    if (hadFocus && confirm.disabled) byId("join-agent-pane").focus();
+  };
+  openBoardOperation(view, "Register participant", "Register participant", "agent.join", (fields) => {
+    const name = textInput();
+    name.required = true;
+    name.maxLength = 64;
+    labeledInput(fields, "Participant name", "join-agent-name", name);
+    const picker = requiredSelect(fields, "join-agent-pane", "Agent terminal", entries, pane);
+    picker.addEventListener("change", () => refreshPicker());
+  }, async (_, draft) => {
+    requireBoard(draft.pane, "Choose an open, unbound Agent terminal.");
+    const operation = view.operation;
+    const values = await registrationFields(view, draft.name, draft.pane, (workspace) => {
+      if (view.operation !== operation) return;
+      renderRegistrationEntries(view, workspace);
+      refreshPicker(workspace);
+    });
+    requireBoard(view.operation !== operation || sameDraft(draft), "The registration draft changed. Review it and submit again.");
+    return values;
+  }, () => "Participant registered.", refreshPicker, {
+    registration: true,
+    capture: () => (submitted = readDraft()),
+    shouldClose: () => sameDraft(submitted),
+    returnFocus: () => byId("board-registration").querySelector('[data-focus-key="' + CSS.escape(pane) + '"]') ??
+      byId("refresh-participants"),
+  });
+}
 
 const boardOperationIcons = {
   "agent.dispatch": ["forward", "forward"],
@@ -981,18 +1015,20 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   const operation = byId("board-operation");
   const isGoalDraft = action === "agent.plan.apply" && Boolean(behavior.goalDraft);
   operation.toggleAttribute("data-goal-draft", isGoalDraft);
+  operation.toggleAttribute("data-registration", Boolean(behavior.registration));
   const back = byId("board-operation-back");
+  back.textContent = behavior.registration ? "Cancel" : "Back";
   const heading = byId("board-operation-heading");
   if (isGoalDraft) byId("board-operation-header").append(back);
   else byId("board-operation-submit").before(back);
   heading.textContent = title;
   const confirm = byId("board-operation-submit");
   confirm.textContent = label;
-  const [headingIcon, confirmIcon] = action === "agent.join" && behavior.goalDraft
+  const [headingIcon, confirmIcon] = action === "agent.join" && (behavior.goalDraft || behavior.registration)
     ? ["add", "add"] : boardOperationIcons[action] ?? [];
   setBoardOperationIcon(heading, headingIcon);
   setBoardOperationIcon(confirm, confirmIcon);
-  setBoardOperationIcon(back, headingIcon && "chevron-left");
+  setBoardOperationIcon(back, headingIcon && (behavior.registration ? "close" : "chevron-left"));
   confirm.disabled = false;
   confirm.dataset.agentAction = action;
   byId("board-operation-status").textContent = "";
@@ -1017,7 +1053,7 @@ function closeBoardOperation(view, focus = true) {
   renderResultDetails(view);
   if (focus && operation.attentionOrigin && !view.planOverview) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
-    const origin = operation.origin;
+    const origin = operation.returnFocus?.() ?? operation.origin;
     const fallback = view.planOverview ? byId("board-plan-overview") :
       view.resultDetail !== null ? byId("board-result-heading") : boardDestination(view);
     (origin?.isConnected && origin.getClientRects().length && !origin.disabled ? origin : fallback)?.focus();
@@ -1214,7 +1250,9 @@ on("board-operation-form", "submit", (event) => {
   event.preventDefault();
   const view = boardView;
   const operation = view?.operation;
-  if (operation) void writeBoard(view, operation.action, operation.submit, operation.success, operation);
+  if (!operation || view.writing) return;
+  const draft = operation.capture?.();
+  void writeBoard(view, operation.action, (checked) => operation.submit(checked, draft), operation.success, operation);
 });
 
 function appendEventPage(prior, page) {

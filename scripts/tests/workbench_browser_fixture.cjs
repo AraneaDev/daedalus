@@ -7401,20 +7401,61 @@ for (const refreshBeforeSubmit of [false, true]) {
   });
 }
 
+test("Agent Board registration is above the roster and opens a compact editor on phones", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state, calls } = await start(t, workspace);
+  state.board.participants = Array.from({ length: 14 }, (_, index) => ({
+    name: `reviewer-${String(index + 1).padStart(2, "0")}`, pane: `offline-${index}`, online: false,
+  }));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const participants = board.getByRole("region", { name: "Participants", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const entry = participants.getByRole("button", { name: "Register participant · Agent 2", exact: true });
+  const reviewer = participants.getByRole("heading", { name: "reviewer-01", exact: true });
+  await reviewer.waitFor();
+  assert.equal(await board.getByLabel("Participant name").count(), 0);
+  assert((await entry.boundingBox()).y < (await reviewer.boundingBox()).y);
+  assert((await entry.boundingBox()).height >= 44);
+  assert(await participants.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 480, height: 640 });
+    await page.screenshot({ path: join(capture, "browser-agent-board-registration-entries.png") });
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  await entry.press("Enter");
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
+  const confirm = await editor.getByRole("button", { name: "Register participant", exact: true }).boundingBox();
+  assert(confirm.y + confirm.height >= 608 && confirm.y + confirm.height <= 640);
+  await editor.getByLabel("Participant name").fill("review-worker");
+  if (capture) {
+    await page.setViewportSize({ width: 480, height: 640 });
+    await page.screenshot({ path: join(capture, "browser-agent-board-registration-editor.png") });
+  }
+  await editor.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+  assert(await entry.evaluate((node) => document.activeElement === node));
+  assert.equal(calls.filter(({ request }) => request.action === "agent.join").length, 0);
+});
+
 test("participant registration keeps an Agent unavailable after another participant binds it", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
-  const picker = board.getByLabel("Agent terminal");
-  const submit = board.getByRole("button", { name: "Register participant" });
-  await board.getByLabel("Participant name").fill("reviewed-worker");
-  await picker.selectOption(secondPane);
+  await board.getByRole("button", { name: "Register participant · Agent 2", exact: true }).click();
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  const picker = editor.getByLabel("Agent terminal");
+  const submit = editor.getByRole("button", { name: "Register participant", exact: true });
+  await editor.getByLabel("Participant name").fill("reviewed-worker");
+  assert.equal(await picker.inputValue(), secondPane);
   state.board.participants = [{ name: "other", pane: secondPane, online: true }];
-  await board.getByRole("button", { name: "Refresh board" }).click();
-  await board.getByRole("heading", { name: "other", exact: true }).waitFor();
-  assert(await submit.isDisabled());
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await page.waitForFunction(() => document.getElementById("board-operation-submit").disabled);
   assert.match(await picker.locator("option:checked").textContent(), /Agent 2 · unavailable/);
   // Exercise preflight even if a synthetic submission bypasses the required select.
   await submit.evaluate((control) => control.form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true })));
@@ -7425,6 +7466,42 @@ test("participant registration keeps an Agent unavailable after another particip
   await board.getByRole("heading", { name: "reviewed-worker", exact: true }).waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.action === "agent.join")
     .map(({ request }) => request.pane), [fixture.pane]);
+});
+
+test("Agent Board registration ignores a preflight error after Cancel opens a new editor", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, calls } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const entry = (pane) => board.locator(`#board-registration button[data-focus-key="${pane}"]`);
+  await entry(fixture.pane).click();
+  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  await editor.getByLabel("Participant name").fill("first-draft");
+  let release;
+  let verifying = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const route = "**/api/v2/actions/workspace.state";
+  await page.route(route, async (request) => {
+    verifying = true;
+    await held;
+    await request.fulfill({ status: 500, headers: { "x-fixture-held": "true" },
+      json: { error: { code: "io_error", message: "Old registration preflight failed." } } });
+  }, { times: 1 });
+  await editor.getByRole("button", { name: "Register participant", exact: true }).click();
+  await poll(() => verifying);
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await entry(secondPane).click();
+  await editor.getByLabel("Participant name").fill("second-draft");
+  const response = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
+  release();
+  await afterBrowserReply(page, await response);
+  await page.waitForFunction(() => !document.getElementById("agent-board").hasAttribute("aria-busy"));
+  assert.equal(await board.getByText("Old registration preflight failed.", { exact: true }).count(), 0);
+  assert.equal(await editor.getByLabel("Participant name").inputValue(), "second-draft");
+  assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
+  assert(!calls.some(({ request }) => request.action === "agent.join"));
 });
 
 test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
@@ -8897,14 +8974,14 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
-  await board.getByLabel("Participant name").fill("custom-lead");
-  await board.getByLabel("Agent terminal").selectOption(fixture.pane);
-  await board.getByRole("button", { name: "Register participant" }).click();
-  await board.getByRole("heading", { name: "custom-lead" }).waitFor();
-  await board.getByLabel("Participant name").fill("reviewer");
-  await board.getByLabel("Agent terminal").selectOption(secondPane);
-  await board.getByRole("button", { name: "Register participant" }).click();
-  await board.getByRole("heading", { name: "reviewer" }).waitFor();
+  const register = board.getByRole("region", { name: "Register participant", exact: true });
+  for (const [pane, name] of [[fixture.pane, "custom-lead"], [secondPane, "reviewer"]]) {
+    await board.locator(`#board-registration button[data-focus-key="${pane}"]`).click();
+    assert.equal(await register.getByLabel("Agent terminal").inputValue(), pane);
+    await register.getByLabel("Participant name").fill(name);
+    await register.getByRole("button", { name: "Register participant", exact: true }).click();
+    await board.getByRole("heading", { name, exact: true }).waitFor();
+  }
   await board.getByRole("button", { name: "Make custom-lead orchestrator" }).click();
   await board.getByText("Orchestrator selected.").waitFor();
   const approval = board.getByRole("group", { name: "Approval policy" });
@@ -10958,7 +11035,7 @@ test("Agent Board refreshes Participants independently when the board read fails
   await participants.getByText("Online · Orchestrator", { exact: true }).waitFor();
   assert(await boardFailure.isVisible());
   assert.equal(await participants.getByRole("group", { name: "Approval policy", exact: true }).count(), 0);
-  assert.equal(await participants.getByRole("button", { name: "Register participant", exact: true }).count(), 0);
+  assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
   assert(await refresh.evaluate((button) => button === document.activeElement));
   assert.deepEqual(actions("agent.list"), [
     { action: "agent.list", workspace_id: fixture.workspace },
@@ -10976,8 +11053,8 @@ test("Agent Board refreshes Participants independently when the board read fails
   state.agentBeforeRequest = undefined;
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
   await participants.getByRole("group", { name: "Approval policy", exact: true }).waitFor();
-  await participants.getByRole("button", { name: "Register participant", exact: true }).waitFor();
   await boardFailure.waitFor({ state: "hidden" });
+  assert.equal(await participants.getByRole("button", { name: /^Register participant/ }).count(), 0);
 });
 
 test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {

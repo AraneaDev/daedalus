@@ -2481,8 +2481,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board .board-task-card > button:is(:hover, [aria-current="true"]) {
   background: var(--board-active); color: var(--accent);
 }
-.board-panel, #agent-join-form { min-width: 0; background: var(--board-panel); }
-#agent-join-form { padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
+.board-panel { min-width: 0; background: var(--board-panel); }
 .board-panel { padding: 0 4px 8px 8px; border-inline-start: 1px solid var(--line); }
 #board-content > :is(#board-destinations, #board-detail, #board-result-detail) {
   max-block-size: min(72dvh, max(180px, calc(100dvh - 9rem)));
@@ -2517,8 +2516,8 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 #board-detail-content button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 #board-detail-content button[data-agent-action="agent.approve"] { text-align: start; }
-#agent-board :is(#board-operation-heading.dialog-icon, #agent-join-form > h2) { font-size: 16px; }
-#agent-board :is(.board-operation-footer .dialog-icon, #join-agent) { justify-content: center; }
+#agent-board #board-operation-heading.dialog-icon { font-size: 16px; }
+#agent-board .board-operation-footer .dialog-icon { justify-content: center; }
 #board-operation { padding-block-start: 4px; }
 #board-operation-form .board-operation-footer {
   position: sticky; inset-block-end: 0; z-index: 1;
@@ -2549,7 +2548,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #agent-board button:is(.approve-action, [data-agent-action="agent.approve"]):focus-visible:not(:hover) {
   color: var(--text);
 }
-#agent-join-form, #board-operation-fields { display: grid; gap: var(--space-2); }
+#board-operation-fields { display: grid; gap: var(--space-2); }
 #agent-board #board-operation-fields > select { min-height: 36px; border-color: var(--control-line); }
 #board-operation-fields > label { color: var(--muted); }
 #board-operation[data-goal-draft] #board-operation-header {
@@ -2634,16 +2633,36 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
     grid-column: 2; min-width: 0;
   }
 }
-.board-policy, #board-agent-list, .board-participant, #inbox-chooser {
+@media (max-width: 859px) {
+  #agent-board:has(#board-operation[data-registration]:not([hidden])) {
+    display: flex; flex-direction: column; min-block-size: 100dvh;
+  }
+  #board-content:has(> #board-operation[data-registration]:not([hidden])) {
+    flex: 1 0 auto; align-items: stretch;
+  }
+  #board-operation[data-registration]:not([hidden]), #board-operation[data-registration] #board-operation-form {
+    display: flex; flex-direction: column;
+  }
+  #board-operation[data-registration] #board-operation-form { flex: 1 0 auto; min-width: 0; }
+  #board-operation[data-registration] #board-operation-fields {
+    grid-template-columns: minmax(0, 35%) minmax(0, 1fr);
+    align-items: center; margin-block-end: var(--space-3);
+  }
+  #board-operation[data-registration] #board-operation-fields > :is(input, select) { min-width: 0; }
+  #board-operation[data-registration] .board-operation-footer { margin-block-start: auto; }
+}
+.board-policy, #board-agent-list, .board-participant, #inbox-chooser, #board-registration {
   display: grid; gap: var(--space-1);
 }
 .board-policy h2, .board-participant header, .board-thread-heading h2 { padding-inline: 9px; }
-.board-policy-choices, #inbox-chooser li, .board-thread-heading {
+.board-policy-choices, #inbox-chooser li, #board-registration li, .board-thread-heading {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
 }
 .board-policy-choices { grid-template-columns: repeat(2, minmax(0, 148px)); }
 #inbox-chooser li { grid-template-columns: minmax(0, 1fr) min(144px, 50%); }
-#inbox-chooser { row-gap: 3px; }
+#inbox-chooser, #board-registration { row-gap: 3px; }
+#board-registration li { grid-template-columns: minmax(0, 1fr) min(168px, 65%); }
+#board-registration button { justify-content: center; }
 .board-thread-heading { grid-template-columns: minmax(0, 1fr) min(128px, 50%); }
 .board-thread-heading h2 { overflow-wrap: anywhere; }
 #send-agent-message { inline-size: min(152px, 100%); }
@@ -2667,10 +2686,10 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-participant h3 { min-inline-size: 0; }
 @media (max-width: 520px), (pointer: coarse) {
-  #agent-board :is(.board-policy-choices, .board-participant .controls) button { min-height: 44px; }
+  #agent-board :is(.board-policy-choices, .board-participant .controls, #board-registration) button { min-height: 44px; }
 }
-#inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
-#inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
+#board-registration, #inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
+#board-registration li > span, #inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
   padding-inline: 9px; overflow-wrap: anywhere;
 }
 #inbox-list li, #inbox-tasks li { padding-block: var(--space-1); }
@@ -2680,7 +2699,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (max-width: 520px), (pointer: coarse) {
   #agent-board #send-agent-message { min-height: 44px; }
 }
-#agent-join-form { max-width: 32rem; }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
 @media (forced-colors: none) {
   #agent-board :is(input, textarea)::selection {

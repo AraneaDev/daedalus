@@ -3,9 +3,12 @@
 Open **Agent Board** from the toolbar or **Workspace settings** in either client. On desktop,
 **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) also opens it from a terminal. If there is no online
 orchestrator, choose **Go to Participants** to register an available Agent terminal or select an
-online orchestrator. In **Tasks**, review
-proposals, queued work, and active claims. In Participants, select a participant’s **Tasks** count
-to see their proposals and assignments. Choose **All participants** to clear the filter.
+online orchestrator. Available Agent terminals appear above the roster. Select **Register
+participant** beside a terminal and enter a name before confirming.
+
+In **Tasks**, review proposals, queued work, and active claims. In **Participants**, select a
+participant’s **Tasks** count to see their proposals and assignments. Choose **All participants**
+to clear the filter.
 Task creation appears while the orchestrator is online. Direct dispatch queues work for the
 recipient to claim.
 

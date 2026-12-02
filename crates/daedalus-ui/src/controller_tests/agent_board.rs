@@ -1546,6 +1546,22 @@ fn empty_agent_board_guides_the_operator_to_participants() {
             .iter()
             .any(|item| item.label == "Go to Participants")
     );
+    let compact = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 320., 640.),
+        1.,
+    );
+    let registration = compact
+        .items
+        .iter()
+        .find(|item| {
+            item.action
+                == Some(Action::Edit(daedalus_ui::agent_board::EditorKind::Join(
+                    pane,
+                )))
+        })
+        .unwrap();
+    assert!(registration.rect.width >= 168. && registration.rect.right() <= 320.);
 
     w.app.activate_agent_board(Action::Tab(Tab::Tasks));
     w.app.focus_agent_board(Action::GoToParticipants);
