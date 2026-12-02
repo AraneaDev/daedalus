@@ -85,6 +85,7 @@ function showAgentBoard(focus = true) {
   byId("inbox-thread").hidden = true;
   byId("inbox-status").textContent = "";
   byId("timeline-status").textContent = "";
+  byId("board-task-filter").parentElement.hidden = true;
   fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
   resetAgentPicker("join-agent-pane");
   fillSelect(byId("join-agent-pane"), []);
@@ -137,6 +138,7 @@ function selectBoardSection(view, section, load = true) {
     if (control.dataset.boardSection === section) control.setAttribute("aria-current", "true");
     else control.removeAttribute("aria-current");
   }
+  renderBoardSetup(view);
   if (!load) return;
   if (section === "participants") {
     if (view.state) renderMembers(view);
@@ -347,6 +349,21 @@ function managedClaimBlocker(view, name) {
   return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
+function renderBoardSetup(view) {
+  const guidance = byId("board-guidance");
+  const hadFocus = guidance.contains(document.activeElement);
+  guidance.hidden = !view.state || view.section === "participants" || Boolean(orchestrator(view)?.online);
+  if (guidance.hidden) {
+    if (hadFocus) boardDestination(view).focus({ preventScroll: true });
+    return;
+  }
+  byId("board-guidance-text").textContent = onlineMembers(view).length
+    ? "Select an online orchestrator in Participants."
+    : availableAgentPanes(view).length ? "Register an open Agent terminal in Participants."
+    : view.state.participants.length ? "Reconnect a participant or open an Agent terminal."
+    : "Open an Agent terminal, then register it in Participants.";
+}
+
 function renderBoard(view) {
   const state = view.state;
   const lead = orchestrator(view);
@@ -358,13 +375,14 @@ function renderBoard(view) {
     ? "Orchestrator · " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
     : "No orchestrator selected";
   byId("board-approval").textContent = state.mode === "auto_start" ? "Direct dispatch" : "Require approval";
-  byId("board-guidance").hidden = Boolean(lead?.online);
-  byId("board-guidance-text").textContent = state.participants.some(({ online }) => online)
-    ? "Select an online orchestrator in Participants."
-    : "Register an open Agent terminal in Participants.";
+  renderBoardSetup(view);
 
-  fillSelect(byId("board-task-filter"), [["", "All participants"], ...participantOptions(state.participants)], view.filter);
-  view.filter = valueOf("board-task-filter");
+  const filter = byId("board-task-filter");
+  const hadFilterFocus = document.activeElement === filter;
+  filter.parentElement.hidden = state.participants.length === 0;
+  fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
+  view.filter = filter.value;
+  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
   renderAttention(view);
   renderTasks(view);
   renderMembers(view);
@@ -531,7 +549,7 @@ function renderTasks(view) {
       group.append(card);
     }
     return group;
-  }), "button", byId("board-task-filter"));
+  }), "button", view.state.participants.length ? byId("board-task-filter") : boardDestination(view));
   const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
     (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
     .map((name) => [name, managedClaimBlocker(view, name)]);

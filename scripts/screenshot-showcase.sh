@@ -721,7 +721,8 @@ xdotool key ctrl+shift+g
 settings_control "Switch workspace" activate
 settings_control "Release workspace" activate
 settings_control "Switch workspace" focused
-settings_control "Choose an orchestrator in Participants"
+settings_control "No orchestrator selected"
+settings_control "Go to Participants"
 capture agent-board-workspace 1440x900+0+0
 
 install -m644 "$scratch/"*.png "$out/"

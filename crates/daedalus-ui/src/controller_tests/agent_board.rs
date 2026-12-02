@@ -1313,6 +1313,67 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
 }
 
 #[test]
+fn empty_agent_board_guides_the_operator_to_participants() {
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Setup guidance");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+
+    let rendered = rendered_board(&w);
+    assert!(
+        rendered
+            .items
+            .iter()
+            .any(|item| item.label == "Register an open Agent terminal in Participants.")
+    );
+    let setup = rendered
+        .items
+        .into_iter()
+        .find(|item| item.label == "Go to Participants")
+        .unwrap();
+    w.app.activate_agent_board(setup.action.unwrap());
+    assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Participants))
+    );
+    assert!(
+        !rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.label == "Go to Participants")
+    );
+
+    w.app.activate_agent_board(Action::Tab(Tab::Tasks));
+    w.app.focus_agent_board(Action::GoToParticipants);
+    w.app
+        .poll_agent_board(w.app.agent_board_deadline().unwrap());
+    let ticket = board_request(&mut w, id, Request::Board);
+    board_reply(
+        &mut w,
+        id,
+        ticket,
+        Ok(Board {
+            orchestrator: Some("builder".into()),
+            participants: vec![daedalus_proto::agent_bus::Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            }],
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
+    );
+}
+
+#[test]
 fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
     use daedalus_ui::agent_board::Tab;
     use daedalus_ui::view_preferences::WorkspaceViewPreferences;

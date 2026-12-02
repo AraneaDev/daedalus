@@ -642,6 +642,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
 .dialog-icon[data-icon="branch"] { --dialog-icon: url("/workbench-icons/branch.svg"); }
 .dialog-icon[data-icon="board"] { --dialog-icon: url("/workbench-icons/board.svg"); }
 .dialog-icon[data-icon="tasks"] { --dialog-icon: url("/workbench-icons/tasks.svg"); }
+.dialog-icon[data-icon="participants"] { --dialog-icon: url("/workbench-icons/participants.svg"); }
 .dialog-icon[data-icon="split"] { --dialog-icon: url("/workbench-icons/split.svg"); }
 .dialog-icon[data-icon="focus"] { --dialog-icon: url("/workbench-icons/focus.svg"); }
 .dialog-icon[data-icon="sun"] { --dialog-icon: url("/workbench-icons/sun.svg"); }
@@ -2234,9 +2235,9 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board #reload-board { color: var(--muted); }
 #agent-board #reload-board:hover:not([aria-disabled="true"]) { color: var(--accent); }
 @media (max-width: 630px), (pointer: coarse) {
-  #agent-board #reload-board { min-height: 44px; }
+  #agent-board :is(#reload-board, #board-setup) { min-height: 44px; }
 }
-#board-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding-inline: 9px; }
+#board-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding-inline: 9px; color: var(--muted); }
 #board-sections {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   width: min(504px, 100%); gap: 4px; margin-block: 4px;

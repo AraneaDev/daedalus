@@ -38,6 +38,7 @@ pub enum Action {
     Toggle,
     WorkspacePicker,
     ChooseWorkspace(WorkspaceId),
+    GoToParticipants,
     Tab(Tab),
     Focus(PaneId),
     Lead(String),
@@ -1642,6 +1643,10 @@ fn attention_title_height(title: &str, width: f32, scale: f32) -> f32 {
     (lines as f32 * BOARD_CONTEXT_LINE_HEIGHT * scale).ceil()
 }
 
+fn setup_button_width(width: f32, scale: f32) -> f32 {
+    (168. * scale).min(width / 2.)
+}
+
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
     match line {
         [
@@ -1657,6 +1662,16 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
                 wrapped_label_lines(reason, text, scale, Appearance::AttentionReason).min(2);
             (13. + lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT) * scale
                 + attention_title_height(title, text, scale)
+        }
+        [
+            (text, Appearance::Explanation, None),
+            (_, _, Some(Action::GoToParticipants)),
+        ] => {
+            let available = width
+                - setup_button_width(width, scale)
+                - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+            let lines = wrapped_label_lines(text, available, scale, Appearance::Explanation);
+            standard.max((lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT + 8.) * scale)
         }
         [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
         [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
@@ -1954,6 +1969,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             navigation && bounds.width <= COMPACT_NAVIGATION_WIDTH * scale;
         let extra = if more_participants_space { 0.3 } else { 0. };
         let trailing_width = match line.as_slice() {
+            [_, (_, _, Some(Action::GoToParticipants))] => Some(setup_button_width(span, scale)),
             [_, (_, _, Some(Action::CloseDetails))] => Some(112. * scale),
             [
                 (_, Appearance::Title, None),
@@ -2156,7 +2172,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let lead_name = snapshot.orchestrator.as_deref();
         let lead_online = lead_name.is_some_and(|name| online(snapshot, name));
         let lead = lead_name.map_or_else(
-            || "Choose an orchestrator in Participants".into(),
+            || "No orchestrator selected".into(),
             |name| {
                 format!(
                     "Orchestrator · {name} · {}",
@@ -2204,6 +2220,25 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             )
         })
         .collect();
+        let mut guidance = (!lead_online
+            && panel.tab != Tab::Participants
+            && panel.editor.is_none()
+            && panel.details.is_none())
+        .then(|| {
+            let text = if snapshot.participants.iter().any(|member| member.online) {
+                "Select an online orchestrator in Participants."
+            } else if eligible_panes(state, snapshot, None).next().is_some() {
+                "Register an open Agent terminal in Participants."
+            } else if snapshot.participants.is_empty() {
+                "Open an Agent terminal, then register it in Participants."
+            } else {
+                "Reconnect a participant or open an Agent terminal."
+            };
+            vec![
+                label(text, Appearance::Explanation),
+                button("Go to Participants", Action::GoToParticipants),
+            ]
+        });
         let actions = status.split_off(2);
         let narrow_context = bounds.width <= 630. * scale;
         let actions_span = 134. * scale * actions.len() as f32;
@@ -2247,6 +2282,21 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 );
             }
             top += 1;
+            if let Some(line) = guidance.as_ref() {
+                let span = w.min(540. * scale);
+                let height = board_body_row_height(line, row_height, scale, span);
+                let needed = (height / row_height).ceil() as usize;
+                if capacity.saturating_sub(top) >= needed + 3 {
+                    push(
+                        guidance.take().unwrap(),
+                        row_y(top) + context_extra,
+                        height,
+                        x,
+                        span,
+                    );
+                    top += needed;
+                }
+            }
             push(navigation, row_y(top) + context_extra, row_height, x, w);
             top += 1;
         } else if board_editor.is_none() && panel.details.is_none() {
@@ -2255,6 +2305,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             if !actions.is_empty() {
                 rows.push(actions);
             }
+        }
+        if let Some(line) = guidance {
+            rows.push(line);
         }
         if let Some(editor) = board_editor {
             let (mut body, actions) = editor_rows(editor, state, snapshot, width, w, scale);

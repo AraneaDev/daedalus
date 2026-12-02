@@ -200,7 +200,7 @@
           </div>
           <p id="board-guidance" hidden>
             <span id="board-guidance-text"></span>
-            <button id="board-setup" type="button">Go to Participants</button>
+            <button id="board-setup" class="dialog-icon" data-icon="participants" type="button">Go to Participants</button>
           </p>
         </header>
         <nav id="board-sections" class="controls" aria-label="Agent Board destinations">
@@ -218,7 +218,7 @@
                 <div id="board-attention-list" class="product-list"></div>
               </section>
               <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
-              <div class="board-task-filter">
+              <div class="board-task-filter" hidden>
                 <label for="board-task-filter">Participant filter</label>
                 <select id="board-task-filter"><option value="">All participants</option></select>
               </div>

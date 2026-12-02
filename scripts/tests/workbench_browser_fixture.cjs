@@ -9883,6 +9883,8 @@ test("Agent Board uses a dedicated centered shell and a responsive desktop inspe
 
 test("Agent Board opens Workspace plans and returns to the task list", async (t) => {
   const { page, state, calls } = await start(t, userWorkspace, undefined, { deviceScaleFactor: 1.5 });
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 320, height: 780 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
@@ -9935,8 +9937,6 @@ test("Agent Board opens Workspace plans and returns to the task list", async (t)
   assert(await filter.isVisible());
   assert(await board.getByRole("button", { name: "Plan history", exact: true }).isVisible());
 
-  state.board.orchestrator = "lead";
-  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
   state.board.tasks = [{
     id: "99999999-9999-4999-8999-999999999999", from: "lead", to: "lead",
     goal: "Review evidence", done_when: "Rollout is verified", artifacts: [], claimed: false,
@@ -10424,6 +10424,33 @@ test("Agent Board scopes late Inbox and mutation replies across participants and
   assert.equal(await recipient.getAttribute("aria-current"), "true");
 });
 
+test("Agent Board guides an empty workspace to Participants", async (t) => {
+  const { page, state } = await start(t);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
+  const filter = board.getByLabel("Participant filter", { exact: true });
+  assert.equal(await filter.isVisible(), false);
+  const setup = board.getByRole("button", { name: "Go to Participants", exact: true });
+  await setup.press("Enter");
+  const participants = board.getByRole("button", { name: "Participants", exact: true });
+  assert.equal(await participants.getAttribute("aria-current"), "true");
+  assert(await participants.evaluate((node) => node === document.activeElement));
+  assert.equal(await setup.isVisible(), false);
+
+  state.board.participants = [{ name: "builder", pane: fixture.pane, online: true }];
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByRole("heading", { name: "builder", exact: true }).waitFor();
+  await board.getByRole("button", { name: "Tasks", exact: true }).click();
+  await board.getByText("Select an online orchestrator in Participants.", { exact: true }).waitFor();
+  await filter.waitFor();
+  await setup.focus();
+  state.board.orchestrator = "builder";
+  await page.evaluate(() => refreshBoard(boardView, true));
+  assert.equal(await setup.isVisible(), false);
+  assert(await board.getByRole("button", { name: "Tasks", exact: true }).evaluate((node) => node === document.activeElement));
+});
+
 test("Agent Board can switch again while a workspace is still loading", async (t) => {
   const source = { ...userWorkspace, name: "Orbit" };
   const { page, calls, state } = await start(t, source, undefined, { deviceScaleFactor: 1.5 });
@@ -10431,7 +10458,10 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   const slow = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Staging workspace", panes: [] };
   const next = { ...userWorkspace, id: "88888888-8888-4888-8888-888888888888", name: "Release workspace", panes: [] };
   const runner = { ...source.panes[1], id: replacementPane, workspace_id: next.id, session_name: "Release runner" };
-  next.panes = [{ ...runner, id: spawnedPane, role: "service", session_name: "Release service" }, runner];
+  next.panes = [
+    { ...runner, id: installerPane, role: "agent", session_name: "Shell" },
+    { ...runner, id: spawnedPane, role: "service", session_name: "Release service" }, runner,
+  ];
   state.workspaces = [source, slow, next];
   await page.evaluate(({ workspace, pane }) => {
     localStorage.setItem("daedalus.browser.pane." + workspace, pane);
@@ -10469,6 +10499,7 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   assert(await selector.evaluate((node) => node === document.activeElement));
   await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
   await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
+  await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
   const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (captures) await page.screenshot({ path: join(captures, "browser-agent-board-workspace.png") });
   await board.getByRole("button", { name: "Back to terminals", exact: true }).click();

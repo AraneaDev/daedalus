@@ -362,6 +362,14 @@ impl DaedalusApp {
                 }) {
                     panel.filter = None;
                 }
+                if panel.focused == Some(Action::GoToParticipants)
+                    && board
+                        .orchestrator
+                        .as_deref()
+                        .is_some_and(|name| agent_board::online(&board, name))
+                {
+                    panel.focused = Some(Action::Tab(panel.tab));
+                }
                 if board.participants.is_empty() {
                     if matches!(panel.focused, Some(Action::TaskFilter | Action::Filter(_))) {
                         panel.focused = Some(Action::Tab(Tab::Tasks));
@@ -649,9 +657,12 @@ impl DaedalusApp {
                         .editor
                         .as_ref()
                         .is_some_and(|editor| editor.kind == EditorKind::NewGoal) => {}
-            Action::Tab(_) | Action::ParticipantTasks(_) => {
+            Action::Tab(_) | Action::GoToParticipants | Action::ParticipantTasks(_) => {
                 let (tab, focus) = match action {
                     Action::Tab(tab) => (tab, Action::Tab(tab)),
+                    Action::GoToParticipants if visible => {
+                        (Tab::Participants, Action::Tab(Tab::Participants))
+                    }
                     Action::ParticipantTasks(name)
                         if panel.tab == Tab::Participants
                             && panel.snapshot.as_ref().is_some_and(|board| {

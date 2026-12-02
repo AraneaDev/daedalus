@@ -222,6 +222,7 @@ impl TextRenderer {
             Some(Action::Tab(_)) if board_width <= 460. * s => self.push_chrome_button(spec),
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
             Some(Action::ParticipantTasks(_)) => self.board_tab_label(spec, Tab::Tasks, theme),
+            Some(Action::GoToParticipants) => self.board_tab_label(spec, Tab::Participants, theme),
             Some(Action::Lead(_)) => self.board_editor_label(spec, WorkbenchIcon::Check, true),
             Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
                 if item.label == "Workspace plans" =>
