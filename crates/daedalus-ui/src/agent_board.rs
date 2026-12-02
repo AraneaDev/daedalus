@@ -203,6 +203,7 @@ impl AgentBoard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appearance {
     Title,
+    EditorTitle,
     Muted,
     EditorFeedback,
     Section,
@@ -698,7 +699,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
     let mut rows = Vec::new();
     if board.participants.len() > 1 && board.participants.iter().any(|member| member.online) {
         rows.push(vec![button(
-            "Send message",
+            "Send a message",
             Action::Edit(EditorKind::Message),
         )]);
     }
@@ -899,15 +900,21 @@ fn editor_rows(
     board: &Board,
     width: usize,
 ) -> (Rows, Vec<Cell>) {
-    let mut rows = vec![vec![label(
-        if editor.kind == EditorKind::Dispatch {
-            submit_label(board.mode)
-        } else {
-            editor.kind.title()
-        },
-        Appearance::Title,
-    )]];
-    let cancel_label = if editor.goal_parent.is_some() || editor.kind == EditorKind::Dispatch {
+    let title = match editor.kind {
+        EditorKind::Dispatch => submit_label(board.mode),
+        EditorKind::Join(_) if editor.goal_parent.is_some() => "Add existing terminal",
+        _ => editor.kind.title(),
+    };
+    let mut rows = vec![vec![label(title, Appearance::EditorTitle)]];
+    let cancel_label = if editor.goal_parent.is_some()
+        || matches!(
+            editor.kind,
+            EditorKind::Dispatch
+                | EditorKind::Finish { .. }
+                | EditorKind::Message
+                | EditorKind::Reconnect(_)
+                | EditorKind::Rebind { .. }
+        ) {
         "Back"
     } else {
         "Cancel"
@@ -1025,10 +1032,12 @@ fn editor_rows(
         && !state.agent_board.needs_review
         && state.agent_board.pending.is_none()
     {
-        let label = if editor.kind == EditorKind::Dispatch {
-            submit_label(board.mode)
-        } else {
-            "Submit"
+        let label = match editor.kind {
+            EditorKind::Dispatch => submit_label(board.mode),
+            EditorKind::Finish { .. } => "Save task outcome",
+            EditorKind::Message => "Send message",
+            EditorKind::Join(_) | EditorKind::Rebind { .. } => editor.kind.title(),
+            _ => "Submit",
         };
         actions.push(control(label, Action::Submit, Appearance::Primary));
     }
@@ -1332,9 +1341,21 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         push(vec![previous, next], top + visible, x, w.min(280. * scale));
     }
     let editor_footer = editor_actions.map(|actions| {
-        let span = (160. * scale * actions.len() as f32).min(w);
+        let back_width = 88.;
+        let submit_width = 176.;
+        let desired = back_width + if actions.len() > 1 { submit_width } else { 0. };
+        let fit = scale.min(w / desired);
         let row = capacity - 1;
-        push(actions, row, x + w - span, span);
+        let mut left = x + w - desired * fit;
+        for cell in actions {
+            let span = if cell.2 == Some(Action::Submit) {
+                submit_width
+            } else {
+                back_width
+            } * fit;
+            push(vec![cell], row, left, span);
+            left += span;
+        }
         let y = bounds.y + pad + row as f32 * row_height - 1.5 * scale;
         Rect::new(
             x,

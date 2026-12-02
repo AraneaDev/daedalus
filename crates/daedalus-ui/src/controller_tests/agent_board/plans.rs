@@ -1252,7 +1252,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
     );
     click_label(&mut w, &add_reviewer);
     w.app.commit_text("reviewer".into());
-    click_label(&mut w, "Submit");
+    click_label(&mut w, "Register participant");
     let join = Request::Join {
         name: "reviewer".into(),
         pane: reviewer.id,
@@ -1273,7 +1273,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
     board_reply(&mut w, id, checked, Ok(board.clone()));
     click_label(&mut w, &add_reviewer);
     w.app.commit_text("reviewer".into());
-    click_label(&mut w, "Submit");
+    click_label(&mut w, "Register participant");
     let write = board_request(&w, id, join);
     board
         .participants
@@ -1288,7 +1288,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
 
     click_label(&mut w, "Add existing terminal");
     w.app.commit_text("observer".into());
-    click_label(&mut w, "Submit");
+    click_label(&mut w, "Register participant");
     let late = board_request(
         &w,
         id,
@@ -1330,7 +1330,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     w.app.commit_text("Document the rollout".into());
     click_label(&mut w, "Add existing terminal");
     w.app.commit_text("builder".into());
-    click_label(&mut w, "Submit");
+    click_label(&mut w, "Register participant");
     let first_join = board_request(
         &w,
         id,
@@ -1429,7 +1429,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     click_label(&mut w, "New goal");
     click_label(&mut w, "Add existing terminal");
     w.app.commit_text("retired".into());
-    click_label(&mut w, "Submit");
+    click_label(&mut w, "Register participant");
     let retired = board_request(
         &w,
         other_id,

@@ -2225,6 +2225,8 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 }
 #board-detail-content button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 #board-detail-content button[data-agent-action="agent.approve"] { text-align: start; }
+#agent-board :is(#board-operation-heading.dialog-icon, #agent-join-form > h2) { font-size: 16px; }
+#agent-board :is(.board-operation-footer .dialog-icon, #join-agent) { justify-content: center; }
 #board-operation { padding-block-start: 4px; }
 #board-operation-form .board-operation-footer {
   position: sticky; inset-block-end: 0; z-index: 1;

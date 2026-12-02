@@ -770,7 +770,7 @@ def exercise_agent_board(ui, cli):
     for name in ("lead", "worker"):
         ui.click_control("Register participant")
         edit("Participant name", name)
-        ui.click_control("Submit")
+        ui.click_control("Register participant")
         until(
             f"registered participant {name}",
             lambda name=name: any(
@@ -877,7 +877,7 @@ def exercise_agent_board(ui, cli):
         ui.click_control("Report result")
         edit("Result", result)
         ui.click_control(outcome)
-        ui.click_control("Submit")
+        ui.click_control("Save task outcome")
         until(
             f"reported outcome for {task['goal']}",
             lambda: (
@@ -891,7 +891,7 @@ def exercise_agent_board(ui, cli):
     ui.click_control("Participants")
     ui.click_control("Reconnect participant")
     ui.click_control("Agent", prefix=True)
-    ui.click_control("Submit")
+    ui.click_control("Reconnect participant")
     until(
         "offline participant reconnected to the replacement terminal",
         lambda: any(
@@ -919,11 +919,26 @@ def exercise_agent_board(ui, cli):
     ui.wait_control("Next")
 
     until("the pinned proposal action", lambda: ui.control_center("Propose task"))
+    artifacts_label = "Artifact references, one per line"
+
+    def follow_up_page():
+        # The final page replaces Next with the Artifacts field.
+        if ui.control_center(artifacts_label, button=False):
+            return ("artifacts", None)
+        center = ui.control_center("Next")
+        return ("next", center) if center else None
+
     for _ in range(12):
-        if ui.find("Artifact references, one per line"):
+        kind, center = until(
+            "artifact references or the next draft page", follow_up_page
+        )
+        if kind == "artifacts":
             break
-        ui.click_control("Next")
-    ui.wait_control("Artifact references, one per line")
+        ui.click(*center)
+    until(
+        "visible artifact references",
+        lambda: ui.control_center(artifacts_label, button=False),
+    )
     until(
         "the proposal action after scrolling",
         lambda: ui.control_center("Propose task"),
@@ -953,9 +968,9 @@ def exercise_agent_board(ui, cli):
     ui.wait_control("Task cancelled", prefix=True)
 
     ui.click_control("Inbox")
-    ui.click_control("Send message")
+    ui.click_control("Send a message")
     edit("Message", "check the release notes")
-    ui.click_control("Submit")
+    ui.click_control("Send message")
     ui.click_control("Open inbox", index=participants.index(worker))
     ui.wait_control(f"Inbox for {worker['name']}")
     ui.click_control("Refresh inbox")
@@ -979,7 +994,7 @@ def exercise_agent_board(ui, cli):
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
     edit("Participant name", "reviewer")
-    ui.click_control("Submit")
+    ui.click_control("Register participant")
     until(
         "goal draft registered the existing terminal",
         lambda: any(

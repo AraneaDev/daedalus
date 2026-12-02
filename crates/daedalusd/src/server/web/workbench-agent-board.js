@@ -735,14 +735,33 @@ on("agent-join-form", "submit", (event) => {
   });
 });
 
+const boardOperationIcons = {
+  "agent.dispatch": ["forward", "forward"],
+  "agent.finish": ["output", "save"],
+  "agent.join": ["refresh", "refresh"],
+  "agent.send": ["forward", "forward"],
+};
+
+function setBoardOperationIcon(control, icon) {
+  control.classList.toggle("dialog-icon", Boolean(icon));
+  if (icon) control.dataset.icon = icon;
+  else delete control.dataset.icon;
+}
+
 function openBoardOperation(view, title, label, action, build, submit, success, refreshOptions, behavior = {}) {
   const fields = byId("board-operation-fields");
   fields.replaceChildren();
   build(fields);
   view.operation = { action, submit, success, refreshOptions, origin: document.activeElement, ...behavior };
-  byId("board-operation-heading").textContent = title;
+  const heading = byId("board-operation-heading");
+  heading.textContent = title;
   const confirm = byId("board-operation-submit");
   confirm.textContent = label;
+  const [headingIcon, confirmIcon] = action === "agent.join" && behavior.goalDraft
+    ? ["add", "add"] : boardOperationIcons[action] ?? [];
+  setBoardOperationIcon(heading, headingIcon);
+  setBoardOperationIcon(confirm, confirmIcon);
+  setBoardOperationIcon(byId("board-operation-back"), headingIcon && "chevron-left");
   confirm.disabled = false;
   confirm.dataset.agentAction = action;
   byId("board-operation-status").textContent = "";

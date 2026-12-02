@@ -5263,6 +5263,14 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   const finish = board.getByRole("region", { name: "Report result", exact: true });
   await finish.getByText("Output is green", { exact: true }).waitFor();
   await finish.getByLabel("Result").fill("All green");
+  for (const [control, icon] of [
+    [finish.getByRole("heading", { name: "Report result" }), "output"],
+    [finish.getByRole("button", { name: "Back", exact: true }), "chevron-left"],
+    [finish.getByRole("button", { name: "Save task outcome" }), "save"],
+  ]) {
+    assert(await control.evaluate((node, target) =>
+      getComputedStyle(node, "::before").maskImage.includes(`/workbench-icons/${target}.svg`), icon));
+  }
   await finish.getByRole("button", { name: "Save task outcome" }).click();
   await board.getByText("Task finished.").waitFor();
   await board.getByRole("button", { name: "Activity", exact: true }).click();

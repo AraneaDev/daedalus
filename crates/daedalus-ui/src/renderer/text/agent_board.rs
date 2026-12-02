@@ -1,5 +1,5 @@
 use super::{AppState, ChromeLineSpec, TextRenderer, Theme, WorkspaceLayout};
-use crate::agent_board::{Action, Appearance, Editor, Field, Item, Tab};
+use crate::agent_board::{Action, Appearance, Editor, EditorKind, Field, Item, Tab};
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{QuadInstance, approval_style};
 use std::sync::LazyLock;
@@ -42,6 +42,17 @@ fn tab_icon(tab: Tab) -> &'static [[u8; 4]] {
     &TAB_ICONS[index]
 }
 
+fn editor_icons(kind: &EditorKind) -> Option<(WorkbenchIcon, WorkbenchIcon)> {
+    use WorkbenchIcon::{Add, Forward, Output, Refresh, Save};
+    match kind {
+        EditorKind::Dispatch | EditorKind::Message => Some((Forward, Forward)),
+        EditorKind::Finish { .. } => Some((Output, Save)),
+        EditorKind::Join(_) => Some((Add, Add)),
+        EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => Some((Refresh, Refresh)),
+        _ => None,
+    }
+}
+
 impl TextRenderer {
     pub(super) fn build_agent_board_items(
         &mut self,
@@ -63,6 +74,7 @@ impl TextRenderer {
         let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
         let (font, fg, bold) = match item.appearance {
             Appearance::Title => (18., theme.text_primary, false),
+            Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
             Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
@@ -86,6 +98,30 @@ impl TextRenderer {
             color: fg,
             bold,
         };
+        if let Some((heading, submit)) = state
+            .agent_board
+            .editor
+            .as_ref()
+            .and_then(|editor| editor_icons(&editor.kind))
+        {
+            let decoration = match item.action {
+                None if item.appearance == Appearance::EditorTitle => Some((heading, false)),
+                Some(Action::Submit) => Some((submit, true)),
+                Some(Action::CancelEdit) => {
+                    let icon = if item.label == "Cancel" {
+                        WorkbenchIcon::Close
+                    } else {
+                        WorkbenchIcon::ChevronLeft
+                    };
+                    Some((icon, true))
+                }
+                _ => None,
+            };
+            if let Some((icon, centered)) = decoration {
+                self.board_editor_label(spec, icon, centered);
+                return;
+            }
+        }
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
             Some(Action::RecipientPicker(_)) => {
@@ -134,6 +170,37 @@ impl TextRenderer {
             }
             Some(_) => self.push_chrome_button(spec),
         }
+    }
+
+    fn board_editor_label(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        icon: WorkbenchIcon,
+        centered: bool,
+    ) {
+        let Some(mut item) = self.build_chrome_item(spec, centered) else {
+            return;
+        };
+        let scale = self.scale_factor;
+        let size = 14. * scale;
+        let span = size + 7. * scale;
+        let text_width = item
+            .buffer
+            .layout_runs()
+            .next()
+            .map_or(0., |run| run.line_w);
+        if text_width > 0. && text_width + span <= spec.max_w && size <= spec.bounds.height {
+            let left = item.left - if centered { span / 2. } else { 0. };
+            self.workspace_glyph(
+                icon,
+                left,
+                spec.bounds.y + (spec.bounds.height - size) / 2.,
+                size,
+                spec.color,
+            );
+            item.left = left + span;
+        }
+        self.chrome_items.push(item);
     }
 
     fn board_field_text(
@@ -365,6 +432,71 @@ mod tests {
             );
             assert_eq!(goal.default_color, theme.text_primary.to_glyphon_color());
         }
+    }
+
+    #[test]
+    fn report_heading_and_footer_draw_shared_icons_when_the_labels_fit() {
+        use daedalus_proto::agent_bus::Board;
+
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            500,
+            300,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let mut state = AppState::new();
+        state.agent_board.editor = Some(Editor::new(
+            EditorKind::Finish {
+                name: "worker".into(),
+                task: uuid::Uuid::new_v4(),
+            },
+            &Board::default(),
+        ));
+        let mut label = |width, text: &str, action, appearance| {
+            renderer.board_label(
+                &Item {
+                    rect: Rect::new(8., 0., width, 29.),
+                    label: text.into(),
+                    appearance,
+                    action,
+                },
+                &state,
+                &theme,
+            );
+        };
+        label(160., "Report result", None, Appearance::EditorTitle);
+        label(160., "Back", Some(Action::CancelEdit), Appearance::Button);
+        label(
+            172.,
+            "Save task outcome",
+            Some(Action::Submit),
+            Appearance::Primary,
+        );
+        label(
+            50.,
+            "Save task outcome",
+            Some(Action::Submit),
+            Appearance::Primary,
+        );
+        assert_eq!(
+            renderer
+                .toolbar_glyphs
+                .iter()
+                .map(|glyph| glyph.id)
+                .collect::<Vec<_>>(),
+            [
+                WorkbenchIcon::Output as u16,
+                WorkbenchIcon::ChevronLeft as u16,
+                WorkbenchIcon::Save as u16
+            ]
+        );
+        assert_eq!(renderer.chrome_items.len(), 4);
     }
 
     #[test]

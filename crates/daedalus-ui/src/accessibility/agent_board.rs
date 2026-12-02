@@ -102,7 +102,10 @@ pub(super) fn append(
             let mut child = named(
                 if item.action.is_some() {
                     Role::Button
-                } else if matches!(item.appearance, Appearance::Title | Appearance::Section) {
+                } else if matches!(
+                    item.appearance,
+                    Appearance::Title | Appearance::EditorTitle | Appearance::Section
+                ) {
                     Role::Heading
                 } else {
                     Role::Label

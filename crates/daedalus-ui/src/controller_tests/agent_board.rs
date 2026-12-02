@@ -1813,8 +1813,15 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
             .unwrap()
             .rect
     };
+    assert!(
+        first.items.iter().any(|item| {
+            item.action == Some(Action::Submit) && item.label == "Save task outcome"
+        })
+    );
+    assert!(first.items.iter().any(|item| item.label == "Report result"));
     let submit = action_bounds(&first, Action::Submit);
     let cancel = action_bounds(&first, Action::CancelEdit);
+    assert!(cancel.width < submit.width && cancel.right() <= submit.x);
     let footer = first.editor_footer.unwrap();
     assert!(footer.y <= submit.y && footer.y <= cancel.y);
     assert!(footer.bottom() >= submit.bottom() && footer.bottom() <= bounds.bottom());
