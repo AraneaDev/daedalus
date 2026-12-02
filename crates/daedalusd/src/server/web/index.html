@@ -570,7 +570,7 @@
     </div>
     <div id="settings-content">
       <section id="settings-preferences" aria-label="Browser preferences" hidden>
-        <h3>Browser preferences</h3>
+        <h3 class="dialog-icon" data-icon="settings">Browser preferences</h3>
         <label for="preference-theme">Theme</label>
         <select id="preference-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
         <label for="preference-agent">Default agent for new workspaces</label>
@@ -584,7 +584,7 @@
       <section id="settings-shared" aria-label="Shared workspace settings" hidden>
         <form id="shared-settings-form" data-agent-action="settings.update">
           <section data-settings-draft="shared">
-            <h3>Workspace</h3>
+            <h3 class="dialog-icon" data-icon="folder">Workspace</h3>
             <label for="settings-workspace-name">Workspace name</label>
             <input id="settings-workspace-name" type="text" required>
             <label class="checkbox"><input id="settings-split-view" type="checkbox"> Split terminal view</label>
@@ -592,7 +592,7 @@
             <input id="settings-split-width" type="number" min="15" max="85" step="0.1" value="55" required>
           </section>
           <section id="pane-widget-settings" data-settings-draft="pane" hidden>
-            <h3>Pane widgets</h3>
+            <h3 class="dialog-icon" data-icon="split">Pane widgets</h3>
             <p class="pane-widget-guidance">Shortcuts appear in Cargo workspaces.</p>
             <div id="cargo-shortcut-settings" role="group" aria-label="Cargo shortcuts">
               <label class="checkbox"><input id="show-cargo-test" type="checkbox"> Show Cargo Test</label>
@@ -617,7 +617,7 @@
         </form>
       </section>
       <section id="settings-widgets" aria-label="Workspace widgets" hidden>
-        <h3>Custom widgets</h3>
+        <h3 class="dialog-icon" data-icon="board">Custom widgets</h3>
         <p id="widget-settings-action-progress" class="widget-action-progress dialog-icon" data-icon="activity" role="status"></p>
         <div class="controls">
           <button id="new-widget" type="button" class="dialog-icon" data-icon="add" data-agent-action="widget.create">New widget</button>
@@ -739,7 +739,7 @@
         </section>
       </section>
       <section id="settings-templates" aria-label="Widget template library" hidden>
-        <h3>Widget templates</h3>
+        <h3 class="dialog-icon" data-icon="copy">Widget templates</h3>
         <div class="controls">
           <button id="new-template" type="button" data-agent-action="widget.template.update" class="dialog-icon" data-icon="add">New template</button>
         </div>
@@ -778,7 +778,7 @@
       </nav>
       <div id="widget-editor-content">
         <section id="widget-editor-definition" data-widget-page="definition">
-          <h3>Definition</h3>
+          <h3 class="dialog-icon" data-icon="output">Definition</h3>
           <label class="workspace-composer-field"><span>Widget name</span><input id="widget-name" type="text" required autofocus></label>
           <label class="checkbox" id="widget-pinned-label"><input id="widget-pinned" type="checkbox"> Pin to workspace</label>
           <p id="widget-quick-source-note" hidden>Edit this widget's sources in Advanced.</p>
@@ -800,7 +800,7 @@
           </div>
         </section>
         <section id="widget-editor-appearance" data-widget-page="appearance" hidden>
-          <h3>Appearance</h3>
+          <h3 class="dialog-icon" data-icon="sun">Appearance</h3>
           <section aria-label="Appearance preview"><div id="widget-appearance-preview"></div></section>
           <div class="widget-appearance-options">
             <fieldset><legend>Style</legend>
@@ -831,12 +831,12 @@
           </div>
         </section>
         <section id="widget-editor-elements" data-widget-page="elements" hidden>
-          <h3>Elements</h3>
+          <h3 class="dialog-icon" data-icon="board">Elements</h3>
           <div id="widget-elements"></div>
           <button id="add-widget-element" type="button" class="dialog-icon" data-icon="add">Add element</button>
         </section>
         <section id="widget-editor-advanced" data-widget-page="advanced" hidden>
-          <h3>Advanced</h3>
+          <h3 class="dialog-icon" data-icon="settings">Advanced</h3>
           <label for="widget-id">Widget ID</label><input id="widget-id" type="text" required>
           <label for="widget-primary-action">Primary action ID</label><input id="widget-primary-action" type="text">
           <label for="widget-sources">Sources (JSON)</label><textarea id="widget-sources" rows="4" spellcheck="false" class="mono"></textarea>

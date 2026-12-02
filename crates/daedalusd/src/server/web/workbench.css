@@ -1020,8 +1020,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings, #widget-editor { max-width: min(940px, calc(100vw - 24px)); border-radius: 6px; }
 #settings[open] { min-height: min(470px, calc(100dvh - 24px)); }
 #settings-content { min-width: 0; }
-:is(#settings-content, #shared-settings-form, #widget-editor-content) > section > h3 { margin: 0 0 var(--space-2); font-size: 18px; font-weight: 400; }
-#settings :is(#settings-content, #shared-settings-form) > section > h3 { font-size: 14px; }
+:is(#settings-content, #shared-settings-form, #widget-editor-content) > section > h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 400; }
 .pane-widget-guidance { margin: 0 0 var(--space-1); color: var(--muted); font-size: 13px; }
 #cargo-shortcut-settings { display: flex; flex-wrap: wrap; column-gap: var(--space-4); }
 #cargo-shortcut-settings .checkbox { min-height: 36px; font-size: 13px; }

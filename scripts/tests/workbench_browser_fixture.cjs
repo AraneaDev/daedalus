@@ -4357,7 +4357,7 @@ test("widget refresh keeps focus on the same action when other widgets share its
   await poll(() => calls.some(({ request }) => request.action === "widget.activate" && request.widget === "checks-1"));
 });
 
-test("settings and widget editor navigation keep shared icons and visible names", async (t) => {
+test("settings and widget editor navigation and headings keep shared icons and visible names", async (t) => {
   const { page } = await start(t);
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const editor = page.getByRole("dialog", { name: "New widget" });
@@ -4368,15 +4368,26 @@ test("settings and widget editor navigation keep shared icons and visible names"
     Diagnostics: "activity", Preferences: "settings", Templates: "copy",
   };
   const widgetIcons = { Definition: "output", Appearance: "sun", Elements: "board", Advanced: "settings" };
-  const check = async (rail, icons) => {
+  const settingsHeadings = {
+    Diagnostics: "Diagnostics and activity", Preferences: "Browser preferences", Templates: "Widget templates",
+  };
+  const checkIcon = async (control, label, icon) => {
+    assert.equal(await control.innerText(), label);
+    assert(await control.evaluate((node, icon) => {
+      const glyph = getComputedStyle(node, "::before");
+      return glyph.maskImage.includes("/workbench-icons/" + icon + ".svg")
+        && glyph.height === "14px" && node.scrollWidth <= node.clientWidth + 1;
+    }, icon), `Missing or clipped icon for ${label}`);
+  };
+  const check = async (dialog, rail, icons, headings = {}) => {
     for (const [label, icon] of Object.entries(icons)) {
       const button = rail.getByRole("button", { name: label, exact: true });
-      assert.equal(await button.innerText(), label);
-      assert(await button.evaluate((node, icon) => {
-        const glyph = getComputedStyle(node, "::before");
-        return glyph.maskImage.includes("/workbench-icons/" + icon + ".svg")
-          && glyph.height === "14px" && node.scrollWidth <= node.clientWidth + 1;
-      }, icon), `Missing or clipped navigation icon for ${label}`);
+      await checkIcon(button, label, icon);
+      await button.press("Enter");
+      const name = headings[label] ?? label;
+      const heading = dialog.getByRole("heading", { name, exact: true });
+      await checkIcon(heading, name, icon);
+      assert.equal(await heading.evaluate((node) => getComputedStyle(node).fontSize), "14px", name);
     }
   };
   await page.setViewportSize({ width: 1100, height: 800 });
@@ -4386,7 +4397,7 @@ test("settings and widget editor navigation keep shared icons and visible names"
       const heading = document.getElementById(dialog.getAttribute("aria-labelledby"));
       return heading?.classList.contains("dialog-icon") && heading.dataset.icon ? [] : [dialog.id];
     })), []);
-  await check(settingsRail, settingsIcons);
+  await check(settings, settingsRail, settingsIcons, settingsHeadings);
   for (const [id, icon] of [
     ["new-widget", "add"], ["open-settings-sharing", "sharing"],
     ["sharing-heading", "sharing"], ["status-editor-heading", "activity"],
@@ -4395,17 +4406,17 @@ test("settings and widget editor navigation keep shared icons and visible names"
     assert.equal(await page.locator("#" + id).getAttribute("data-icon"), icon);
   }
   await page.setViewportSize({ width: 320, height: 720 });
-  await check(settingsRail, settingsIcons);
+  await check(settings, settingsRail, settingsIcons, settingsHeadings);
   await settingsRail.getByRole("button", { name: "Custom widgets", exact: true }).press("Enter");
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
-  await check(widgetRail, widgetIcons);
+  await check(editor, widgetRail, widgetIcons);
   for (const [label, icon] of [["Back to Settings", "chevron-left"], ["Preview widget", "search"], ["Save widget", "save"]]) {
     const button = editor.getByRole("button", { name: label, exact: true });
     assert.equal(await button.getAttribute("data-icon"), icon);
     assert((await page.request.get(new URL("/workbench-icons/" + icon + ".svg", page.url()).href)).ok());
   }
   await page.setViewportSize({ width: 1100, height: 800 });
-  await check(widgetRail, widgetIcons);
+  await check(editor, widgetRail, widgetIcons);
 });
 
 test("widget editor keeps full touch targets at tablet and phone widths", async (t) => {
