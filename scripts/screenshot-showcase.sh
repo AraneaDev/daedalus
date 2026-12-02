@@ -407,6 +407,10 @@ capture_settings() {
 xdotool mousemove "$((width - 1))" "$((height - 1))"
 capture workbench-2560 "${width}x${height}+0+0"
 capture footer-widgets "${width}x60+0+$((height - 60))"
+compact_width=1110
+xdotool windowsize --sync "$window" "$compact_width" "$height"
+capture compact-footer-widgets "${compact_width}x60+0+$((height - 60))"
+xdotool windowsize --sync "$window" "$width" "$height"
 settings_control "Workspace details" activate
 settings_control "Recent actions" activate
 capture workspace-sidebar 880x780+0+0

@@ -2064,6 +2064,83 @@ fn pinned_widget(
 }
 
 #[test]
+fn collapsed_composed_footer_keeps_its_configured_status() {
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{
+            WidgetDisplay, WidgetElement, WidgetResult, WidgetSnapshot, WorkbenchState,
+            WorkspaceDocument,
+        },
+    };
+
+    let mut frame = Frame::new();
+    let mut document = WorkspaceDocument::new("Compact".into());
+    let mut widget = pinned_widget(
+        "Pipeline",
+        WidgetDisplay {
+            elements: vec![
+                WidgetElement::Status,
+                WidgetElement::Label {
+                    text: "Long configured title ".repeat(20),
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let display = &mut widget.definition.as_mut().unwrap().display;
+    display.icon = Some("✓".into());
+    document.widgets.push(widget);
+    frame.state.widget_results.push(WidgetSnapshot {
+        id: "Pipeline".into(),
+        result: WidgetResult {
+            label: "Needs review".into(),
+            level: StatusLevel::Error,
+            details: vec![],
+            element_values: Default::default(),
+        },
+    });
+    frame.layout.cargo_bar = None;
+    frame.layout.set_widget_footer(
+        Rect::new(0., 766., 190., 34.),
+        &document,
+        &frame.state.widget_results,
+        1.,
+    );
+    frame.state.workbench = Some((
+        frame.state.active_workspace_id.unwrap(),
+        WorkbenchState {
+            revision: 1,
+            document,
+            repo_baseline: None,
+        },
+    ));
+    assert!(frame.layout.widget_row(Some(0)).is_none());
+
+    frame.labels(1200., 800.);
+    let labels: Vec<_> = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .filter(|item| item.bounds.top == 771)
+        .map(|item| item.buffer.lines[0].text())
+        .collect();
+    assert_eq!(labels, ["✓ Pipeline", "Error · Needs review"]);
+    let theme = Theme::dark();
+    let (quads, _) = crate::renderer::collect_quads(
+        &frame.state,
+        &frame.layout,
+        &theme,
+        1200.,
+        800.,
+        1.,
+        (8., 19.),
+    );
+    assert!(quads.iter().any(|quad| quad.rect[1] == 780.
+        && quad.rect[2..] == [6., 6.]
+        && quad.color == theme.status_err.to_array()));
+}
+
+#[test]
 fn footer_width_preferences_leave_room_for_composed_content_and_overflow() {
     use daedalus_proto::workbench::{
         WidgetAppearance, WidgetDisplay, WidgetElement, WorkspaceDocument,

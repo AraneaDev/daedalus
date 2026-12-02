@@ -5,7 +5,8 @@ use crate::layout::footer::{
 };
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{
-    NamedAction, WidgetDisplay, WidgetResult, WidgetStatusPresentation, WidgetStyle, WidgetSurface,
+    NamedAction, WidgetDisplay, WidgetElement, WidgetResult, WidgetStatusPresentation, WidgetStyle,
+    WidgetSurface,
 };
 
 pub(super) struct FooterWidget<'a> {
@@ -82,12 +83,16 @@ impl<'a> FooterWidget<'a> {
 
     fn display_status(&self) -> Option<&WidgetResult> {
         self.result.filter(|result| {
-            self.display
-                .is_none_or(|display| display.elements.is_empty())
-                && (self.status_presentation() == WidgetStatusPresentation::Light
-                    || result.level != StatusLevel::Info
-                    || result.label != self.name
-                    || !result.details.is_empty())
+            self.display.is_none_or(|display| {
+                display.elements.is_empty()
+                    || display
+                        .elements
+                        .iter()
+                        .any(|element| matches!(element, WidgetElement::Status))
+            }) && (self.status_presentation() == WidgetStatusPresentation::Light
+                || result.level != StatusLevel::Info
+                || result.label != self.name
+                || !result.details.is_empty())
         })
     }
 

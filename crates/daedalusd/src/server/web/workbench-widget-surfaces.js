@@ -166,7 +166,8 @@ function createWidgetSurfaces({
     for (const card of cards.slice(visible)) card.hidden = true;
     if (focusedCard?.hidden) more.focus({ preventScroll: true });
     else if (focusedCard && active.hidden) {
-      focusedCard.querySelector("button:not([hidden])")?.focus({ preventScroll: true });
+      const details = focusedCard.querySelector(".widget-strip-detail:not([hidden])");
+      (details ?? focusedCard.querySelector("button:not([hidden])"))?.focus({ preventScroll: true });
     }
     else if (active === more && more.hidden) {
       const next = cards.slice(Math.max(0, firstHidden)).find((card) => card.querySelector("button:not([hidden])"));
@@ -223,40 +224,9 @@ function createWidgetSurfaces({
     if (!elements.length) {
       const chip = primary ? createWidgetAction(primary, invoke, null)
         : openDetails ? widgetStripDetails(name, openDetails) : element("h3");
-      chip.replaceChildren();
-      chip.classList.add("widget-strip-chip");
-      const actionLabel = primary?.label ?? name;
-      const description = name === actionLabel ? name : name + " · " + actionLabel;
-      if (chip.matches("button")) chip.setAttribute("aria-label", description);
-      const label = element("span", actionLabel);
-      label.className = "widget-strip-label";
-      if (display.icon) prependWidgetIcon(label, display.icon);
-      chip.append(label);
-      const repeatsLabel = result?.level === "info" && result.label === name && !result.details?.length;
-      if (!repeatsLabel || presentation === "light") {
-        const statusText = result ? widgetStatusText(result) : "Widget status unavailable.";
-        const status = renderWidgetStatus(statusText, result?.level ?? "info", result ? presentation : "text");
-        const light = status.querySelector(".widget-indicator");
-        if (light) {
-          chip.dataset.level = result.level;
-          chip.prepend(light);
-        }
-        if (result && presentation !== "light" && ["warn", "error"].includes(result.level)) {
-          const severity = element("span", widgetLevels[result.level]);
-          severity.className = "widget-status-severity";
-          const detail = element("span", " · " + result.label);
-          detail.className = "widget-status-detail";
-          status.replaceChildren(severity, detail);
-          status.classList.add("widget-status-priority");
-        }
-        if (!result) status.classList.add("sr-only");
-        status.id = "widget-chip-status-" + crypto.randomUUID();
-        if (chip.matches("button")) chip.setAttribute("aria-describedby", status.id);
-        chip.title = description + " · " + statusText;
-        chip.append(status);
-      } else {
-        chip.title = description;
-      }
+      const label = primary?.label ?? name;
+      if (chip.matches("button")) chip.setAttribute("aria-label", name === label ? name : name + " · " + label);
+      fillWidgetChip(chip, { name, label, icon: display.icon, result, presentation });
       card.dataset.layout = "standalone";
       card.append(chip);
       if (result?.details?.length && (primary || !openDetails)) {
@@ -332,12 +302,47 @@ function createWidgetSurfaces({
         parseFloat(child.style.getPropertyValue("--widget-cell-ink-width")) + 2 * inset,
       ), gap));
       const shortcut = widgetStripDetails(name, openDetails);
-      shortcut.textContent = name;
+      fillWidgetChip(shortcut, {
+        name, icon: display.icon, result,
+        presentation: elements.some(({ kind }) => kind === "status") ? presentation : null,
+      });
       shortcut.classList.add("widget-strip-compact");
       shortcut.hidden = true;
       card.append(shortcut);
     }
     return card;
+  }
+
+  function fillWidgetChip(chip, { name, label = name, icon, result, presentation }) {
+    chip.replaceChildren();
+    chip.classList.add("widget-strip-chip");
+    const title = element("span", label);
+    title.className = "widget-strip-label";
+    if (icon) prependWidgetIcon(title, icon);
+    chip.append(title);
+    chip.title = chip.getAttribute("aria-label") ?? label;
+    const repeatsLabel = result?.level === "info" && result.label === name && !result.details?.length;
+    if (!presentation || (repeatsLabel && presentation !== "light")) return;
+    const statusText = result ? widgetStatusText(result) : "Widget status unavailable.";
+    const status = renderWidgetStatus(statusText, result?.level ?? "info", result ? presentation : "text");
+    const light = status.querySelector(".widget-indicator");
+    if (light) {
+      chip.dataset.level = result.level;
+      chip.prepend(light);
+    }
+    if (result && presentation !== "light" && ["warn", "error"].includes(result.level)) {
+      const severity = element("span", widgetLevels[result.level]);
+      severity.className = "widget-status-severity";
+      const detail = element("span", " · " + result.label);
+      detail.className = "widget-status-detail";
+      status.replaceChildren(severity, detail);
+      status.classList.add("widget-status-priority");
+    }
+    if (!result) status.classList.add("sr-only");
+    status.id = "widget-chip-status-" + crypto.randomUUID();
+    if (chip.matches("button")) chip.setAttribute("aria-describedby", status.id);
+    chip.title += " · " + statusText;
+    chip.append(status);
   }
 
   function widgetStripDetails(name, openDetails) {

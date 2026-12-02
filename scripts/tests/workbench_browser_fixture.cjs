@@ -4118,8 +4118,8 @@ test("custom widget strip and preview honor appearance and keep configured actio
   const pendingTrack = pendingMetric.locator("progress");
   assert.equal(await pendingTrack.getAttribute("aria-hidden"), "true");
   assert.equal(await pendingTrack.evaluate((track) => track.offsetHeight), 2);
-  assert.equal(await checksCard.locator(".widget-status-line").evaluate((node) => getComputedStyle(node).color), "rgb(165, 179, 188)");
-  assert.equal(await release.locator(".widget-status-line").evaluate((node) => getComputedStyle(node).color), "rgb(234, 189, 118)");
+  assert.equal(await checksCard.locator(".widget-status-line:visible").evaluate((node) => getComputedStyle(node).color), "rgb(165, 179, 188)");
+  assert.equal(await release.locator(".widget-status-line:visible").evaluate((node) => getComputedStyle(node).color), "rgb(234, 189, 118)");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) await strip.screenshot({ path: join(capture, "browser-footer-widgets.png") });
   const primary = strip.getByRole("button", { name: "Validate config", exact: true });
@@ -4211,6 +4211,55 @@ test("pinned widget chips give their action labels room before status text", asy
   await page.setViewportSize({ width: 320, height: 720 });
   assert(await control.evaluate((node) => node.offsetHeight >= 44 && node.offsetHeight <= 64));
   assert(await pinned.evaluate((node) => node.scrollWidth <= node.clientWidth));
+});
+
+test("composed widgets keep status and Details focus when the footer resizes", async (t) => {
+  const name = "Pipeline";
+  let status = "Needs review";
+  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    state.settings.document.widgets = [{
+      id: "pipeline", name, pinned: true,
+      definition: {
+        actions: [{ id: "run", label: "Run checks", kind: "diff" }],
+        display: {
+          icon: "✓", appearance: { width: 140 },
+          elements: [
+            { kind: "label", text: "Build and test ".repeat(8) },
+            { kind: "status" }, { kind: "button", action: "run" },
+          ],
+        },
+      },
+    }];
+    await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+      cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: "pipeline", result: {
+        label: status, level: "error", details: [],
+      } }]),
+    } }));
+  });
+  const pinned = page.getByRole("region", { name: "Pinned widgets" });
+  const details = pinned.getByRole("button", { name: "Details for " + name });
+  await page.setViewportSize({ width: 2000, height: 800 });
+  await details.waitFor();
+  await details.focus();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-compact"));
+  await details.getByText("Error", { exact: true }).waitFor();
+  assert.equal(await details.locator(".widget-indicator[aria-hidden=true]").count(), 1);
+  assert(await details.getByText("✓ Pipeline", { exact: true }).isVisible());
+  assert.equal(await details.evaluate((node) =>
+    document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Needs review");
+  status = "Review failed";
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  assert.equal(await details.evaluate((node) =>
+    document.getElementById(node.getAttribute("aria-describedby"))?.textContent), "Error · Review failed");
+  assert(await details.evaluate((node) => node === document.activeElement));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await pinned.screenshot({ path: join(capture, "browser-compact-footer-widgets.png") });
+  await page.setViewportSize({ width: 2000, height: 800 });
+  await page.waitForFunction(() => document.activeElement?.matches(".widget-strip-detail:not(.widget-strip-compact)"));
+  assert.equal(await details.evaluate((node) => node === document.activeElement), true);
+  assert(!calls.some(({ request }) => request.action === "widget.activate"));
 });
 
 test("pinned widget overflow keeps a compact desktop row and returns keyboard focus", async (t) => {

@@ -112,8 +112,8 @@ jobs:
         working-directory: ${{ runner.temp }}/workbench-screenshots
         run: |
           for screenshot in \
-            desktop/{workbench-2560,footer-widgets,workspace-sidebar,agent-coordination,agent-board-participants,add-agent,workspace-settings,workspace-preferences,pane-widgets,custom-widgets,widget-editor,widget-appearance}.png \
-            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-footer-widgets,browser-sidebar,browser-preferences,browser-local-approval,browser-launch-presets,browser-widget-editor,browser-custom-widgets,browser-agent-board-participants}.png; do
+            desktop/{workbench-2560,footer-widgets,compact-footer-widgets,workspace-sidebar,agent-coordination,agent-board-participants,add-agent,workspace-settings,workspace-preferences,pane-widgets,custom-widgets,widget-editor,widget-appearance}.png \
+            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-footer-widgets,browser-compact-footer-widgets,browser-sidebar,browser-preferences,browser-local-approval,browser-launch-presets,browser-widget-editor,browser-custom-widgets,browser-agent-board-participants}.png; do
             format=$(identify -regard-warnings -format '%m' "$screenshot")
             if [[ "$format" != PNG ]]; then
               echo "Expected a PNG capture at $screenshot." >&2

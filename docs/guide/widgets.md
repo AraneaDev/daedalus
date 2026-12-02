@@ -89,8 +89,9 @@ offers **Show all elements** for editing several elements from one view.
 | Button | A named action you can run directly |
 
 When the row needs more space than the bottom bar has, choose a compact widget shortcut or
-**More widgets** to see its elements and run its actions in **Custom widgets**. Templates store
-the row in `display.elements`.
+**More widgets** to see its elements and run its actions in **Custom widgets**. The compact
+shortcut keeps the widget icon and any configured Status indicator. Templates store the row
+in `display.elements`.
 Each button in the row runs its named action. Clicking the rest of the widget opens its details.
 
 The **Advanced** editor accepts the full widget definition, including multiple
