@@ -270,7 +270,7 @@ impl OverlayQuads<'_> {
             .and_then(|preview| state.settings.appearance_sample(preview, unit))
         {
             super::footer_widget::FooterWidget::appearance_sample(
-                &sample.result.label,
+                &sample.name,
                 &sample.display,
                 &sample.result,
             )

@@ -4328,6 +4328,8 @@ test("pinned widget readout opens its result and restores a refreshed shortcut",
   const pinned = page.getByRole("region", { name: "Pinned widgets" });
   const shortcut = pinned.getByRole("button", { name: widget.name, exact: true });
   await pinned.getByText("OK · Healthy", { exact: true }).waitFor();
+  assert.equal(await shortcut.locator(":scope > .widget-indicator:first-child").count(), 1);
+  assert.equal(await pinned.locator('article[data-layout="standalone"]').count(), 1);
   const original = await shortcut.elementHandle();
   await shortcut.press("Enter");
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
@@ -4340,7 +4342,7 @@ test("pinned widget readout opens its result and restores a refreshed shortcut",
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
   await page.waitForFunction((name) =>
-    document.activeElement?.matches("#pinned-widgets .widget-strip-detail") && document.activeElement.textContent === name, widget.name);
+    document.activeElement?.matches("#pinned-widgets .widget-strip-detail") && document.activeElement.querySelector(".widget-strip-label")?.textContent === name, widget.name);
   assert.equal(await pinned.evaluate((node) => node.offsetHeight), 34);
   assert(!calls.some(({ request }) => request.action === "widget.activate"));
 });

@@ -54,49 +54,41 @@ impl<'a> FooterWidget<'a> {
     }
 
     pub(super) fn title(&self) -> String {
-        let action = self.action.map(|action| action.label.as_str());
-        let status = self.result.map(|result| result.label.as_str());
-        let style = self.style();
-        let label = if self
-            .display
-            .is_some_and(|display| !display.elements.is_empty())
-        {
-            self.name
-        } else {
-            match style {
-                WidgetStyle::Led => action.unwrap_or(self.name),
-                _ => action.or(status).unwrap_or(self.name),
-            }
-        };
-        let title = self
-            .display
+        let label = self
+            .action
+            .map_or(self.name, |action| action.label.as_str());
+        self.display
             .and_then(|display| display.icon.as_deref())
-            .map_or_else(|| label.to_owned(), |icon| format!("{icon} {label}"));
-        if style == WidgetStyle::Led
-            && self.status_presentation() != WidgetStatusPresentation::Light
-        {
-            let status_text = self
-                .result
-                .map_or_else(|| "No status".into(), WidgetResult::status_text);
-            if status == Some(title.as_str()) {
-                status_text
-            } else {
-                format!("{status_text} · {title}")
-            }
-        } else {
-            title
-        }
+            .map_or_else(|| label.to_owned(), |icon| format!("{icon} {label}"))
     }
 
     pub(super) fn text_color(&self, theme: &Theme) -> Rgba {
-        match self.style() {
-            WidgetStyle::Button => theme.border_focused,
-            WidgetStyle::Badge => self.status_color(theme, theme.text_primary),
-            WidgetStyle::Led if self.status_presentation() == WidgetStatusPresentation::Text => {
-                self.status_color(theme, theme.text_primary)
-            }
-            WidgetStyle::Led => theme.text_primary,
+        if self.style() == WidgetStyle::Button {
+            theme.border_focused
+        } else {
+            theme.text_primary
         }
+    }
+
+    pub(super) fn status_text(&self, theme: &Theme) -> Option<(String, Rgba)> {
+        let result = self.display_status()?;
+        let color = match self.status_presentation() {
+            WidgetStatusPresentation::Light => return None,
+            WidgetStatusPresentation::Text => self.status_color(theme, theme.text_primary),
+            WidgetStatusPresentation::LightAndText => theme.text_muted,
+        };
+        Some((result.status_text(), color))
+    }
+
+    fn display_status(&self) -> Option<&WidgetResult> {
+        self.result.filter(|result| {
+            self.display
+                .is_none_or(|display| display.elements.is_empty())
+                && (self.status_presentation() == WidgetStatusPresentation::Light
+                    || result.level != StatusLevel::Info
+                    || result.label != self.name
+                    || !result.details.is_empty())
+        })
     }
 
     fn status_color(&self, theme: &Theme, neutral: Rgba) -> Rgba {
@@ -116,8 +108,8 @@ impl<'a> FooterWidget<'a> {
     }
 
     pub(super) fn shows_status_light(&self) -> bool {
-        self.style() == WidgetStyle::Led
-            && self.status_presentation() != WidgetStatusPresentation::Text
+        self.status_presentation() != WidgetStatusPresentation::Text
+            && self.display_status().is_some()
     }
 
     pub(super) fn paint(

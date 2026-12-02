@@ -6,7 +6,7 @@ use crate::layout::footer::{
     WidgetFooterCellKind, WidgetFooterRow, widget_status_text_inset, widget_text_inset,
 };
 use crate::renderer::footer_widget::{FooterWidget, status_color};
-use daedalus_proto::workbench::{WidgetDensity, WidgetStatusPresentation, WidgetStyle};
+use daedalus_proto::workbench::{WidgetDensity, WidgetStatusPresentation};
 
 impl TextRenderer {
     pub(super) fn build_footer_text(
@@ -35,44 +35,58 @@ impl TextRenderer {
                 continue;
             }
             let widget = FooterWidget::get(state, index);
-            let style = widget
-                .as_ref()
-                .map_or(WidgetStyle::default(), FooterWidget::style);
-            let title = widget
-                .as_ref()
-                .map_or_else(|| "More widgets".into(), FooterWidget::title);
-            let text_inset = widget.as_ref().map_or_else(
-                || widget_text_inset(WidgetDensity::Standard),
-                FooterWidget::text_inset,
-            );
-            let inset = if widget
-                .as_ref()
-                .is_some_and(FooterWidget::shows_status_light)
-            {
-                widget_status_text_inset(text_inset)
-            } else {
-                text_inset
-            } * s;
-            let color = widget
-                .as_ref()
-                .map_or(theme.text_primary, |widget| widget.text_color(theme));
-            let spec = ChromeLineSpec {
-                text: &title,
-                bounds,
-                left: bounds.x + inset,
-                top: bounds.y + (bounds.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (bounds.width - inset - text_inset * s).max(1.),
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                color,
-                bold: false,
-            };
-            if style == WidgetStyle::Led {
-                self.push_chrome_line(spec);
-            } else {
-                self.push_chrome_button(spec);
-            }
+            let items = self.standalone_widget_text(widget.as_ref(), bounds, theme, s);
+            self.chrome_items.extend(items.into_iter().flatten());
         }
+    }
+
+    pub(in crate::renderer::text) fn standalone_widget_text(
+        &mut self,
+        widget: Option<&FooterWidget<'_>>,
+        bounds: crate::layout::Rect,
+        theme: &Theme,
+        s: f32,
+    ) -> [Option<crate::renderer::text::ChromeTextItem>; 2] {
+        let title = widget.map_or_else(|| "More widgets".into(), FooterWidget::title);
+        let text_inset = widget.map_or_else(
+            || widget_text_inset(WidgetDensity::Standard),
+            FooterWidget::text_inset,
+        );
+        let light = widget.is_some_and(FooterWidget::shows_status_light);
+        let inset = if light {
+            widget_status_text_inset(text_inset)
+        } else {
+            text_inset
+        } * s;
+        let color = widget.map_or(theme.text_primary, |widget| widget.text_color(theme));
+        let spec = ChromeLineSpec {
+            text: &title,
+            bounds,
+            left: bounds.x + inset,
+            top: bounds.y + (bounds.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w: (bounds.width - inset - text_inset * s).max(1.),
+            font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * s / self.scale_factor,
+            line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * s / self.scale_factor,
+            color,
+            bold: false,
+        };
+        let status = widget.and_then(|widget| widget.status_text(theme));
+        let label = self.build_chrome_item(spec, status.is_none() && !light);
+        let detail = status.and_then(|(text, color)| {
+            let width = label.as_ref()?.buffer.layout_runs().next()?.line_w;
+            let status_inset = width + 5. * s;
+            self.build_chrome_item(
+                ChromeLineSpec {
+                    text: &text,
+                    color,
+                    left: spec.left + status_inset,
+                    max_w: spec.max_w - status_inset,
+                    ..spec
+                },
+                false,
+            )
+        });
+        [label, detail]
     }
 
     fn build_widget_row_text(&mut self, row: &WidgetFooterRow, theme: &Theme) {

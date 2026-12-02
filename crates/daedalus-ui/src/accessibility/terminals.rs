@@ -299,16 +299,13 @@ impl TerminalControls {
             );
             let mut control = named(Role::Button, label);
             let status_in_fallback = definition.is_some_and(|definition| {
-                if definition.display.elements.is_empty() {
-                    definition.display.style == daedalus_proto::workbench::WidgetStyle::Led
-                } else {
-                    layout
+                definition.display.elements.is_empty()
+                    || (layout
                         .and_then(|layout| layout.widget_row(Some(index)))
                         .is_none()
                         && definition.display.elements.iter().any(|element| {
                             matches!(element, daedalus_proto::workbench::WidgetElement::Status)
-                        })
-                }
+                        }))
             });
             if status_in_fallback {
                 let description = state

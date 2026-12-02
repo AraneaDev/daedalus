@@ -1993,7 +1993,9 @@ mod tests {
         assert_eq!(sample.display.style, WidgetStyle::Led);
         assert_eq!(sample.display.appearance.surface, WidgetSurface::Outline);
         assert_eq!(sample.display.appearance.accent_rgb(), Some([255, 166, 46]));
-        assert_eq!(sample.result.label, "Build");
+        assert_eq!(sample.name, "Build");
+        assert_eq!(sample.result.label, "Ready");
+        assert_eq!((sample.bounds.width, sample.bounds.height), (190., 24.));
 
         assert!(matches!(
             dialog.key(&Key::Character("s".into()), ModifiersState::CONTROL),

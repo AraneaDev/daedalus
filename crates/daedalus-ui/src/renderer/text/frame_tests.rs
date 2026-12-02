@@ -1657,23 +1657,15 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
     let id = frame.state.active_workspace_id.unwrap();
     let theme = Theme::dark();
     let cases = [
-        (None, "Pending report", theme.text_primary),
-        (
-            Some(StatusLevel::Info),
-            "Status received",
-            theme.text_primary,
-        ),
-        (Some(StatusLevel::Ok), "Ready", theme.status_ok),
-        (
-            Some(StatusLevel::Warn),
-            "Needs attention",
-            theme.status_busy,
-        ),
-        (Some(StatusLevel::Error), "Failed", theme.status_err),
+        (None, "Pending report"),
+        (Some(StatusLevel::Info), "Status received"),
+        (Some(StatusLevel::Ok), "Ready"),
+        (Some(StatusLevel::Warn), "Needs attention"),
+        (Some(StatusLevel::Error), "Failed"),
     ];
     let mut document = WorkspaceDocument::new("Widget reports".into());
     frame.layout.widget_bar = Some(Rect::new(0., 766., 1200., 34.));
-    for (index, (level, label, _)) in cases.into_iter().enumerate() {
+    for (index, (level, label)) in cases.into_iter().enumerate() {
         let widget = WidgetInstance {
             id: format!("check-{index}"),
             name: if level.is_none() {
@@ -1771,23 +1763,22 @@ fn custom_widget_chrome_renders_reports_icons_overflow_and_action_details() {
         .filter(|item| item.bounds.top == 771)
         .map(|item| (item.buffer.lines[0].text(), item.default_color))
         .collect();
-    assert_eq!(footer_items.len(), 6);
-    for (index, ((_, label, color), (text, actual_color))) in
-        cases.iter().zip(&footer_items).enumerate()
-    {
-        let expected = if index == 2 {
-            format!("★ {label}")
-        } else {
-            (*label).into()
-        };
-        assert_eq!(
-            (*text, *actual_color),
-            (expected.as_str(), color.to_glyphon_color())
-        );
-    }
+    let primary = theme.text_primary.to_glyphon_color();
+    let muted = theme.text_muted.to_glyphon_color();
     assert_eq!(
-        footer_items[5],
-        ("More widgets", theme.text_primary.to_glyphon_color())
+        footer_items,
+        [
+            ("Pending report", primary),
+            ("Check 1", primary),
+            ("Status · Status received", muted),
+            ("★ Check 2", primary),
+            ("OK · Ready", muted),
+            ("Check 3", primary),
+            ("Warning · Needs attention", muted),
+            ("Check 4", primary),
+            ("Error · Failed", muted),
+            ("More widgets", primary),
+        ],
     );
 }
 
@@ -1855,7 +1846,7 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         .renderer
         .chrome_items
         .iter()
-        .find(|item| item.buffer.lines[0].text() == "OK · Ready · Endpoint")
+        .find(|item| item.buffer.lines[0].text() == "Endpoint")
         .unwrap();
     assert_eq!(led_text.left, led.x + 20.);
     let rendered = led_text.buffer.layout_runs().next().unwrap();
@@ -1891,7 +1882,7 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
             .renderer
             .chrome_items
             .iter()
-            .any(|item| item.buffer.lines[0].text() == "Warning · Ready · Endpoint")
+            .any(|item| item.buffer.lines[0].text() == "Warning · Ready")
     );
 }
 
@@ -2266,9 +2257,9 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
         .renderer
         .chrome_items
         .iter()
-        .find(|item| item.buffer.lines[0].text() == "OK · Serving · Endpoint")
+        .find(|item| item.buffer.lines[0].text() == "OK · Serving")
         .unwrap();
-    assert!(endpoint_text.left > endpoint.x + 6. && endpoint_text.left < endpoint.x + 20.);
+    assert!(endpoint_text.left > endpoint.x + 20.);
     assert_eq!(
         endpoint_text.default_color,
         theme.status_ok.to_glyphon_color()

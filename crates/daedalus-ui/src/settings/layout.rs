@@ -52,6 +52,7 @@ pub struct PaneWidgetGroupLayout {
 }
 
 pub(crate) struct AppearanceSample {
+    pub name: String,
     pub label: Rect,
     pub bounds: Rect,
     pub display: WidgetDisplay,
@@ -731,28 +732,30 @@ impl SettingsDialog {
             display.appearance = appearance;
         }
         display.icon = (!draft.icon.trim().is_empty()).then(|| draft.icon.trim().to_owned());
-        let label = if draft.widget.name.trim().is_empty() {
-            "Ready".into()
+        let name = if draft.widget.name.trim().is_empty() {
+            "Widget".into()
         } else {
             draft.widget.name.trim().to_owned()
         };
         let caption_width = (150. * unit).min(area.width * 0.42);
         let available = area.width - caption_width;
-        let width = display.appearance.width.map_or(240., f32::from) * unit;
+        let width = display.appearance.width.map_or(190., f32::from) * unit;
+        let height = (24. * unit).min(area.height);
         Some(AppearanceSample {
+            name,
             label: Rect {
                 width: caption_width,
                 ..area
             },
             bounds: Rect {
                 x: area.x + caption_width,
-                y: area.y + 2. * unit,
+                y: area.y + (area.height - height) * 0.5,
                 width: width.min(available),
-                height: area.height - 4. * unit,
+                height,
             },
             display,
             result: WidgetResult {
-                label,
+                label: "Ready".into(),
                 level: StatusLevel::Ok,
                 details: Vec::new(),
                 element_values: Default::default(),

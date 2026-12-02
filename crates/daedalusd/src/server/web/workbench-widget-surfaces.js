@@ -220,23 +220,30 @@ function createWidgetSurfaces({
     const actions = definition?.actions ?? [];
     const primary = actions.find(({ id }) => id === display.primary_action);
     const presentation = appearance.status ?? "light_and_text";
-    if (!elements.length && primary) {
-      const chip = createWidgetAction(primary, invoke, null);
+    if (!elements.length) {
+      const chip = primary ? createWidgetAction(primary, invoke, null)
+        : openDetails ? widgetStripDetails(name, openDetails) : element("h3");
       chip.replaceChildren();
-      chip.className = "widget-strip-chip";
-      const label = element("span", primary.label);
-      const description = name === primary.label ? name : name + " · " + primary.label;
-      chip.setAttribute("aria-label", description);
+      chip.classList.add("widget-strip-chip");
+      const actionLabel = primary?.label ?? name;
+      const description = name === actionLabel ? name : name + " · " + actionLabel;
+      if (chip.matches("button")) chip.setAttribute("aria-label", description);
+      const label = element("span", actionLabel);
       label.className = "widget-strip-label";
       if (display.icon) prependWidgetIcon(label, display.icon);
-      const repeatsAction = result?.level === "info" && result.label === name && !result.details?.length;
       chip.append(label);
-      if (!repeatsAction || presentation === "light") {
+      const repeatsLabel = result?.level === "info" && result.label === name && !result.details?.length;
+      if (!repeatsLabel || presentation === "light") {
         const statusText = result ? widgetStatusText(result) : "Widget status unavailable.";
         const status = renderWidgetStatus(statusText, result?.level ?? "info", result ? presentation : "text");
+        const light = status.querySelector(".widget-indicator");
+        if (light) {
+          chip.dataset.level = result.level;
+          chip.prepend(light);
+        }
         if (!result) status.classList.add("sr-only");
         status.id = "widget-chip-status-" + crypto.randomUUID();
-        chip.setAttribute("aria-describedby", status.id);
+        if (chip.matches("button")) chip.setAttribute("aria-describedby", status.id);
         chip.title = description + " · " + statusText;
         chip.append(status);
       } else {
@@ -244,7 +251,7 @@ function createWidgetSurfaces({
       }
       card.dataset.layout = "standalone";
       card.append(chip);
-      if (result?.details?.length) {
+      if (result?.details?.length && (primary || !openDetails)) {
         const details = openDetails ? widgetStripDetails(name, openDetails) : renderWidgetDetails(result.details);
         details.classList.add("widget-chip-details");
         card.append(details);
@@ -252,17 +259,11 @@ function createWidgetSurfaces({
       return card;
     }
 
-    card.dataset.layout = elements.length ? "composed" : "readout";
+    card.dataset.layout = "composed";
     const customTitle = elements.find(({ kind, text }) => kind === "label" && text === name);
     const actionIsTitle = !customTitle && ["button", "led"].includes(display.style) && primary?.label === name;
     const title = element("h3", name);
     title.className = customTitle || actionIsTitle ? "sr-only" : "widget-strip-label";
-    if (openDetails && !elements.length) {
-      const control = widgetStripDetails(name, openDetails);
-      control.textContent = name;
-      control.removeAttribute("aria-label");
-      title.replaceChildren(control);
-    }
     card.append(title);
     if (display.icon && !customTitle && !actionIsTitle) prependWidgetIcon(title.firstElementChild ?? title, display.icon);
     if (elements.length && !title.classList.contains("sr-only")) sizeWidgetCell(title, title.textContent, 24);

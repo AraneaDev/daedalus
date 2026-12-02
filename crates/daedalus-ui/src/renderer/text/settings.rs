@@ -208,10 +208,10 @@ impl TextRenderer {
                 );
             }
         }
-        if let Some(sample) = layout
+        let appearance_sample = layout
             .preview
-            .and_then(|preview| dialog.appearance_sample(preview, scale))
-        {
+            .and_then(|preview| dialog.appearance_sample(preview, scale));
+        if let Some(sample) = &appearance_sample {
             line(
                 "Appearance preview",
                 sample.label,
@@ -219,30 +219,6 @@ impl TextRenderer {
                 theme.text_muted,
                 false,
                 false,
-            );
-            let widget = crate::renderer::footer_widget::FooterWidget::appearance_sample(
-                &sample.result.label,
-                &sample.display,
-                &sample.result,
-            );
-            let dot_inset = if widget.shows_status_light() {
-                15. * scale
-            } else {
-                0.
-            };
-            let text_rect = Rect {
-                x: sample.bounds.x + dot_inset,
-                width: sample.bounds.width - dot_inset,
-                ..sample.bounds
-            };
-            let title = widget.title();
-            line(
-                &title,
-                text_rect,
-                CHROME_SUB_FONT_SIZE_LOGICAL,
-                widget.text_color(theme),
-                false,
-                !widget.shows_status_light(),
             );
         }
         let mut output_actions = Vec::new();
@@ -885,6 +861,15 @@ impl TextRenderer {
                 item.top += (rect.height - text_height) * 0.5;
                 self.modal_items.push(item);
             }
+        }
+        if let Some(sample) = appearance_sample {
+            let widget = crate::renderer::footer_widget::FooterWidget::appearance_sample(
+                &sample.name,
+                &sample.display,
+                &sample.result,
+            );
+            let items = self.standalone_widget_text(Some(&widget), sample.bounds, theme, scale);
+            self.modal_items.extend(items.into_iter().flatten());
         }
         for (label, rect, icon, color) in labeled_actions {
             self.modal_icon_button(&label, rect, icon, scale, color);
