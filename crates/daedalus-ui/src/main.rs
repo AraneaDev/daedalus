@@ -51,6 +51,7 @@ enum ScrollTarget {
     Presets,
     Settings,
     AgentBoard,
+    AgentBoardInspector,
     Recipients,
     LocalApproval,
     Actions,
@@ -1274,6 +1275,25 @@ impl DaedalusApp {
         let scale_factor = metrics.scale_factor;
         let (cell_w, cell_h) = metrics.cell;
         let layout = self.layout_for(metrics);
+        if let Some(board) = &layout.agent_board
+            && let Some(scroll) = &board.inspector_scroll
+            && board.inspector.is_some_and(|bounds| {
+                bounds.contains(self.pointer.position.0, self.pointer.position.1)
+            })
+        {
+            let steps = self.wheel_scroll.steps(
+                ScrollTarget::AgentBoardInspector,
+                delta,
+                21. * scale_factor,
+            );
+            if steps != 0 {
+                self.scroll_agent_board_inspector(
+                    scroll,
+                    scroll.first.saturating_add_signed(steps.saturating_neg()),
+                );
+            }
+            return;
+        }
         if layout.agent_board.as_ref().is_some_and(|board| {
             board
                 .bounds

@@ -2307,9 +2307,9 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
-fn task_inspector_keeps_back_visible_while_paging_a_long_brief() {
-    use daedalus_ui::{agent_board::layout, layout::Rect};
-
+fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
+    use daedalus_ui::agent_board::Appearance;
+    use winit::event::MouseScrollDelta;
     let mut w = Workbench::new();
     let ws = workspace("Long task brief");
     let id = ws.id;
@@ -2318,7 +2318,7 @@ fn task_inspector_keeps_back_visible_while_paging_a_long_brief() {
         from: "lead".into(),
         to: "reviewer".into(),
         goal: "Review the deployment notes".into(),
-        done_when: (1..=30).map(|line| format!("Check {line:02}\n")).collect(),
+        done_when: "Check each deployment note in the release log. ".repeat(35),
         artifacts: vec!["tests/report.txt".into()],
         claimed: false,
     };
@@ -2331,10 +2331,14 @@ fn task_inspector_keeps_back_visible_while_paging_a_long_brief() {
             ..Default::default()
         },
     );
-    for width in [440., 1200.] {
+    for width in [440, 1200] {
+        let metrics = ViewportMetrics {
+            size: (width, 360).into(),
+            scale_factor: 1.,
+            cell: (8., 18.),
+        };
         w.app.activate_agent_board(Action::TaskDetails(proposal.id));
-        let bounds = Rect::new(0., 0., width, 360.);
-        let top = layout(&w.app.state, bounds, 1.);
+        let top = w.app.layout_for(metrics).agent_board.unwrap();
         let back = |board: &daedalus_ui::agent_board::BoardLayout| {
             board
                 .items
@@ -2343,17 +2347,73 @@ fn task_inspector_keeps_back_visible_while_paging_a_long_brief() {
                 .unwrap()
                 .rect
         };
-        assert!(top.max_first > 0);
-        w.app.activate_agent_board_with_page(
-            Action::Page(isize::MAX),
-            Some((top.first, top.max_first)),
+        let scroll = top.inspector_scroll.as_ref().unwrap();
+        assert!(scroll.max_first > 0 && scroll.scrollbar.is_some());
+        assert_eq!(scroll.first, 0);
+        let prose = top
+            .items
+            .iter()
+            .filter(|item| item.appearance == Appearance::BriefLine)
+            .flat_map(|item| item.label.split_whitespace())
+            .collect::<Vec<_>>();
+        assert!(prose.contains(&"deployment"));
+        assert!(
+            prose.iter().all(|word| [
+                "Goal",
+                "Done",
+                "when",
+                "·",
+                "Review",
+                "the",
+                "deployment",
+                "notes",
+                "Check",
+                "each",
+                "note",
+                "in",
+                "release",
+                "log."
+            ]
+            .contains(word)),
+            "{prose:?}"
         );
-        let bottom = layout(&w.app.state, bounds, 1.);
-        assert_eq!(bottom.first, bottom.max_first);
+        if width == 440 {
+            assert!(
+                !top.items
+                    .iter()
+                    .any(|item| matches!(item.action, Some(Action::Page(_))))
+            );
+        }
+        w.app.pointer.position = (scroll.viewport.x + 10., scroll.viewport.y + 10.);
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1000.));
+        let bottom = w.app.layout_for(metrics).agent_board.unwrap();
+        let scrolled = bottom.inspector_scroll.as_ref().unwrap();
+        assert_eq!(scrolled.first, scrolled.max_first);
+        assert_eq!(
+            bottom.first, top.first,
+            "scrolling the inspector leaves the task list in place"
+        );
         assert_eq!(back(&top), back(&bottom));
         assert_eq!(w.app.state.agent_board.focused, Some(Action::CloseDetails));
         assert!(
             bottom
+                .items
+                .iter()
+                .any(|item| item.action == Some(Action::Approve(proposal.id)))
+        );
+        let (track, thumb) = scrolled.scrollbar.unwrap();
+        let x = thumb.x + thumb.width / 2.;
+        w.app.pointer.position = (x, thumb.y + thumb.height / 2.);
+        w.app.click_at(metrics);
+        w.app.move_pointer(x, track.y + 1., Some(metrics));
+        w.app.handle_left_mouse_up();
+        let dragged = w.app.layout_for(metrics).agent_board.unwrap();
+        assert_eq!(dragged.inspector_scroll.unwrap().first, 0);
+        w.app.focus_agent_board(Action::Approve(proposal.id));
+        let focused = w.app.layout_for(metrics).agent_board.unwrap();
+        assert!(
+            focused
                 .items
                 .iter()
                 .any(|item| item.action == Some(Action::Approve(proposal.id)))

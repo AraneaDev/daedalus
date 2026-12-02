@@ -187,6 +187,7 @@ pub struct AgentBoard {
     pub refresh_queued: bool,
     pub activity_refresh_pending: bool,
     pub details: Option<Details>,
+    pub details_first: usize,
     pub filter: Option<String>,
     pub task_filter_open: bool,
 }
@@ -382,6 +383,7 @@ pub enum Appearance {
     Notice,
     DisabledRemove(ParticipantRemovalBlocker),
     InboxMeta,
+    BriefLine,
     MessageBody,
     Card,
     AttentionSurface,
@@ -418,11 +420,22 @@ impl Item {
 pub struct BoardLayout {
     pub bounds: Rect,
     pub inspector: Option<Rect>,
+    pub inspector_scroll: Option<InspectorScroll>,
     pub editor_footer: Option<Rect>,
     pub editor_session: Option<Uuid>,
     pub items: Vec<Item>,
     pub first: usize,
     pub max_first: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectorScroll {
+    pub viewport: Rect,
+    pub first: usize,
+    pub max_first: usize,
+    pub visible_rows: usize,
+    pub actions: Vec<Action>,
+    pub scrollbar: Option<(Rect, Rect)>,
 }
 
 pub fn agent_panes(state: &AppState) -> impl Iterator<Item = PaneId> + '_ {
@@ -545,20 +558,18 @@ fn append_wrapped_as(rows: &mut Rows, text: &str, width: usize, appearance: Appe
     }
 }
 
-fn brief(rows: &mut Rows, task: &Task, width: usize) {
+fn brief_fields(task: &Task) -> [String; 4] {
     let artifacts = if task.artifacts.is_empty() {
         "None".into()
     } else {
         task.artifacts.join(", ")
     };
-    for text in [
+    [
         format!("Goal · {}", task.goal),
         format!("Done when · {}", task.done_when),
         format!("Artifacts · {artifacts}"),
         format!("From {} to {}", task.from, task.to),
-    ] {
-        append_wrapped(rows, &text, width);
-    }
+    ]
 }
 
 fn task_groups(board: &Board, filter: Option<&str>, selected: Option<Uuid>) -> [Rows; 3] {
@@ -1006,7 +1017,7 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
     })
 }
 
-fn inbox_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32) -> Vec<String> {
+fn board_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32) -> Vec<String> {
     use glyphon::cosmic_text::{LineIter, Wrap};
 
     let mut buffer = Buffer::new(
@@ -1075,11 +1086,26 @@ fn inbox_label_lines(fonts: &mut FontSystem, text: &str, width: f32, scale: f32)
 }
 
 impl BoardLabelLayout {
-    fn append(&mut self, rows: &mut Rows, text: String, width: f32, scale: f32) {
+    fn prepare(&mut self, width: f32, scale: f32) {
+        let geometry = Some((width, scale));
+        if self.geometry != geometry {
+            self.geometry = geometry;
+            self.labels.clear();
+        }
+    }
+
+    fn append(
+        &mut self,
+        rows: &mut Rows,
+        text: String,
+        width: f32,
+        scale: f32,
+        appearance: Appearance,
+    ) {
         let cached = match self.labels.entry(text) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let lines = inbox_label_lines(&mut self.fonts, entry.key(), width, scale);
+                let lines = board_label_lines(&mut self.fonts, entry.key(), width, scale);
                 entry.insert(InboxLabel { lines, seen: false })
             }
         };
@@ -1088,9 +1114,30 @@ impl BoardLabelLayout {
             cached
                 .lines
                 .iter()
-                .map(|line| vec![label(line, Appearance::InboxMeta)]),
+                .map(|line| vec![label(line, appearance)]),
         );
     }
+
+    fn retain_visible_labels(&mut self) {
+        self.labels
+            .retain(|_, cached| std::mem::take(&mut cached.seen));
+    }
+}
+
+fn append_brief_lines(
+    rows: &mut Rows,
+    fields: impl IntoIterator<Item = String>,
+    span: f32,
+    scale: f32,
+) {
+    let width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
+    BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
+        layout.prepare(width, scale);
+        for field in fields {
+            layout.append(rows, field, width, scale, Appearance::BriefLine);
+        }
+        layout.retain_visible_labels();
+    });
 }
 
 #[cfg(test)]
@@ -1102,13 +1149,13 @@ fn inbox_label_wrap_keeps_all_source_characters() {
         "Queued · Review the build\r\n\n  Verify\tthe logs\r{} שלום 🌏",
         "W".repeat(96)
     );
-    let lines = inbox_label_lines(&mut fonts, &text, width, 1.);
+    let lines = board_label_lines(&mut fonts, &text, width, 1.);
     assert!(lines.iter().any(String::is_empty));
     assert!(lines.iter().any(|line| line.starts_with("  Verify")));
     assert_eq!(lines.concat(), text.replace(['\r', '\n'], ""));
     for line in &lines {
         assert_eq!(
-            inbox_label_lines(&mut fonts, line, width, 1.),
+            board_label_lines(&mut fonts, line, width, 1.),
             std::slice::from_ref(line)
         );
     }
@@ -1162,11 +1209,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
             rows.push(vec![label(summary, Appearance::InboxMeta)]);
             let label_width = (span - (BOARD_ITEM_GAP + 2. * BOARD_TEXT_INSET) * scale).max(1.);
             BOARD_LABEL_LAYOUT.with_borrow_mut(|layout| {
-                let geometry = Some((label_width, scale));
-                if layout.geometry != geometry {
-                    layout.geometry = geometry;
-                    layout.labels.clear();
-                }
+                layout.prepare(label_width, scale);
                 let message_columns = (width * 7 / 9).max(1);
                 for task in &inbox.tasks {
                     let status = if task.claimed {
@@ -1179,11 +1222,18 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                         format!("{status} · {}", task.goal),
                         label_width,
                         scale,
+                        Appearance::InboxMeta,
                     );
                 }
                 for event in inbox.events.iter().rev() {
                     if let EventKind::Message { from, to, text } = &event.kind {
-                        layout.append(&mut rows, format!("{from} → {to}"), label_width, scale);
+                        layout.append(
+                            &mut rows,
+                            format!("{from} → {to}"),
+                            label_width,
+                            scale,
+                            Appearance::InboxMeta,
+                        );
                         append_wrapped_as(
                             &mut rows,
                             text,
@@ -1195,9 +1245,7 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                     }
                 }
                 // Keep measurements for the current Inbox, including retained authors.
-                layout
-                    .labels
-                    .retain(|_, cached| std::mem::take(&mut cached.seen));
+                layout.retain_visible_labels();
             });
         } else {
             let loading = panel.inbox_load_pending
@@ -1275,7 +1323,14 @@ fn details_header(details: Details) -> Vec<Cell> {
     ]
 }
 
-fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usize) -> Rows {
+fn details_rows(
+    panel: &AgentBoard,
+    board: &Board,
+    details: Details,
+    width: usize,
+    span: f32,
+    scale: f32,
+) -> Rows {
     let mut rows = Vec::new();
     match details {
         Details::Result(sequence) => {
@@ -1290,18 +1345,22 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
                     format!("{} · {name}", outcome_label(*outcome)),
                     Appearance::Section,
                 )]);
-                if let Some(task) = retained_brief(panel, *task) {
-                    brief(&mut rows, task, width);
-                } else {
-                    append_wrapped(&mut rows, &format!("Task {task}"), width);
-                }
-                append_wrapped(&mut rows, &format!("Result · {result}"), width);
+                let fields = retained_brief(panel, *task).map_or_else(
+                    || vec![format!("Task {task}")],
+                    |task| brief_fields(task).into(),
+                );
+                append_brief_lines(
+                    &mut rows,
+                    fields.into_iter().chain([format!("Result · {result}")]),
+                    span,
+                    scale,
+                );
                 rows.push(vec![button("Create follow-up", Action::FollowUp(sequence))]);
             }
         }
         Details::Task(id) | Details::Cancel { task: id, .. } => {
             if let Some(task) = task(board, id) {
-                brief(&mut rows, task, width);
+                append_brief_lines(&mut rows, brief_fields(task), span, scale);
                 if let Details::Cancel {
                     redispatch,
                     stage: expected,
@@ -1414,6 +1473,8 @@ fn editor_rows(
     state: &AppState,
     board: &Board,
     width: usize,
+    span: f32,
+    scale: f32,
 ) -> (Rows, Vec<Cell>) {
     let title = match editor.kind {
         EditorKind::Dispatch => submit_label(board.mode),
@@ -1439,11 +1500,13 @@ fn editor_rows(
         rows.push(vec![label(message, Appearance::EditorFeedback)]);
         return (rows, vec![button(cancel_label, Action::CancelEdit)]);
     }
-    if let Some(task) = &editor.brief {
-        brief(&mut rows, task, width);
-    }
-    if let Some(result) = &editor.context {
-        append_wrapped(&mut rows, &format!("Prior result · {result}"), width);
+    if editor.brief.is_some() || editor.context.is_some() {
+        let brief = editor.brief.as_ref().into_iter().flat_map(brief_fields);
+        let result = editor
+            .context
+            .iter()
+            .map(|result| format!("Prior result · {result}"));
+        append_brief_lines(&mut rows, brief.chain(result), span, scale);
     }
     if editor.kind == EditorKind::Dispatch && board.mode == ApprovalMode::AutoStart {
         append_wrapped(
@@ -1605,6 +1668,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         }
         [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
         [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
+        [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
         [
             (
                 text,
@@ -1650,6 +1714,89 @@ fn board_body_page(
     let limit = offsets[first] + budget + epsilon;
     let end = (offsets.partition_point(|offset| *offset <= limit) - 1).max(first + 1);
     (first..end, max_first, paging)
+}
+
+fn layout_inspector(
+    panel: &AgentBoard,
+    selection: Details,
+    rows: Rows,
+    bounds: Rect,
+    header_height: f32,
+    scale: f32,
+    push: &mut impl FnMut(Vec<Cell>, f32, f32, f32, f32),
+) -> InspectorScroll {
+    push(
+        details_header(selection),
+        bounds.y,
+        header_height,
+        bounds.x,
+        bounds.width,
+    );
+    let inset = 4. * scale;
+    let viewport = Rect::new(
+        bounds.x,
+        bounds.y + header_height + inset,
+        bounds.width,
+        (bounds.height - header_height - 2. * inset).max(0.),
+    );
+    let actions = rows
+        .iter()
+        .flat_map(|line| line.iter().filter_map(|cell| cell.2.clone()))
+        .collect();
+    if viewport.height <= 0. {
+        return InspectorScroll {
+            viewport,
+            first: 0,
+            max_first: 0,
+            visible_rows: 0,
+            actions,
+            scrollbar: None,
+        };
+    }
+    let span = (viewport.width - 10. * scale).max(0.);
+    let mut offsets = Vec::with_capacity(rows.len() + 1);
+    offsets.push(0.);
+    for line in &rows {
+        let height = board_body_row_height(line, header_height, scale, span).min(viewport.height);
+        offsets.push(offsets.last().unwrap() + height);
+    }
+    let focused = panel.focused.as_ref().and_then(|action| {
+        rows.iter()
+            .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))
+    });
+    let (page, max_first, overflow) =
+        board_body_page(&offsets, viewport.height, 0., panel.details_first, focused);
+    let first = page.start;
+    for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
+        push(
+            line,
+            viewport.y + offsets[index] - offsets[first],
+            offsets[index + 1] - offsets[index],
+            viewport.x,
+            span,
+        );
+    }
+    let scrollbar = (overflow && max_first > 0).then(|| {
+        let track = Rect::new(
+            viewport.right() - 5. * scale,
+            viewport.y,
+            3. * scale,
+            viewport.height,
+        );
+        let total = *offsets.last().unwrap();
+        let height = (track.height * viewport.height / total)
+            .clamp((18. * scale).min(track.height), track.height);
+        let y = track.y + (track.height - height) * (offsets[first] / offsets[max_first]);
+        (track, Rect::new(track.x, y, track.width, height))
+    });
+    InspectorScroll {
+        viewport,
+        first,
+        max_first,
+        visible_rows: page.len(),
+        actions,
+        scrollbar,
+    }
 }
 
 pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
@@ -1995,7 +2142,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             rows.push(vec![label("Refreshing board…", Appearance::Muted)]);
         }
         if let Some(editor) = &panel.editor {
-            let (body, actions) = editor_rows(editor, state, snapshot, width);
+            let (body, actions) = editor_rows(editor, state, snapshot, width, w, scale);
             rows.extend(body);
             if capacity >= 4 {
                 editor_actions = Some(actions);
@@ -2044,6 +2191,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             if let Some(selection) = panel.details {
                 let header_y = row_y(top) + context_extra;
                 top += 1;
+                let span = if wide { inspector_span } else { w };
                 let detail_rows = details_rows(
                     panel,
                     snapshot,
@@ -2053,12 +2201,14 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                     } else {
                         width
                     },
+                    (span - 10. * scale).max(0.),
+                    scale,
                 );
                 if wide {
                     details = Some((selection, detail_rows, header_y));
                 } else {
-                    push(details_header(selection), header_y, row_height, x, w);
                     rows.extend(detail_rows);
+                    details = Some((selection, std::mem::take(&mut rows), header_y));
                 }
             }
         }
@@ -2079,12 +2229,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         .floor()
         .max(1.) as usize;
     let body_y = row_y(top);
-    let list_y = if details.is_some() {
-        body_y - row_height
-    } else {
-        body_y
-    };
+    let split = details.is_some() && wide;
+    let list_y = if split { body_y - row_height } else { body_y };
     let body_height = bounds.bottom() - pad - body_y;
+    let inspector_bounds = details.as_ref().map(|(_, _, y)| {
+        let (left, span) = if split {
+            (x + list_span + gap, inspector_span)
+        } else {
+            (x, w)
+        };
+        Rect::new(left, *y, span, (bounds.bottom() - pad - y).max(0.))
+    });
     let body_span = |line: &[Cell], span: f32| {
         if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
             return span.min(176. * scale);
@@ -2118,13 +2273,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             span
         }
     };
-    let body_width = if details.is_some() { list_span } else { w };
+    let body_width = if split { list_span } else { w };
     let body_row_height = |line: &[Cell]| {
         board_body_row_height(line, row_height, scale, body_width).min(body_height - row_height)
     };
     if panel.editor.is_none()
         && panel.plans.view.is_none()
-        && (details.is_none() || panel.tab == Tab::Tasks)
         && body_height >= row_height * 2.
         && rows.iter().any(|line| {
             matches!(
@@ -2141,18 +2295,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             )
         })
     {
-        let len = rows
-            .len()
-            .max(details.as_ref().map_or(0, |(_, rows, _)| rows.len()));
+        let len = rows.len();
         let mut offsets = Vec::with_capacity(len + 1);
         offsets.push(0.);
-        for index in 0..len {
-            offsets.push(
-                offsets.last().unwrap()
-                    + rows
-                        .get(index)
-                        .map_or(row_height, |line| body_row_height(line)),
-            );
+        for line in &rows {
+            offsets.push(offsets.last().unwrap() + body_row_height(line));
         }
         let focused = panel
             .focus_anchors_page()
@@ -2166,10 +2313,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         let (page, max_first, paging) =
             board_body_page(&offsets, body_height, row_height, panel.first, focused);
         let first = page.start;
-        let span = if details.is_some() { list_span } else { w };
         for (index, line) in rows.into_iter().enumerate().skip(first).take(page.len()) {
             let height = offsets[index + 1] - offsets[index];
-            let span = body_span(&line, span);
+            let span = body_span(&line, body_width);
             push(
                 line,
                 list_y + offsets[index] - offsets[first],
@@ -2178,31 +2324,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 span,
             );
         }
-        let inspector = details.map(|(selection, details, top)| {
-            let left = x + list_span + gap;
-            push(
-                details_header(selection),
-                top,
-                row_height,
-                left,
-                inspector_span,
-            );
-            for (index, line) in details.into_iter().skip(first).take(page.len()).enumerate() {
-                push(
-                    line,
-                    body_y + index as f32 * row_height,
-                    row_height,
-                    left,
-                    inspector_span,
-                );
-            }
-            Rect::new(
-                left - 8. * scale,
-                top,
-                inspector_span + 8. * scale,
-                body_y - top + offsets[page.end] - offsets[first],
-            )
-        });
+        let inspector_scroll =
+            details
+                .zip(inspector_bounds)
+                .map(|((selection, rows, _), bounds)| {
+                    layout_inspector(panel, selection, rows, bounds, row_height, scale, &mut push)
+                });
         if paging {
             push(
                 paging_controls(first, max_first),
@@ -2214,7 +2341,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
         return BoardLayout {
             bounds,
-            inspector,
+            inspector: inspector_bounds,
+            inspector_scroll,
             editor_footer: None,
             editor_session: None,
             items,
@@ -2222,9 +2350,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             max_first,
         };
     }
-    let len = rows
-        .len()
-        .max(details.as_ref().map_or(0, |(_, rows, _)| rows.len()));
+    let len = rows.len();
     let reserved = top + usize::from(editor_actions.is_some());
     let mut visible = capacity.saturating_sub(reserved).max(1);
     let paging = len > visible && visible > 1;
@@ -2259,9 +2385,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             row,
         );
     }
-    let span = if details.is_some() { list_span } else { w };
     for (index, line) in rows.into_iter().skip(first).take(visible).enumerate() {
-        let span = body_span(&line, span);
+        let span = body_span(&line, body_width);
         push(
             line,
             list_y + index as f32 * row_height,
@@ -2270,22 +2395,11 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             span,
         );
     }
-    let inspector = details.map(|(selection, details, y)| {
-        let left = x + list_span + gap;
-        push(
-            details_header(selection),
-            y,
-            row_height,
-            left,
-            inspector_span,
-        );
-        for (index, line) in details.into_iter().skip(first).take(visible).enumerate() {
-            push(line, row_y(top + index), row_height, left, inspector_span);
-        }
-        let height = (body_y - y + len.saturating_sub(first).min(visible) as f32 * row_height)
-            .min((bounds.bottom() - y).max(0.));
-        Rect::new(left - 8. * scale, y, inspector_span + 8. * scale, height)
-    });
+    let inspector_scroll = details
+        .zip(inspector_bounds)
+        .map(|((selection, rows, _), bounds)| {
+            layout_inspector(panel, selection, rows, bounds, row_height, scale, &mut push)
+        });
     if paging {
         push(
             paging_controls(first, max_first),
@@ -2321,7 +2435,8 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     });
     BoardLayout {
         bounds,
-        inspector,
+        inspector: inspector_bounds,
+        inspector_scroll,
         editor_footer,
         items,
         first,

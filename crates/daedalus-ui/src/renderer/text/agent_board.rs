@@ -99,7 +99,9 @@ impl TextRenderer {
             Appearance::DisabledRemove(_) | Appearance::DisabledAttention => {
                 (13., theme.text_primary.with_alpha(0.64), false)
             }
-            Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
+            Appearance::InboxMeta | Appearance::BriefLine => {
+                (INBOX_META_SIZE, theme.text_muted, false)
+            }
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
             }
@@ -118,7 +120,7 @@ impl TextRenderer {
         };
         let line = match item.appearance {
             Appearance::MessageBody => 18.,
-            Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
+            Appearance::InboxMeta | Appearance::BriefLine => INBOX_META_LINE_HEIGHT,
             Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
             Appearance::AttentionReason
             | Appearance::Explanation

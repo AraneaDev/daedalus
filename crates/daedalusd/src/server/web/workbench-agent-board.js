@@ -584,6 +584,7 @@ function showTaskDetails(view, id, attentionOrigin = null) {
   view.detailsAttentionOrigin = attentionOrigin;
   renderTasks(view);
   renderTaskDetails(view);
+  byId("board-detail").scrollTop = 0;
   byId("board-task-heading").focus();
 }
 function closeTaskDetails(view, focus = true) {
@@ -1218,6 +1219,7 @@ function openResultDetails(view, sequence) {
   if (!isCurrentBoard(view) || view.section !== "activity" || view.operation || !view.timelineResults.has(sequence)) return;
   view.resultDetail = sequence;
   renderResultDetails(view);
+  byId("board-result-detail").scrollTop = 0;
   byId("board-result-heading").focus();
 }
 

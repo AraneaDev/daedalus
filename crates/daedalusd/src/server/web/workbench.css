@@ -2302,11 +2302,15 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 .board-panel, #agent-join-form { min-width: 0; background: var(--board-panel); }
 #agent-join-form { padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
 .board-panel { padding: 0 4px 8px 8px; border-inline-start: 1px solid var(--line); }
+#board-content > :is(#board-detail, #board-result-detail) {
+  max-block-size: min(72dvh, max(180px, calc(100dvh - 9rem)));
+  overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .board-inspector-header {
   position: sticky; inset-block-start: 0; z-index: 1;
   background: var(--board-panel);
   display: grid; grid-template-columns: minmax(0, 1fr) min(112px, 50%);
-  align-items: center; gap: 4px; padding-inline-start: 8px;
+  align-items: center; gap: 4px; padding: 4px 0 4px 8px;
 }
 :is(#board-detail-content, #board-result-content) :is(button, [tabindex]) {
   scroll-margin-block-start: 38px;
@@ -2315,13 +2319,13 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #board-detail-content .board-inspector-goal { margin-block: 0; font-size: 13px; }
 .board-inspector-goal::before { content: "Goal · "; }
 #board-detail-content :is(.board-inspector-goal, .board-brief) { color: var(--muted); }
-:is(#board-detail-content, #board-result-content) > :is(.board-inspector-goal, p:not(.sr-only)) { padding-block: 7px; }
+:is(#board-detail-content, #board-result-content) > :is(.board-inspector-goal, p:not(.sr-only)) { padding-block: 5px; }
 :is(#board-detail-content, #board-result-content) .board-brief {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
   gap: 0 4px; margin: 0;
 }
 :is(#board-detail-content, #board-result-content) .board-brief :is(dt, dd) {
-  padding-block: 7px; margin: 0; font-weight: 400;
+  padding-block: 5px; margin: 0; font-weight: 400;
 }
 :is(#board-detail-content, #board-result-content) .board-brief > dt::after { content: " ·"; }
 #board-result-content > h3 { margin-block: 7px 0; }

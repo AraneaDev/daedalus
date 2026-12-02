@@ -321,6 +321,17 @@ pub(super) fn collect_prepared_quads(
         for item in &board.items {
             paint_board_item(&mut quads, item);
         }
+        if let Some((track, thumb)) = board
+            .inspector_scroll
+            .as_ref()
+            .and_then(|scroll| scroll.scrollbar)
+        {
+            quads.push(QuadInstance::new(
+                track,
+                theme.border_unfocused.with_alpha(0.35),
+            ));
+            quads.push(QuadInstance::new(thumb, theme.text_muted).rounded(2. * s, 0., 0.));
+        }
     }
 
     if let Some(notice) = layout.persistence_notice {

@@ -267,6 +267,7 @@ impl DaedalusApp {
                     && panel.write_view == Some((panel.tab, panel.details))
                 {
                     panel.details = Some(Details::Task(task.id));
+                    panel.details_first = 0;
                     panel.first = 0;
                     panel.focused = Some(Action::CloseDetails);
                 }
@@ -1020,6 +1021,25 @@ impl DaedalusApp {
                 })
             })
             .unwrap_or(requested);
+        if let Some(scroll) = board
+            .as_ref()
+            .and_then(|board| board.inspector_scroll.as_ref())
+            && (current == Action::CloseDetails || scroll.actions.contains(&current))
+            && let Key::Named(
+                direction
+                @ (NamedKey::PageUp | NamedKey::PageDown | NamedKey::Home | NamedKey::End),
+            ) = key
+        {
+            let step = (scroll.visible_rows.saturating_sub(1).max(1)) as isize;
+            let next = match direction {
+                NamedKey::Home => 0,
+                NamedKey::End => scroll.max_first,
+                NamedKey::PageUp => scroll.first.saturating_add_signed(-step),
+                _ => scroll.first.saturating_add_signed(step),
+            };
+            self.scroll_agent_board_inspector(scroll, next);
+            return true;
+        }
         if let Action::Field(field, session) = current
             && let Some(editor) = self
                 .state
@@ -1191,11 +1211,20 @@ impl DaedalusApp {
         reverse: bool,
     ) {
         let Some(board) = board else { return };
-        let choices: Vec<_> = board
-            .items
-            .iter()
-            .filter_map(|item| item.action.as_ref())
-            .collect();
+        let mut choices = Vec::new();
+        for action in board.items.iter().filter_map(|item| item.action.as_ref()) {
+            if let Some(scroll) = &board.inspector_scroll {
+                if scroll.actions.contains(action) {
+                    continue;
+                }
+                choices.push(action);
+                if *action == Action::CloseDetails {
+                    choices.extend(scroll.actions.iter());
+                }
+            } else {
+                choices.push(action);
+            }
+        }
         if choices.is_empty() {
             return;
         }
@@ -1209,6 +1238,27 @@ impl DaedalusApp {
             (index + 1) % choices.len()
         };
         self.focus_agent_board_with_anchor(choices[next].clone(), Some(board.first));
+    }
+
+    pub(super) fn scroll_agent_board_inspector(
+        &mut self,
+        scroll: &agent_board::InspectorScroll,
+        first: usize,
+    ) {
+        let first = first.min(scroll.max_first);
+        if first == scroll.first {
+            return;
+        }
+        let panel = &mut self.state.agent_board;
+        panel.details_first = first;
+        if panel
+            .focused
+            .as_ref()
+            .is_some_and(|action| scroll.actions.contains(action))
+        {
+            panel.focused = Some(Action::CloseDetails);
+        }
+        self.request_redraw();
     }
 
     pub(super) fn focus_agent_board(&mut self, action: Action) {

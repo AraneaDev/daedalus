@@ -499,8 +499,8 @@ xdotool windowsize --sync "$window" 1560 1020
 settings_control "Refresh board" activate
 settings_control "Review the full release log" activate
 xdotool windowsize --sync "$window" 562 720
-settings_control "Next" activate
-settings_control "Next" activate
+xdotool key End
+settings_control "Approve"
 settings_control "Back"
 capture agent-board-inspector-back 562x720+0+0
 xdotool key ctrl+shift+g

@@ -4761,7 +4761,7 @@ test("settings disables the Agent Board shortcut until a pending save finishes",
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   const shortcut = settings.getByRole("button", { name: "Agent Board", exact: true });
-  assert(await shortcut.isEnabled());
+  await page.waitForFunction(() => !document.getElementById("settings-open-board").disabled);
   await settings.getByRole("button", { name: "Save shared settings" }).click();
   await page.waitForFunction(() => document.getElementById("settings").dataset.busy === "true");
   assert(await shortcut.isDisabled());
@@ -9549,6 +9549,7 @@ test("Agent Board keeps Back visible while reading a long task brief", async (t)
   const approve = details.getByRole("button", { name: "Approve task", exact: true });
   assert((await approve.boundingBox()).y > 480);
   await approve.scrollIntoViewIfNeeded();
+  assert(await details.evaluate((node) => node.scrollTop > 0));
   const bounds = await back.boundingBox();
   assert(bounds.y >= 0 && bounds.y + bounds.height <= 480);
   assert(await back.evaluate((node) => {
