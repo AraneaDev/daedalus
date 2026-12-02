@@ -8073,7 +8073,9 @@ test("narrow split panes wrap the toolbar and preserve the selected terminal tab
 });
 
 test("split layout and font preference survive a reload and passive panes stay passive", async (t) => {
-  const { page, calls } = await start(t);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [row("reports/plot.png", 0, 12)];
+  });
   const scripts = await page.locator("script[defer][src]").evaluateAll((elements) =>
     elements.map((element) => element.getAttribute("src")));
   const splitScript = scripts.indexOf("/workbench-split-layout.js");
@@ -8095,8 +8097,39 @@ test("split layout and font preference survive a reload and passive panes stay p
   const layout = calls.find(({ request }) => request.scope === "layout").request;
   assert.equal(layout.document.layout.splits.column, 575);
   const secondary = page.getByRole("complementary", { name: "Other terminals" });
-  await secondary.getByText("Initial text", { exact: false }).waitFor();
-  await secondary.getByText(/^24 × 4$/).waitFor({ timeout: 5000 });
+  await secondary.getByText("reports/plot.png", { exact: false }).waitFor();
+  const panelSizes = () => page.evaluate(() => {
+    const cell = document.getElementById("terminal-measure").getBoundingClientRect();
+    const capacity = (panel) => {
+      const css = getComputedStyle(panel);
+      const cols = Math.floor((panel.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell.width);
+      const rows = Math.floor((panel.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / cell.height);
+      return cols + " × " + rows;
+    };
+    return [capacity(document.getElementById("terminal-viewport")),
+      capacity(document.querySelector("#split-terminals .split-pane pre"))];
+  });
+  const expectPanelSizes = async () => {
+    const [active, passive] = await panelSizes();
+    assert.notEqual(active, "24 × 4");
+    assert.notEqual(passive, "24 × 4");
+    await page.waitForFunction(([active, passive]) => document.getElementById("terminal-meta").textContent.split(" · ")[0] === active &&
+      document.querySelector("#split-terminals .split-pane footer").textContent === passive, [active, passive]);
+    return [active, passive];
+  };
+  const initialSizes = await expectPanelSizes();
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-terminal-capacity-wide.png") });
+  await page.setViewportSize({ width: 1200, height: 760 });
+  assert.notDeepEqual(await expectPanelSizes(), initialSizes);
+  if (captures) await page.screenshot({ path: join(captures, "browser-terminal-capacity-resized.png") });
+  await page.locator('#screen a[data-preview-image="reports/plot.png"]').first().press("Enter");
+  await page.locator("#image-peek").waitFor();
+  await page.setViewportSize({ width: 1100, height: 700 });
+  const [, passiveWhilePreviewing] = await panelSizes();
+  assert.match(passiveWhilePreviewing, /^\d+ × \d+$/);
+  await page.waitForFunction((size) =>
+    document.querySelector("#split-terminals .split-pane footer").textContent === size, passiveWhilePreviewing);
   assert(!calls.some(({ request }) => request.action === "terminal.resize"));
   await page.reload();
   await divider.waitFor();

@@ -1498,10 +1498,18 @@ function updateTerminalMeta() {
   history.hidden = !terminal.historyOffset;
   const position = terminal.historyOffset ? "[SCROLL -" + terminal.historyOffset + "]" : "";
   if (history.textContent !== position) history.textContent = position;
-  byId("terminal-meta").textContent = grid
-    ? terminalGridSize(grid) + (grid.activity?.title ? " · " + grid.activity.title : "") +
-      (terminal.owner && !own ? " · Size controlled by another session" : "")
-    : paneId ? "Loading terminal…" : "";
+  updateTerminalDimensions();
+}
+
+function updateTerminalDimensions() {
+  const size = terminalViewportSize(viewport);
+  const grid = terminal.grid;
+  const meta = byId("terminal-meta");
+  const text = grid && size
+    ? terminalGridSize(size) + (grid.activity?.title ? " · " + grid.activity.title : "") +
+      (terminal.owner && terminal.owner !== sessionId ? " · Size controlled by another session" : "")
+    : paneId && !grid ? "Loading terminal…" : "";
+  if (meta.textContent !== text) meta.textContent = text;
 }
 
 function renderLiveOutput(revealCursor = false) {
@@ -1825,14 +1833,26 @@ function metrics() {
   const measured = byId("terminal-measure").getBoundingClientRect();
   return { cell: measured.width, line: measured.height };
 }
-function terminalSize() {
-  const base = terminal.grid ?? { cols: 120, rows: 40 };
-  if (viewport.hidden || !viewport.clientWidth) return { cols: base.cols, rows: base.rows };
+function terminalViewportSize(surface) {
+  if (!surface.clientWidth || !surface.clientHeight) return null;
   const { cell, line } = metrics();
-  const css = getComputedStyle(viewport);
+  if (cell <= 0 || line <= 0) return null;
+  const css = getComputedStyle(surface);
   return {
-    cols: Math.max(12, Math.min(300, Math.floor((viewport.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell))),
-    rows: Math.max(4, Math.min(120, Math.floor((viewport.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / line))),
+    cols: Math.max(0, Math.floor((surface.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell)),
+    rows: Math.max(0, Math.floor((surface.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / line)),
+  };
+}
+
+function terminalSize() {
+  const size = terminalViewportSize(viewport);
+  if (!size) {
+    const base = terminal.grid ?? { cols: 120, rows: 40 };
+    return { cols: base.cols, rows: base.rows };
+  }
+  return {
+    cols: Math.max(12, Math.min(300, size.cols)),
+    rows: Math.max(4, Math.min(120, size.rows)),
   };
 }
 function scheduleResize(delay = 90) {
@@ -1871,7 +1891,12 @@ async function resizeOwnedTerminal() {
     }
   }
 }
-new ResizeObserver(() => scheduleResize()).observe(viewport);
+const terminalSizeObserver = new ResizeObserver(() => {
+  updateTerminalDimensions();
+  scheduleResize();
+});
+terminalSizeObserver.observe(viewport);
+terminalSizeObserver.observe(byId("terminal-measure"));
 on("take-size", "click", async () => {
   const id = paneId;
   const generation = terminal.generation;

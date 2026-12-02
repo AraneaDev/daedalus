@@ -106,6 +106,7 @@
           <button type="button" id="empty-retry" hidden>Retry</button>
         </section>
         <div id="terminal-layout" hidden>
+          <span id="terminal-measure" aria-hidden="true">M</span>
           <section id="terminal-area" aria-labelledby="terminal-heading">
             <h2 id="terminal-heading" class="sr-only">Terminal</h2>
             <header class="terminal-header">
@@ -155,7 +156,6 @@
               <textarea id="terminal-capture" aria-label="Interactive terminal" aria-describedby="terminal-help terminal-agent-status"
                 data-agent-action="terminal.send_bytes" rows="1" autocapitalize="off" autocomplete="off"
                 spellcheck="false" wrap="off"></textarea>
-              <span id="terminal-measure" aria-hidden="true">M</span>
             </div>
             <p id="terminal-help" class="sr-only">Type to send input. Press Shift+Tab to leave the terminal. Use Shift with the mouse to select when mouse reporting is active.</p>
             <footer class="terminal-footer">
