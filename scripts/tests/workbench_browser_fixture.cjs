@@ -8461,6 +8461,19 @@ test("template instantiation keeps the reference and separates displayed and oth
   await settings.getByText("Other declared actions").click();
   const result = page.getByRole("dialog", { name: "Widget output" });
   const declared = settings.getByRole("button", { name: "Open other result", exact: true });
+  await declared.focus();
+  const edited = state.settings.document.widgets[0];
+  await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
+    cursor: fixture.cursor, result: rpc("WidgetResults", [{ id: edited.id, result: {
+      label: "Updated widget status", level: "ok", details: [],
+    } }]),
+  } }), { times: 1 });
+  await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
+  await settings.getByText("OK · Updated widget status", { exact: true }).waitFor();
+  assert(await declared.isVisible());
+  assert(await declared.evaluate((node) => node === document.activeElement));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await settings.screenshot({ path: join(capture, "browser-widget-actions-refreshed.png") });
   await declared.press("Enter");
   await settings.getByText("OK · Declared action performed", { exact: true }).waitFor();
   assert(!await result.isVisible());
@@ -10725,14 +10738,50 @@ test("widget controls edit, duplicate, move, refresh and remove a widget at its 
   assert(await later.evaluate((node) => node === document.activeElement));
 
   const resultCalls = calls.filter(({ request }) => request.action === "widget.results").length;
-  await settings.getByRole("button", { name: "Refresh widget list" }).click();
+  const refreshList = settings.getByRole("button", { name: "Refresh widget list" });
+  await refreshList.press("Enter");
   await settings.getByText("Widget results loaded.").waitFor();
+  assert(await refreshList.evaluate((node) => node === document.activeElement));
   await duplicate.getByText("Healthy", { exact: false }).waitFor();
   assert(calls.filter(({ request }) => request.action === "widget.results").length > resultCalls);
   assert.deepEqual(calls.findLast(({ request }) => request.action === "widget.results").request,
     { action: "widget.results", workspace_id: fixture.workspace });
-  await duplicate.getByRole("button", { name: "Refresh result" }).click();
+  const refreshResult = duplicate.getByRole("button", { name: "Refresh result" });
+  await refreshResult.press("Enter");
   await duplicate.getByText("Checks just refreshed", { exact: false }).waitFor();
+  assert(await refreshResult.evaluate((node) => node === document.activeElement));
+  let finishRefresh;
+  let refreshStarted;
+  const delayed = new Promise((resolve) => { finishRefresh = resolve; });
+  const started = new Promise((resolve) => { refreshStarted = resolve; });
+  await page.route("**/api/v2/actions/widget.refresh", async (route) => {
+    refreshStarted();
+    await delayed;
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    snapshot.result = rpc("WidgetResults", [{ id: route.request().postDataJSON().request.widget, result: {
+      label: "Background result retained", level: "ok", details: [],
+    } }]);
+    await route.fulfill({ response, json: snapshot });
+  }, { times: 1 });
+  await refreshResult.press("Enter");
+  await started;
+  const status = settings.locator("#settings-status");
+  await status.getByText("Refreshing widget result…", { exact: true }).waitFor();
+  assert(await status.evaluate((node) => node === document.activeElement));
+  try {
+    const quality = chooser.getByRole("button", { name: "Quality", exact: true });
+    await quality.click();
+    assert.equal(await status.textContent(), "");
+    finishRefresh();
+    await page.waitForFunction(() => !document.getElementById("settings").dataset.busy);
+    assert.equal(await status.textContent(), "");
+    assert(await quality.evaluate((node) => node === document.activeElement));
+    await selectedCopy.click();
+    await duplicate.getByText("OK · Background result retained", { exact: true }).waitFor();
+  } finally {
+    finishRefresh();
+  }
   await duplicate.getByRole("button", { name: "Remove widget" }).click();
   await settings.getByText("Widget removed.").waitFor();
   await duplicate.waitFor({ state: "hidden" });

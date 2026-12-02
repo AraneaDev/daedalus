@@ -811,6 +811,7 @@ function renderWidgetSettings() {
   const choices = widgets.map(({ id, name }) => [id, name]);
   stableList(picker, JSON.stringify(choices), () => choices.map(([id, name]) => {
     const choice = button(name, () => {
+      if (browserSettings.widgetSelection !== id) settingsStatus("");
       browserSettings.widgetSelection = id;
       renderWidgetSettings();
     });
@@ -832,13 +833,15 @@ function renderWidgetSettings() {
   const results = browserSettings.workspace === cache.workspace &&
     cachedSettingsState(cache.workspace)?.revision === state.revision ? cache.results : null;
   const value = results?.get(widget.id);
-  const signature = stringifyWorkbenchJson([state.revision, widget, selected, widgets.length, value]);
+  const signature = stringifyWorkbenchJson([state.revision, widget, selected, widgets.length]);
   stableList(parent, signature, () => {
     const card = element("article");
     card.dataset.focusGroup = widget.id;
     card.append(element("h3", widget.name));
     if (widget.pinned) card.append(element("p", "Pinned"));
-    card.append(renderWidgetResult(value));
+    const result = element("div");
+    result.className = "widget-result";
+    card.append(result);
     const controls = element("div");
     controls.className = "controls";
     const move = (position) => (event) => widgetOperation("widget.move", { widget_id: widget.id, position }, event.currentTarget, "Widget moved.");
@@ -857,19 +860,22 @@ function renderWidgetSettings() {
       earlier, later,
       button("Refresh result", (event) => void inDialog("settings", "settings-status", event.currentTarget, async () => {
         const workspace = currentSettingsWorkspace();
-        const view = browserSettings.view;
+        const stillSelected = captureWidgetSettingsNavigation(widget.id);
         const read = beginWidgetResultRead(workspace, browserSettings.baseline, widget.id);
         if (!read) throw new Error("Widget definitions changed. Refresh the widget list first.");
         read.cache.manual = read;
         try {
           const results = await actionRpc("widget.refresh", { workspace_id: workspace, widget: widget.id }, "WidgetResults");
-          if (adoptWidgetResults(read, results, false) && isCurrentSettingsView(view)) settingsStatus("Widget result refreshed.");
+          const updated = adoptWidgetResults(read, results, false);
+          if (stillSelected()) settingsStatus(updated
+            ? "Widget result refreshed."
+            : "Widget definitions changed. Refresh the widget list first.");
         } catch (error) {
-          if (isCurrentSettingsView(view)) throw error;
+          if (stillSelected()) throw error;
         } finally {
           if (read.cache.manual === read) read.cache.manual = null;
         }
-      }), "widget.refresh"),
+      }, "Refreshing widget result…"), "widget.refresh"),
       button("Save as template", () => openWidgetEditor("template", { name: widget.name, definition }), "widget.template.update"),
       button("Remove widget", (event) => widgetOperation("widget.remove", { widget_id: widget.id }, event.currentTarget, "Widget removed."), "widget.remove"),
     );
@@ -900,6 +906,14 @@ function renderWidgetSettings() {
     card.append(controls);
     return [card];
   }, undefined, picker.children[selected]);
+  const result = parent.querySelector(".widget-result");
+  const open = result.querySelector("details")?.open;
+  stableList(result, stringifyWorkbenchJson([value]), () => {
+    const update = renderWidgetResult(value);
+    const details = update.querySelector("details");
+    if (details) details.open = Boolean(open);
+    return [...update.childNodes];
+  }, "summary", parent.querySelector('[data-agent-action="widget.refresh"]:enabled') ?? picker.children[selected]);
 }
 
 function widgetOperation(action, fields, trigger, message) {
@@ -926,21 +940,26 @@ function widgetOperation(action, fields, trigger, message) {
 }
 on("new-widget", "click", () => openWidgetEditor("widget"));
 on("load-widget-results", "click", (event) => {
+  const inSection = captureSettingsSection();
   void inDialog("settings", "settings-status", event.currentTarget, async () => {
     const target = currentSettingsWorkspace();
-    const view = browserSettings.view;
-    const state = await loadSettingsState(target);
-    if (!isCurrentSettingsView(view)) return;
-    recordSettings(target, state);
-    const reviewed = cachedSettingsState(target);
-    if (reviewed.revision !== browserSettings.baseline.revision) {
-      browserSettings.conflict = reviewed;
-      byId("load-settings-current").hidden = false;
-      settingsStatus("Workspace settings changed. Load current settings to review the new widgets.");
-      return;
+    try {
+      const state = await loadSettingsState(target);
+      if (!inSection()) return;
+      recordSettings(target, state);
+      const reviewed = cachedSettingsState(target);
+      if (reviewed.revision !== browserSettings.baseline.revision) {
+        browserSettings.conflict = reviewed;
+        byId("load-settings-current").hidden = false;
+        settingsStatus("Workspace settings changed. Load current settings to review the new widgets.");
+        return;
+      }
+      const updated = await readWidgetResults(target, reviewed);
+      if (inSection()) settingsStatus(updated ? "Widget results loaded." : "Widget definitions changed. Refresh again.");
+    } catch (error) {
+      if (inSection()) throw error;
     }
-    if (await readWidgetResults(target, reviewed) && isCurrentSettingsView(view)) settingsStatus("Widget results loaded.");
-  });
+  }, "Refreshing widget list…");
 });
 
 function emptyDefinition() {
