@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.32](https://github.com/AraneaDev/daedalus/compare/v0.0.31...v0.0.32) (2026-12-02)
+
+
+### Features
+
+* **workbench:** align desktop and web controls and previews ([#91](https://github.com/AraneaDev/daedalus/issues/91)) ([a5a4312](https://github.com/AraneaDev/daedalus/commit/a5a43128abfed63487ccdaec946a575daa38c3ab))
+
 ## [0.0.31](https://github.com/AraneaDev/daedalus/compare/v0.0.30...v0.0.31) (2026-12-01)
 
 
