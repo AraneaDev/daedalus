@@ -35,6 +35,10 @@ Use **Recipient** in the task draft to choose an online participant. On desktop,
 **Down** on the picker to open it, use the arrow keys to choose a participant, and press
 **Enter** to confirm. The expanded picker also has a **To** field for typing a name.
 
+In **Send a message**, the **Recipient** picker includes every registered participant,
+including offline participants. It starts with the open inbox when one is selected.
+On desktop, expand the picker to type a name in **To**.
+
 On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifact list,
 message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show
 more lines in the focused field. **Enter** submits the draft.

@@ -697,7 +697,7 @@ fn event_rows(
 
 fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
     let mut rows = Vec::new();
-    if board.participants.len() > 1 && board.participants.iter().any(|member| member.online) {
+    if board.participants.iter().any(|member| member.online) {
         rows.push(vec![button(
             "Send a message",
             Action::Edit(EditorKind::Message),
@@ -894,6 +894,20 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
     rows
 }
 
+fn append_recipient_choices(rows: &mut Rows, editor: &Editor, board: &Board) {
+    for member in editor.kind.recipients(board) {
+        rows.push(vec![control(
+            member.name.clone(),
+            Action::SelectRecipient(editor.session, member.name.clone()),
+            if editor.value(Field::To) == member.name {
+                Appearance::Selected
+            } else {
+                Appearance::Button
+            },
+        )]);
+    }
+}
+
 fn editor_rows(
     editor: &Editor,
     state: &AppState,
@@ -964,38 +978,38 @@ fn editor_rows(
             &format!("From · {}", editor.value(Field::From)),
             width,
         );
-        let name = editor.value(Field::To);
-        let selection = if name.is_empty() {
-            "Choose an online recipient".into()
-        } else if online(board, name) {
-            name.to_owned()
-        } else {
-            format!("{name} · unavailable")
-        };
-        rows.push(vec![button(
-            format!("Recipient · {selection}"),
-            Action::RecipientPicker(editor.session),
-        )]);
-        if editor.recipient_picker_open {
-            for member in board.participants.iter().filter(|member| member.online) {
-                rows.push(vec![control(
-                    member.name.clone(),
-                    Action::SelectRecipient(editor.session, member.name.clone()),
-                    if name == member.name {
-                        Appearance::Selected
-                    } else {
-                        Appearance::Button
-                    },
-                )]);
-            }
-        }
     }
     for field in editor.fields() {
-        if *field == Field::To
-            && editor.kind == EditorKind::Dispatch
-            && !editor.recipient_picker_open
-        {
-            continue;
+        let recipient = *field == Field::To && editor.kind.has_recipient_picker();
+        if recipient {
+            let name = editor.value(Field::To);
+            let dispatch = editor.kind == EditorKind::Dispatch;
+            let selection = if name.is_empty() {
+                if dispatch {
+                    "Choose an online recipient"
+                } else {
+                    "Choose a recipient"
+                }
+                .into()
+            } else if editor
+                .kind
+                .recipients(board)
+                .any(|member| member.name == name)
+            {
+                name.to_owned()
+            } else {
+                format!("{name} · unavailable")
+            };
+            rows.push(vec![button(
+                format!("Recipient · {selection}"),
+                Action::RecipientPicker(editor.session),
+            )]);
+            if !editor.recipient_picker_open {
+                continue;
+            }
+            if dispatch {
+                append_recipient_choices(&mut rows, editor, board);
+            }
         }
         let value = editor.value(*field);
         let text = if value.is_empty() {
@@ -1008,6 +1022,9 @@ fn editor_rows(
             Action::Field(*field, editor.session),
             Appearance::Input,
         )]);
+        if recipient && editor.kind == EditorKind::Message {
+            append_recipient_choices(&mut rows, editor, board);
+        }
     }
     if matches!(editor.kind, EditorKind::Finish { .. }) {
         rows.push(

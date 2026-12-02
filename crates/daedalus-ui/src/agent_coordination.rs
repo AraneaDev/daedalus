@@ -509,7 +509,17 @@ impl DaedalusApp {
             }
             Action::Edit(kind) => {
                 if let Some(snapshot) = panel.snapshot.as_ref() {
-                    let editor = Editor::new(kind, snapshot);
+                    let mut editor = Editor::new(kind, snapshot);
+                    if editor.kind == EditorKind::Message
+                        && let Some(name) = panel.inbox_member.as_ref()
+                        && editor
+                            .kind
+                            .recipients(snapshot)
+                            .any(|member| &member.name == name)
+                    {
+                        editor.set_value(Field::To, name.clone());
+                        editor.select_all();
+                    }
                     panel.focused = if editor.kind == EditorKind::Dispatch {
                         Some(Action::RecipientPicker(editor.session))
                     } else {
@@ -586,7 +596,7 @@ impl DaedalusApp {
             }
             Action::RecipientPicker(session) => {
                 if let Some(editor) = panel.editor.as_mut().filter(|editor| {
-                    editor.session == session && editor.kind == EditorKind::Dispatch
+                    editor.session == session && editor.kind.has_recipient_picker()
                 }) {
                     editor.recipient_picker_open = !editor.recipient_picker_open;
                     panel.focused = Some(Action::RecipientPicker(session));
@@ -595,13 +605,14 @@ impl DaedalusApp {
             Action::SelectRecipient(session, name) => {
                 if let Some(editor) = panel.editor.as_mut().filter(|editor| {
                     editor.session == session
-                        && editor.kind == EditorKind::Dispatch
+                        && editor.kind.has_recipient_picker()
                         && editor.recipient_picker_open
-                }) && panel
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|board| agent_board::online(board, &name))
-                {
+                }) && panel.snapshot.as_ref().is_some_and(|board| {
+                    editor
+                        .kind
+                        .recipients(board)
+                        .any(|member| member.name == name)
+                }) {
                     editor.set_value(Field::To, name);
                     editor.recipient_picker_open = false;
                     panel.focused = Some(Action::RecipientPicker(session));
@@ -872,10 +883,9 @@ impl DaedalusApp {
         }
         let choices: Vec<_> = std::iter::once(Action::RecipientPicker(session))
             .chain(
-                snapshot
-                    .participants
-                    .iter()
-                    .filter(|member| member.online)
+                editor
+                    .kind
+                    .recipients(snapshot)
                     .map(|member| Action::SelectRecipient(session, member.name.clone())),
             )
             .collect();

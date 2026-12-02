@@ -1,5 +1,5 @@
 use daedalus_proto::PaneId;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome, Request, Task};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, Outcome, Participant, Request, Task};
 use daedalus_proto::agent_plan::{self, Command};
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
@@ -56,6 +56,18 @@ impl EditorKind {
             },
             _ => self.clone(),
         }
+    }
+
+    pub fn has_recipient_picker(&self) -> bool {
+        matches!(self, Self::Dispatch | Self::Message)
+    }
+
+    pub fn recipients<'a>(&self, board: &'a Board) -> impl Iterator<Item = &'a Participant> {
+        board.participants.iter().filter(move |member| match self {
+            Self::Dispatch => member.online,
+            Self::Message => true,
+            _ => false,
+        })
     }
 
     pub fn title(&self) -> &'static str {
@@ -169,7 +181,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(kind: EditorKind, board: &Board) -> Self {
         let mut values = std::array::from_fn(|_| String::new());
-        if matches!(kind, EditorKind::Dispatch | EditorKind::Message) {
+        if kind.has_recipient_picker() {
             values[Field::From.slot()] = board
                 .orchestrator
                 .clone()
@@ -182,12 +194,9 @@ impl Editor {
                 })
                 .unwrap_or_default();
             let from = &values[Field::From.slot()];
-            values[Field::To.slot()] = board
-                .participants
-                .iter()
-                .find(|member| {
-                    &member.name != from && (kind == EditorKind::Message || member.online)
-                })
+            values[Field::To.slot()] = kind
+                .recipients(board)
+                .find(|member| &member.name != from)
                 .map(|member| member.name.clone())
                 .unwrap_or_default();
         }

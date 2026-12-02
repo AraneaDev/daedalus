@@ -466,6 +466,88 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
 }
 
 #[test]
+fn message_recipient_picker_accepts_registered_offline_participants() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::{EditorKind, Field};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Message recipient");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("lead".into()),
+            participants: [("lead", true), ("builder", true), ("worker", false)]
+                .into_iter()
+                .map(|(name, online)| Participant {
+                    name: name.into(),
+                    pane: PaneId::new(),
+                    online,
+                })
+                .collect(),
+            ..Default::default()
+        },
+    );
+    w.app.state.agent_board.inbox_member = Some("worker".into());
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Message));
+    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
+    assert_eq!(
+        w.app
+            .state
+            .agent_board
+            .editor
+            .as_ref()
+            .unwrap()
+            .value(Field::To),
+        "worker"
+    );
+    let picker = Action::RecipientPicker(session);
+    let worker = Action::SelectRecipient(session, "worker".into());
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Field(Field::From, session))
+    );
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(picker.clone()))
+    );
+    w.app.activate_agent_board(picker.clone());
+    let board = rendered_board(&w);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(worker.clone()))
+    );
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::Field(Field::To, session)))
+    );
+    w.app
+        .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
+    w.app.activate_agent_board(worker);
+    assert_eq!(w.app.state.agent_board.focused, Some(picker));
+    w.app.activate_agent_board(Action::SetField(
+        Field::Message,
+        session,
+        "Check the logs".into(),
+    ));
+    w.app.activate_agent_board(Action::Submit);
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentBoard { request: Request::Send { from, to, text }, .. }
+        if from == "lead" && to == "worker" && text == "Check the logs"
+    ));
+}
+
+#[test]
 fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
 
