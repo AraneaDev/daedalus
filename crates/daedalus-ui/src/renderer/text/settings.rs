@@ -29,6 +29,7 @@ impl TextRenderer {
         let scale = layout.unit;
         let wide_assignment = dialog.is_assignments_page() && layout.section.width >= 360. * scale;
         let assignment_caption_width = 136. * scale;
+        let status_caption_width = (124. * scale).min(layout.section.width * 0.44);
         let widget_editor = dialog.widget_editor_page().is_some();
         let runner_output = dialog.is_runner_output();
         let output = dialog.is_standalone_output();
@@ -431,6 +432,8 @@ impl TextRenderer {
                     assignment_caption_width
                 } else if dialog.is_pane_widgets_page() {
                     pane_widget_caption_width
+                } else if dialog.is_status_page() {
+                    status_caption_width
                 } else if dialog.is_custom_page() {
                     // Line up the editor's values even when neighboring captions differ in length.
                     // The standalone import path carries a longer description.
@@ -543,7 +546,7 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
-            if matches!(c, Control::StatusAgentPane | Control::ChooseStatusAgent(_))
+            if matches!(c, Control::ChooseStatusAgent(_))
                 && let Some((name, suffix)) = label.rsplit_once(" · ")
             {
                 // Keep the pane ID visible even when the Agent name is shortened.
@@ -572,12 +575,18 @@ impl TextRenderer {
             };
             let aligned_assignment =
                 wide_assignment && matches!(c, Control::Role | Control::ExecutablePreset);
+            let aligned_status = matches!(
+                c,
+                Control::StatusLevelChoice | Control::StatusAgentPane | Control::AgentStateChoice
+            );
             let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
-            if (pane_caption.is_some() || aligned_assignment)
+            if (pane_caption.is_some() || aligned_assignment || aligned_status)
                 && let Some((caption, value)) = label.split_once(" · ")
             {
                 let caption_width = if aligned_assignment {
                     assignment_caption_width
+                } else if aligned_status {
+                    status_caption_width
                 } else {
                     pane_widget_caption_width
                 };
@@ -601,6 +610,17 @@ impl TextRenderer {
                     false,
                     false,
                 );
+                let shortened_agent;
+                let value = if c == Control::StatusAgentPane
+                    && let Some((name, suffix)) = value.rsplit_once(" · ")
+                {
+                    let columns =
+                        ((value_width - 22. * scale) / glyph_width).floor().max(1.) as usize;
+                    shortened_agent = super::label_with_trailing_detail(name, suffix, columns);
+                    &shortened_agent
+                } else {
+                    value
+                };
                 line(
                     value,
                     Rect::new(r.x + caption_width, r.y, value_width, r.height),

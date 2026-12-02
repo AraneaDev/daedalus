@@ -151,18 +151,23 @@ impl SettingsDialog {
         let top = content_top + preview.map_or(0., |_| PREVIEW * unit);
         let footer_top = modal.bottom() - (FOOTER + recovery_height) * unit;
 
-        let stacked_pane_rows = (self.is_pane_widgets_page() && width / unit < 420.).then(|| {
+        let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
+        let stack_status_actions = self.is_status_page() && width / unit < 560.;
+        let stacked_rows = (stack_pane_widgets || stack_status_actions).then(|| {
             content
                 .iter()
                 .flat_map(|row| match row.as_slice() {
-                    [first, second] if first.pane_widget_group().is_some() => {
+                    [first, second]
+                        if (stack_pane_widgets && first.pane_widget_group().is_some())
+                            || (stack_status_actions && *first == Control::AgentStateChoice) =>
+                    {
                         vec![vec![*first], vec![*second]]
                     }
                     _ => vec![row.clone()],
                 })
                 .collect::<Vec<_>>()
         });
-        let content = stacked_pane_rows.as_deref().unwrap_or(content);
+        let content = stacked_rows.as_deref().unwrap_or(content);
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
         let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;

@@ -6212,6 +6212,7 @@ test("Workspace status starts with the current Agent and keeps a state draft acr
   const review = { ...agent, id: spawnedPane, session_name: "Review Agent", agent_state: "waiting_for_approval" };
   const workspace = { ...userWorkspace, panes: [primary, review, runner] };
   const { page, state, calls } = await start(t, workspace);
+  await page.setViewportSize({ width: 1100, height: 800 });
   const tabs = page.getByRole("navigation", { name: "Terminals" });
   await tabs.getByRole("button", { name: "Primary Agent", exact: true }).click();
   await tabs.getByRole("button", { name: "Runner", exact: true }).click();
@@ -6221,10 +6222,34 @@ test("Workspace status starts with the current Agent and keeps a state draft acr
   const status = settings.getByRole("region", { name: "Publish workspace status", exact: true });
   const picker = status.getByRole("combobox", { name: "Agent terminal", exact: true });
   const draft = status.getByRole("combobox", { name: "Agent state", exact: true });
+  const valueLeft = async (control) => (await control.boundingBox()).x;
+  const sourceColumn = await valueLeft(status.getByLabel("Source", { exact: true }));
+  for (const control of [
+    status.getByLabel("Label", { exact: true }),
+    status.getByLabel("Detail", { exact: true }),
+    status.getByLabel("Level", { exact: true }),
+    status.locator("#status-agent-display"),
+    draft,
+  ]) {
+    assert.equal(await valueLeft(control), sourceColumn);
+  }
   assert.equal(await picker.inputValue(), primary.id);
   assert.equal(await draft.inputValue(), "thinking");
   await picker.selectOption(review.id);
   assert.equal(await draft.inputValue(), "waiting_for_approval");
+  const submit = status.getByRole("button", { name: "Set agent state", exact: true });
+  for (const width of [744, 390, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    assert((await draft.boundingBox()).y < (await submit.boundingBox()).y);
+    assert(await draft.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const canvas = document.createElement("canvas").getContext("2d");
+      canvas.font = style.fontSize + " " + style.fontFamily;
+      const available = node.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+      return canvas.measureText(node.selectedOptions[0].textContent).width <= available;
+    }), `Agent state fits at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1100, height: 800 });
   await draft.selectOption("error");
 
   state.workspace = { ...workspace, panes: [primary, { ...review, agent_state: "idle" }, runner] };

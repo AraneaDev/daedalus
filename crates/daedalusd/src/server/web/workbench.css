@@ -954,6 +954,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 .workspace-status-form { display: grid; gap: var(--space-1); min-width: 0; font-size: 13px; }
 .workspace-status-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); }
 .workspace-status-actions button { justify-content: center; }
+#settings-status-editor { container: workspace-status / inline-size; }
+.workspace-status-form .workspace-composer-field { grid-template-columns: min(102px, 36%) minmax(0, 1fr); }
 #settings-status-editor .workspace-status-actions button[type="submit"] { margin-block-start: 0; }
 #publish-status-form .workspace-status-actions > .workspace-composer-field { grid-column: 1 / -1; }
 #agent-state-form { margin-top: var(--space-3); padding-block-start: var(--space-2); border-top: 1px solid var(--line); }
@@ -977,11 +979,13 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #status-editor-feedback { flex: 1 0 100%; overflow-wrap: anywhere; }
 #status-editor-feedback:not(:empty) { margin-block-end: var(--space-1); }
 #status-editor-feedback[data-error="true"] { color: var(--danger); }
+@container workspace-status (width < 560px) {
+  #agent-state-form .workspace-status-actions > * { grid-column: 1 / -1; }
+}
 @media (max-width: 360px) {
   #publish-status-form .workspace-status-actions button { padding-inline: var(--space-1); gap: var(--space-1); }
-  #agent-state-form .workspace-status-actions > * { grid-column: 1 / -1; }
   #settings-actions:has(#settings-save-launch:not([hidden])) > button { padding-inline: var(--space-2); gap: var(--space-1); }
-  .status-agent-field {
+  .workspace-status-form :is(.status-agent-field, .workspace-composer-field:has(#status-agent-state)) {
     grid-template-columns: minmax(0, 1fr); gap: 0; min-height: 44px; padding-block-start: var(--space-1);
   }
   .status-agent-field > #status-agent-display { min-height: 0; padding-block-start: 0; }

@@ -699,6 +699,47 @@ fn pane_widget_fields_align_captions_and_values() {
 }
 
 #[test]
+fn workspace_status_selectors_align_with_text_values() {
+    use daedalus_proto::{AgentState, PaneId};
+
+    let mut frame = Frame::new();
+    let settings = &mut frame.state.settings;
+    settings.begin(vec![]);
+    let agent = PaneId::new();
+    settings.sync_status_targets(
+        vec![(
+            agent,
+            "Review Agent · 1234abcd".into(),
+            AgentState::Thinking,
+        )],
+        Some(agent),
+        &[],
+    );
+    settings.activate(Control::StatusPage);
+    settings.set_value(Control::StatusSource, "checks.local");
+    settings.set_focus(Control::Cancel);
+    assert!(
+        frame
+            .labels(1200., 800.)
+            .iter()
+            .any(|label| label == "Agent terminal")
+    );
+    let value_left = |value| {
+        frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == value)
+            .unwrap_or_else(|| panic!("missing separate text for {value}"))
+            .left
+    };
+    let expected = value_left("checks.local");
+    for value in ["Info", "Review Agent · 1234abcd", "Thinking"] {
+        assert_eq!(value_left(value), expected);
+    }
+}
+
+#[test]
 fn settings_frame_draws_each_visible_argument_line() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
