@@ -124,7 +124,10 @@ function selectBoardSection(view, section, load = true) {
     else control.removeAttribute("aria-current");
   }
   if (!load) return;
-  if (section === "participants") void readAgentList(view);
+  if (section === "participants") {
+    if (view.state) renderMembers(view);
+    void readAgentList(view);
+  }
   if (section === "inbox") void readInbox(view);
   if (section === "activity") void readTimeline(view);
 }
@@ -275,6 +278,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (planAction) {
       view.plans = reply.board;
       renderPlanBoard(view);
+      if (view.state && view.section === "participants") renderMembers(view);
     } else {
       const pendingPlanRead = action === "agent.join" ? view.planRead : null;
       if (pendingPlanRead) {
@@ -652,7 +656,10 @@ on("join-agent-pane", "change", () => {
 function renderMembers(view) {
   const { participants } = view.state;
   renderApprovalPolicy(view);
-  stableList(byId("board-agent-list"), JSON.stringify([participants, view.state.orchestrator, view.state.tasks, view.state.proposals]), () =>
+  const active = view.plans?.active;
+  stableList(byId("board-agent-list"), JSON.stringify([
+    participants, view.state.orchestrator, view.state.tasks, view.state.proposals, active?.lead, active?.team,
+  ]), () =>
     participants.length ? participants.map((entry) => {
       const { name, pane, online } = entry;
       const card = element("article");
@@ -702,15 +709,25 @@ function renderMembers(view) {
         controls.append(reconnect);
       }
       const leave = button("Leave participant", () => void writeBoard(view, "agent.leave", () => {
-        requireBoard(member(view, name) && !hasAssignments(view, name), "Finish or cancel this participant’s assignments before removing them.");
+        requireBoard(member(view, name), "This participant is no longer registered.");
+        const blocker = participantRemovalBlocker(view, name);
+        requireBoard(!blocker, blocker);
         return { name };
       }, () => "Participant removed."), "agent.leave");
       leave.setAttribute("aria-label", "Remove participant " + name);
-      leave.disabled = assignments > 0;
+      const blocker = participantRemovalBlocker(view, name);
+      leave.disabled = Boolean(blocker);
       controls.append(leave);
       card.append(controls);
+      if (blocker) {
+        const reason = element("p", blocker);
+        reason.className = "board-meta participant-removal-reason";
+        reason.id = "participant-removal-reason-" + encodeURIComponent(name);
+        leave.setAttribute("aria-describedby", reason.id);
+        card.append(reason);
+      }
       return card;
-    }) : [element("p", "No participants are registered.")]);
+    }) : [element("p", "No participants are registered.")], "button", boardDestination(view));
   renderJoinPicker(view);
   const compose = byId("send-agent-message");
   compose.disabled = !onlineMembers(view).length;
@@ -736,8 +753,15 @@ function renderMembers(view) {
     }
   }
 }
-function hasAssignments(view, name) {
-  return [...view.state.proposals, ...view.state.tasks].some(({ to }) => to === name);
+function participantRemovalBlocker(view, name) {
+  const active = view.plans?.active;
+  if (active && (active.lead === name || active.team.includes(name))) {
+    return "Close the active goal before removing this participant.";
+  }
+  if ([...view.state.proposals, ...view.state.tasks].some(({ to }) => to === name)) {
+    return "Finish or cancel this participant’s assignments before removing them.";
+  }
+  return "";
 }
 const boardPolicyOptions = [...document.querySelectorAll("[data-board-policy]")];
 function renderApprovalPolicy(view) {

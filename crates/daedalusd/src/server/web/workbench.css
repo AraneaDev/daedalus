@@ -2383,6 +2383,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-participant h3, .board-participant header p { margin: 0; }
 .board-participant header p { color: var(--muted); }
 .board-participant header p::before { content: "· "; }
+.participant-removal-reason { padding-inline: 9px; }
 .board-participant .controls {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: var(--space-1);

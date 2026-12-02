@@ -9061,6 +9061,17 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await board.getByText("Task canceled.").waitFor();
   await board.getByRole("button", { name: "Collect notes", exact: true }).waitFor({ state: "hidden" });
   await board.getByRole("button", { name: "Participants", exact: true }).click();
+  const reason = "Close the active goal before removing this participant.";
+  await remove.waitFor();
+  assert(await remove.isDisabled());
+  assert.equal(await remove.evaluate((node) =>
+    document.getElementById(node.getAttribute("aria-describedby"))?.textContent), reason);
+  assert(!calls.some(({ request }) => request.action === "agent.leave"));
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-participant-blocker.png") });
+  state.plans.active = null;
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  await board.getByText(reason, { exact: true }).first().waitFor({ state: "hidden" });
   await remove.click();
   await board.getByText("Participant removed.").waitFor();
   await board.getByRole("heading", { name: "worker" }).waitFor({ state: "hidden" });

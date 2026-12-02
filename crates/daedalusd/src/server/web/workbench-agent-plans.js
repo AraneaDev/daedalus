@@ -25,6 +25,7 @@ function readPlanBoard(view) {
       view.planError = "";
       reconcileGoalCreate(view);
       renderPlanBoard(view);
+      if (view.state && view.section === "participants") renderMembers(view);
     }).catch((error) => {
       if (isCurrentBoard(view)) {
         view.planError = error.message;

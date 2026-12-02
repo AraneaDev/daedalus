@@ -2735,6 +2735,64 @@ fn managed_plan(
 }
 
 #[test]
+fn active_goal_blocks_participant_removal_even_without_standalone_assignments() {
+    use daedalus_proto::{
+        agent_bus::Participant,
+        agent_plan::{self, PlanStatus, TaskStatus},
+    };
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Goal roster");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            }],
+            ..Board::default()
+        },
+    );
+    let panel = &mut w.app.state.agent_board;
+    panel.tab = Tab::Participants;
+    panel.plans.board = Some(agent_plan::Board {
+        active: Some(managed_plan(
+            PlanStatus::AwaitingApproval,
+            TaskStatus::WaitingOnPrerequisites,
+        )),
+        ..Default::default()
+    });
+
+    let leave = Action::Request(Request::Leave {
+        name: "builder".into(),
+    });
+    let items = rendered_board(&w).items;
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&leave))
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.label == "Close the active goal before removing this participant.")
+    );
+    w.app.state.agent_board.plans.board.as_mut().unwrap().active = None;
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&leave))
+    );
+}
+
+#[test]
 fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revision() {
     use daedalus_proto::actions_v2::ActionRequest;
     use daedalus_proto::agent_plan::{self, Command, PlanStatus, TaskStatus};

@@ -587,7 +587,13 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
         .unwrap_or_else(|| pane.to_string())
 }
 
-fn participants_rows(state: &AppState, board: &Board) -> Rows {
+fn participants_rows(state: &AppState, board: &Board, width: usize) -> Rows {
+    let active_goal = state
+        .agent_board
+        .plans
+        .board
+        .as_ref()
+        .and_then(|board| board.active.as_ref());
     let mut rows = vec![
         vec![label("Approval policy", Appearance::Section)],
         [ApprovalMode::RequireApproval, ApprovalMode::AutoStart]
@@ -658,7 +664,16 @@ fn participants_rows(state: &AppState, board: &Board) -> Rows {
                 Action::Edit(EditorKind::Reconnect(member.name.clone())),
             ));
         }
-        if assignments == 0 {
+        let removal_blocker = if active_goal
+            .is_some_and(|plan| plan.lead == member.name || plan.team.contains(&member.name))
+        {
+            Some("Close the active goal before removing this participant.")
+        } else if assignments > 0 {
+            Some("Finish or cancel this participant’s assignments before removing them.")
+        } else {
+            None
+        };
+        if removal_blocker.is_none() {
             actions.push(button(
                 "Leave participant",
                 Action::Request(Request::Leave {
@@ -667,6 +682,9 @@ fn participants_rows(state: &AppState, board: &Board) -> Rows {
             ));
         }
         rows.push(actions);
+        if let Some(reason) = removal_blocker {
+            append_wrapped_as(&mut rows, reason, width, Appearance::Muted);
+        }
     }
     rows
 }
@@ -1612,7 +1630,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                         tasks.extend(task_rows(panel, snapshot, wide && panel.details.is_none()));
                         tasks
                     }
-                    Tab::Participants => participants_rows(state, snapshot),
+                    Tab::Participants => participants_rows(state, snapshot, width),
                     Tab::Inbox => {
                         let span = if wide && panel.details.is_some() {
                             list_span
