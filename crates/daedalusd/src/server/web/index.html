@@ -247,12 +247,12 @@
             </section>
             <section id="board-inbox" aria-label="Inbox" hidden>
               <div class="controls">
-                <button id="send-agent-message" type="button" data-agent-action="agent.send">Send a message</button>
+                <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
               </div>
               <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
               <div id="inbox-thread" class="board-thread-heading" hidden>
                 <h2 id="inbox-thread-heading" tabindex="-1"></h2>
-                <button id="refresh-inbox" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
+                <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
               </div>
               <p id="inbox-status" class="board-meta" role="status"></p>
               <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>

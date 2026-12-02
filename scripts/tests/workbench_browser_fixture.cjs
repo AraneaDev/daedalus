@@ -7743,12 +7743,24 @@ test("Agent Board permits custom registration and reads persisted inbox and time
   assert(await thread.evaluate((node) => node === document.activeElement));
   assert.equal(await board.getByRole("region", { name: "Inbox", exact: true })
     .getByRole("button", { name: "Open inbox · reviewer", exact: true }).getAttribute("aria-current"), "true");
+  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
+  const refresh = inbox.getByRole("button", { name: "Refresh inbox", exact: true });
+  assert(await refresh.evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
+  const refreshBox = await refresh.boundingBox();
+  assert.equal(refreshBox.width, 128);
+  assert(refreshBox.height >= 44);
   await board.getByRole("button", { name: "Send a message" }).click();
   const message = board.getByRole("region", { name: "Send a message" });
   await assertResponsiveBoardFields(page, message, ["From", "Recipient", "Message"]);
-  await message.getByLabel("Message", { exact: true }).fill("Review findings");
+  const text = "Review findings\n\n  Build log follows\n" + "proof".repeat(30);
+  await message.getByLabel("Message", { exact: true }).fill(text);
   await message.getByRole("button", { name: "Send message", exact: true }).click();
-  await board.getByText("custom-lead → reviewer · Review findings").waitFor();
+  const entry = inbox.getByRole("list", { name: "Inbox messages" }).getByRole("listitem").first();
+  await entry.getByText("custom-lead → reviewer", { exact: true }).waitFor();
+  const body = entry.getByText(/Review findings/);
+  assert.equal(await body.innerText(), text);
+  assert(await entry.evaluate((node) => node.scrollWidth <= node.clientWidth));
   await board.getByRole("button", { name: "Activity", exact: true }).click();
   await board.getByText("custom-lead became orchestrator").waitFor();
   await board.getByRole("button", { name: "Check for new events", exact: true }).click();

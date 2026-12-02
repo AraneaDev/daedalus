@@ -127,6 +127,22 @@ impl TextRenderer {
         }
         match item.action {
             Some(Action::Tab(tab)) => self.board_tab_label(spec, tab, theme),
+            Some(Action::Edit(EditorKind::Message)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Forward, true);
+            }
+            Some(Action::Inbox(_)) => {
+                self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
+            }
+            Some(Action::RefreshInbox(_)) => {
+                self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
+            }
+            None if item.appearance == Appearance::MessageBody => {
+                if let Some(item) =
+                    self.build_chrome_text_in_family(spec, false, false, glyphon::Family::Monospace)
+                {
+                    self.chrome_items.push(item);
+                }
+            }
             Some(Action::ParticipantPicker(field, _)) => {
                 let expanded = state
                     .agent_board

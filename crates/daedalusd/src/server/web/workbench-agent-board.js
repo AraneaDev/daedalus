@@ -58,6 +58,7 @@ function showAgentBoard(focus = true) {
   byId("board-approval").textContent = "";
   byId("board-guidance").hidden = true;
   for (const id of ["dispatch-task", "join-agent", "send-agent-message", "refresh-inbox", "board-new-goal"]) byId(id).disabled = true;
+  byId("send-agent-message").hidden = true;
   for (const id of ["board-task-list", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list"]) {
     const list = byId(id);
     list.replaceChildren();
@@ -656,7 +657,9 @@ function renderMembers(view) {
       return card;
     }) : [element("p", "No participants are registered.")]);
   renderJoinPicker(view);
-  byId("send-agent-message").disabled = !onlineMembers(view).length;
+  const compose = byId("send-agent-message");
+  compose.disabled = !onlineMembers(view).length;
+  compose.hidden = compose.disabled;
   const previousInbox = view.inboxSelection;
   const chooser = byId("inbox-chooser");
   const focusedChoice = chooser.contains(document.activeElement);
@@ -1022,7 +1025,7 @@ function describeAgentEvent(event) {
   }
 }
 function inboxOpener(view, name, fromParticipants = false) {
-  const open = button("Open inbox", () => openInbox(view, name, fromParticipants), "agent.inbox");
+  const open = button("Open inbox", () => openInbox(view, name, fromParticipants), "agent.inbox", "chevron-right");
   open.setAttribute("aria-label", "Open inbox · " + name);
   return open;
 }
@@ -1061,16 +1064,27 @@ function renderInbox(view) {
   byId("inbox-thread").hidden = !view.inboxSelection;
   byId("inbox-thread-heading").textContent = view.inboxSelection ? "Inbox for " + view.inboxSelection : "";
   byId("refresh-inbox").disabled = !view.inboxSelection;
-  byId("inbox-list").replaceChildren(...(inbox?.page.events ?? []).slice().reverse().map((event) => element("li", describeAgentEvent(event))));
-  byId("inbox-tasks").replaceChildren(...(inbox?.tasks ?? []).map(({ goal, claimed }) =>
-    element("li", goal + " · " + (claimed ? "In progress" : "Queued"))));
+  const events = inbox?.page.events ?? [];
+  const tasks = inbox?.tasks ?? [];
+  stableList(byId("inbox-list"), JSON.stringify(events), () => events.slice().reverse().map((event) => {
+    if (event.kind !== "message") return element("li", describeAgentEvent(event));
+    const row = element("li");
+    const author = element("div", event.from + " → " + event.to);
+    author.className = "inbox-message-author";
+    const body = element("p", event.text);
+    body.className = "inbox-message-body";
+    row.append(author, body);
+    return row;
+  }));
+  stableList(byId("inbox-tasks"), JSON.stringify(tasks), () => tasks.map(({ goal, claimed }) =>
+    element("li", (claimed ? "In progress" : "Queued") + " · " + goal)));
   const status = byId("inbox-status");
   const message = !view.inboxSelection ? "No participants are registered." :
     view.inboxRequest?.name === view.inboxSelection ? "Loading " + view.inboxSelection + "’s inbox…" :
       inbox?.error ? inbox.error :
-        inbox?.page.gap ? "Earlier messages are no longer available. Showing retained messages." :
-          !inbox?.page.events.length ? "This inbox has no messages." :
-            inbox.page.events.length + (inbox.page.events.length === 1 ? " message" : " messages");
+        inbox?.page.gap ? "Older inbox entries are unavailable." :
+          !events.length && !tasks.length ? "No messages or tasks in this inbox." :
+            events.length + (events.length === 1 ? " message" : " messages");
   if (status.textContent !== message) status.textContent = message;
 }
 async function readInbox(view) {

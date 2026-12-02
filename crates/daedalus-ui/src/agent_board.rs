@@ -241,6 +241,7 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
+    MessageBody,
     Card,
     Task { selected: bool },
     Button,
@@ -764,24 +765,39 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
             button("Refresh inbox", Action::RefreshInbox(name.clone())),
         ]);
         if let Some(inbox) = panel.inboxes.get(name) {
-            if inbox.gap {
-                rows.push(vec![label(
-                    "Older inbox entries are unavailable.",
-                    Appearance::Muted,
-                )]);
+            let count = inbox.events.len();
+            let summary = if inbox.gap {
+                "Older inbox entries are unavailable.".into()
+            } else if count == 0 && inbox.tasks.is_empty() {
+                "No messages or tasks in this inbox.".into()
+            } else if count == 1 {
+                "1 message".into()
+            } else {
+                format!("{count} messages")
+            };
+            rows.push(vec![label(summary, Appearance::Muted)]);
+            // Budget space for wide glyphs before paginating the thread into single rows.
+            let label_columns = (width * 7 / 12).max(1);
+            let message_columns = (width * 7 / 9).max(1);
+            for task in &inbox.tasks {
+                let status = if task.claimed {
+                    "In progress"
+                } else {
+                    "Queued"
+                };
+                append_wrapped(
+                    &mut rows,
+                    &format!("{status} · {}", task.goal),
+                    label_columns,
+                );
             }
-            event_rows(&mut rows, inbox.events.iter().rev().cloned(), width, false);
-            rows.extend(
-                inbox
-                    .tasks
-                    .iter()
-                    .map(|task| vec![label(&task.goal, Appearance::Muted)]),
-            );
-            if inbox.events.is_empty() && inbox.tasks.is_empty() {
-                rows.push(vec![label(
-                    "No messages or tasks in this inbox.",
-                    Appearance::Muted,
-                )]);
+            for event in inbox.events.iter().rev() {
+                if let EventKind::Message { from, to, text } = &event.kind {
+                    append_wrapped(&mut rows, &format!("{from} → {to}"), label_columns);
+                    append_wrapped_as(&mut rows, text, message_columns, Appearance::MessageBody);
+                } else {
+                    event_rows(&mut rows, std::iter::once(event.clone()), width, false);
+                }
             }
         } else {
             rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
@@ -1130,12 +1146,26 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let capacity = ((bounds.height - pad * 2.) / row_height).floor().max(1.) as usize;
     let mut items = Vec::new();
     let mut push = |line: Vec<Cell>, row: usize, left: f32, span: f32| {
-        let cell_width = span / line.len().max(1) as f32;
+        let trailing_width = match line.as_slice() {
+            [_, (_, _, Some(Action::RefreshInbox(_)))] => Some(132. * scale),
+            [_, (_, _, Some(Action::Inbox(_)))] if panel.tab == Tab::Inbox => Some(148. * scale),
+            _ => None,
+        }
+        .map(|width| width.min(span / 2.));
+        let cell_width = match line.as_slice() {
+            [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
+            _ => span / line.len().max(1) as f32,
+        };
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
+            let (offset, width) = match trailing_width {
+                Some(trailing) if index == 0 => (0., span - trailing),
+                Some(trailing) => (span - trailing, trailing),
+                None => (index as f32 * cell_width, cell_width),
+            };
             let rect = Rect::new(
-                left + index as f32 * cell_width,
+                left + offset,
                 bounds.y + pad + row as f32 * row_height,
-                (cell_width - 4. * scale).max(0.),
+                (width - 4. * scale).max(0.),
                 row_height - 3. * scale,
             );
             if !label.is_empty() && rect.bottom() <= bounds.bottom() && rect.width > 0. {

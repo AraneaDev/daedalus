@@ -653,7 +653,7 @@ fn message_pickers_offer_online_senders_and_registered_recipients() {
 
 #[test]
 fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
-    use daedalus_proto::agent_bus::{EventPage, Participant, Reply};
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Participant, Reply, Task};
 
     let mut w = Workbench::new();
     let ws = workspace("Board with participants");
@@ -728,15 +728,53 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         id,
         ticket,
         Reply::Inbox {
-            tasks: vec![],
+            tasks: vec![Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Review the build".into(),
+                done_when: "Build reviewed".into(),
+                artifacts: Vec::new(),
+                claimed: true,
+            }],
             messages: EventPage {
-                events: vec![],
+                events: vec![Event {
+                    sequence: 12,
+                    kind: EventKind::Message {
+                        from: "lead".into(),
+                        to: "builder".into(),
+                        text: format!("Build is ready\n  Read the log\n{}", "W".repeat(66)),
+                    },
+                }],
                 cursor: 12,
                 gap: true,
             },
         },
     );
     w.app.receive_agent_board(id, ticket, Ok(board));
+    let items = w.app.layout_for(metrics).agent_board.unwrap().items;
+    let refresh = items
+        .iter()
+        .find(|item| item.label == "Refresh inbox")
+        .unwrap();
+    assert_eq!(refresh.rect.width, 128.);
+    let position = |label: &str| items.iter().position(|item| item.label == label).unwrap();
+    assert!(position("In progress · Review the build") < position("lead → builder"));
+    assert!(position("lead → builder") < position("Build is ready"));
+    assert!(position("Build is ready") < position("  Read the log"));
+    let compact = daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 320., 780.),
+        1.,
+    );
+    let wide_rows: Vec<_> = compact
+        .items
+        .iter()
+        .filter_map(|item| item.label.starts_with('W').then_some(item.label.as_str()))
+        .collect();
+    assert!(wide_rows.len() > 1);
+    assert!(wide_rows.iter().all(|row| row.len() <= 32));
+    assert_eq!(wide_rows.concat(), "W".repeat(66));
     click(&mut w.app, "Refresh inbox");
     assert!(matches!(
         w.command(),

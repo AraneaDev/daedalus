@@ -2296,6 +2296,11 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-policy-choices, #inbox-chooser li, .board-thread-heading {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
 }
+#inbox-chooser li { grid-template-columns: minmax(0, 1fr) min(144px, 50%); }
+.board-thread-heading { grid-template-columns: minmax(0, 1fr) min(128px, 50%); }
+.board-thread-heading h2 { overflow-wrap: anywhere; }
+#send-agent-message { inline-size: min(152px, 100%); }
+#board-inbox button { justify-content: center; }
 #agent-board .board-policy-choices button[aria-pressed="true"]:not([aria-current]) {
   border-color: var(--secondary); color: var(--secondary);
 }
@@ -2314,7 +2319,12 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
   padding-inline: 9px; overflow-wrap: anywhere;
 }
-#inbox-list li, #inbox-tasks li { padding-block: var(--space-1); color: var(--muted); }
+#inbox-list li, #inbox-tasks li { padding-block: var(--space-1); }
+#inbox-tasks li, .inbox-message-author { color: var(--muted); font-size: 12px; }
+.inbox-message-body { margin: 3px 0 0; white-space: pre-wrap; font-family: var(--mono); }
+@media (max-width: 520px), (pointer: coarse) {
+  #agent-board #board-inbox button { min-height: 44px; }
+}
 #agent-join-form { max-width: 32rem; }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
 .board-outcome {
