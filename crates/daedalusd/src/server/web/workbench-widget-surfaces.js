@@ -241,6 +241,14 @@ function createWidgetSurfaces({
           chip.dataset.level = result.level;
           chip.prepend(light);
         }
+        if (result && presentation !== "light" && ["warn", "error"].includes(result.level)) {
+          const severity = element("span", widgetLevels[result.level]);
+          severity.className = "widget-status-severity";
+          const detail = element("span", " · " + result.label);
+          detail.className = "widget-status-detail";
+          status.replaceChildren(severity, detail);
+          status.classList.add("widget-status-priority");
+        }
         if (!result) status.classList.add("sr-only");
         status.id = "widget-chip-status-" + crypto.randomUUID();
         if (chip.matches("button")) chip.setAttribute("aria-describedby", status.id);

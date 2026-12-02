@@ -1773,10 +1773,15 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .widget-strip-chip:focus-visible, .widget-strip-action:focus-visible { outline-offset: -2px; }
 .widget-strip-chip .widget-strip-label { flex: 0 1 auto; min-inline-size: 0; }
 .widget-strip-chip .widget-status-line { flex: 1 1 0; min-inline-size: 0; overflow: hidden; }
+.widget-strip-chip .widget-status-priority {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 0; min-inline-size: min-content;
+}
 .widget-strip-chip .widget-status-line[data-presentation="light"] { flex-grow: 0; }
 .widget-strip-chip :is(.widget-strip-label, .widget-status-line > span:not(.widget-indicator, .sr-only)) {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.widget-strip-chip .widget-status-priority > .widget-status-detail { white-space: pre; }
 .widget-strip-item[data-style="button"] .widget-strip-chip .widget-strip-label { color: var(--accent); }
 .widget-chip-details { flex: none; padding-inline: var(--widget-cell-inset); }
 button.widget-chip-details { width: 26px; padding: 0; font-size: 0; }

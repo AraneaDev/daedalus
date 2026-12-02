@@ -73,7 +73,8 @@ A preferred width is measured in logical pixels and can shrink with the bottom b
 styles borders and controls.
 Status presentation applies to standalone widgets and Status elements. Standalone widgets
 keep the widget name or primary action visible as status changes. Status lights use the theme's
-status colors and keep their text available to assistive technology in light-only mode.
+status colors and keep their text available to assistive technology in light-only mode. In narrow
+widgets, Warning and Error take priority over the longer status message.
 
 Use **Elements** in the widget editor to build an ordered row. Add the type you need,
 then use **Previous element** and **Next element** to move through the row. The browser also

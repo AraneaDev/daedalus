@@ -1868,7 +1868,9 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         && quad.style[0] == 3.));
 
     let (_, workspace) = frame.state.workbench.as_mut().unwrap();
-    workspace.document.widgets[1]
+    let endpoint = &mut workspace.document.widgets[1];
+    endpoint.name = "Endpoint readiness and response time".into();
+    endpoint
         .definition
         .as_mut()
         .unwrap()
@@ -1877,13 +1879,15 @@ fn styled_footer_renders_a_button_and_a_labeled_led() {
         .status = daedalus_proto::workbench::WidgetStatusPresentation::Text;
     frame.state.widget_results[0].result.level = StatusLevel::Warn;
     frame.labels(1200., 800.);
-    assert!(
-        frame
-            .renderer
-            .chrome_items
-            .iter()
-            .any(|item| item.buffer.lines[0].text() == "Warning · Ready")
-    );
+    let warning = frame
+        .renderer
+        .chrome_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Warning")
+        .expect("narrow widget should show its complete severity word");
+    let run = warning.buffer.layout_runs().next().unwrap();
+    assert!(warning.left + run.line_w <= led.right());
+    assert_eq!(warning.default_color, theme.status_busy.to_glyphon_color());
 }
 
 #[test]

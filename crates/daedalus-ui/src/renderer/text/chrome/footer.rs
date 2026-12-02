@@ -6,6 +6,7 @@ use crate::layout::footer::{
     WidgetFooterCellKind, WidgetFooterRow, widget_status_text_inset, widget_text_inset,
 };
 use crate::renderer::footer_widget::{FooterWidget, status_color};
+use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDensity, WidgetStatusPresentation};
 
 impl TextRenderer {
@@ -70,17 +71,48 @@ impl TextRenderer {
             color,
             bold: false,
         };
-        let status = widget.and_then(|widget| widget.status_text(theme));
-        let label = self.build_chrome_item(spec, status.is_none() && !light);
-        let detail = status.and_then(|(text, color)| {
+        let status = widget.and_then(|widget| widget.visible_status(theme));
+        let gap = 5. * s;
+        let priority = status.and_then(|(result, color)| {
+            if !matches!(result.level, StatusLevel::Warn | StatusLevel::Error) {
+                return None;
+            }
+            let heading = result.severity_label();
+            let item = self.build_chrome_item(
+                ChromeLineSpec {
+                    text: heading,
+                    color,
+                    ..spec
+                },
+                false,
+            )?;
+            let width = item.buffer.layout_runs().next()?.line_w;
+            (width + gap + 16. * s <= spec.max_w).then_some((heading, width))
+        });
+        let name_spec = priority.map_or(spec, |(_, width)| ChromeLineSpec {
+            max_w: spec.max_w - width - gap - s,
+            ..spec
+        });
+        let label = self.build_chrome_item(name_spec, status.is_none() && !light);
+        let detail = status.and_then(|(result, color)| {
             let width = label.as_ref()?.buffer.layout_runs().next()?.line_w;
-            let status_inset = width + 5. * s;
+            let status_inset = width + gap;
+            let available = spec.max_w - status_inset;
+            let full;
+            let text = if let Some((heading, heading_width)) = priority
+                && available < heading_width + 16. * s
+            {
+                heading
+            } else {
+                full = result.status_text();
+                &full
+            };
             self.build_chrome_item(
                 ChromeLineSpec {
-                    text: &text,
+                    text,
                     color,
                     left: spec.left + status_inset,
-                    max_w: spec.max_w - status_inset,
+                    max_w: available,
                     ..spec
                 },
                 false,

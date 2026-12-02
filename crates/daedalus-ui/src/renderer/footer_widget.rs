@@ -70,14 +70,14 @@ impl<'a> FooterWidget<'a> {
         }
     }
 
-    pub(super) fn status_text(&self, theme: &Theme) -> Option<(String, Rgba)> {
+    pub(super) fn visible_status(&self, theme: &Theme) -> Option<(&WidgetResult, Rgba)> {
         let result = self.display_status()?;
         let color = match self.status_presentation() {
             WidgetStatusPresentation::Light => return None,
             WidgetStatusPresentation::Text => self.status_color(theme, theme.text_primary),
             WidgetStatusPresentation::LightAndText => theme.text_muted,
         };
-        Some((result.status_text(), color))
+        Some((result, color))
     }
 
     fn display_status(&self) -> Option<&WidgetResult> {

@@ -277,7 +277,13 @@ primary_action = "validate"
 [widgets.definition.display.appearance]
 accent = "#70C9E3"
 surface = "automatic"
-width = 174
+width = 134
+status = "text"
+[[widgets.definition.sources]]
+id = "config"
+kind = "command"
+command = { argv = ["printf", '{"label":"Configuration needs review","level":"error","details":[]}'] }
+output = { kind = "widget_result" }
 [[widgets.definition.actions]]
 id = "validate"
 kind = "command"
@@ -309,7 +315,7 @@ active_id=$(jq -er '.task.id' <<<"$active")
     --done-when "The readiness check recovers after restart" --workspace "$workspace"
 "$bin/daedalus-ctl" pane spawn "$workspace" --role service --cols 80 --rows 24 -- python3 -u service.py "$demo_port"
 "$bin/daedalus-ctl" pane spawn "$workspace" --role runner --cols 80 --rows 24 -- sh runner.sh
-for widget in checks release; do
+for widget in checks release validate; do
     "$bin/daedalus-ctl" widget refresh "$widget" --workspace "$workspace" --json >"$scratch/$widget.json"
 done
 "$bin/daedalus-ui" --dir "$PWD" --config "$scratch/ui.toml" --no-auto-spawn >"$scratch/ui.log" 2>&1 &

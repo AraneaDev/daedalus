@@ -4179,7 +4179,7 @@ test("pinned widget chips give their action labels room before status text", asy
     id: "worktree", name: "Worktree", pinned: true,
     definition: {
       actions: [{ id: "diff", label: "View diff", kind: "diff" }],
-      display: { primary_action: "diff", appearance: { width: 110 } },
+      display: { primary_action: "diff", appearance: { width: 130 } },
     },
   };
   let result = { label: widget.name, level: "info", details: [] };
@@ -4199,9 +4199,15 @@ test("pinned widget chips give their action labels room before status text", asy
   result = { label: "A long reported warning ".repeat(30), level: "warn", details: [] };
   await page.evaluate(() => refreshWorkspaceSurface(workspaceId, true));
   assert(await label.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  const severity = control.locator(".widget-status-severity");
+  assert.equal(await severity.textContent(), "Warning");
+  assert(await severity.evaluate((node) =>
+    node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right));
   assert(await control.evaluate((node) => node === document.activeElement));
   assert.equal(await pinned.evaluate((node) => node.offsetHeight), 34);
-  assert(await control.getAttribute("aria-describedby"));
+  const descriptionId = await control.getAttribute("aria-describedby");
+  assert.equal(await page.locator('[id=' + JSON.stringify(descriptionId) + ']').textContent(),
+    "Warning · " + result.label);
   await page.setViewportSize({ width: 320, height: 720 });
   assert(await control.evaluate((node) => node.offsetHeight >= 44 && node.offsetHeight <= 64));
   assert(await pinned.evaluate((node) => node.scrollWidth <= node.clientWidth));

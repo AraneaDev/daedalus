@@ -437,14 +437,17 @@ pub struct WidgetResult {
 }
 
 impl WidgetResult {
-    pub fn status_text(&self) -> String {
-        let severity = match self.level {
+    pub fn severity_label(&self) -> &'static str {
+        match self.level {
             StatusLevel::Info => "Status",
             StatusLevel::Ok => "OK",
             StatusLevel::Warn => "Warning",
             StatusLevel::Error => "Error",
-        };
-        format!("{severity} · {}", self.label)
+        }
+    }
+
+    pub fn status_text(&self) -> String {
+        format!("{} · {}", self.severity_label(), self.label)
     }
 
     pub fn element_value(&self, field: &WidgetField) -> Option<&str> {
