@@ -40,6 +40,7 @@ impl DaedalusApp {
         board.deferred = None;
         board.refresh_queued = false;
         board.activity_refresh_pending = false;
+        board.timeline_loading = false;
         if board.confirmed
             && let (Some(workspace), Some(ticket)) = (board.workspace, board.pending)
         {

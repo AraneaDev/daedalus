@@ -440,6 +440,9 @@ settings_control "Leave participant" focus
 settings_control "Remove participant lead"
 settings_control "Participants" focused
 capture agent-board-participant-removal-focus 480x900+0+0
+settings_control "Activity" activate
+settings_control "Check for new events"
+capture agent-board-activity 480x900+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

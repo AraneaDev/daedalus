@@ -147,6 +147,13 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         }
+        let timeline = matches!(request, Request::Timeline { .. });
+        if timeline
+            && (matches!(panel.active_request, Some(Request::Timeline { .. }))
+                || matches!(panel.deferred, Some(Request::Timeline { .. })))
+        {
+            return;
+        }
         if panel.pending.is_some() {
             if request != Request::Board {
                 if panel.deferred.is_none() {
@@ -164,8 +171,7 @@ impl DaedalusApp {
         let ticket = Uuid::new_v4();
         let current_inbox = matches!(&request, Request::Inbox { name, .. }
             if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name));
-        let current_activity =
-            panel.tab == Tab::Activity && matches!(request, Request::Timeline { .. });
+        let current_activity = panel.tab == Tab::Activity && timeline;
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
         panel.confirmed = false;
@@ -204,7 +210,13 @@ impl DaedalusApp {
             self.state.agent_board.submitted_editor = None;
             self.state.agent_board.redispatch = None;
             self.state.agent_board.cancel_stage = None;
+            if timeline {
+                self.state.agent_board.activity_refresh_pending = false;
+                self.state.agent_board.timeline_error =
+                    Some("Could not check for new events.".into());
+            }
         } else {
+            self.state.agent_board.timeline_loading = timeline;
             if current_inbox {
                 self.state.agent_board.inbox_load_pending = false;
             }
@@ -239,7 +251,12 @@ impl DaedalusApp {
                     inbox.cursor = merge_events(&mut inbox.events, messages);
                 }
             }
-            Reply::Timeline { page } => {
+            Reply::Timeline { page }
+                if matches!(panel.active_request, Some(Request::Timeline { .. })) =>
+            {
+                panel.timeline_loading = false;
+                panel.timeline_loaded = true;
+                panel.timeline_error = None;
                 panel.timeline_gap |= page.gap;
                 panel.timeline_cursor = merge_events(&mut panel.timeline, page);
             }
@@ -285,6 +302,9 @@ impl DaedalusApp {
         }
         panel.pending = None;
         let active = panel.active_request.take();
+        // A timeline reply arrives before its accompanying board snapshot.
+        let timeline_missing = matches!(active, Some(Request::Timeline { .. }))
+            && std::mem::take(&mut panel.timeline_loading);
         let checked = std::mem::take(&mut panel.checking);
         let same_selection = panel.write_view.take() == Some((panel.tab, panel.details));
         let submitted_editor = panel.submitted_editor.take();
@@ -300,6 +320,9 @@ impl DaedalusApp {
             confirmed || result.is_ok() && active.as_ref().is_some_and(agent_board::is_write);
         match result {
             Ok(board) => {
+                if timeline_missing {
+                    panel.timeline_error = Some("Unexpected Activity response.".into());
+                }
                 let inbox_focus_removed = matches!(&panel.focused, Some(Action::Inbox(name) | Action::RefreshInbox(name))
                     if !board.participants.iter().any(|member| member.name == *name));
                 if let Some(editor) = &mut panel.editor
@@ -370,6 +393,9 @@ impl DaedalusApp {
                     panel.error = None;
                     panel.needs_review = false;
                 }
+            }
+            Err(error) if timeline_missing => {
+                panel.timeline_error = Some(error);
             }
             Err(_)
                 if matches!(&active, Some(Request::Inbox { name, .. })

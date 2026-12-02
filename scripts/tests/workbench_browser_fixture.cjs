@@ -9474,6 +9474,9 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   await board.getByRole("button", { name: "Activity", exact: true }).click();
   await started;
   const status = board.locator("#timeline-status");
+  const refreshActivity = board.getByRole("button", { name: "Check for new events", exact: true });
+  assert.equal(await refreshActivity.getAttribute("data-icon"), "refresh");
+  assert.equal((await refreshActivity.boundingBox()).width, 176);
   assert.equal(await status.textContent(), "Loading activity…");
   await refresh.press("Enter");
   await board.getByText("Refreshing board…", { exact: true }).waitFor();

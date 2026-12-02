@@ -85,7 +85,12 @@ impl TextRenderer {
             Appearance::EditorTitle => (16., theme.text_primary, false),
             Appearance::Section => (14., theme.text_primary, false),
             Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
-            Appearance::Explanation => (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false),
+            Appearance::Explanation | Appearance::ActivityStatus { failed: false } => {
+                (BOARD_EXPLANATION_FONT_SIZE, theme.text_muted, false)
+            }
+            Appearance::ActivityStatus { failed: true } => {
+                (BOARD_EXPLANATION_FONT_SIZE, theme.status_err, false)
+            }
             Appearance::DisabledRemove(_) => (13., theme.text_primary.with_alpha(0.64), false),
             Appearance::InboxMeta => (INBOX_META_SIZE, theme.text_muted, false),
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
@@ -106,7 +111,9 @@ impl TextRenderer {
             Appearance::MessageBody => 18.,
             Appearance::InboxMeta => INBOX_META_LINE_HEIGHT,
             Appearance::Context => BOARD_CONTEXT_LINE_HEIGHT,
-            Appearance::Explanation => BOARD_EXPLANATION_LINE_HEIGHT,
+            Appearance::Explanation | Appearance::ActivityStatus { .. } => {
+                BOARD_EXPLANATION_LINE_HEIGHT
+            }
             _ => font * 1.35,
         };
         let padding = if compact_navigation {
@@ -213,12 +220,12 @@ impl TextRenderer {
             Some(Action::Inbox(_)) => {
                 self.board_editor_label(spec, WorkbenchIcon::ChevronRight, true);
             }
-            Some(Action::RefreshInbox(_)) => {
+            Some(Action::RefreshInbox(_) | Action::RefreshActivity) => {
                 self.board_editor_label(spec, WorkbenchIcon::Refresh, true);
             }
             None if matches!(
                 item.appearance,
-                Appearance::Context | Appearance::Explanation
+                Appearance::Context | Appearance::Explanation | Appearance::ActivityStatus { .. }
             ) =>
             {
                 let spec = ChromeLineSpec {

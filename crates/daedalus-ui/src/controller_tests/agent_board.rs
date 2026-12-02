@@ -982,6 +982,101 @@ fn manual_board_refresh_waits_for_timeline_and_keeps_recovery_after_a_failed_rea
 }
 
 #[test]
+fn activity_distinguishes_loading_empty_and_failed_refreshes() {
+    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
+    use daedalus_ui::agent_board::Tab;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Activity states");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, Board::default());
+    let has = |w: &Workbench, text: &str| {
+        rendered_board(w)
+            .items
+            .iter()
+            .any(|item| item.label == text)
+    };
+    let loading = "Loading activity…";
+    let empty = "The Agent Board has no recorded activity.";
+    w.app.activate_agent_board(Action::Tab(Tab::Activity));
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    assert!(has(&w, loading));
+    assert!(!has(&w, empty));
+    w.app.activate_agent_board(Action::RefreshActivity);
+    board_reply(&mut w, id, timeline, Err("Activity is unavailable".into()));
+    assert!(w.idle(), "repeated Activity reads should coalesce");
+    assert!(has(&w, "Activity is unavailable"));
+    assert!(!has(&w, empty));
+    assert!(!has(&w, loading));
+    assert!(w.app.state.agent_board.error.is_none());
+
+    w.app.activate_agent_board(Action::RefreshActivity);
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    assert!(has(&w, loading));
+    board_detail(
+        &mut w,
+        id,
+        timeline,
+        Reply::Timeline {
+            page: EventPage {
+                cursor: 0,
+                events: vec![],
+                gap: false,
+            },
+        },
+    );
+    board_reply(&mut w, id, timeline, Ok(Board::default()));
+    assert!(has(&w, empty));
+
+    w.app.activate_agent_board(Action::RefreshActivity);
+    let timeline = board_request(&w, id, Request::Timeline { after: 0 });
+    board_detail(
+        &mut w,
+        id,
+        timeline,
+        Reply::Timeline {
+            page: EventPage {
+                cursor: 1,
+                gap: false,
+                events: vec![Event {
+                    sequence: 1,
+                    kind: EventKind::Message {
+                        from: "lead".into(),
+                        to: "builder".into(),
+                        text: "Checks recorded".into(),
+                    },
+                }],
+            },
+        },
+    );
+    board_reply(
+        &mut w,
+        id,
+        timeline,
+        Err("Board snapshot unavailable".into()),
+    );
+    assert!(w.app.state.agent_board.error.is_some());
+    assert!(!has(&w, "Activity is unavailable"));
+    let retained = "lead → builder · Checks recorded";
+    assert!(has(&w, retained));
+
+    w.app.activate_agent_board(Action::RefreshActivity);
+    let timeline = board_request(&w, id, Request::Timeline { after: 1 });
+    board_reply(
+        &mut w,
+        id,
+        timeline,
+        Err("Activity refresh unavailable".into()),
+    );
+    assert!(has(&w, "Activity refresh unavailable"));
+    assert!(has(&w, retained));
+    assert!(!has(&w, empty));
+    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    assert!(!has(&w, "Activity refresh unavailable"));
+}
+
+#[test]
 fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::Tab;

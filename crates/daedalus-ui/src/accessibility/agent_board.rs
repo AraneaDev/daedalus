@@ -109,6 +109,8 @@ pub(super) fn append(
                     || matches!(item.appearance, Appearance::DisabledRemove(_))
                 {
                     Role::Button
+                } else if matches!(item.appearance, Appearance::ActivityStatus { .. }) {
+                    Role::Status
                 } else if matches!(
                     item.appearance,
                     Appearance::Title
@@ -123,6 +125,9 @@ pub(super) fn append(
                 item.label.clone(),
             );
             child.set_bounds(bounds(item.rect));
+            if matches!(item.appearance, Appearance::ActivityStatus { .. }) {
+                child.set_live(Live::Polite);
+            }
             if let Appearance::DisabledRemove(blocker) = item.appearance {
                 child.set_disabled();
                 child.set_description(blocker.message());

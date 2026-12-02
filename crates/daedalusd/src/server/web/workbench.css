@@ -2218,6 +2218,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   margin-block-end: var(--space-3);
 }
 #board-status[data-error]:not(:empty) { border-inline-start-color: var(--danger); }
+#refresh-timeline { justify-self: start; inline-size: min(176px, 100%); justify-content: center; }
 #timeline-status[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; }
 #board-destinations { min-width: 0; }

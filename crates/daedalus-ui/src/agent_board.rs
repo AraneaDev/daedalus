@@ -151,6 +151,9 @@ pub struct AgentBoard {
     pub timeline: Vec<Event>,
     pub timeline_cursor: u64,
     pub timeline_gap: bool,
+    pub timeline_loaded: bool,
+    pub timeline_loading: bool,
+    pub timeline_error: Option<String>,
     pub active_request: Option<Request>,
     pub write_view: Option<(Tab, Option<Details>)>,
     pub submitted_editor: Option<Uuid>,
@@ -311,6 +314,7 @@ pub enum Appearance {
     Section,
     Context,
     Explanation,
+    ActivityStatus { failed: bool },
     DisabledRemove(ParticipantRemovalBlocker),
     InboxMeta,
     MessageBody,
@@ -836,6 +840,7 @@ struct BoardLabelLayout {
     geometry: Option<(f32, f32)>,
     labels: HashMap<String, InboxLabel>,
     context: Option<WrappedLabel>,
+    activity_status: Option<WrappedLabel>,
     explanations: HashMap<String, Option<WrappedLabel>>,
 }
 
@@ -857,6 +862,7 @@ thread_local! {
         geometry: None,
         labels: HashMap::new(),
         context: None,
+        activity_status: None,
         explanations: HashMap::new(),
     });
 }
@@ -868,17 +874,22 @@ fn wrapped_label_lines(text: &str, width: f32, scale: f32, appearance: Appearanc
         let BoardLabelLayout {
             fonts,
             context,
+            activity_status,
             explanations,
             ..
         } = layout;
-        let (cached, font, line_height) = if appearance == Appearance::Context {
-            (context, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT)
-        } else {
-            (
+        let (cached, font, line_height) = match appearance {
+            Appearance::Context => (context, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT),
+            Appearance::ActivityStatus { .. } => (
+                activity_status,
+                BOARD_EXPLANATION_FONT_SIZE,
+                BOARD_EXPLANATION_LINE_HEIGHT,
+            ),
+            _ => (
                 explanations.entry(text.into()).or_default(),
                 BOARD_EXPLANATION_FONT_SIZE,
                 BOARD_EXPLANATION_LINE_HEIGHT,
-            )
+            ),
         };
         if let Some(label) = cached
             && label.text == text
@@ -1118,13 +1129,10 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
 }
 
 fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
-    let mut rows = vec![vec![button("Refresh activity", Action::RefreshActivity)]];
-    if panel.timeline_gap {
-        rows.push(vec![label(
-            "Older timeline entries are unavailable.",
-            Appearance::Muted,
-        )]);
-    }
+    let mut rows = vec![vec![button(
+        "Check for new events",
+        Action::RefreshActivity,
+    )]];
     let mut events = panel.timeline.clone();
     events.extend(
         board
@@ -1139,11 +1147,25 @@ fn activity_rows(panel: &AgentBoard, board: &Board, width: usize) -> Rows {
             .cloned(),
     );
     events.sort_by_key(|event| std::cmp::Reverse(event.sequence));
-    if events.is_empty() {
-        rows.push(vec![label(
-            "Messages and task results will appear here.",
-            Appearance::Muted,
-        )]);
+    let loading = panel.timeline_loading
+        || panel.activity_refresh_pending
+        || matches!(panel.deferred, Some(Request::Timeline { .. }));
+    let status = if loading {
+        Some(("Loading activity…", false))
+    } else if let Some(error) = &panel.timeline_error {
+        Some((error.as_str(), true))
+    } else if panel.timeline_gap {
+        Some((
+            "Earlier events have expired. Showing retained activity.",
+            false,
+        ))
+    } else if panel.timeline_loaded && events.is_empty() {
+        Some(("The Agent Board has no recorded activity.", false))
+    } else {
+        None
+    };
+    if let Some((text, failed)) = status {
+        rows.push(vec![label(text, Appearance::ActivityStatus { failed })]);
     }
     event_rows(&mut rows, events, width, true);
     rows
@@ -1448,9 +1470,15 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
     match line {
         [(_, Appearance::MessageBody, None)] => standard.min(18. * scale),
         [(_, Appearance::InboxMeta, None)] => standard.min(24. * scale),
-        [(text, Appearance::Explanation, None)] => {
+        [
+            (
+                text,
+                appearance @ (Appearance::Explanation | Appearance::ActivityStatus { .. }),
+                None,
+            ),
+        ] => {
             let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
-            let lines = wrapped_label_lines(text, available, scale, Appearance::Explanation);
+            let lines = wrapped_label_lines(text, available, scale, *appearance);
             (lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT + 8.) * scale
         }
         _ => standard,
@@ -1845,6 +1873,9 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let body_y = row_y(top);
     let body_height = bounds.bottom() - pad - body_y;
     let body_span = |line: &[Cell], span: f32| {
+        if matches!(line, [(_, _, Some(Action::RefreshActivity))]) {
+            return span.min(176. * scale);
+        }
         if panel.tab == Tab::Participants
             && panel.editor.is_none()
             && panel.plans.view.is_none()
@@ -1874,7 +1905,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let body_row_height = |line: &[Cell]| {
         board_body_row_height(line, row_height, scale, w).min(body_height - row_height)
     };
-    if matches!(panel.tab, Tab::Inbox | Tab::Participants)
+    if matches!(panel.tab, Tab::Inbox | Tab::Participants | Tab::Activity)
         && panel.editor.is_none()
         && panel.plans.view.is_none()
         && details.is_none()
@@ -1884,7 +1915,10 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
                 line.as_slice(),
                 [(
                     _,
-                    Appearance::MessageBody | Appearance::InboxMeta | Appearance::Explanation,
+                    Appearance::MessageBody
+                        | Appearance::InboxMeta
+                        | Appearance::Explanation
+                        | Appearance::ActivityStatus { .. },
                     None
                 )]
             )
