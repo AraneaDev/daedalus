@@ -4495,6 +4495,54 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   assert(await pin.getByRole("checkbox").isChecked());
 });
 
+test("widget Elements focuses one card, keeps every draft, and reveals an invalid hidden element", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Element navigation");
+  await editor.getByRole("button", { name: "Elements", exact: true }).click();
+  const add = editor.getByRole("button", { name: "Add label", exact: true });
+  const first = editor.locator("#widget-elements fieldset").nth(0);
+  const second = editor.locator("#widget-elements fieldset").nth(1);
+  await add.press("Enter");
+  await add.press("Enter");
+  await second.getByLabel("Label text").fill("Second");
+  assert.equal(await first.isVisible(), false);
+  assert.equal(await second.isVisible(), true);
+  const previous = editor.getByRole("button", { name: "Previous element", exact: true });
+  const next = editor.getByRole("button", { name: "Next element", exact: true });
+  assert((await previous.boundingBox()).height >= 44);
+  await previous.press("Enter");
+  assert.equal(await first.isVisible(), true);
+  assert(await next.evaluate((node) => node === document.activeElement));
+  await next.press("Enter");
+  assert.equal(await first.isVisible(), false);
+  assert.equal(await second.getByLabel("Label text").inputValue(), "Second");
+
+  await editor.getByRole("button", { name: "Appearance", exact: true }).click();
+  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
+  await first.getByLabel("Label text").waitFor();
+  assert(await first.getByLabel("Label text").evaluate((node) => node === document.activeElement));
+  assert(!calls.some(({ request }) => request.action === "widget.create"));
+  await first.getByLabel("Label text").fill("First");
+  const showAll = editor.getByRole("button", { name: "Show all elements", exact: true });
+  await showAll.press("Enter");
+  assert.equal(await first.isVisible(), true);
+  assert.equal(await second.isVisible(), true);
+  await editor.getByRole("button", { name: "Show selected element", exact: true }).press("Enter");
+  assert.equal(await first.isVisible(), true);
+  assert.equal(await second.isVisible(), false);
+
+  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  const { definition } = calls.find(({ request }) => request.action === "widget.create").request.widget;
+  assert.deepEqual(definition.display.elements.map(({ text }) => text), ["First", "Second"]);
+});
+
 test("widget Elements can add by type and jump to the same draft after reordering", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 320, height: 720 });
@@ -4518,6 +4566,7 @@ test("widget Elements can add by type and jump to the same draft after reorderin
     await add.press("Enter");
     assert.equal(await element(index + 1).getByLabel("Element type").inputValue(), kind);
   }
+  await editor.getByRole("button", { name: "Show all elements", exact: true }).press("Enter");
   await element(1).getByLabel("Label text").fill("Service health");
   assert.equal(await element(3).getByLabel("Source ID").inputValue(), "main");
   assert.equal(await element(3).getByLabel("Field", { exact: true }).inputValue(), "count");

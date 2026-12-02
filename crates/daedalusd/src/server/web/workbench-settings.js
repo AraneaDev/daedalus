@@ -873,7 +873,11 @@ for (const control of byId("widget-editor-pages").children) {
 byId("widget-form").addEventListener("invalid", (event) => {
   const section = event.target.closest("[data-widget-page]");
   const firstInvalid = event.currentTarget.querySelector(":is(input, select, textarea):invalid");
-  if (section?.hidden && event.target === firstInvalid) showWidgetEditorPage(section.dataset.widgetPage);
+  if (event.target !== firstInvalid) return;
+  if (section?.hidden) showWidgetEditorPage(section.dataset.widgetPage);
+  const card = event.target.closest(".widget-element");
+  if (card) selectWidgetElement(card);
+
 }, true);
 
 async function openWidgetEditor(kind, item, definition = item?.definition, isCurrent = captureSettingsSection()) {
@@ -998,6 +1002,8 @@ function populateEditor(item, defined) {
   loadWidgetDefinitionFields();
   byId("widget-elements").replaceChildren();
   (display.elements ?? []).forEach((entry) => addWidgetElement(entry));
+  selectedWidgetElement = byId("widget-elements").firstElementChild;
+  showAllWidgetElements = false;
   updateElementOrder();
   renderWidgetAppearanceSample();
 }
@@ -1154,6 +1160,21 @@ function commitWidgetDefinitionEdits() {
 
 const widgetElementOptions = [["label", "Label"], ["status", "Status"], ["counter", "Counter"], ["progress", "Progress"], ["button", "Button"]];
 const widgetElementSelect = byId("widget-element-select");
+const widgetElements = byId("widget-elements");
+const widgetElementPrevious = byId("previous-widget-element");
+const widgetElementNext = byId("next-widget-element");
+const widgetElementToggle = byId("toggle-widget-elements");
+let selectedWidgetElement = null;
+let showAllWidgetElements = false;
+
+function widgetElementField(parent, id, label, input) {
+  input.id = id;
+  const wrapper = element("label");
+  wrapper.className = "workspace-composer-field";
+  wrapper.append(element("span", label), input);
+  parent.append(wrapper);
+}
+
 function addWidgetElement(entry) {
   const id = "element-" + crypto.randomUUID();
   const group = element("fieldset");
@@ -1162,8 +1183,9 @@ function addWidgetElement(entry) {
   const legend = element("legend");
   group.append(legend);
   const type = selectOptions(widgetElementOptions, entry.kind);
-  labeledInput(group, "Element type", id + "-type", type);
+  widgetElementField(group, id + "-type", "Element type", type);
   const fields = element("div");
+  fields.className = "widget-element-fields";
   group.append(fields);
   const controls = element("div");
   controls.className = "controls";
@@ -1181,6 +1203,7 @@ function addWidgetElement(entry) {
   controls.append(up, down, button("Remove element", () => {
     const next = group.nextElementSibling ?? group.previousElementSibling;
     group.remove();
+    selectedWidgetElement = next;
     updateElementOrder();
     if (next) next.focusEditor();
     else byId("add-widget-element").focus();
@@ -1198,7 +1221,7 @@ function addWidgetElement(entry) {
       input.value = fieldValue ?? "";
       if (fieldType === "number") input.min = "1";
       input.required = key !== "label";
-      labeledInput(fields, label, id + "-" + key, input);
+      widgetElementField(fields, id + "-" + key, label, input);
       inputs[key] = input;
     };
     if (type.value === "label") add("text", "Label text", value.text);
@@ -1219,11 +1242,11 @@ function addWidgetElement(entry) {
     updateElementOrder();
   });
   renderFields(entry);
-  byId("widget-elements").append(group);
+  widgetElements.append(group);
   return group;
 }
 function updateElementOrder() {
-  const rows = [...byId("widget-elements").children];
+  const rows = [...widgetElements.children];
   const selected = widgetElementSelect.value;
   const options = [new Option("Choose element", "")];
   rows.forEach((row, index) => {
@@ -1238,12 +1261,54 @@ function updateElementOrder() {
   widgetElementSelect.value = rows.some((row) => row.id === selected) ? selected : "";
   byId("widget-element-navigation").hidden = rows.length < 2;
   syncWidgetElementNavigation();
+  renderSelectedWidgetElement();
+}
+function renderSelectedWidgetElement() {
+  const rows = [...widgetElements.children];
+  const index = rows.indexOf(selectedWidgetElement);
+  widgetElements.classList.toggle("widget-elements-compact", !showAllWidgetElements);
+  for (const row of rows) {
+    row.hidden = !showAllWidgetElements && row !== selectedWidgetElement;
+    row.reorder.legend.classList.toggle("sr-only", !showAllWidgetElements);
+  }
+  byId("widget-element-stepper").hidden = rows.length < 2;
+  byId("widget-element-view").hidden = index < 0;
+  widgetElementToggle.hidden = rows.length < 2;
+  widgetElementPrevious.disabled = index <= 0;
+  widgetElementNext.disabled = index < 0 || index === rows.length - 1;
+  widgetElementToggle.textContent = showAllWidgetElements ? "Show selected element" : "Show all elements";
+  const kind = selectedWidgetElement?.reorder.type.selectedOptions[0]?.textContent;
+  byId("widget-element-position").textContent = kind ? kind + " · " + (index + 1) + " of " + rows.length : "";
+}
+function selectWidgetElement(row) {
+  selectedWidgetElement = row;
+  renderSelectedWidgetElement();
+}
+function stepWidgetElement(direction) {
+  const row = direction < 0 ? selectedWidgetElement?.previousElementSibling : selectedWidgetElement?.nextElementSibling;
+  if (!row) return;
+  selectWidgetElement(row);
+  const control = direction < 0 ? widgetElementPrevious : widgetElementNext;
+  const other = direction < 0 ? widgetElementNext : widgetElementPrevious;
+  if (control.disabled) other.focus();
+  if (showAllWidgetElements) row.scrollIntoView({ block: "nearest" });
 }
 function syncWidgetElementNavigation() {
   byId("go-to-widget-element").disabled = !widgetElementSelect.value;
 }
 on("widget-element-select", "change", syncWidgetElementNavigation);
-on("go-to-widget-element", "click", () => byId(widgetElementSelect.value)?.focusEditor());
+on("go-to-widget-element", "click", () => {
+  const row = byId(widgetElementSelect.value);
+  if (!row) return;
+  selectWidgetElement(row);
+  row.focusEditor();
+});
+on("previous-widget-element", "click", () => stepWidgetElement(-1));
+on("next-widget-element", "click", () => stepWidgetElement(1));
+on("toggle-widget-elements", "click", () => {
+  showAllWidgetElements = !showAllWidgetElements;
+  renderSelectedWidgetElement();
+});
 for (const shortcut of byId("widget-element-additions").querySelectorAll("[data-element-kind]")) {
   shortcut.addEventListener("click", () => {
     const kind = shortcut.dataset.elementKind;
@@ -1258,6 +1323,7 @@ for (const shortcut of byId("widget-element-additions").querySelectorAll("[data-
       entry.action = available?.[0]?.id;
     }
     const row = addWidgetElement(entry);
+    selectedWidgetElement = row;
     updateElementOrder();
     row.focusEditor();
   });

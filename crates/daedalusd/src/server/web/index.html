@@ -849,6 +849,14 @@
             <label class="workspace-composer-field"><span>Go to element</span><select id="widget-element-select"></select></label>
             <button id="go-to-widget-element" type="button" class="dialog-icon" data-icon="forward" aria-label="Go to selected element" disabled>Go</button>
           </div>
+          <div id="widget-element-stepper" hidden>
+            <button id="previous-widget-element" type="button" class="dialog-icon" data-icon="chevron-left">Previous element</button>
+            <button id="next-widget-element" type="button" class="dialog-icon" data-icon="chevron-right">Next element</button>
+          </div>
+          <div id="widget-element-view" hidden>
+            <p id="widget-element-position" role="status"></p>
+            <button id="toggle-widget-elements" type="button" class="dialog-icon" data-icon="split" aria-controls="widget-elements">Show all elements</button>
+          </div>
           <div id="widget-elements"></div>
         </section>
         <section id="widget-editor-advanced" data-widget-page="advanced" hidden>

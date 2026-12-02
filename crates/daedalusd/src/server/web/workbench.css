@@ -628,6 +628,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
 .dialog-icon[data-icon="refresh"] { --dialog-icon: url("/workbench-icons/refresh.svg"); }
 .dialog-icon[data-icon="sharing"] { --dialog-icon: url("/workbench-icons/sharing.svg"); }
 .dialog-icon[data-icon="chevron-left"] { --dialog-icon: url("/workbench-icons/chevron-left.svg"); }
+.dialog-icon[data-icon="chevron-right"] { --dialog-icon: url("/workbench-icons/chevron-right.svg"); }
 .dialog-icon[data-icon="launch"] { --dialog-icon: url("/workbench-icons/launch.svg"); }
 .dialog-icon[data-icon="search"] { --dialog-icon: url("/workbench-icons/search.svg"); }
 .dialog-icon[data-icon="close"] { --dialog-icon: url("/workbench-icons/close.svg"); }
@@ -1548,6 +1549,11 @@ dialog input[type="number"], #preference-font { width: auto; }
 #widget-element-additions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-end: 6px; }
 #widget-element-additions button { flex: 1 1 105px; }
 #widget-element-navigation { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 6px; }
+#widget-element-stepper, #widget-element-view { display: flex; align-items: center; gap: 6px; margin-block: 6px; }
+#widget-element-stepper button { flex: 1 1 0; align-self: stretch; }
+#next-widget-element { flex-direction: row-reverse; }
+#widget-element-view { justify-content: space-between; flex-wrap: wrap; }
+#widget-element-position { margin: 0; color: var(--muted); font-size: 13px; }
 #widget-editor-elements button {
   justify-content: center; min-height: 36px; padding: 3px var(--space-2); font-size: 13px;
 }
@@ -1561,7 +1567,16 @@ dialog input[type="number"], #preference-font { width: auto; }
   #go-to-widget-element { align-self: end; }
 }
 #widget-elements > fieldset { margin-inline: 0; }
+#widget-elements.widget-elements-compact > fieldset { border: 0; padding: 0; }
+.widget-elements-compact .controls > button { flex: 1 1 120px; }
 #widget-elements .controls { margin-block-start: 6px; }
+#widget-editor .widget-element .workspace-composer-field { margin-block-end: 6px; }
+@media (min-width: 840px) {
+  #widget-element-additions button { flex-basis: 30%; }
+  #widget-elements .workspace-composer-field { grid-template-columns: min(152px, 42%) minmax(0, 1fr); }
+  .widget-element-fields:has(> :nth-child(3)) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 6px; }
+  .widget-element-fields > :nth-child(n + 3) { grid-column: 1 / -1; }
+}
 #widget-settings-picker {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1);
   margin-block: var(--space-2);
