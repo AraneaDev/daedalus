@@ -1,13 +1,11 @@
 use super::{BUTTON_HEIGHT, FIELD_HEIGHT, PaneRect, Rect, button_in};
-use crate::state::{AgentPreset, CloseWorkspaceControl, CloseWorkspaceModalState};
+use crate::state::{CloseWorkspaceControl, CloseWorkspaceModalState};
 
-const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
-pub(crate) const PICKER_HEADER_LOGICAL_HEIGHT: f32 = 50.0;
-const PICKER_ITEM_LOGICAL_HEIGHT: f32 = 36.0;
-const PICKER_ITEM_LOGICAL_GAP: f32 = 4.0;
-const PICKER_PAD_LOGICAL: f32 = 12.0;
-const PICKER_MIN_LOGICAL_HEIGHT: f32 =
-    PICKER_HEADER_LOGICAL_HEIGHT + PICKER_ITEM_LOGICAL_HEIGHT + PICKER_PAD_LOGICAL;
+pub use super::picker::{
+    ChoicePickerLayout, action_palette_layout, choice_picker_layout, picker_item_rect,
+    picker_modal_rect, picker_row_stride, preset_picker_layout,
+};
+pub(crate) use super::picker::{PICKER_TITLE_HEIGHT, picker_content_scale};
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 420.0;
 const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = 226.0;
@@ -31,90 +29,6 @@ pub(crate) fn sanitize_scale(scale_factor: f32) -> f32 {
     } else {
         1.0
     }
-}
-
-/// Computes the centered physical-pixel rectangle of the Agent preset picker modal.
-pub fn picker_modal_rect(window_w: f32, window_h: f32, scale_factor: f32) -> Rect {
-    preset_picker_layout(window_w, window_h, scale_factor, 0).0
-}
-
-pub fn action_palette_layout(
-    window_w: f32,
-    window_h: f32,
-    scale_factor: f32,
-    count: usize,
-    selected: usize,
-) -> (Rect, std::ops::Range<usize>) {
-    let s = sanitize_scale(scale_factor);
-    let row_height = picker_row_stride(1.0);
-    let available = window_h / s - 24.0 - PICKER_HEADER_LOGICAL_HEIGHT - PICKER_PAD_LOGICAL
-        + PICKER_ITEM_LOGICAL_GAP;
-    let rows = ((available / row_height) as usize).max(1).min(count.max(1));
-    let start = (selected.min(count.saturating_sub(1)) + 1).saturating_sub(rows);
-    (
-        picker_rect_for_rows(window_w, window_h, s, rows),
-        start..(start + rows).min(count),
-    )
-}
-
-/// Visible rows shared by overlay drawing, text shaping and pointer hit testing.
-pub fn preset_picker_layout(
-    width: f32,
-    height: f32,
-    scale: f32,
-    selected: usize,
-) -> (Rect, std::ops::Range<usize>) {
-    action_palette_layout(width, height, scale, AgentPreset::ALL.len(), selected)
-}
-
-fn picker_rect_for_rows(window_w: f32, window_h: f32, scale_factor: f32, rows: usize) -> Rect {
-    let s = scale_factor.min(window_h.max(0.0) / PICKER_MIN_LOGICAL_HEIGHT);
-    let item_count = rows as f32;
-    let modal_w = (PICKER_MODAL_LOGICAL_WIDTH * s)
-        .min((window_w - 24.0 * s).max(120.0))
-        .min(window_w.max(0.0));
-    let modal_h = ((PICKER_HEADER_LOGICAL_HEIGHT
-        + item_count * PICKER_ITEM_LOGICAL_HEIGHT
-        + (item_count - 1.0).max(0.0) * PICKER_ITEM_LOGICAL_GAP
-        + PICKER_PAD_LOGICAL)
-        * s)
-        .min(window_h.max(0.0));
-    let x = ((window_w - modal_w) * 0.5).max(0.0);
-    let y = ((window_h - modal_h) * 0.5).max(0.0);
-    Rect::new(x, y, modal_w, modal_h)
-}
-
-/// Distance between adjacent preset or action rows in physical pixels.
-pub fn picker_row_stride(scale_factor: f32) -> f32 {
-    (PICKER_ITEM_LOGICAL_HEIGHT + PICKER_ITEM_LOGICAL_GAP) * sanitize_scale(scale_factor)
-}
-
-/// Scale chooser controls together when a full-size first row cannot fit.
-pub fn picker_content_scale(modal: Rect, scale_factor: f32) -> f32 {
-    sanitize_scale(scale_factor)
-        .min(modal.height / PICKER_MIN_LOGICAL_HEIGHT)
-        .min(modal.width / 120.0)
-}
-
-/// Computes the physical-pixel rectangle of item `index` inside the Agent preset picker modal.
-pub fn picker_item_rect(modal: Rect, index: usize, scale_factor: f32) -> Rect {
-    let s = picker_content_scale(modal, scale_factor);
-    let pad = PICKER_PAD_LOGICAL * s;
-    let x = modal.x + pad;
-    let w = (modal.width - 2.0 * pad).max(0.0);
-    let y = modal.y + PICKER_HEADER_LOGICAL_HEIGHT * s + (index as f32) * picker_row_stride(s);
-    Rect::new(x, y, w, PICKER_ITEM_LOGICAL_HEIGHT * s)
-}
-
-pub fn command_palette_query_rect(modal: Rect, scale_factor: f32) -> Rect {
-    let s = picker_content_scale(modal, scale_factor);
-    let pad = PICKER_PAD_LOGICAL * s;
-    Rect::new(
-        modal.x + pad,
-        modal.y + 26. * s,
-        (modal.width - 2. * pad).max(0.),
-        22. * s,
-    )
 }
 
 /// Computes the centered physical-pixel rectangle of the "New Git Worktree" modal.
@@ -424,62 +338,4 @@ pub fn confirmation_rects(width: f32, height: f32, scale: f32) -> (Rect, [Rect; 
             close_modal_confirm_rect(modal, scale),
         ],
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chooser_keeps_an_interactive_row_inside_a_very_short_viewport() {
-        let (width, height, scale) = (300., 96., 2.);
-        for (modal, visible) in [
-            preset_picker_layout(width, height, scale, 3),
-            action_palette_layout(width, height, scale, 50, 49),
-        ] {
-            let row = picker_item_rect(modal, 0, scale);
-            assert_eq!(visible.len(), 1);
-            assert!(modal.bottom() <= height && modal.right() <= width);
-            assert!(row.height >= 24. && row.bottom() <= height && row.right() <= width);
-        }
-    }
-
-    #[test]
-    fn action_palette_scrolls_last_action_into_view_at_high_dpi() {
-        let (modal, visible) = action_palette_layout(1280.0, 720.0, 2.0, 32, 31);
-        assert!(visible.start > 0);
-        assert_eq!(visible.end, 32);
-        assert!(picker_item_rect(modal, visible.len() - 1, 2.0).bottom() <= modal.bottom());
-        assert!(modal.bottom() <= 720.0);
-        assert!(action_palette_layout(1280.0, 720.0, 2.0, 0, 0).1.is_empty());
-    }
-
-    #[test]
-    fn picker_modal_geometry_is_centered_and_items_fit_inside() {
-        let modal = picker_modal_rect(1280.0, 720.0, 1.0);
-        assert!((modal.x + modal.width * 0.5 - 640.0).abs() < 1e-3);
-        assert!((modal.y + modal.height * 0.5 - 360.0).abs() < 1e-3);
-        for idx in 0..AgentPreset::ALL.len() {
-            let item = picker_item_rect(modal, idx, 1.0);
-            assert!(item.x >= modal.x && item.right() <= modal.right());
-            assert!(item.y >= modal.y && item.bottom() <= modal.bottom());
-        }
-    }
-
-    #[test]
-    fn short_preset_picker_keeps_each_selection_visible_and_clickable() {
-        for scale in [1.0, 2.0] {
-            for selected in 0..AgentPreset::ALL.len() {
-                let (modal, visible) =
-                    preset_picker_layout(320.0 * scale, 144.0 * scale, scale, selected);
-                assert!(modal.bottom() <= 144.0 * scale);
-                let row = picker_item_rect(modal, selected - visible.start, scale);
-                assert!(visible.contains(&selected) && row.bottom() <= modal.bottom());
-                let clicked = visible.enumerate().find(|(i, _)| {
-                    picker_item_rect(modal, *i, scale).contains(row.x + 1.0, row.y + 1.0)
-                });
-                assert_eq!(clicked.map(|(_, index)| index), Some(selected));
-            }
-        }
-    }
 }

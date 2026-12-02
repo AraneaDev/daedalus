@@ -7,11 +7,11 @@ use super::{
 };
 use crate::layout::TerminalTool;
 use crate::layout::overlays::{
-    WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout, close_modal_cancel_rect,
-    close_modal_compose_rect, close_modal_confirm_rect, close_modal_dirty_banner_rect,
-    close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
-    close_workspace_modal_rect, command_palette_query_rect, modal_choice_box, picker_content_scale,
-    picker_item_rect, preset_picker_layout, search_case_box, search_controls, search_query_rect,
+    PICKER_TITLE_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
+    choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    close_modal_confirm_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
+    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
+    picker_content_scale, picker_item_rect, search_case_box, search_controls, search_query_rect,
     search_submit_rect, worktree_button_rects, worktree_content_scale, worktree_input_rect,
     worktree_modal_rect,
 };
@@ -104,8 +104,6 @@ impl PickerKind {
     }
 }
 
-const PICKER_TITLE_HEIGHT: f32 = 27.;
-
 fn picker_hint<'a>(
     text: &'a str,
     modal: Rect,
@@ -117,7 +115,7 @@ fn picker_hint<'a>(
     ChromeLineSpec {
         text,
         left: modal.x + 16. * scale,
-        top: modal.y + 29. * scale,
+        top: modal.y + PICKER_TITLE_HEIGHT * scale,
         max_w: (modal.width - 32. * scale).max(1.),
         bounds: modal,
         font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
@@ -181,7 +179,13 @@ impl TextRenderer {
         });
     }
 
-    fn build_picker_header(&mut self, modal: Rect, theme: &Theme, kind: PickerKind) {
+    fn build_picker_header(
+        &mut self,
+        modal: Rect,
+        theme: &Theme,
+        kind: PickerKind,
+        trailing_width: f32,
+    ) {
         let scale = picker_content_scale(modal, self.scale_factor);
         let (title, hint) = kind.labels(scale < self.scale_factor);
         self.push_dialog_title(
@@ -193,7 +197,7 @@ impl TextRenderer {
             },
             scale,
             theme.text_primary,
-            0.,
+            trailing_width,
         );
         self.push_modal_line(picker_hint(hint, modal, scale, self.scale_factor, theme));
     }
@@ -214,7 +218,7 @@ impl TextRenderer {
             choices.agents.len(),
             choices.selected,
         );
-        self.build_picker_header(modal, theme, PickerKind::Recipient);
+        self.build_picker_header(modal, theme, PickerKind::Recipient, 0.);
         let s = picker_content_scale(modal, self.scale_factor);
         let font_scale = s / self.scale_factor;
         for (row, index) in visible.enumerate() {
@@ -258,20 +262,15 @@ impl TextRenderer {
         let palette = state.action_palette.open;
         let sessions = state.action_palette.session_actions.as_deref();
         let actions = &state.action_palette.manifest_actions;
-        let global = state.action_palette.global;
+        let global = palette && state.action_palette.global;
         let commands = &state.action_palette.commands;
-        let (modal, visible) = if palette {
-            action_palette_layout(
-                screen_w,
-                screen_h,
-                s,
-                state.palette_len(),
-                state.action_palette.selected_index,
-            )
+        let (count, selected) = if palette {
+            (state.palette_len(), state.action_palette.selected_index)
         } else {
-            preset_picker_layout(screen_w, screen_h, s, state.picker.selected_index)
+            (AgentPreset::ALL.len(), state.picker.selected_index)
         };
-
+        let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
+        let modal = layout.modal;
         let kind = if global {
             PickerKind::Global
         } else if state.action_palette.is_saved_runner_picker() {
@@ -287,7 +286,7 @@ impl TextRenderer {
         } else {
             PickerKind::Preset
         };
-        let s = picker_content_scale(modal, self.scale_factor);
+        let s = layout.unit;
         let font_scale = s / self.scale_factor;
         if global {
             let (title, hint) = kind.labels(s < self.scale_factor);
@@ -295,14 +294,14 @@ impl TextRenderer {
                 title,
                 kind.icon(),
                 Rect {
-                    height: 26. * s,
+                    height: PICKER_TITLE_HEIGHT * s,
                     ..modal
                 },
                 s,
                 theme.text_primary,
-                0.,
+                layout.close().width,
             );
-            let query_rect = command_palette_query_rect(modal, self.scale_factor);
+            let query_rect = layout.query();
             let text_x = query_rect.x + 24. * s;
             let max_w = (query_rect.right() - text_x - 8. * s).max(0.);
             let icon = Rect::new(
@@ -339,11 +338,17 @@ impl TextRenderer {
                 bold: false,
             });
         } else {
-            self.build_picker_header(modal, theme, kind);
+            self.build_picker_header(modal, theme, kind, layout.close().width);
         }
+        self.modal_icon(
+            WorkbenchIcon::Close,
+            layout.close(),
+            14. * s,
+            theme.text_muted,
+        );
 
-        if visible.is_empty() {
-            let row = picker_item_rect(modal, 0, self.scale_factor);
+        if layout.visible.is_empty() {
+            let row = layout.row(0);
             self.push_modal_line(ChromeLineSpec {
                 text: if global {
                     "No matching commands. Change the search."
@@ -353,7 +358,7 @@ impl TextRenderer {
                     "Add actions in .daedalus.toml"
                 },
                 left: row.x + 10.0 * s,
-                top: row.y + 6.0 * s,
+                top: row.y + (row.height - CHROME_LINE_HEIGHT_LOGICAL * s) * 0.5,
                 max_w: (row.width - 20.0 * s).max(1.0),
                 bounds: row,
                 font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
@@ -362,8 +367,8 @@ impl TextRenderer {
                 bold: false,
             });
         }
-        for (row, idx) in visible.enumerate() {
-            let item_rect = picker_item_rect(modal, row, self.scale_factor);
+        for (row, idx) in layout.visible.clone().enumerate() {
+            let item_rect = layout.row(row);
             let (selected, label) = if global {
                 (
                     idx == state.action_palette.selected_index,
@@ -423,9 +428,11 @@ impl TextRenderer {
                     ) => Some(WorkbenchIcon::Activity),
                 }
             } else {
-                session_action
-                    .map(session_action_icon)
-                    .or_else(|| palette.then_some(WorkbenchIcon::Launch))
+                session_action.map(session_action_icon).or(Some(if palette {
+                    WorkbenchIcon::Launch
+                } else {
+                    WorkbenchIcon::Add
+                }))
             };
             let ink = if terminal_action == Some(TerminalMenuAction::Close) {
                 theme.status_err
@@ -1199,6 +1206,7 @@ impl TextRenderer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
+    use crate::layout::overlays::preset_picker_layout;
     use unicode_width::UnicodeWidthStr;
 
     #[test]

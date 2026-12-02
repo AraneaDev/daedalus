@@ -886,10 +886,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #commands[open] { display: flex; flex-direction: column; overflow: hidden; }
 #commands > :is(header, .command-query-row) { flex: none; }
-#commands > header { min-height: 26px; padding-block: 0; margin-bottom: 0; border: 0; }
+#commands > header { min-height: 32px; padding-block: 0; margin-bottom: 0; border: 0; }
 #commands h2, #settings h2, #widget-editor h2, #create-workspace h2 { font-weight: 400; }
 #commands > header > button {
-  min-width: 26px; min-height: 26px; justify-content: center; padding: 0; border: 0; background: transparent;
+  min-width: var(--button-height); min-height: var(--button-min-height); justify-content: center; padding: 0; border: 0; background: transparent;
 }
 #commands > header > button:hover { background: var(--tint); }
 #settings > header { min-height: 54px; padding-inline-end: 7px; }
@@ -923,7 +923,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   overflow: auto; overscroll-behavior: contain;
 }
 #commands #command-results button {
-  min-height: 36px; margin: 0; padding-block: 0; text-align: start; font-size: 13px;
+  min-height: var(--button-min-height); margin: 0; padding-block: 0; text-align: start; font-size: 13px;
   border: 0; border-inline-start: 2px solid transparent; background: var(--header); font-weight: 400;
 }
 #commands #command-results button:hover { background: var(--tint); color: var(--text); }
@@ -950,13 +950,13 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #terminal-menu > header { position: sticky; inset-block-start: calc(-1 * var(--dialog-inset)); z-index: 1; }
 #terminal-menu > header > button {
-  justify-content: center; min-width: 24px; min-height: 24px;
+  justify-content: center; min-width: var(--button-height); min-height: var(--button-min-height);
   padding: 0; border-color: transparent; background: transparent; color: var(--muted);
 }
 #terminal-menu > header > button:hover { color: var(--text); background: var(--tint); }
 #terminal-menu .button-list { display: grid; gap: var(--space-1); margin: 0; }
 #terminal-menu .button-list button {
-  min-height: 36px; margin: 0; padding: 2px 8px; border-color: transparent; background: transparent;
+  min-height: var(--button-min-height); margin: 0; padding: 2px 8px; border-color: transparent; background: transparent;
   font-size: 14px;
 }
 #terminal-menu .button-list button:not(:hover, :focus-visible, .danger) { color: var(--muted); }
@@ -1547,12 +1547,12 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 }
 .workspace-action-picker[open] { display: flex; flex-direction: column; overflow: hidden; }
 .workspace-action-picker > header {
-  min-height: 26px; padding: 0 var(--dialog-inset) 0 calc(var(--dialog-inset) + 3px);
+  min-height: 32px; padding: 0 var(--dialog-inset);
   border-bottom: 0; margin-bottom: 0; background: var(--panel); flex: none;
 }
 .workspace-action-picker > header h2 { font-weight: 400; }
 .workspace-action-picker > header button {
-  min-width: 28px; min-height: 28px; justify-content: center; padding: 0; border: 0; background: transparent;
+  min-width: var(--button-height); min-height: var(--button-min-height); justify-content: center; padding: 0; border: 0; background: transparent;
 }
 .workspace-action-picker > header button:hover { background: var(--tint); }
 .workspace-picker-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -1566,7 +1566,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 :is(#saved-runner-options, #workspace-choice-options) { margin: 0 -1px; }
 #workspace-menu-content { margin-inline: -1px; }
 .workspace-action-picker .button-list button {
-  min-height: 36px; margin: 0; padding: 3px var(--space-2); text-align: start;
+  min-height: var(--button-min-height); margin: 0; padding: 3px var(--space-2); text-align: start;
   border: 0; border-inline-start: 2px solid transparent;
   border-radius: 0; background: transparent; color: var(--muted); font-size: 14px;
 }

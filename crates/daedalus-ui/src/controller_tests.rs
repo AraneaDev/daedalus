@@ -985,7 +985,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
 
 #[test]
 fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
-    use daedalus_ui::layout::overlays::{action_palette_layout, command_palette_query_rect};
+    use daedalus_ui::layout::overlays::choice_picker_layout;
     use winit::keyboard::{KeyCode, PhysicalKey};
 
     let mut w = Workbench::new();
@@ -1008,8 +1008,8 @@ fn command_palette_query_focus_keeps_selected_commands_and_ime_routing() {
         scale_factor: 1.,
         cell: (8., 16.),
     };
-    let (modal, _) = action_palette_layout(320., 460., 1., w.app.state.palette_len(), selected);
-    let query = command_palette_query_rect(modal, 1.);
+    let query =
+        choice_picker_layout(320., 460., 1., w.app.state.palette_len(), selected, true).query();
     w.app
         .handle_cursor_moved(query.x + 5., query.y + query.height * 0.5);
     w.app.click_at(viewport);

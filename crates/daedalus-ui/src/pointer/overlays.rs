@@ -2,10 +2,10 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
+    ChoicePickerLayout, choice_picker_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
-    close_workspace_modal_rect, picker_item_rect, preset_picker_layout, search_controls,
-    search_submit_rect, worktree_button_rects, worktree_modal_rect,
+    close_workspace_modal_rect, search_controls, search_submit_rect, worktree_button_rects,
+    worktree_modal_rect,
 };
 use daedalus_ui::settings::SettingsAction;
 use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState};
@@ -29,12 +29,12 @@ fn handle_overlay_click(
     height: f32,
     scale: f32,
 ) -> Option<OverlayClick> {
-    let clicked_item = |modal: Rect, visible: std::ops::Range<usize>| {
-        visible.enumerate().find_map(|(row, index)| {
-            picker_item_rect(modal, row, scale)
-                .contains(x, y)
-                .then_some(index)
-        })
+    let clicked_item = |layout: &ChoicePickerLayout| {
+        layout
+            .visible
+            .clone()
+            .enumerate()
+            .find_map(|(row, index)| layout.row(row).contains(x, y).then_some(index))
     };
     let overlay = state.active_overlay();
     let effect = if overlay == Some(ActiveOverlay::LocalAction) {
@@ -50,11 +50,17 @@ fn handle_overlay_click(
     } else if overlay == Some(ActiveOverlay::FailureRecipients)
         && let Some(choices) = &mut state.failure_recipients
     {
-        let (modal, visible) =
-            action_palette_layout(width, height, scale, choices.agents.len(), choices.selected);
-        if !modal.contains(x, y) {
+        let layout = choice_picker_layout(
+            width,
+            height,
+            scale,
+            choices.agents.len(),
+            choices.selected,
+            false,
+        );
+        if !layout.modal.contains(x, y) {
             OverlayClick::Action(UiAction::FailureRecipientCancel)
-        } else if let Some(index) = clicked_item(modal, visible) {
+        } else if let Some(index) = clicked_item(&layout) {
             choices.selected = index;
             OverlayClick::Action(UiAction::FailureRecipientConfirm)
         } else {
@@ -72,34 +78,42 @@ fn handle_overlay_click(
                 .click_with_widget_pending(x, y, width, height, scale, pending),
         )
     } else if overlay == Some(ActiveOverlay::ActionPalette) {
-        let (modal, visible) = action_palette_layout(
+        let layout = choice_picker_layout(
             width,
             height,
             scale,
             state.palette_len(),
             state.action_palette.selected_index,
+            state.action_palette.global,
         );
-        if !modal.contains(x, y) {
+        if layout.close().contains(x, y) {
+            OverlayClick::Action(UiAction::ActionPaletteCancel)
+        } else if !layout.modal.contains(x, y) {
             state.action_palette.close();
             OverlayClick::Redraw
-        } else if state.action_palette.global
-            && daedalus_ui::layout::overlays::command_palette_query_rect(modal, scale)
-                .contains(x, y)
-        {
+        } else if state.action_palette.global && layout.query().contains(x, y) {
             OverlayClick::Action(UiAction::CommandPaletteFocusQuery)
-        } else if let Some(index) = clicked_item(modal, visible) {
+        } else if let Some(index) = clicked_item(&layout) {
             state.action_palette.selected_index = index;
             OverlayClick::ConfirmAction
         } else {
             OverlayClick::Consumed
         }
     } else if overlay == Some(ActiveOverlay::AgentPicker) {
-        let (modal, visible) =
-            preset_picker_layout(width, height, scale, state.picker.selected_index);
-        if !modal.contains(x, y) {
+        let layout = choice_picker_layout(
+            width,
+            height,
+            scale,
+            AgentPreset::ALL.len(),
+            state.picker.selected_index,
+            false,
+        );
+        if layout.close().contains(x, y) {
+            OverlayClick::Action(UiAction::PickerCancel)
+        } else if !layout.modal.contains(x, y) {
             state.picker.close();
             OverlayClick::Redraw
-        } else if let Some(index) = clicked_item(modal, visible) {
+        } else if let Some(index) = clicked_item(&layout) {
             state.picker.selected_index = index;
             OverlayClick::ApplyPreset(AgentPreset::ALL[index])
         } else {

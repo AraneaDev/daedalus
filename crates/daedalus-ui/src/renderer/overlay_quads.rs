@@ -3,16 +3,15 @@ use super::{
     selection_background,
 };
 use crate::layout::overlays::{
-    PICKER_HEADER_LOGICAL_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
-    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
-    close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
-    command_palette_query_rect, modal_choice_box, picker_content_scale, picker_item_rect,
-    preset_picker_layout, search_case_box, search_controls, search_query_rect,
-    worktree_button_rects, worktree_content_scale, worktree_input_rect, worktree_modal_rect,
+    WORKTREE_HEADER_LOGICAL_HEIGHT, choice_picker_layout, close_modal_cancel_rect,
+    close_modal_compose_rect, close_modal_confirm_rect, close_modal_control_rect,
+    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
+    close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box, search_case_box,
+    search_controls, search_query_rect, worktree_button_rects, worktree_content_scale,
+    worktree_input_rect, worktree_modal_rect,
 };
 use crate::settings::{Control, OutputRow};
-use crate::state::{ActiveOverlay, AppState, ConnectionState};
+use crate::state::{ActiveOverlay, AgentPreset, AppState, ConnectionState};
 
 fn push_modal_frame(
     quads: &mut Vec<QuadInstance>,
@@ -122,27 +121,28 @@ impl OverlayQuads<'_> {
         let s = self.s;
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
-        let (modal, visible) = action_palette_layout(
+        let layout = choice_picker_layout(
             screen_w,
             screen_h,
             s,
             choices.agents.len(),
             choices.selected,
+            false,
         );
         push_modal_frame(
             quads,
-            modal,
+            layout.modal,
             screen,
             theme,
             border_w,
-            (PICKER_HEADER_LOGICAL_HEIGHT - 4.0) * picker_content_scale(modal, s),
+            layout.divider_height(),
         );
-        if visible.contains(&choices.selected) {
+        if layout.visible.contains(&choices.selected) {
             push_picker_selection(
                 quads,
-                picker_item_rect(modal, choices.selected - visible.start, s),
+                layout.row(choices.selected - layout.visible.start),
                 theme,
-                picker_content_scale(modal, s),
+                layout.unit,
             );
         }
     }
@@ -504,28 +504,23 @@ impl OverlayQuads<'_> {
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
         let global = overlay == ActiveOverlay::ActionPalette && state.action_palette.global;
-        let (modal, selected) = if overlay == ActiveOverlay::ActionPalette {
-            let idx = state.action_palette.selected_index;
-            let (modal, visible) =
-                action_palette_layout(screen_w, screen_h, s, state.palette_len(), idx);
-            (modal, visible.contains(&idx).then(|| idx - visible.start))
+        let (count, selected) = if overlay == ActiveOverlay::ActionPalette {
+            (state.palette_len(), state.action_palette.selected_index)
         } else {
-            let idx = state.picker.selected_index;
-            let (modal, visible) = preset_picker_layout(screen_w, screen_h, s, idx);
-            (modal, visible.contains(&idx).then(|| idx - visible.start))
+            (AgentPreset::ALL.len(), state.picker.selected_index)
         };
+        let layout = choice_picker_layout(screen_w, screen_h, s, count, selected, global);
         push_modal_frame(
             quads,
-            modal,
+            layout.modal,
             screen,
             theme,
             border_w,
-            (PICKER_HEADER_LOGICAL_HEIGHT - if global { 1. } else { 4. })
-                * picker_content_scale(modal, s),
+            layout.divider_height(),
         );
         if global {
-            let query = command_palette_query_rect(modal, s);
-            let scale = picker_content_scale(modal, s);
+            let query = layout.query();
+            let scale = layout.unit;
             push_control(
                 quads,
                 query,
@@ -546,12 +541,12 @@ impl OverlayQuads<'_> {
             }
         }
 
-        if let Some(selected) = selected {
+        if layout.visible.contains(&selected) {
             push_picker_selection(
                 quads,
-                picker_item_rect(modal, selected, s),
+                layout.row(selected - layout.visible.start),
                 theme,
-                picker_content_scale(modal, s),
+                layout.unit,
             );
         }
     }

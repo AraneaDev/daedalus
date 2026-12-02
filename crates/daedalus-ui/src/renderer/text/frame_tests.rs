@@ -126,7 +126,8 @@ fn dialog_titles_and_actions_share_their_type_scale() {
 #[test]
 fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
     use crate::layout::overlays::{
-        WORKTREE_HEADER_LOGICAL_HEIGHT, worktree_content_scale, worktree_modal_rect,
+        PICKER_TITLE_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, choice_picker_layout,
+        worktree_content_scale, worktree_modal_rect,
     };
     use crate::renderer::workbench_icons::WorkbenchIcon;
 
@@ -233,6 +234,39 @@ fn desktop_modal_titles_share_the_left_inset_and_center_of_the_header() {
         modal,
         (WORKTREE_HEADER_LOGICAL_HEIGHT - 2.) * unit,
         unit,
+    );
+
+    frame.state.worktree_modal.open = false;
+    frame.state.picker.toggle();
+    let picker = choice_picker_layout(
+        width,
+        height,
+        1.,
+        crate::state::AgentPreset::ALL.len(),
+        0,
+        false,
+    );
+    assert_title(
+        &mut frame,
+        "Add agent",
+        WorkbenchIcon::Launch,
+        picker.modal,
+        PICKER_TITLE_HEIGHT * picker.unit,
+        picker.unit,
+    );
+
+    frame.state.picker.close();
+    frame.state.action_palette.open();
+    frame.state.action_palette.global = true;
+    frame.state.action_palette.commands = frame.state.global_palette_commands();
+    let picker = choice_picker_layout(width, height, 1., frame.state.palette_len(), 0, true);
+    assert_title(
+        &mut frame,
+        "Command palette",
+        WorkbenchIcon::CommandSearch,
+        picker.modal,
+        PICKER_TITLE_HEIGHT * picker.unit,
+        picker.unit,
     );
 }
 

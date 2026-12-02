@@ -1,5 +1,6 @@
 pub mod footer;
 pub mod overlays;
+mod picker;
 mod sidebar;
 
 pub use sidebar::{

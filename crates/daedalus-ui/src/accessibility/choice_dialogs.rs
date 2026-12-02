@@ -5,7 +5,7 @@ use accesskit::{
 use daedalus_proto::{CustomAction, PaneId, PaneRole, WorkspaceId};
 use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
-    action_palette_layout, command_palette_query_rect, picker_item_rect, preset_picker_layout,
+    action_palette_layout, choice_picker_layout, picker_item_rect,
 };
 use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState, GlobalCommand, SessionAction};
 
@@ -45,6 +45,7 @@ pub(super) struct ChoiceControls {
     rows: Vec<(NodeId, Choice)>,
     list: Option<NodeId>,
     query: Option<(NodeId, NodeId)>,
+    close: Option<NodeId>,
 }
 
 impl ChoiceControls {
@@ -65,6 +66,7 @@ impl ChoiceControls {
         let commands = &state.action_palette.commands;
         if self.scope != scope {
             self.query = None;
+            self.close = Some(next_control_group(serial));
         }
         if global && self.query.is_none() {
             self.query = Some((next_control_group(serial), next_control_group(serial)));
@@ -122,15 +124,18 @@ impl ChoiceControls {
         } else {
             state.action_palette.selected_index
         };
-        let (modal, visible) = if is_picker {
-            preset_picker_layout(width, height, scale, selected)
-        } else {
-            action_palette_layout(width, height, scale, state.palette_len(), selected)
-        };
-        dialog.set_bounds(bounds(modal));
+        let layout = choice_picker_layout(width, height, scale, self.rows.len(), selected, global);
+        dialog.set_bounds(bounds(layout.modal));
+        if let Some(close_id) = self.close {
+            let mut close = named(Role::Button, "Close");
+            close.set_bounds(bounds(layout.close()));
+            close.add_action(Action::Click);
+            dialog.push_child(close_id);
+            nodes.push((close_id, close));
+        }
         if global && let Some((query_id, text_id)) = self.query {
             let query = state.action_palette.query.as_str();
-            let rect = bounds(command_palette_query_rect(modal, scale));
+            let rect = bounds(layout.query());
             let mut run = text_run(query);
             run.set_bounds(rect);
             let position = TextPosition {
@@ -191,12 +196,8 @@ impl ChoiceControls {
             }
             node.add_action(Action::Focus);
             node.add_action(Action::Click);
-            if visible.contains(&index) {
-                node.set_bounds(bounds(picker_item_rect(
-                    modal,
-                    index - visible.start,
-                    scale,
-                )));
+            if layout.visible.contains(&index) {
+                node.set_bounds(bounds(layout.row(index - layout.visible.start)));
             }
             list.push_child(*node_id);
             nodes.push((*node_id, node));
@@ -212,6 +213,12 @@ impl ChoiceControls {
     pub(super) fn action(&self, state: &mut AppState, request: &ActionRequest) -> Option<UiAction> {
         if request.target_tree != TreeId::ROOT || Scope::current(state)? != self.scope? {
             return None;
+        }
+        if self.close == Some(request.target_node) && request.action == Action::Click {
+            return Some(match self.scope? {
+                Scope::Preset(..) => UiAction::PickerCancel,
+                Scope::Action(..) => UiAction::ActionPaletteCancel,
+            });
         }
         if state.action_palette.global
             && self
@@ -307,10 +314,10 @@ mod tests {
             .unwrap();
         assert_eq!(tree.focus, *id);
         let rect = query.bounds().expect("query has physical bounds");
-        let (modal, _) = action_palette_layout(320., 460., 1., state.palette_len(), 0);
-        let first = picker_item_rect(modal, 0, 1.);
+        let layout = choice_picker_layout(320., 460., 1., state.palette_len(), 0, true);
+        let first = layout.row(0);
         assert!(rect.width() > 0. && rect.height() > 0.);
-        assert!(rect.y0 > f64::from(modal.y) && rect.y1 < f64::from(first.y));
+        assert!(rect.y0 > f64::from(layout.modal.y) && rect.y1 < f64::from(first.y));
         assert!(query.supports_action(Action::Focus));
     }
 }

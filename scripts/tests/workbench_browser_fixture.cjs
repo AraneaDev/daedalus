@@ -726,14 +726,17 @@ test("Workbench utilities share icons and keep keyboard labels and actions", asy
   await page.keyboard.press("Tab");
   assert(await command.evaluate((node) => {
     const style = getComputedStyle(node);
+    const surface = getComputedStyle(node, "::after");
     return node === document.activeElement && node.matches(":focus-visible") &&
-      style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
+      style.outlineStyle === "none" && style.boxShadow === "none" &&
+      surface.height === "29px" && surface.boxShadow.includes("0px -2px");
   }));
   await page.emulateMedia({ forcedColors: "active" });
   assert(await command.evaluate((node) => {
     const style = getComputedStyle(node);
-    return style.outlineStyle === "none" && style.borderBlockEndWidth === "2px" &&
-      style.borderBlockStartWidth === "0px";
+    const surface = getComputedStyle(node, "::after");
+    return style.outlineStyle === "none" && style.borderBlockEndWidth === "0px" &&
+      surface.borderBlockEndWidth === "2px" && surface.borderBlockStartWidth === "0px";
   }));
   await page.emulateMedia({ forcedColors: "none" });
   await commandTooltip.waitFor();
@@ -2817,6 +2820,25 @@ test("Send with Enter preserves an edit made while the submitted draft is pendin
 
 test("wide touch devices keep Find and command palette controls comfortable to tap", async (t) => {
   const { page } = await start(t);
+  await page.setViewportSize({ width: 1100, height: 720 });
+  const commands = page.getByRole("button", { name: "Search commands", exact: true });
+  await commands.press("Enter");
+  const results = page.locator("#command-results");
+  const query = page.locator("#command-query");
+  const dismiss = page.locator("#dismiss-commands");
+  assert.equal((await query.boundingBox()).height, 34);
+  assert.equal((await dismiss.boundingBox()).height, 29);
+  for (const control of await results.getByRole("button").all()) {
+    assert.equal((await control.boundingBox()).height, 29);
+    assert(await control.evaluate((node) => getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/")));
+  }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.screenshot({ path: join(capture, "browser-command-palette.png") });
+  }
+  await page.keyboard.press("Escape");
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -2840,11 +2862,7 @@ test("wide touch devices keep Find and command palette controls comfortable to t
   await page.keyboard.press("Escape");
   await toolbar.waitFor({ state: "hidden" });
 
-  const open = page.getByRole("button", { name: "Search commands", exact: true });
-  await tap(open);
-  const results = page.locator("#command-results");
-  const query = page.locator("#command-query");
-  const dismiss = page.locator("#dismiss-commands");
+  await tap(commands);
   await touchSize(query);
   await touchSize(dismiss);
   for (const control of await results.getByRole("button").all()) await touchSize(control);
@@ -2857,7 +2875,7 @@ test("wide touch devices keep Find and command palette controls comfortable to t
   }));
   await tap(dismiss);
   await dismiss.waitFor({ state: "hidden" });
-  assert(await open.evaluate((node) => document.activeElement === node));
+  assert(await commands.evaluate((node) => document.activeElement === node));
 
   await page.setViewportSize({ width: 1100, height: 720 });
   await tap(page.getByRole("button", { name: "Workspace settings", exact: true }));
@@ -12024,7 +12042,7 @@ test("saved runners picker scrolls and launches the exact keyboard or pointer ch
   const commandPalette = page.getByRole("dialog", { name: "Command palette" });
   await commandPalette.getByRole("button", { name: "Run saved tests", exact: true }).click();
   assert.equal((await picker.boundingBox()).width, 380);
-  assert.equal((await first.boundingBox()).height, 36);
+  assert.equal((await first.boundingBox()).height, 29);
   await page.keyboard.press("Escape");
   await picker.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.activeElement?.id === "open-commands");
@@ -12051,7 +12069,7 @@ test("review launches an installer and workspace actions launch a saved runner a
   const savedRunner = menu.getByRole("button", { name: "Run saved tests", exact: true });
   await savedRunner.waitFor();
   assert.equal((await menu.boundingBox()).width, 380);
-  assert.equal((await savedRunner.boundingBox()).height, 36);
+  assert.equal((await savedRunner.boundingBox()).height, 29);
   await savedRunner.press("Enter");
   await page.getByText("Saved tests started.").waitFor();
   await page.getByRole("button", { name: "Runner", exact: true }).waitFor();

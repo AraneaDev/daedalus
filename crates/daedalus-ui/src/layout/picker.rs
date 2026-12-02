@@ -1,0 +1,220 @@
+use super::{BUTTON_HEIGHT, FIELD_HEIGHT, Rect, overlays::sanitize_scale};
+use crate::state::AgentPreset;
+
+const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
+const PICKER_HINT_HEADER_HEIGHT: f32 = 50.0;
+const PICKER_ITEM_LOGICAL_GAP: f32 = 4.0;
+const PICKER_PAD_LOGICAL: f32 = 12.0;
+
+pub(crate) const PICKER_TITLE_HEIGHT: f32 = BUTTON_HEIGHT + 3.;
+const PICKER_SEARCH_HEADER_HEIGHT: f32 = PICKER_TITLE_HEIGHT + FIELD_HEIGHT + 4.;
+
+/// Layout shared by painting, pointer hit testing and accessibility for choice dialogs.
+pub struct ChoicePickerLayout {
+    pub modal: Rect,
+    pub visible: std::ops::Range<usize>,
+    pub(crate) unit: f32,
+    header: f32,
+}
+
+impl ChoicePickerLayout {
+    pub fn row(&self, index: usize) -> Rect {
+        picker_row(self.modal, index, self.unit, self.header)
+    }
+
+    pub fn close(&self) -> Rect {
+        let inset = (PICKER_PAD_LOGICAL + 1.) * self.unit;
+        let size = BUTTON_HEIGHT * self.unit;
+        let x = self.modal.right() - inset - size;
+        let y = self.modal.y + (PICKER_TITLE_HEIGHT * self.unit - size) / 2.;
+        Rect::new(x, y, size, size)
+    }
+
+    pub fn query(&self) -> Rect {
+        query_rect(self.modal, self.unit)
+    }
+
+    pub(crate) fn divider_height(&self) -> f32 {
+        (self.header - 1.) * self.unit
+    }
+}
+
+pub fn choice_picker_layout(
+    window_w: f32,
+    window_h: f32,
+    scale: f32,
+    count: usize,
+    selected: usize,
+    has_query: bool,
+) -> ChoicePickerLayout {
+    let scale = sanitize_scale(scale);
+    let header = if has_query {
+        PICKER_SEARCH_HEADER_HEIGHT
+    } else {
+        PICKER_HINT_HEADER_HEIGHT
+    };
+    let available =
+        (window_h / scale - 24. - header - PICKER_PAD_LOGICAL + PICKER_ITEM_LOGICAL_GAP).max(0.);
+    let rows = ((available / picker_row_stride(1.)) as usize)
+        .max(1)
+        .min(count.max(1));
+    let start = (selected.min(count.saturating_sub(1)) + 1).saturating_sub(rows);
+    let needed = header
+        + rows as f32 * BUTTON_HEIGHT
+        + rows.saturating_sub(1) as f32 * PICKER_ITEM_LOGICAL_GAP
+        + PICKER_PAD_LOGICAL;
+    let fitted = scale.min(window_h.max(0.) / (header + BUTTON_HEIGHT + PICKER_PAD_LOGICAL));
+    let width = (PICKER_MODAL_LOGICAL_WIDTH * fitted)
+        .min((window_w - 24. * fitted).max(120.))
+        .min(window_w.max(0.));
+    let height = (needed * fitted).min(window_h.max(0.));
+    let modal = Rect::new(
+        (window_w - width) / 2.,
+        (window_h - height) / 2.,
+        width,
+        height,
+    );
+    let unit = picker_scale(modal, scale, header);
+    ChoicePickerLayout {
+        modal,
+        visible: start..(start + rows).min(count),
+        unit,
+        header,
+    }
+}
+
+pub fn picker_modal_rect(width: f32, height: f32, scale: f32) -> Rect {
+    preset_picker_layout(width, height, scale, 0).0
+}
+
+pub fn action_palette_layout(
+    width: f32,
+    height: f32,
+    scale: f32,
+    count: usize,
+    selected: usize,
+) -> (Rect, std::ops::Range<usize>) {
+    let layout = choice_picker_layout(width, height, scale, count, selected, false);
+    (layout.modal, layout.visible)
+}
+
+pub fn preset_picker_layout(
+    width: f32,
+    height: f32,
+    scale: f32,
+    selected: usize,
+) -> (Rect, std::ops::Range<usize>) {
+    action_palette_layout(width, height, scale, AgentPreset::ALL.len(), selected)
+}
+
+pub fn picker_row_stride(scale: f32) -> f32 {
+    (BUTTON_HEIGHT + PICKER_ITEM_LOGICAL_GAP) * sanitize_scale(scale)
+}
+
+pub(crate) fn picker_content_scale(modal: Rect, scale: f32) -> f32 {
+    picker_scale(modal, scale, PICKER_HINT_HEADER_HEIGHT)
+}
+
+fn picker_scale(modal: Rect, scale: f32, header: f32) -> f32 {
+    sanitize_scale(scale)
+        .min(modal.height / (header + BUTTON_HEIGHT + PICKER_PAD_LOGICAL))
+        .min(modal.width / 120.)
+}
+
+pub fn picker_item_rect(modal: Rect, index: usize, scale: f32) -> Rect {
+    picker_row(
+        modal,
+        index,
+        picker_content_scale(modal, scale),
+        PICKER_HINT_HEADER_HEIGHT,
+    )
+}
+
+fn picker_row(modal: Rect, index: usize, unit: f32, header: f32) -> Rect {
+    let pad = PICKER_PAD_LOGICAL * unit;
+    let y = modal.y + (header + (BUTTON_HEIGHT + PICKER_ITEM_LOGICAL_GAP) * index as f32) * unit;
+    Rect::new(
+        modal.x + pad,
+        y,
+        (modal.width - 2. * pad).max(0.),
+        BUTTON_HEIGHT * unit,
+    )
+}
+
+fn query_rect(modal: Rect, unit: f32) -> Rect {
+    let pad = PICKER_PAD_LOGICAL * unit;
+    Rect::new(
+        modal.x + pad,
+        modal.y + (PICKER_TITLE_HEIGHT + 1.) * unit,
+        (modal.width - 2. * pad).max(0.),
+        FIELD_HEIGHT * unit,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooser_rows_and_command_search_follow_workbench_control_sizes() {
+        let layout = choice_picker_layout(1000., 700., 1., 10, 0, true);
+        assert_eq!(layout.row(0).height, BUTTON_HEIGHT);
+        assert_eq!(layout.close().height, BUTTON_HEIGHT);
+        assert_eq!(layout.query().height, FIELD_HEIGHT);
+        assert!(layout.close().bottom() < layout.query().y);
+        assert!(layout.query().bottom() < layout.row(0).y);
+    }
+
+    #[test]
+    fn chooser_keeps_an_interactive_row_inside_a_very_short_viewport() {
+        let (width, height, scale) = (300., 96., 2.);
+        for (modal, visible) in [
+            preset_picker_layout(width, height, scale, 3),
+            action_palette_layout(width, height, scale, 50, 49),
+        ] {
+            let row = picker_item_rect(modal, 0, scale);
+            assert_eq!(visible.len(), 1);
+            assert!(modal.bottom() <= height && modal.right() <= width);
+            assert!(row.height >= 24. && row.bottom() <= height && row.right() <= width);
+        }
+    }
+
+    #[test]
+    fn action_palette_scrolls_last_action_into_view_at_high_dpi() {
+        let (modal, visible) = action_palette_layout(1280.0, 720.0, 2.0, 32, 31);
+        assert!(visible.start > 0);
+        assert_eq!(visible.end, 32);
+        assert!(picker_item_rect(modal, visible.len() - 1, 2.0).bottom() <= modal.bottom());
+        assert!(modal.bottom() <= 720.0);
+        assert!(action_palette_layout(1280.0, 720.0, 2.0, 0, 0).1.is_empty());
+    }
+
+    #[test]
+    fn picker_modal_geometry_is_centered_and_items_fit_inside() {
+        let modal = picker_modal_rect(1280.0, 720.0, 1.0);
+        assert!((modal.x + modal.width * 0.5 - 640.0).abs() < 1e-3);
+        assert!((modal.y + modal.height * 0.5 - 360.0).abs() < 1e-3);
+        for idx in 0..AgentPreset::ALL.len() {
+            let item = picker_item_rect(modal, idx, 1.0);
+            assert!(item.x >= modal.x && item.right() <= modal.right());
+            assert!(item.y >= modal.y && item.bottom() <= modal.bottom());
+        }
+    }
+
+    #[test]
+    fn short_preset_picker_keeps_each_selection_visible_and_clickable() {
+        for scale in [1.0, 2.0] {
+            for selected in 0..AgentPreset::ALL.len() {
+                let (modal, visible) =
+                    preset_picker_layout(320.0 * scale, 144.0 * scale, scale, selected);
+                assert!(modal.bottom() <= 144.0 * scale);
+                let row = picker_item_rect(modal, selected - visible.start, scale);
+                assert!(visible.contains(&selected) && row.bottom() <= modal.bottom());
+                let clicked = visible.enumerate().find(|(i, _)| {
+                    picker_item_rect(modal, *i, scale).contains(row.x + 1.0, row.y + 1.0)
+                });
+                assert_eq!(clicked.map(|(_, index)| index), Some(selected));
+            }
+        }
+    }
+}
