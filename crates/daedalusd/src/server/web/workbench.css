@@ -12,9 +12,11 @@
   --focus: var(--muted);
   --focus-underline: inset 0 -2px var(--focus);
   --button-height: 29px;
-  --button-touch-height: 44px;
+  --control-touch-height: 44px;
   --button-min-height: var(--button-height);
   --button-radius: 4px;
+  --field-height: 34px;
+  --field-min-height: var(--field-height);
   --accent: #3bff9e;
   --secondary: #a88bff;
   --tint: #152820;
@@ -90,10 +92,11 @@ input:where(:not([type="checkbox"], [type="radio"])), select, textarea {
   background: var(--panel);
   border: 1px solid var(--control-line);
   border-radius: var(--radius);
-  min-height: 40px;
-  padding: var(--space-2) var(--space-3);
+  min-height: var(--field-min-height);
+  padding: 4px var(--space-3);
   max-width: 100%;
 }
+textarea { min-height: 40px; padding-block: var(--space-2); }
 button {
   --button-fill: var(--panel);
   --button-stroke: var(--control-line);
@@ -121,7 +124,10 @@ button[data-board-policy="auto_start"] { --button-icon: url("/workbench-icons/fo
 }
 select { border-radius: var(--button-radius); }
 @media (pointer: coarse) {
-  :root { --button-min-height: var(--button-touch-height); }
+  :root {
+    --button-min-height: var(--control-touch-height);
+    --field-min-height: var(--control-touch-height);
+  }
 }
 select {
   appearance: none;
@@ -726,7 +732,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
 #search-result:empty { display: none; }
 #search-position { display: none; }
 @media (max-width: 780px), (pointer: coarse) {
-  #search-form :is(#search, label.checkbox) { min-height: 44px; }
+  #search-form label.checkbox { min-height: 44px; }
 }
 @media (min-width: 781px) and (not (pointer: coarse)) {
   #search-form {
@@ -878,9 +884,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   :is(#settings, #widget-result-dialog) > header > button:focus-visible { border: 0; }
   :is(#settings, #widget-result-dialog) > header > button:focus-visible::after { forced-color-adjust: none; background: ButtonText; }
 }
-.command-query-row { display: flex; align-items: center; gap: 6px; min-height: 24px; color: var(--muted); }
+.command-query-row { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .command-query-row #command-query {
-  min-width: 0; min-height: 24px; padding: 0 4px; background: transparent; border-color: transparent;
+  min-width: 0; padding: 0 4px; background: transparent; border-color: transparent;
   color: var(--text); font-size: 12px;
 }
 .command-query-row #command-query:focus-visible {
@@ -938,8 +944,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #submit-close { justify-content: center; }
 #terminal-input-form { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
-#terminal-input-form .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
-#terminal-input-form :is(input, button) { min-height: 34px; padding-block: 3px; }
+#terminal-input-form .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+#terminal-input-form :is(input, button) { padding-block: 3px; }
 #terminal-input-form .controls button { margin: 0; }
 #pane-form > label { color: var(--muted); }
 #pane-preset { background: var(--well); padding: 4px; }
@@ -958,8 +964,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #pane-form .dialog-actions button { min-height: var(--button-min-height); padding-block: 2px; }
 :is(#pane-status, #terminal-input-status, #close-pane-status):empty { display: none; }
 @media (max-width: 780px), (pointer: coarse) {
-  :is(#terminal-menu .button-list, #pane-form .dialog-actions, #terminal-input-form) :is(button, input),
-  #pane-form :is(input, select:not([size]), summary) { min-height: 44px; }
+  :is(#terminal-menu .button-list, #pane-form .dialog-actions, #terminal-input-form) button,
+  #pane-form summary { min-height: 44px; }
   #terminal-menu > header > button { min-width: 44px; min-height: 44px; }
   #pane-preset option { min-height: 44px; align-content: center; }
 }
@@ -972,7 +978,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 .workspace-composer-field:has(:focus-visible) { box-shadow: var(--focus-underline); }
 .workspace-composer-field :focus-visible { box-shadow: none; }
 .workspace-composer-field :is(input, select) {
-  min-width: 0; min-height: 34px; padding-block: 0; padding-inline-start: 0;
+  min-width: 0; min-height: var(--field-min-height); padding-block: 0; padding-inline-start: 0;
+  /* Overlap the wrapper border so the complete field stays the standard height. */
+  margin-block: -1px;
   border: 0; background-color: transparent; outline: none;
 }
 .workspace-composer-field label { color: var(--muted); }
@@ -1004,16 +1012,13 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 .worktree-branch-field { display: grid; gap: var(--space-1); }
 .worktree-branch-field > label { color: var(--muted); }
-.worktree-branch-field > input { min-width: 0; min-height: 36px; background: var(--well); }
+.worktree-branch-field > input { min-width: 0; background: var(--well); }
 .worktree-branch-intent .checkbox { min-height: 28px; }
 #worktree-picker { padding: var(--space-1); border: 1px solid var(--line); border-radius: 5px; }
 #worktree-picker-heading, #worktree-root { margin: 0 var(--space-1); font-size: 12px; }
 #worktree-root { overflow-wrap: anywhere; }
 #worktree-form .dialog-actions { justify-content: flex-end; gap: var(--space-2); }
 #worktree-form .dialog-actions button { flex: 0 1 144px; }
-@media (max-width: 780px), (pointer: coarse) {
-  .worktree-branch-field > input { min-height: 44px; }
-}
 #settings:has(:is(#settings-diagnostics, #settings-status-editor):not([hidden])) > #settings-notice { display: none; }
 .settings-diagnostics-heading { flex-direction: column; }
 .settings-diagnostics-heading > h3 { margin: 0 0 2px; font-size: 14px; font-weight: 400; }
@@ -1047,7 +1052,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 .status-agent-field { position: relative; }
 #status-agent-display {
   flex-direction: row-reverse; justify-content: space-between;
-  min-width: 0; min-height: 34px; padding-block: var(--space-1);
+  min-width: 0; min-height: var(--field-min-height); padding-block: var(--space-1);
 }
 #status-agent-selection { min-width: 0; overflow-wrap: anywhere; }
 #status-agent-pane { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
@@ -1090,22 +1095,18 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #diagnostics-footer { grid-area: 4 / 2; padding-top: var(--space-2); border-top: 1px solid var(--line); }
   #diagnostics-footer button { min-height: var(--button-min-height); padding-block: 3px; }
 }
-@media (max-width: 780px), (pointer: coarse) {
-  #settings-status-editor :is(input, select), #status-agent-display { min-height: 44px; }
-}
 @media (forced-colors: active) {
   .workspace-composer-field:has(:focus-visible) { border-block-end-color: Highlight; }
   #status-agent-display { display: none; }
   #status-agent-pane { position: static; height: auto; opacity: 1; }
 }
 @media (max-width: 780px), (pointer: coarse) {
-  #commands #command-results button, .command-query-row #command-query,
+  #commands #command-results button,
   :is(#commands, #settings, #widget-result-dialog) > header > button { min-height: 44px; }
   :is(#commands, #settings, #widget-result-dialog) > header > button { min-width: 44px; }
   #settings > header { padding-inline-end: 1px; }
 }
 @media (max-width: 780px), (pointer: coarse) {
-  .workspace-composer-field :is(input, select) { min-height: 44px; }
   .workspace-composer :is(summary, .checkbox) { min-height: 44px; }
   .workspace-composer summary { padding-block: 10px; }
 }
@@ -1241,7 +1242,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #widget-editor-status:empty, #widget-preview-result:empty { display: none; }
 #widget-editor :is(#widget-editor-definition, #widget-editor-appearance) { font-size: 13px; }
 #widget-editor .workspace-composer-field { display: grid; margin: 0; color: var(--muted); background: var(--base); }
-#widget-editor .workspace-composer-field :is(input, select) { width: 100%; color: var(--text); min-height: 34px; }
+#widget-editor .workspace-composer-field :is(input, select) { width: 100%; color: var(--text); }
 #widget-editor-content { container: widget-editor / inline-size; }
 #widget-editor-definition > .workspace-composer-field { margin-block-end: 6px; }
 @media (min-width: 744px) {
@@ -1250,7 +1251,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #widget-definition-fields, #widget-full-definition, .widget-advanced-ids { display: grid; gap: 6px; min-width: 0; }
 #widget-definition-fields > button { justify-self: start; }
-#widget-editor-advanced input { min-height: 36px; }
 #widget-editor-advanced textarea { min-width: 0; resize: vertical; font-family: var(--mono); }
 #widget-full-definition textarea { min-height: 180px; }
 #widget-full-definition .controls { justify-content: flex-end; }
@@ -1258,7 +1258,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   .widget-advanced-ids { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 780px), (pointer: coarse) {
-  #widget-editor-advanced input { min-height: 44px; }
   #widget-full-definition .controls > button { flex: 1 1 0; justify-content: center; padding-inline: var(--space-1); }
 }
 #widget-arguments, #widget-bar-fields, #widget-detail-fields { font-family: var(--mono); }
@@ -1333,7 +1332,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #widget-editor-footer .dialog-actions { margin-top: var(--space-2); }
 }
 @media (max-width: 780px), (pointer: coarse) {
-  #widget-editor .workspace-composer-field :is(input, select), .widget-appearance-options label span { min-height: 44px; }
+  .widget-appearance-options label span { min-height: 44px; }
 }
 @media (min-width: 744px) {
   #settings[open] {
@@ -1388,12 +1387,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 :where(.settings-rail) button:focus-visible {
   box-shadow: none; text-decoration: underline; text-underline-offset: .25em;
 }
-@media (min-width: 781px) and (pointer: fine) {
-  :is(#settings-content, #widget-form) :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]) { min-height: 36px; }
-}
 @media (max-width: 780px), (pointer: coarse) {
-  #cargo-shortcut-settings .checkbox, #assignment-settings .checkbox, #widget-pinned-label,
-  :is(#settings-content, #widget-form) :is(input, select):not([type="checkbox"], [type="radio"], [type="range"]) { min-height: 44px; }
+  #cargo-shortcut-settings .checkbox, #assignment-settings .checkbox, #widget-pinned-label { min-height: 44px; }
 }
 @media (max-width: 583px) {
   #settings-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1445,7 +1440,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
     grid-column: auto; margin: 0; padding-block-start: var(--space-2); color: var(--muted);
   }
   :is(#assignment-settings .assignment-field, #settings-content .settings-field) > :is(input, select, textarea) {
-    border: 0; padding-inline-start: 0; margin: 0; min-height: 34px;
+    border: 0; padding-inline-start: 0; margin: 0;
     background-color: transparent; outline: none;
   }
 }
@@ -1464,7 +1459,6 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 }
 @media (max-width: 780px), (pointer: coarse) {
   #assignment-settings :is(.assignment-argument textarea, .assignment-arguments + button, .assignment-remove) { min-height: 44px; }
-  :is(#assignment-settings .assignment-field, #settings-content .settings-field) > :is(input, select, textarea) { min-height: 44px; }
 }
 .assignment-status { color: var(--muted); }
 #setup-review {
@@ -1564,7 +1558,7 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
 }
 @media (max-width: 780px), (pointer: coarse) {
   #review-fields .assignment-argument textarea,
-  #review-fields .workspace-composer-field :is(input, select), .review-assignment-command .checkbox { min-height: 44px; }
+  .review-assignment-command .checkbox { min-height: 44px; }
   #setup-installers a { display: inline-flex; align-items: center; min-height: 44px; }
   .workspace-action-picker .button-list button, .workspace-action-picker > header button { min-height: 44px; }
   .workspace-action-picker > header button { min-width: 44px; }
@@ -1630,7 +1624,7 @@ button.dialog-icon-only {
 }
 @media (max-width: 780px), (pointer: coarse) {
   .tool-output-dialog { --dialog-inset: 12px; }
-  #failure-form :is(.dialog-actions button, select) { min-height: 44px; }
+  #failure-form .dialog-actions button { min-height: 44px; }
 }
 #terminal-preview-anchor { position: relative; z-index: 1; flex: none; height: 0; }
 #terminal-preview-anchor:has(> #image-peek:not([hidden])) {
@@ -1692,8 +1686,7 @@ summary { cursor: pointer; padding-block: var(--space-2); }
     max-block-size: min(220px, 30dvh); overflow: auto; overscroll-behavior: contain;
     margin-block: var(--space-2); scroll-padding-block: var(--space-2);
   }
-  :is(.rail-actions, .terminal-header) button,
-  input:not([type="checkbox"], [type="radio"]), select, textarea { min-height: 44px; }
+  :is(.rail-actions, .terminal-header) button, textarea { min-height: 44px; }
   .terminal-header::before { inset-block-start: 21px; }
   #search { width: 100%; }
 }
@@ -1749,7 +1742,7 @@ dialog input[type="number"], #preference-font { width: auto; }
   justify-content: center; min-height: 36px; padding: 3px var(--space-2); font-size: 13px;
 }
 @media (max-width: 780px), (pointer: coarse) {
-  #widget-editor-elements :is(button, input, select) { min-height: 44px; }
+  #widget-editor-elements button { min-height: 44px; }
 }
 @media (max-width: 520px) {
   #widget-element-navigation .workspace-composer-field {
@@ -2003,7 +1996,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 }
 #settings:has(#settings-sharing:not([hidden])) > #settings-notice { display: none; }
 #settings-sharing { font-size: 13px; }
-#settings-sharing .workspace-composer-field :is(input, select) { min-height: 34px; }
 #sharing-footer button { flex: 1 1 0; }
 @media (min-width: 744px) {
   #sharing-footer { grid-area: 4 / 2; padding-top: var(--space-2); border-top: 1px solid var(--line); }
@@ -2065,7 +2057,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 @media (max-width: 780px), (pointer: coarse) {
   #settings-sharing .dialog-actions button, #sharing-footer button, #sharing-form .checkbox,
   #settings-sharing .import-conflict .checkbox, #sharing-review summary { min-height: 44px; }
-  #settings-sharing .workspace-composer-field :is(input, select) { min-height: 44px; }
   #sharing-review summary { padding-block: 10px; }
 }
 @media (max-width: 520px) {
@@ -2303,7 +2294,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
 #agent-board h2, #agent-board h3 { font-size: 14px; }
 #agent-board button, #agent-board select { font-weight: 400; }
 #agent-board select {
-  min-height: var(--button-height); padding: 3px 28px 3px 8px; border-color: var(--line);
+  padding: 3px 28px 3px 8px; border-color: var(--line);
 }
 #agent-board button {
   --button-fill: var(--header);
@@ -2324,7 +2315,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   }
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:where(:not(.board-task-card > button, .approve-action, [data-agent-action="agent.approve"], dialog > header > button, .workspace-composer-field > .file-field))::after {
     content: ""; z-index: -1; position: absolute; pointer-events: none;
-    inset: calc((var(--button-touch-height) - var(--button-height) - 2px) / 2) 0;
+    inset: calc((var(--control-touch-height) - var(--button-height) - 2px) / 2) 0;
     border: 1px solid var(--button-stroke); border-radius: inherit;
     background-color: var(--button-fill);
   }
@@ -2341,7 +2332,7 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   padding: 0; inline-size: 36px; min-block-size: var(--button-height);
 }
 @media (pointer: coarse) {
-  #agent-board #board-draft-controls { inline-size: var(--button-touch-height); min-block-size: var(--button-touch-height); }
+  #agent-board #board-draft-controls { inline-size: var(--control-touch-height); min-block-size: var(--control-touch-height); }
   #agent-board :is(#board-draft-controls, #reload-board, #refresh-participants)::after {
     inset-inline: 3px;
   }
@@ -2557,7 +2548,7 @@ main:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
 @media (max-width: 780px) {
   html:has(#board-operation:not([hidden])) { scroll-padding-block-end: 88px; }
 }
-#agent-board button:is(.approve-action, [data-agent-action="agent.approve"]) { min-height: var(--button-touch-height); }
+#agent-board button:is(.approve-action, [data-agent-action="agent.approve"]) { min-height: var(--control-touch-height); }
 button:is([data-agent-action="agent.approve"], .approve-action, #client-local-approve) {
   border-color: transparent; background: transparent;
 }
@@ -2576,7 +2567,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   color: var(--text);
 }
 #board-operation-fields { display: grid; gap: var(--space-2); }
-#agent-board #board-operation-fields > select { min-height: 36px; border-color: var(--control-line); }
+#agent-board #board-operation-fields > select { border-color: var(--control-line); }
 #board-operation-fields > label { color: var(--muted); }
 #board-operation[data-goal-draft] #board-operation-header {
   display: grid; grid-template-columns: minmax(0, 1fr) min(88px, 50%);
@@ -2630,10 +2621,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   }
 }
 
-@media (max-width: 780px), (pointer: coarse) {
-  #agent-board #board-operation-fields > select,
-  #agent-board #board-operation[data-goal-draft] :is(#plan-goal, #plan-lead) { min-height: 44px; }
-}
 @media (min-width: 860px) {
   #agent-board:has(> #board-content[data-panel="editor"]) {
     display: flex; flex: none; flex-direction: column; min-block-size: 100%;
@@ -2804,7 +2791,4 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 @media (320px <= width <= 400px) {
   .board-participant .controls button { flex-basis: min(148px, calc((100% - var(--space-1)) / 2)); }
-}
-@media (pointer: coarse) {
-  #agent-board select { min-height: var(--button-touch-height); }
 }

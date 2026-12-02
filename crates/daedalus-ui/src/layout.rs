@@ -81,10 +81,29 @@ impl Rect {
     }
 }
 
+/// A sub-rectangle expressed as fractions of its parent's width and height.
+pub fn relative_rect(parent: Rect, x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect::new(
+        parent.x + parent.width * x,
+        parent.y + parent.height * y,
+        parent.width * width,
+        parent.height * height,
+    )
+}
+
 pub(crate) const BUTTON_HEIGHT: f32 = 29.;
+pub(crate) const FIELD_HEIGHT: f32 = 34.;
 
 pub(crate) fn button_in(slot: Rect, scale: f32) -> Rect {
-    let height = slot.height.min(BUTTON_HEIGHT * scale);
+    control_in(slot, BUTTON_HEIGHT * scale)
+}
+
+pub(crate) fn field_in(slot: Rect, scale: f32) -> Rect {
+    control_in(slot, FIELD_HEIGHT * scale)
+}
+
+fn control_in(slot: Rect, height: f32) -> Rect {
+    let height = slot.height.min(height);
     Rect {
         y: slot.y + (slot.height - height) / 2.,
         height,

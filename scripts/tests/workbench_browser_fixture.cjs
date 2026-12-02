@@ -1911,7 +1911,8 @@ test("workspace composer uses compact folder-first fields and omits the empty re
   assert.equal(bounds.width, 520);
   assert(bounds.height <= 258);
   const fields = create.locator("#workspace-form > .workspace-composer-field");
-  assert.deepEqual(await fields.evaluateAll((nodes) => nodes.map((node) => node.offsetHeight)), [36, 36]);
+  const fieldHeights = () => fields.evaluateAll((nodes) => nodes.map((node) => node.offsetHeight));
+  assert.deepEqual(await fieldHeights(), [34, 34]);
   const actions = create.locator(".dialog-actions button");
   const actionSizes = await actions.evaluateAll((nodes) =>
     nodes.map((node) => [node.getBoundingClientRect().top, node.offsetHeight]));
@@ -1919,11 +1920,20 @@ test("workspace composer uses compact folder-first fields and omits the empty re
   assert(actionSizes.every(([, height]) => height === 29));
   await page.setViewportSize({ width: 350, height: 720 });
   assert(await create.evaluate((node) => node.scrollWidth <= node.clientWidth));
-  assert(await folder.evaluate((node) => node.offsetHeight >= 44));
+  assert.deepEqual(await fieldHeights(), [34, 34]);
   assert(await actions.evaluateAll((nodes) => nodes.every((node) => node.offsetHeight === 29)));
   assert.equal(await create.getByRole("button", { name: "Open with default terminals" }).isVisible(), false);
   await create.getByText("Advanced workspace options", { exact: true }).click();
-  await create.getByLabel("Default agent").selectOption("codex");
+  const agent = create.getByLabel("Default agent");
+  const agentHeight = () => agent.evaluate((node) => node.parentElement.offsetHeight);
+  assert.equal(await agentHeight(), 34);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  assert.deepEqual(await fieldHeights(), [44, 44]);
+  assert.equal(await agentHeight(), 44);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await agent.selectOption("codex");
   await folder.fill("/fixture/compact");
   await name.fill("Compact project");
   await create.getByRole("button", { name: "Open with default terminals" }).click();
@@ -4983,11 +4993,12 @@ test("Workspace settings stack labels on phones and align fields at wider widths
     const position = (field) => field.evaluate((input) => {
       const label = input.labels[0].getBoundingClientRect();
       const rect = input.getBoundingClientRect();
-      return { x: rect.x, above: label.bottom <= rect.top, beside: label.right <= rect.left };
+      return { x: rect.x, height: rect.height, above: label.bottom <= rect.top, beside: label.right <= rect.left };
     });
     const fields = await Promise.all([position(name), position(percent)]);
     assert.equal(fields[0].x, fields[1].x);
     assert(fields.every((field) => compact ? field.above : field.beside), `${width}px`);
+    assert(fields.every((field) => field.height === 34), `${width}px`);
     await close.focus();
     const button = await close.evaluate((node) => {
       const rect = node.getBoundingClientRect();
@@ -5238,7 +5249,8 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const pinBounds = await pin.boundingBox();
   assert(pickerBounds.y + pickerBounds.height <= loadBounds.y);
   assert(loadBounds.y + loadBounds.height <= pinBounds.y);
-  for (const bounds of [pickerBounds, pinBounds]) assert(bounds.height >= 44);
+  assert.equal(pickerBounds.height, 34);
+  assert(pinBounds.height >= 44);
   assert.equal(loadBounds.height, 29);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   await load.press("Enter");
@@ -6164,8 +6176,14 @@ test("Agent Board makes approval explicit and lets the selected participant clai
       const style = getComputedStyle(node);
       return document.activeElement === node && node.matches(":focus-visible") &&
         style.outlineStyle === "none" && style.boxShadow === focusInk + " 0px -2px 0px 0px inset" &&
-        node.getBoundingClientRect().height >= 44;
-    }), "the compact Recipient select has visible keyboard focus and a 44px target");
+        node.getBoundingClientRect().height === 34;
+    }), "the Recipient select uses the shared field height and visible keyboard focus");
+    if (goal === "First proposed") {
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      assert.equal((await recipient.boundingBox()).height, 44);
+      await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
     await recipient.selectOption("worker");
     for (const label of ["Goal", "Done when"]) {
       const field = dispatch.getByLabel(label, { exact: true });

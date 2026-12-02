@@ -192,12 +192,6 @@ impl OverlayQuads<'_> {
         let heading = form.title_rect(modal).height * 0.9;
         push_modal_frame(quads, modal, screen, theme, border_w, heading);
         for (control, rect) in form.controls(modal) {
-            let field = Rect::new(
-                rect.x + 2. * s,
-                rect.y + 2. * s,
-                (rect.width - 4. * s).max(0.),
-                (rect.height - 4. * s).max(0.),
-            );
             use crate::workspace_form::Control as Field;
             let primary = control == Field::Save && form.enabled(control);
             let focused = form.focus == control && form.enabled(control);
@@ -208,16 +202,9 @@ impl OverlayQuads<'_> {
             } else {
                 theme.bg_header
             };
-            push_control(
-                quads,
-                field,
-                fill,
-                theme.border_unfocused,
-                border_w,
-                4.0 * s,
-            );
+            push_control(quads, rect, fill, theme.border_unfocused, border_w, 4.0 * s);
             if focused {
-                push_focus_underline(quads, field, s, theme.text_muted);
+                push_focus_underline(quads, rect, s, theme.text_muted);
             }
         }
         if let Some((track, thumb)) = form.recent_scrollbar(modal) {

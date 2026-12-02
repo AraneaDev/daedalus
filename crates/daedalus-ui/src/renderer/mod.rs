@@ -1811,16 +1811,10 @@ pub(crate) mod tests {
         let (mut state, layout) = make_state_with_agent_row();
         let (w, h) = (1200., 800.);
         let theme = Theme::dark();
-        let assert_focus = |state: &AppState, controls: Vec<(bool, Rect, Rgba)>, inset: f32| {
+        let assert_focus = |state: &AppState, controls: Vec<(bool, Rect, Rgba)>| {
             let (quads, base) = collect_quads(state, &layout, &theme, w, h, 1., (8., 19.));
             assert!(controls.iter().any(|(focused, ..)| *focused));
             for (focused, rect, idle) in controls {
-                let rect = Rect::new(
-                    rect.x + inset,
-                    rect.y + inset,
-                    rect.width - 2. * inset,
-                    rect.height - 2. * inset,
-                );
                 let overlay = &quads[base as usize..];
                 assert_control_frame(overlay, rect, idle);
                 assert_eq!(has_focus_underline(overlay, rect, &theme), focused);
@@ -1836,7 +1830,6 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(|(c, r)| (c == state.workspace_form.focus, r, theme.border_unfocused))
                 .collect(),
-            2.,
         );
         state.workspace_form.open = false;
         state.setup_review.begin(
@@ -1864,7 +1857,6 @@ pub(crate) mod tests {
                 })
                 .map(|(c, r)| (c == state.setup_review.focus, r, theme.border_unfocused))
                 .collect(),
-            0.,
         );
         let (_, open) = state
             .setup_review
@@ -1905,7 +1897,6 @@ pub(crate) mod tests {
                     (c == state.settings.focus, r, idle)
                 })
                 .collect(),
-            0.,
         );
         let (_, launch) = state
             .settings

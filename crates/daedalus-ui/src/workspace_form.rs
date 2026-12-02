@@ -601,6 +601,14 @@ mod tests {
                 .find_map(|(candidate, rect)| (candidate == control).then_some(rect))
         };
         let save = rect(&form, Control::Save).unwrap();
+        assert_eq!(
+            rect(&form, Control::Recent(0)).unwrap().height,
+            crate::layout::BUTTON_HEIGHT,
+        );
+        assert_eq!(
+            rect(&form, Control::Folder).unwrap().height,
+            crate::layout::FIELD_HEIGHT,
+        );
         assert!(rect(&form, last).is_none());
         form.set_focus(Control::Recent(0));
         for _ in 0..7 {
@@ -704,9 +712,9 @@ mod tests {
         assert_eq!(control, Control::Folder);
         for (got, want) in [
             (folder.x, 160.8),
-            (folder.y, 231.56),
+            (folder.y, 235.8),
             (folder.width, 478.4),
-            (folder.height, 42.48),
+            (folder.height, crate::layout::FIELD_HEIGHT),
         ] {
             assert!((got - want).abs() < 0.01, "{got} != {want}");
         }
@@ -717,7 +725,7 @@ mod tests {
         assert!(taller.height > modal.height);
         // Adding recent projects keeps the fields the same height.
         let name = form.controls(taller)[1].1;
-        assert!((name.height - 42.48).abs() < 0.01);
+        assert!((name.height - crate::layout::FIELD_HEIGHT).abs() < 0.01);
         // A small window shrinks the dialog instead of pushing it off screen.
         let small = form.modal_rect(320.0, 240.0, 1.0);
         assert!(small.y >= 0.0 && small.bottom() <= 240.0);

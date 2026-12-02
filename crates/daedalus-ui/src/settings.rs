@@ -1718,7 +1718,10 @@ mod tests {
                     crate::layout::BUTTON_HEIGHT * layout.unit
                 );
             }
-            assert!(bounds(CustomExecutable).height > crate::layout::BUTTON_HEIGHT * layout.unit);
+            assert_eq!(
+                bounds(CustomExecutable).height,
+                crate::layout::FIELD_HEIGHT * layout.unit
+            );
             for (left, right) in [
                 (CustomExecutable, CustomPublish),
                 (CustomInterval, CustomOutput),

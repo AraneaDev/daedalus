@@ -1,18 +1,9 @@
-use super::{Control, Rect, SetupReview};
+use super::{Control, Rect, SetupReview, region};
 
 pub fn modal_rect(w: f32, h: f32, dpi: f32) -> Rect {
     let width = (w - 12. * dpi).max(1.).min(700. * dpi);
     let height = (h - 12. * dpi).max(1.).min(500. * dpi);
     Rect::new((w - width) / 2., (h - height) / 2., width, height)
-}
-
-pub fn region(m: Rect, x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::new(
-        m.x + m.width * x,
-        m.y + m.height * y,
-        m.width * w,
-        m.height * h,
-    )
 }
 
 impl SetupReview {
@@ -50,7 +41,7 @@ impl SetupReview {
                 let (x, y, width, height) = match control {
                     Control::Command(index) => (0.035, 0.225 + index as f32 * 0.135, 0.70, 0.068),
                     Control::Launch(index) => (0.753, 0.225 + index as f32 * 0.135, 0.212, 0.068),
-                    Control::Agent => (0.753, 0.153, 0.212, 0.056),
+                    Control::Agent => (0.753, 0.153, 0.212, 0.068),
                     Control::Tool => (0.035, 0.615, 0.38, 0.071),
                     Control::Install => (0.43, 0.615, 0.24, 0.071),
                     Control::Guide => (0.69, 0.615, 0.275, 0.071),
@@ -61,19 +52,13 @@ impl SetupReview {
                     Control::Open => (0.62, 0.875, 0.345, 0.09),
                 };
                 let slot = region(modal, x, y, width, height);
-                let rect = if matches!(
-                    control,
-                    Control::Back
-                        | Control::Cancel
-                        | Control::Check
-                        | Control::Open
-                        | Control::Install
-                        | Control::Guide
-                        | Control::Dependencies
-                ) {
-                    crate::layout::button_in(slot, modal.height / 500.)
-                } else {
-                    slot
+                let unit = modal.height / 500.;
+                let rect = match control {
+                    Control::Command(_) | Control::Agent | Control::Tool => {
+                        crate::layout::field_in(slot, unit)
+                    }
+                    Control::Launch(_) => slot,
+                    _ => crate::layout::button_in(slot, unit),
                 };
                 (control, rect)
             })

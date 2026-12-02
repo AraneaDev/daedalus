@@ -1768,6 +1768,9 @@ fn setup_button_width(width: f32, scale: f32) -> f32 {
 
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
     match line {
+        [(_, Appearance::Input, _) | (_, _, Some(Action::ParticipantPicker(_, _)))] => {
+            (crate::layout::FIELD_HEIGHT + 3.) * scale
+        }
         [
             (title, Appearance::AttentionTitle, None),
             (reason, Appearance::AttentionReason, None),

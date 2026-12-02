@@ -1,5 +1,7 @@
 use super::{ACTIONS, Control, FIELDS, WorkspaceForm};
-use crate::layout::{Rect, SCROLLBAR_GUTTER, vertical_scrollbar};
+use crate::layout::{
+    Rect, SCROLLBAR_GUTTER, button_in, field_in, relative_rect, vertical_scrollbar,
+};
 
 /// Logical height of the new-project form without the recent list.
 const FORM_HEIGHT: f32 = 236.0;
@@ -9,15 +11,6 @@ const RECENT_ROW: f32 = 34.0;
 const VISIBLE_RECENT_ROWS: usize = 5;
 const RECENT_GAP: f32 = 6.0;
 const ACTION_ROW_TOP: f32 = 0.77;
-
-fn region(area: Rect, x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::new(
-        area.x + x * area.width,
-        area.y + y * area.height,
-        w * area.width,
-        h * area.height,
-    )
-}
 
 impl WorkspaceForm {
     fn visible_recent_count(&self) -> usize {
@@ -112,14 +105,14 @@ impl WorkspaceForm {
     }
 
     pub fn title_rect(&self, modal: Rect) -> Rect {
-        region(self.form_area(modal), 0.04, 0.02, 0.92, 0.17)
+        relative_rect(self.form_area(modal), 0.04, 0.02, 0.92, 0.17)
     }
 
     /// The band that holds the "Recent projects" heading, when the list is shown.
     pub fn recent_heading(&self, modal: Rect) -> Option<Rect> {
         (!self.recent().is_empty()).then(|| {
             let form = self.form_area(modal);
-            region(
+            relative_rect(
                 form,
                 0.04,
                 ACTION_ROW_TOP,
@@ -134,8 +127,8 @@ impl WorkspaceForm {
         let unit = form.height / FORM_HEIGHT;
         let footer_offset = modal.height - form.height;
         let fields = FIELDS.into_iter().zip([
-            region(form, 0.04, 0.21, 0.92, 0.18),
-            region(form, 0.04, 0.40, 0.92, 0.18),
+            relative_rect(form, 0.04, 0.21, 0.92, 0.18),
+            relative_rect(form, 0.04, 0.40, 0.92, 0.18),
         ]);
         let viewport = self.recent_viewport(modal);
         let gutter = if self.max_recent_scroll() > 0 {
@@ -149,9 +142,9 @@ impl WorkspaceForm {
                     Control::Recent(self.recent_scroll + visible),
                     Rect::new(
                         viewport.x,
-                        viewport.y + (RECENT_ROW * visible as f32 + 2.0) * unit,
+                        viewport.y + RECENT_ROW * visible as f32 * unit,
                         (viewport.width - gutter).max(0.),
-                        (RECENT_ROW - 4.0) * unit,
+                        RECENT_ROW * unit,
                     ),
                 )
             })
@@ -161,13 +154,16 @@ impl WorkspaceForm {
             ..form
         };
         let actions = ACTIONS.into_iter().zip([
-            region(footer, 0.04, ACTION_ROW_TOP, 0.18, 0.17),
-            region(footer, 0.25, ACTION_ROW_TOP, 0.27, 0.17),
-            region(footer, 0.55, ACTION_ROW_TOP, 0.41, 0.17),
+            relative_rect(footer, 0.04, ACTION_ROW_TOP, 0.18, 0.17),
+            relative_rect(footer, 0.25, ACTION_ROW_TOP, 0.27, 0.17),
+            relative_rect(footer, 0.55, ACTION_ROW_TOP, 0.41, 0.17),
         ]);
         fields
-            .chain(rows)
-            .chain(actions.map(|(control, slot)| (control, crate::layout::button_in(slot, unit))))
+            .map(|(control, slot)| (control, field_in(slot, unit)))
+            .chain(
+                rows.chain(actions)
+                    .map(|(control, slot)| (control, button_in(slot, unit))),
+            )
             .collect()
     }
 }

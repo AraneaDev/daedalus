@@ -924,6 +924,10 @@ impl SettingsDialog {
         for (control, rect) in &mut controls {
             if self.is_standard_button(*control) {
                 *rect = crate::layout::button_in(*rect, unit);
+            } else if (control.field_label().is_some() && !control.is_multiline_field())
+                || control.picker() == Some(*control)
+            {
+                *rect = crate::layout::field_in(*rect, unit);
             }
         }
 
