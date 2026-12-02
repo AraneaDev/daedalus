@@ -86,6 +86,9 @@ impl DaedalusApp {
             .filter(|(workspace, _)| *workspace == id)
         {
             self.state.settings.custom.accept_snapshot(state.clone());
+            self.state
+                .settings
+                .receive_workspace_settings(&state.document);
         }
         self.request_workbench(id, ClientMessage::GetWorkbench { workspace_id: id });
         self.request_workbench(id, ClientMessage::ListWidgetTemplates);
@@ -238,6 +241,8 @@ impl DaedalusApp {
             self.widget_template_import_response(id, operation, token, response);
         } else if let WorkbenchOperation::Layout(token) = operation {
             self.layout_save_response(id, token, response);
+        } else if let WorkbenchOperation::WorkspaceSettings(token) = operation {
+            self.workspace_details_response(id, token, response);
         } else if let WorkbenchOperation::PaneWidgets(token) = operation {
             self.pane_widgets_response(id, token, response);
         } else {
@@ -329,6 +334,51 @@ impl DaedalusApp {
             }
         } else {
             settings.error = Some(message.into());
+        }
+    }
+
+    fn workspace_details_response(
+        &mut self,
+        id: WorkspaceId,
+        token: u64,
+        response: Result<ResponsePayload, String>,
+    ) {
+        if !self
+            .state
+            .settings
+            .finish_workspace_settings_save(id, token)
+        {
+            return;
+        }
+        let current = self.state.settings.open
+            && self.state.settings.widget_workspace == Some(id)
+            && self.state.active_workspace_id == Some(id);
+        match response {
+            Ok(ResponsePayload::Workbench(state)) => {
+                self.load_workbench(id, state);
+                if current
+                    && let Some((_, state)) = self
+                        .state
+                        .workbench
+                        .as_ref()
+                        .filter(|(owner, _)| *owner == id)
+                {
+                    self.state
+                        .settings
+                        .confirm_workspace_settings_save(&state.document);
+                }
+            }
+            Ok(ResponsePayload::WorkbenchConflict(state)) => {
+                if current {
+                    self.state.settings.workspace_settings_conflict();
+                }
+                self.load_workbench(id, state);
+            }
+            Err(error) if current => self.state.settings.error = Some(error),
+            Ok(_) if current => {
+                self.state.settings.error = Some("Unexpected workspace settings reply.".into());
+            }
+            _ => {}
         }
     }
 

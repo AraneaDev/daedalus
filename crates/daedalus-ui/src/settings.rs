@@ -25,6 +25,7 @@ mod layout;
 pub use layout::{PaneWidgetGroupLayout, SettingsLayout};
 mod pane_widgets;
 pub use pane_widgets::{PaneWidgetGroup, PaneWidgetPreset};
+mod workspace;
 
 #[derive(Debug)]
 pub enum SettingsAction {
@@ -34,6 +35,8 @@ pub enum SettingsAction {
     Launch(Vec<Assignment>, Vec<String>),
     RetryPresetLaunch,
     SaveWidgets(WorkspaceWidgets),
+    SaveWorkspace,
+    ReloadWorkspace,
     InspectWidget(usize),
     OpenAgents,
     RefreshDiagnostics,
@@ -55,6 +58,11 @@ pub(crate) enum OutputRow<'a> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Control {
+    WorkspacePage,
+    WorkspaceName,
+    WorkspaceSplit,
+    WorkspaceSplitWidth,
+    WorkspaceLoadCurrent,
     AssignmentsPage,
     WidgetsPage,
     CustomWidgetsPage,
@@ -221,7 +229,12 @@ impl Control {
     pub fn is_settings_navigation(self) -> bool {
         matches!(
             self,
-            AssignmentsPage | WidgetsPage | CustomWidgetsPage | AgentDispatch | DiagnosticsPage
+            WorkspacePage
+                | AssignmentsPage
+                | WidgetsPage
+                | CustomWidgetsPage
+                | AgentDispatch
+                | DiagnosticsPage
         ) || self.is_widget_editor_navigation()
     }
 
@@ -253,6 +266,8 @@ impl Control {
 
     pub fn field_label(self) -> Option<String> {
         Some(match self {
+            WorkspaceName => "Workspace name".into(),
+            WorkspaceSplitWidth => "Agent column width (%)".into(),
             Name => "Name".into(),
             Executable => "Executable".into(),
             Argument(i) => format!("Argument {}", i + 1),
@@ -289,6 +304,7 @@ impl Control {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Page {
+    Workspace,
     #[default]
     Assignments,
     PaneWidgets,
@@ -317,6 +333,7 @@ pub struct SettingsDialog {
     pending_save: Option<PendingSave>,
     preset_launch: preset_launch::PresetLaunch,
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
+    workspace_draft: workspace::WorkspaceDraft,
     pending_status: Option<diagnostics::PendingStatusUpdate>,
     page: Page,
     open_picker: Option<Control>,
@@ -348,6 +365,7 @@ impl SettingsDialog {
     pub fn is_saving(&self) -> bool {
         self.pending_save.is_some()
             || self.pending_pane_widgets.is_some()
+            || self.workspace_draft.pending.is_some()
             || self.preset_launch.pending.is_some()
     }
 
@@ -458,12 +476,29 @@ impl SettingsDialog {
                 CustomAdvanced,
             ]);
         }
-        let mut pages = vec![AssignmentsPage, WidgetsPage];
+        let mut pages = Vec::new();
+        if self.custom_supported {
+            pages.push(WorkspacePage);
+        }
+        pages.extend([AssignmentsPage, WidgetsPage]);
         if self.custom_supported {
             pages.push(CustomWidgetsPage);
         }
         pages.extend([DiagnosticsPage, AgentDispatch]);
         match self.page {
+            Page::Workspace => {
+                let mut actions = vec![Cancel, Save];
+                if self.workspace_draft.conflict {
+                    actions.insert(0, WorkspaceLoadCurrent);
+                }
+                vec![
+                    pages,
+                    vec![WorkspaceName],
+                    vec![WorkspaceSplit],
+                    vec![WorkspaceSplitWidth],
+                    actions,
+                ]
+            }
             Page::Assignments => self.assignment_rows(pages),
             Page::PaneWidgets => self.pane_widget_rows(pages),
             Page::CustomWidgets => self.custom_rows(pages),
@@ -474,6 +509,10 @@ impl SettingsDialog {
 
     pub(crate) fn is_pane_widgets_page(&self) -> bool {
         self.page == Page::PaneWidgets
+    }
+
+    pub(crate) fn is_workspace_page(&self) -> bool {
+        self.page == Page::Workspace
     }
 
     pub fn is_assignments_page(&self) -> bool {
@@ -578,6 +617,14 @@ impl SettingsDialog {
             return label;
         }
         match c {
+            WorkspacePage => "Workspace".into(),
+            WorkspaceName | WorkspaceSplitWidth => format!(
+                "{}   {}",
+                c.field_label().unwrap_or_default(),
+                self.value(c).unwrap_or_default()
+            ),
+            WorkspaceSplit => "Split terminal view".into(),
+            WorkspaceLoadCurrent => "Load current settings".into(),
             AssignmentsPage => "Launch presets".into(),
             WidgetsPage => "Pane widgets".into(),
             AgentDispatch => "Agent Board".into(),
@@ -654,7 +701,7 @@ impl SettingsDialog {
         } else if self.is_pane_widgets_page() && self.widgets_saved {
             "Widget settings saved"
         } else {
-            ""
+            self.workspace_settings_feedback().unwrap_or_default()
         }
     }
 
@@ -734,6 +781,8 @@ impl SettingsDialog {
             }
         } else if self.is_pane_widgets_page() {
             "Pane widgets".into()
+        } else if self.is_workspace_page() {
+            "Workspace".into()
         } else {
             "Launch presets".into()
         }
@@ -878,6 +927,7 @@ impl SettingsDialog {
             };
         }
         match self.page {
+            Page::Workspace => ["", ""],
             Page::Assignments if self.assignments.is_empty() => {
                 ["Add a command or agent preset.", ""]
             }
@@ -950,7 +1000,19 @@ impl SettingsDialog {
             }
         }
         if c.is_settings_navigation() {
-            return c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
+            return (c != WorkspacePage || self.custom_supported)
+                && c.is_widget_editor_navigation() == self.widget_editor_page().is_some();
+        }
+        if self.is_workspace_page() {
+            return match c {
+                WorkspaceLoadCurrent => self.workspace_draft.conflict,
+                WorkspaceName | WorkspaceSplit | WorkspaceSplitWidth => {
+                    self.workspace_draft.ready()
+                }
+                Save => self.workspace_draft.ready() && !self.workspace_draft.conflict,
+                Cancel => true,
+                _ => false,
+            };
         }
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_enabled(c);
@@ -970,6 +1032,14 @@ impl SettingsDialog {
             return None;
         }
         match self.page {
+            Page::Workspace => {
+                self.workspace_draft.saved = false;
+                match self.focus {
+                    WorkspaceName => Some(&mut self.workspace_draft.name),
+                    WorkspaceSplitWidth => Some(&mut self.workspace_draft.width),
+                    _ => None,
+                }
+            }
             Page::Assignments => self.assignment_field(),
             Page::PaneWidgets => self.pane_widget_field(),
             Page::CustomWidgets => self.custom_field(),
@@ -1019,6 +1089,13 @@ impl SettingsDialog {
     }
 
     pub fn value(&self, control: Control) -> Option<&str> {
+        if self.is_workspace_page() {
+            return match control {
+                WorkspaceName => Some(&self.workspace_draft.name),
+                WorkspaceSplitWidth => Some(&self.workspace_draft.width),
+                _ => None,
+            };
+        }
         if matches!(self.page, Page::Diagnostics | Page::Status) {
             return self.diagnostic_value(control);
         }
@@ -1127,6 +1204,7 @@ impl SettingsDialog {
             return self.select_widget_editor_page(c);
         }
         match c {
+            WorkspacePage => self.page = Page::Workspace,
             AssignmentsPage => self.page = Page::Assignments,
             WidgetsPage => self.page = Page::PaneWidgets,
             CustomWidgetsPage => self.page = Page::CustomWidgets,
@@ -1156,6 +1234,16 @@ impl SettingsDialog {
             }
             _ => {
                 return match self.page {
+                    Page::Workspace => match c {
+                        WorkspaceSplit => {
+                            self.workspace_draft.split = !self.workspace_draft.split;
+                            self.workspace_draft.saved = false;
+                            SettingsAction::None
+                        }
+                        WorkspaceLoadCurrent => SettingsAction::ReloadWorkspace,
+                        Save => SettingsAction::SaveWorkspace,
+                        _ => SettingsAction::None,
+                    },
                     Page::Assignments => self.apply_assignment_control(c),
                     Page::PaneWidgets => self.apply_pane_widget_control(c),
                     Page::CustomWidgets => self.apply_custom_control(c),
@@ -1171,6 +1259,7 @@ impl SettingsDialog {
             return page;
         }
         match self.page {
+            Page::Workspace => WorkspacePage,
             Page::Assignments => AssignmentsPage,
             Page::PaneWidgets => WidgetsPage,
             Page::CustomWidgets => CustomWidgetsPage,
@@ -1191,7 +1280,7 @@ impl SettingsDialog {
         layout
             .controls
             .iter()
-            .chain(&layout.assignment_captions)
+            .chain(&layout.field_captions)
             .find(|(_, r)| r.contains(x, y))
             .map(|(control, _)| *control)
             .or_else(|| self.picker_trigger())
@@ -1214,6 +1303,12 @@ impl SettingsDialog {
             }
             Key::Named(NamedKey::Enter) if self.focus.is_multiline_field() => {
                 self.insert_text("\n");
+            }
+            Key::Named(NamedKey::Enter)
+                if self.is_workspace_page()
+                    && matches!(self.focus, WorkspaceName | WorkspaceSplitWidth) =>
+            {
+                return self.activate(Save);
             }
             Key::Named(NamedKey::Enter) => return self.activate(self.focus),
             Key::Named(direction @ (NamedKey::ArrowDown | NamedKey::ArrowUp))

@@ -4434,6 +4434,26 @@ test("settings and widget editor navigation and headings keep shared icons and v
   await check(editor, widgetRail, widgetIcons);
 });
 
+test("Workspace settings stack labels on phones and align fields at wider widths", async (t) => {
+  const { page } = await start(t);
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const name = settings.getByRole("textbox", { name: "Workspace name" });
+  const percent = settings.getByRole("spinbutton", { name: "Agent column width (%)" });
+  await percent.waitFor();
+  for (const [width, compact] of [[320, true], [1100, false]]) {
+    await page.setViewportSize({ width, height: 640 });
+    const position = (field) => field.evaluate((input) => {
+      const label = input.labels[0].getBoundingClientRect();
+      const rect = input.getBoundingClientRect();
+      return { x: rect.x, above: label.bottom <= rect.top, beside: label.right <= rect.left };
+    });
+    const fields = await Promise.all([position(name), position(percent)]);
+    assert.equal(fields[0].x, fields[1].x);
+    assert(fields.every((field) => compact ? field.above : field.beside), `${width}px`);
+  }
+});
+
 test("settings opens the current workspace Agent Board with keyboard focus", async (t) => {
   const { page, calls } = await start(t);
   const terminal = page.getByRole("textbox", { name: "Interactive terminal" });

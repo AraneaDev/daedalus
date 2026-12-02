@@ -242,6 +242,7 @@ impl SettingsDialog {
 
     pub fn checkbox_checked(&self, control: Control) -> Option<bool> {
         match control {
+            Control::WorkspaceSplit if self.is_workspace_page() => Some(self.workspace_draft.split),
             Control::LaunchAfterSaving if self.is_assignments_page() => {
                 self.assignment_launch_checked()
             }

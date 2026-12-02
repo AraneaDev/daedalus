@@ -97,13 +97,14 @@ impl DaedalusApp {
         }
         if settings {
             let dialog = &mut self.state.settings;
+            dialog.receive_workspace_settings(&state.document);
             dialog.receive_pane_widget_snapshot(effective.unwrap_or_default());
             dialog.accept_widget_snapshot(state.clone());
         }
     }
 
     // A layout write at revision zero must wait for the legacy widget seed.
-    pub(super) fn legacy_workbench_ready(
+    pub(crate) fn legacy_workbench_ready(
         &mut self,
         id: WorkspaceId,
         initial: &WorkspaceDocument,

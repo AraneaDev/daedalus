@@ -118,6 +118,160 @@ fn snapshot_with_runner_label(revision: u64, label: &str) -> WorkbenchState {
 }
 
 #[test]
+fn workspace_settings_save_name_and_exact_split_without_touching_other_settings() {
+    let workspace = workspace("Orbit");
+    let id = workspace.id;
+    let mut w = modern_client(workspace);
+    let base = workbench_snapshot(4);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(base)),
+    );
+    apply_control(&mut w, Control::WorkspacePage);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::Save);
+    assert!(w.commands.try_recv().is_err());
+    let dialog = &mut w.app.state.settings;
+    assert_eq!(dialog.value(Control::WorkspaceName), Some("Workbench"));
+    assert_eq!(dialog.value(Control::WorkspaceSplitWidth), Some("55"));
+    dialog.set_value(Control::WorkspaceName, " Orbit release ");
+    dialog.set_value(Control::WorkspaceSplitWidth, "61.4");
+    apply_control(&mut w, Control::WorkspaceSplit);
+
+    let mut latest = snapshot_with_runner_label(5, "Keep this widget");
+    latest
+        .document
+        .layout
+        .splits
+        .extend([("right_row".into(), 477), ("future_split".into(), 502)]);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(latest.clone())),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::Save);
+    let UiCommand::Workbench {
+        workspace_id,
+        operation,
+        request,
+    } = w.command()
+    else {
+        panic!("expected a workspace settings write");
+    };
+    let ClientMessage::UpdateWorkbench {
+        revision,
+        document,
+        layout_only: false,
+        edit: None,
+        ..
+    } = *request
+    else {
+        panic!("expected an atomic name and layout update");
+    };
+    assert_eq!((workspace_id, revision), (id, 5));
+    let mut expected = latest.document;
+    expected.name = "Orbit release".into();
+    expected.layout.split_view = true;
+    expected.layout.splits.insert("column".into(), 614);
+    assert_eq!(document, expected);
+    assert!(w.app.state.settings.is_saving());
+    assert_eq!(w.app.state.active_workspace().unwrap().name, "Workbench");
+
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::Workbench(WorkbenchState {
+            revision: 6,
+            document,
+            repo_baseline: None,
+        })),
+    );
+    assert_eq!(
+        w.app.state.active_workspace().unwrap().name,
+        "Orbit release"
+    );
+    assert!(!w.app.state.zoomed);
+    assert_eq!(
+        w.app.state.settings.value(Control::WorkspaceName),
+        Some("Orbit release")
+    );
+    assert!(!w.app.state.settings.is_saving());
+}
+
+#[test]
+fn workspace_settings_keep_the_draft_on_conflict_and_load_current_explicitly() {
+    let workspace = workspace("Orbit");
+    let id = workspace.id;
+    let mut w = modern_client(workspace);
+    let baseline = workbench_snapshot(4);
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::Read,
+        Ok(ResponsePayload::Workbench(baseline)),
+    );
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::WorkspacePage);
+    w.app
+        .state
+        .settings
+        .set_value(Control::WorkspaceSplitWidth, "61.45");
+    apply_control(&mut w, Control::Save);
+    assert_eq!(
+        w.app.state.settings.invalid_field,
+        Some(Control::WorkspaceSplitWidth)
+    );
+    assert!(w.commands.try_recv().is_err());
+    w.app
+        .state
+        .settings
+        .set_value(Control::WorkspaceSplitWidth, "61.4");
+    apply_control(&mut w, Control::Save);
+    let UiCommand::Workbench { operation, .. } = w.command() else {
+        panic!("expected a workspace settings write");
+    };
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        WorkbenchOperation::WorkspaceSettings(u64::MAX),
+        Ok(ResponsePayload::Workbench(workbench_snapshot(99))),
+    );
+    assert!(w.app.state.settings.is_saving());
+    let mut current = workbench_snapshot(5);
+    current.document.layout.splits.insert("column".into(), 730);
+    let before_conflict = w.app.state.settings.revision();
+    daemon_workbench_reply(
+        &mut w,
+        id,
+        operation,
+        Ok(ResponsePayload::WorkbenchConflict(current)),
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::WorkspaceSplitWidth),
+        Some("61.4")
+    );
+    assert!(w.app.state.settings.error.is_some());
+    assert!(!w.app.state.settings.enabled(Control::Save));
+    let before_reload = w.app.state.settings.revision();
+    assert_ne!(before_conflict, before_reload);
+    w.commands.try_iter().for_each(drop);
+    apply_control(&mut w, Control::Save);
+    assert!(w.commands.try_recv().is_err());
+    apply_control(&mut w, Control::WorkspaceLoadCurrent);
+    assert_eq!(
+        w.app.state.settings.value(Control::WorkspaceSplitWidth),
+        Some("73")
+    );
+    assert!(w.app.state.settings.error.is_none());
+    assert_ne!(before_reload, w.app.state.settings.revision());
+}
+
+#[test]
 fn legacy_widget_settings_merge_other_clients_changes_and_reject_overlaps() {
     let ws = workspace("Two local clients");
     let id = ws.id;

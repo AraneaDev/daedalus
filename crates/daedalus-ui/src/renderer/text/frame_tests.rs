@@ -188,6 +188,7 @@ fn settings_navigation_draws_shared_icons_before_its_labels() {
     check(
         &mut frame,
         &[
+            (Control::WorkspacePage, WorkbenchIcon::Folder),
             (Control::AssignmentsPage, WorkbenchIcon::Launch),
             (Control::WidgetsPage, WorkbenchIcon::Split),
             (Control::CustomWidgetsPage, WorkbenchIcon::Board),
@@ -772,7 +773,7 @@ fn compact_launch_preset_labels_stay_above_the_focused_fields() {
     dialog.set_focus(Control::Add);
     let layout = dialog.layout(dialog.modal_rect(640., 1200., 2.), 2.);
     let (_, caption) = layout
-        .assignment_captions
+        .field_captions
         .iter()
         .find(|(control, _)| *control == Control::Name)
         .unwrap();
@@ -784,6 +785,54 @@ fn compact_launch_preset_labels_stay_above_the_focused_fields() {
         2.,
     );
     assert_eq!(dialog.focus, Control::Name);
+}
+
+#[test]
+fn workspace_settings_fit_labeled_fields_at_compact_and_wide_widths() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.custom_supported = true;
+    frame.state.settings.receive_workspace_settings(
+        &daedalus_proto::workbench::WorkspaceDocument::new("Orbit".into()),
+    );
+    frame.state.settings.activate(Control::WorkspacePage);
+    for (width, compact) in [(320., true), (1100., false)] {
+        for control in [Control::WorkspaceName, Control::WorkspaceSplitWidth] {
+            frame.state.settings.set_focus(control);
+            frame.labels(width, 460.);
+            let settings = &frame.state.settings;
+            let layout = settings.layout(settings.modal_rect(width, 460., 1.), 1.);
+            let field = layout
+                .controls
+                .iter()
+                .find(|(c, _)| *c == control)
+                .unwrap()
+                .1;
+            let caption = layout.field_captions.iter().find(|(c, _)| *c == control);
+            assert_eq!(caption.is_some(), compact);
+            if let Some((_, caption)) = caption {
+                assert!(caption.bottom() <= field.y + 0.1);
+            }
+            assert!(field.bottom() <= layout.hint.y);
+            let label = control.field_label().unwrap();
+            let line = frame
+                .renderer
+                .modal_items
+                .iter()
+                .find(|item| item.buffer.lines[0].text() == label)
+                .unwrap();
+            let glyphs = line.buffer.layout_runs().next().unwrap().glyphs;
+            assert_eq!(glyphs.last().unwrap().end, label.len());
+        }
+        frame.state.settings.set_focus(Control::Save);
+        let labels = frame.labels(width, 620.);
+        for value in ["Orbit", "55"] {
+            assert!(
+                labels.iter().any(|label| label == value),
+                "{value} at {width}px"
+            );
+        }
+    }
 }
 
 #[test]

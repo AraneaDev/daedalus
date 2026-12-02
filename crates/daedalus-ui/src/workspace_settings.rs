@@ -238,6 +238,23 @@ impl DaedalusApp {
                 self.request_redraw();
                 return;
             }
+            SettingsAction::SaveWorkspace => {
+                self.save_workspace_details();
+                self.request_redraw();
+                return;
+            }
+            SettingsAction::ReloadWorkspace => {
+                if let Some((id, snapshot)) = &self.state.workbench
+                    && Some(*id) == self.state.settings.widget_workspace
+                    && Some(*id) == self.state.active_workspace_id
+                {
+                    self.state
+                        .settings
+                        .reset_workspace_settings(&snapshot.document);
+                }
+                self.request_redraw();
+                return;
+            }
             SettingsAction::InspectWidget(index) => {
                 self.show_widget_details(index);
                 self.request_redraw();
@@ -374,6 +391,75 @@ impl DaedalusApp {
             Err(error) => self.state.settings.error = Some(error),
         }
         self.request_redraw();
+    }
+
+    fn save_workspace_details(&mut self) {
+        let Some(id) = self
+            .state
+            .active_workspace_id
+            .filter(|id| self.state.settings.widget_workspace == Some(*id))
+        else {
+            self.state.settings.error = Some("This workspace is no longer open.".into());
+            return;
+        };
+        if self.state.connection != ConnectionState::Connected {
+            self.state.settings.error = Some("Reconnect to save workspace settings.".into());
+            return;
+        }
+        let Some((_, snapshot)) = self
+            .state
+            .workbench
+            .as_ref()
+            .filter(|(owner, _)| *owner == id)
+        else {
+            self.state.settings.error = Some("Workspace settings are still loading.".into());
+            return;
+        };
+        let Some(document) = self
+            .state
+            .settings
+            .workspace_settings_update(&snapshot.document)
+        else {
+            return;
+        };
+        if document == snapshot.document {
+            self.state
+                .settings
+                .confirm_workspace_settings_save(&document);
+            return;
+        }
+        let changes_layout = document.layout != snapshot.document.layout;
+        let revision = snapshot.revision;
+        let initial = (revision == 0).then(|| snapshot.document.clone());
+        if changes_layout && self.workbench_layout_save_pending(id) {
+            self.state.settings.error =
+                Some("Wait for the terminal layout to finish saving.".into());
+            return;
+        }
+        if let Some(initial) = initial
+            && !self.legacy_workbench_ready(id, &initial)
+        {
+            self.state.settings.error =
+                Some("Wait for workspace settings to finish loading, then try again.".into());
+            return;
+        }
+        let token = self.state.settings.start_workspace_settings_save(id);
+        if !self.request_workbench_as(
+            id,
+            WorkbenchOperation::WorkspaceSettings(token),
+            ClientMessage::UpdateWorkbench {
+                workspace_id: id,
+                revision,
+                document,
+                layout_only: false,
+                edit: None,
+            },
+        ) {
+            self.state
+                .settings
+                .finish_workspace_settings_save(id, token);
+            self.state.settings.error = Some("Reconnect to save workspace settings.".into());
+        }
     }
 
     fn save_pane_widgets(&mut self, widgets: daedalus_ui::workspace_widgets::WorkspaceWidgets) {

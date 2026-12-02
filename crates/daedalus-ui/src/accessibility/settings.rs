@@ -79,6 +79,11 @@ pub(super) fn fields(
                 .widget_save_feedback()
                 .map(|feedback| (feedback, false))
         })
+        .or_else(|| {
+            settings
+                .workspace_settings_feedback()
+                .map(|message| (message, false))
+        })
     {
         let mut status = named(if failed { Role::Alert } else { Role::Status }, message);
         status.set_live(if failed {
@@ -211,6 +216,7 @@ pub(super) fn fields(
                     || matches!(
                         control,
                         Control::DiagnosticsPage
+                            | Control::WorkspacePage
                             | Control::AssignmentsPage
                             | Control::WidgetsPage
                             | Control::CustomWidgetsPage

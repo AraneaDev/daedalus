@@ -593,11 +593,17 @@
         <form id="shared-settings-form" data-agent-action="settings.update">
           <section data-settings-draft="shared">
             <h3 class="dialog-icon" data-icon="folder">Workspace</h3>
-            <label for="settings-workspace-name">Workspace name</label>
-            <input id="settings-workspace-name" type="text" required>
-            <label class="checkbox"><input id="settings-split-view" type="checkbox"> Split terminal view</label>
-            <label for="settings-split-width">Agent column width (%)</label>
-            <input id="settings-split-width" type="number" min="15" max="85" step="0.1" value="55" required>
+            <div id="settings-workspace-fields">
+              <div class="workspace-field">
+                <label for="settings-workspace-name">Workspace name</label>
+                <input id="settings-workspace-name" type="text" required>
+              </div>
+              <label class="checkbox"><input id="settings-split-view" type="checkbox"> Split terminal view</label>
+              <div class="workspace-field">
+                <label for="settings-split-width">Agent column width (%)</label>
+                <input id="settings-split-width" type="number" min="15" max="85" step="0.1" value="55" required>
+              </div>
+            </div>
           </section>
           <section id="pane-widget-settings" data-settings-draft="pane" hidden>
             <h3 class="dialog-icon" data-icon="split">Pane widgets</h3>

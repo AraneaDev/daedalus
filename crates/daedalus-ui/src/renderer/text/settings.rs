@@ -8,6 +8,7 @@ use crate::settings::{Control, OutputRow};
 
 fn navigation_icon(control: Control) -> Option<WorkbenchIcon> {
     Some(match control {
+        Control::WorkspacePage => WorkbenchIcon::Folder,
         Control::AssignmentsPage => WorkbenchIcon::Launch,
         Control::WidgetsPage => WorkbenchIcon::Split,
         Control::CustomWidgetsPage | Control::CustomElements => WorkbenchIcon::Board,
@@ -248,7 +249,7 @@ impl TextRenderer {
         let mut labeled_actions = Vec::new();
         for &(c, r) in &layout.controls {
             let stacked_caption = layout
-                .assignment_captions
+                .field_captions
                 .iter()
                 .find_map(|&(control, rect)| (c == control).then_some(rect));
             let pane_widget_caption_width = (120. * scale).min(r.width * 0.60);
@@ -446,6 +447,8 @@ impl TextRenderer {
                     0.
                 } else if assignments {
                     assignment_caption_width
+                } else if dialog.is_workspace_page() {
+                    (182. * scale).min(r.width * 0.53)
                 } else if dialog.is_pane_widgets_page() {
                     pane_widget_caption_width
                 } else if dialog.is_status_page() {
@@ -748,7 +751,9 @@ impl TextRenderer {
                 Control::PublishStatus | Control::SetAgentStatus => Some(WorkbenchIcon::Check),
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
-                Control::CustomReloadDefinition => Some(WorkbenchIcon::History),
+                Control::CustomReloadDefinition | Control::WorkspaceLoadCurrent => {
+                    Some(WorkbenchIcon::History)
+                }
                 Control::DiagnosticRefresh | Control::DiagnosticCopy => {
                     let icon = if c == Control::DiagnosticRefresh {
                         WorkbenchIcon::Refresh

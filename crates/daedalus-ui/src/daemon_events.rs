@@ -81,6 +81,7 @@ impl DaedalusApp {
         self.widget_refresh_at = None;
         self.setup_disconnected();
         self.workspace_settings_disconnected();
+        self.state.settings.interrupt_workspace_settings_save();
         self.state
             .settings
             .interrupt_status_update(self.state.active_workspace_id);

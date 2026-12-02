@@ -17,7 +17,7 @@ const HEADER: f32 = 54.;
 const SECTION_TITLE: f32 = 34.;
 const GUIDANCE: f32 = 36.;
 const ROW: f32 = 42.;
-const ASSIGNMENT_CAPTION_HEIGHT: f32 = 20.;
+const FIELD_CAPTION_HEIGHT: f32 = 20.;
 const PANE_WIDGET_HEADING_HEIGHT: f32 = 24.;
 const FOOTER: f32 = 83.;
 const PREVIEW: f32 = 50.;
@@ -39,7 +39,7 @@ pub struct SettingsLayout {
     pub preview: Option<Rect>,
     pub scrollbar: Option<(Rect, Rect)>,
     pub controls: Vec<(Control, Rect)>,
-    pub(crate) assignment_captions: Vec<(Control, Rect)>,
+    pub(crate) field_captions: Vec<(Control, Rect)>,
     pub pane_widget_groups: Vec<PaneWidgetGroupLayout>,
     pub(super) first_row: usize,
     pub(super) max_first_row: usize,
@@ -91,8 +91,8 @@ impl SettingsDialog {
         } else {
             MARGIN
         };
-        let stacked_assignment_fields =
-            self.is_assignments_page() && modal.width / dpi - MARGIN - content_inset < 360.;
+        let stacked_form_fields = (self.is_assignments_page() || self.is_workspace_page())
+            && modal.width / dpi - MARGIN - content_inset < 360.;
         let rows = self.rows();
         let (navigation, content) = rows.split_first().expect("settings navigation");
         let nav_gap = 7.;
@@ -114,28 +114,36 @@ impl SettingsDialog {
         } else {
             0.
         };
+        let guidance_height = if self.is_workspace_page() {
+            0.
+        } else {
+            GUIDANCE
+        };
         // Scroll at the normal UI scale. Shrink only when the viewport is too
         // small to fit one complete row alongside the navigation and actions.
         let row_height = if self.custom.advanced {
             ROW + DEFINITION_CAPTION_HEIGHT
         } else if self.is_pane_widgets_page() {
             ROW + PANE_WIDGET_HEADING_HEIGHT
-        } else if stacked_assignment_fields {
-            ROW + ASSIGNMENT_CAPTION_HEIGHT
+        } else if stacked_form_fields {
+            ROW + FIELD_CAPTION_HEIGHT
         } else {
             ROW
         };
         let (actions, content) = content.split_last().expect("settings actions");
-        let (recovery, actions) =
-            if let [Control::CustomReloadDefinition, actions @ ..] = actions.as_slice() {
-                (true, actions)
-            } else {
-                (false, actions.as_slice())
-            };
-        let recovery_height = if recovery { ROW } else { 0. };
+        let (recovery, actions) = if let [
+            recovery @ (Control::CustomReloadDefinition | Control::WorkspaceLoadCurrent),
+            actions @ ..,
+        ] = actions.as_slice()
+        {
+            (Some(*recovery), actions)
+        } else {
+            (None, actions.as_slice())
+        };
+        let recovery_height = if recovery.is_some() { ROW } else { 0. };
         let min_height = section_y
             + SECTION_TITLE
-            + GUIDANCE
+            + guidance_height
             + 10.
             + preview_height
             + FOOTER
@@ -156,7 +164,12 @@ impl SettingsDialog {
             width,
             SECTION_TITLE * unit,
         );
-        let guidance = Rect::new(section.x, section.bottom(), section.width, GUIDANCE * unit);
+        let guidance = Rect::new(
+            section.x,
+            section.bottom(),
+            section.width,
+            guidance_height * unit,
+        );
         let content_top = guidance.bottom() + 10. * unit;
         let preview = self
             .show_appearance_preview()
@@ -190,8 +203,8 @@ impl SettingsDialog {
         let inline_output = self.inline_widget_output().is_some();
         let available = (footer_top - top) / unit;
         let argument_gap = ROW - ARGUMENT_FIELD_HEIGHT;
-        let assignment_caption_height = |row: &[Control]| {
-            if stacked_assignment_fields
+        let field_caption_height = |row: &[Control]| {
+            if stacked_form_fields
                 && matches!(
                     row.first(),
                     Some(
@@ -200,17 +213,19 @@ impl SettingsDialog {
                             | Control::Executable
                             | Control::ExecutablePreset
                             | Control::Argument(_)
+                            | Control::WorkspaceName
+                            | Control::WorkspaceSplitWidth
                     )
                 )
             {
-                ASSIGNMENT_CAPTION_HEIGHT
+                FIELD_CAPTION_HEIGHT
             } else {
                 0.
             }
         };
         let mut offsets = vec![0.];
         for row in content {
-            let caption_height = assignment_caption_height(row);
+            let caption_height = field_caption_height(row);
             let extent = match row.as_slice() {
                 [Control::CustomDetail(_)] if inline_output => OUTPUT_ROW,
                 [Control::CustomDefinition] => available.min(DEFINITION_EDITOR_HEIGHT),
@@ -320,7 +335,7 @@ impl SettingsDialog {
             }
         }
         let mut pane_widget_groups: Vec<PaneWidgetGroupLayout> = Vec::new();
-        let mut assignment_captions = Vec::new();
+        let mut field_captions = Vec::new();
         for (index, row) in content.iter().enumerate().take(end_row).skip(first_row) {
             let row_width = if max_first_row > 0 {
                 width - 10. * unit
@@ -329,10 +344,10 @@ impl SettingsDialog {
             };
             let row_top = top + (offsets[index] - offsets[first_row]) * unit;
             let heading_height = pane_widget_heading_height(row) * unit;
-            let caption_height = assignment_caption_height(row) * unit;
+            let caption_height = field_caption_height(row) * unit;
             let y = row_top + heading_height + caption_height;
             if caption_height > 0. {
-                assignment_captions.push((
+                field_captions.push((
                     row[0],
                     Rect::new(content_left, row_top, row_width, caption_height),
                 ));
@@ -402,11 +417,11 @@ impl SettingsDialog {
         } else {
             width.min(160. * unit)
         };
-        if recovery {
+        if let Some(recovery) = recovery {
             let recovery_width = width.min(216. * unit);
             push_row(
                 &mut controls,
-                &[Control::CustomReloadDefinition],
+                &[recovery],
                 content_left + width - recovery_width,
                 modal.bottom() - (48. + recovery_height) * unit,
                 recovery_width,
@@ -455,7 +470,7 @@ impl SettingsDialog {
             preview,
             scrollbar,
             controls,
-            assignment_captions,
+            field_captions,
             pane_widget_groups,
             first_row,
             max_first_row,
@@ -580,7 +595,7 @@ impl SettingsDialog {
             preview: None,
             scrollbar,
             controls,
-            assignment_captions: Vec::new(),
+            field_captions: Vec::new(),
             pane_widget_groups: Vec::new(),
             first_row,
             max_first_row,

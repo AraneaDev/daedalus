@@ -86,6 +86,16 @@ fn normalize_layout(layout: &WorkbenchLayout) -> WorkbenchLayout {
 }
 
 impl DaedalusApp {
+    pub(crate) fn workbench_layout_save_pending(&mut self, id: WorkspaceId) -> bool {
+        let Some(save) = self.layout_saves.get(&id) else {
+            return false;
+        };
+        if save.base.is_none() {
+            self.request_workbench(id, ClientMessage::GetWorkbench { workspace_id: id });
+        }
+        true
+    }
+
     pub(crate) fn prepare_active_workbench_layout(&mut self) {
         if !self.state.workbench_capable || self.layout_workspace == self.state.active_workspace_id
         {

@@ -102,6 +102,7 @@ pub enum WorkbenchOperation {
     Layout(uuid::Uuid),
     Migration,
     StatusEdit(uuid::Uuid),
+    WorkspaceSettings(u64),
     PaneWidgets(u64),
     WidgetEdit(uuid::Uuid),
     WidgetMutation {
