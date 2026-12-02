@@ -5134,32 +5134,58 @@ test("widget Elements can add by type and jump to the same draft after reorderin
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
   await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  await page.setViewportSize({ width: 920, height: 568 });
+  await settings.getByRole("button", { name: "Worktree", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
+  await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
+  await savedEditor.getByRole("group", { name: "Element 1", exact: true }).getByLabel("Label text").waitFor();
+  await savedEditor.getByRole("button", { name: "Show selected element", exact: true }).click();
+  await savedEditor.getByRole("combobox", { name: "Go to element", exact: true })
+    .selectOption({ label: "Element 4 · Button" });
+  const jump = savedEditor.getByRole("button", { name: "Go to selected element", exact: true });
+  await jump.click();
   if (capture) {
-    await page.setViewportSize({ width: 920, height: 568 });
-    await settings.getByRole("button", { name: "Worktree", exact: true }).click();
-    await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
-    const savedEditor = page.getByRole("dialog", { name: "Edit widget" });
-    await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
-    await savedEditor.getByRole("group", { name: "Element 1", exact: true }).getByLabel("Label text").waitFor();
-    await savedEditor.getByRole("button", { name: "Show selected element", exact: true }).click();
-    await savedEditor.getByRole("combobox", { name: "Go to element", exact: true })
-      .selectOption({ label: "Element 4 · Button" });
-    await savedEditor.getByRole("button", { name: "Go to selected element", exact: true }).click();
     await savedEditor.getByRole("combobox", { name: "Action", exact: true }).focus();
     await page.mouse.move(0, 0);
     await savedEditor.screenshot({ path: join(capture, "browser-widget-elements.png") });
-    await savedEditor.getByRole("button", { name: "Show all elements", exact: true }).click();
-    await savedEditor.getByRole("group", { name: "Element 1", exact: true }).getByLabel("Label text").waitFor();
+  }
+  await savedEditor.getByRole("button", { name: "Show all elements", exact: true }).click();
+  if (capture) {
     await page.mouse.move(0, 0);
     await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-all.png") });
-    await savedEditor.getByRole("button", { name: "Go to selected element", exact: true }).click();
-    const actionId = savedEditor.getByRole("group", { name: "Element 4", exact: true }).getByLabel("Action ID");
-    assert(await actionId.evaluate((input) => input === document.activeElement));
+  }
+  const heading = savedEditor.getByRole("heading", { name: "Elements", exact: true });
+  const actions = savedEditor.locator("#widget-editor-footer .dialog-actions");
+  const body = savedEditor.locator("#widget-editor-content");
+  const savedActionId = savedEditor.getByRole("group", { name: "Element 4", exact: true }).getByLabel("Action ID");
+  const verifyJump = async () => {
+    await body.evaluate((area) => { area.scrollTop = 0; });
+    const headingBefore = await heading.boundingBox();
+    const actionsBefore = await actions.boundingBox();
+    await jump.click();
+    assert(await body.evaluate((area) => area.scrollTop > 0));
+    const focused = await savedActionId.boundingBox();
+    assert.deepEqual(await heading.boundingBox(), headingBefore);
+    assert.deepEqual(await actions.boundingBox(), actionsBefore);
+    assert(focused.y >= headingBefore.y + headingBefore.height);
+    assert(focused.y + focused.height <= actionsBefore.y);
+    assert(await savedActionId.evaluate((input) => input === document.activeElement));
+  };
+  await verifyJump();
+  if (capture) {
     await page.mouse.move(0, 0);
     await savedEditor.screenshot({ path: join(capture, "browser-widget-elements-scroll.png") });
-    await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
-    await page.setViewportSize({ width: 320, height: 720 });
   }
+  await page.setViewportSize({ width: 320, height: 720 });
+  await verifyJump();
+  await savedEditor.getByRole("button", { name: "Appearance", exact: true }).click();
+  const appearanceHeading = savedEditor.getByRole("heading", { name: "Appearance", exact: true });
+  assert.equal(await appearanceHeading.getAttribute("data-icon"), "sun");
+  await savedEditor.getByRole("button", { name: "Elements", exact: true }).click();
+  assert.equal(await heading.getAttribute("data-icon"), "board");
+  assert.equal(await body.evaluate((area) => area.scrollTop), 0);
+  await savedEditor.getByRole("button", { name: "Back to Settings", exact: true }).click();
   await settings.getByRole("button", { name: "New widget", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New widget" });
   await editor.getByLabel("Widget name").fill("Element example");

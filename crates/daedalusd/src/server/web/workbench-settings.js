@@ -1057,12 +1057,24 @@ function showWidgetEditorPage(page) {
     const actions = widgetElementActions();
     for (const row of byId("widget-elements").children) row.syncElementActions?.(actions);
   }
-  for (const section of byId("widget-editor-content").children) {
+  const content = byId("widget-editor-content");
+  for (const section of content.children) {
     section.hidden = section.dataset.widgetPage !== page;
   }
+  const heading = byId("widget-editor-section-heading");
+  const dialog = byId("widget-editor");
   for (const control of byId("widget-editor-pages").children) {
-    if (control.dataset.widgetEditorPage === page) control.setAttribute("aria-current", "true");
-    else control.removeAttribute("aria-current");
+    if (control.dataset.widgetEditorPage === page) {
+      if (control.getAttribute("aria-current") !== "true" || !dialog.open) {
+        content.scrollTop = 0;
+        dialog.scrollTop = 0;
+      }
+      control.setAttribute("aria-current", "true");
+      heading.textContent = control.textContent;
+      heading.dataset.icon = control.dataset.icon;
+    } else {
+      control.removeAttribute("aria-current");
+    }
   }
 }
 for (const control of byId("widget-editor-pages").children) {

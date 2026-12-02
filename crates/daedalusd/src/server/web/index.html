@@ -821,9 +821,9 @@
         <button type="button" class="dialog-icon" data-icon="board" data-widget-editor-page="elements" aria-controls="widget-editor-elements">Elements</button>
         <button type="button" class="dialog-icon" data-icon="settings" data-widget-editor-page="advanced" aria-controls="widget-editor-advanced">Advanced</button>
       </nav>
+      <h3 id="widget-editor-section-heading" class="dialog-icon" data-icon="output">Definition</h3>
       <div id="widget-editor-content">
-        <section id="widget-editor-definition" data-widget-page="definition">
-          <h3 class="dialog-icon" data-icon="output">Definition</h3>
+        <section id="widget-editor-definition" data-widget-page="definition" aria-labelledby="widget-editor-section-heading">
           <div id="widget-template-field" class="widget-definition-grid" hidden>
             <label class="workspace-composer-field"><span>Template</span><select id="widget-template" disabled></select></label>
             <button type="button" class="dialog-icon" data-icon="copy" id="load-widget-template" disabled>Load template</button>
@@ -850,8 +850,7 @@
           <button type="button" class="dialog-icon" data-icon="save" id="save-template-from-widget"
             data-agent-action="widget.template.update" hidden>Save as template</button>
         </section>
-        <section id="widget-editor-appearance" data-widget-page="appearance" hidden>
-          <h3 class="dialog-icon" data-icon="sun">Appearance</h3>
+        <section id="widget-editor-appearance" data-widget-page="appearance" aria-labelledby="widget-editor-section-heading" hidden>
           <section aria-label="Appearance preview"><div id="widget-appearance-preview"></div></section>
           <div class="widget-appearance-options">
             <fieldset><legend>Style</legend>
@@ -881,8 +880,7 @@
             <label class="workspace-composer-field"><span>Width (px)</span><input id="widget-width" type="number" min="110" max="1024"></label>
           </div>
         </section>
-        <section id="widget-editor-elements" data-widget-page="elements" hidden>
-          <h3 class="dialog-icon" data-icon="board">Elements</h3>
+        <section id="widget-editor-elements" data-widget-page="elements" aria-labelledby="widget-editor-section-heading" hidden>
           <div id="widget-element-additions" role="group" aria-label="Add widget elements">
             <button id="add-widget-element" type="button" class="dialog-icon" data-icon="add" data-element-kind="label" aria-label="Add label">Label</button>
             <button type="button" class="dialog-icon" data-icon="add" data-element-kind="status" aria-label="Add status">Status</button>
@@ -904,8 +902,7 @@
           </div>
           <div id="widget-elements"></div>
         </section>
-        <section id="widget-editor-advanced" data-widget-page="advanced" hidden>
-          <h3 class="dialog-icon" data-icon="settings">Advanced</h3>
+        <section id="widget-editor-advanced" data-widget-page="advanced" aria-labelledby="widget-editor-section-heading" hidden>
           <div id="widget-definition-fields">
             <button type="button" class="dialog-icon" data-icon="output" id="edit-full-widget-definition">Edit full definition</button>
             <div class="widget-advanced-ids">

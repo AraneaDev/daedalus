@@ -1094,7 +1094,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
     overflow: auto; scrollbar-gutter: stable;
   }
 }
-:is(#settings-content, #shared-settings-form, #widget-editor-content) > section > h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 400; }
+:is(#settings-content, #shared-settings-form) > section > h3,
+#widget-editor-section-heading { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 400; }
 #settings-launch-heading {
   display: flex; align-items: center; justify-content: space-between;
   gap: var(--space-2); margin-block-end: var(--space-2);
@@ -1295,8 +1296,8 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
     display: flex; flex-direction: column; max-height: calc(100dvh - 24px); overflow: hidden;
   }
   #widget-editor > h2 { flex: none; }
-  #widget-form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
-  #widget-editor-content { min-height: 0; overflow: auto; }
+  #widget-form { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; }
+  #widget-editor-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
   #widget-editor-footer { border-top: 1px solid var(--line); }
   #widget-editor-footer .dialog-actions { margin-top: var(--space-2); }
 }
@@ -1339,11 +1340,12 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #widget-form {
     flex: 1; min-height: 0; display: grid;
     grid-template-columns: 186px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto; gap: var(--space-2) 18px;
+    grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-2) 18px;
   }
-  #widget-editor-pages { grid-row: 1 / span 2; margin: 0; }
-  #widget-editor-content { grid-area: 1 / 2; overflow: auto; scrollbar-gutter: stable; }
-  #widget-editor-footer { grid-area: 2 / 2; border-top: 1px solid var(--line); }
+  #widget-editor-pages { grid-row: 1 / span 3; margin: 0; }
+  #widget-editor-section-heading { grid-area: 1 / 2; margin: 0; }
+  #widget-editor-content { grid-area: 2 / 2; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  #widget-editor-footer { grid-area: 3 / 2; border-top: 1px solid var(--line); }
   #widget-editor-footer > .dialog-actions { margin-top: var(--space-2); }
   #widget-editor-footer > .dialog-actions button { min-height: 34px; padding-block: 3px; flex: 0 1 auto; }
 }
