@@ -1509,6 +1509,50 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
 }
 
 #[test]
+fn failed_inbox_stops_loading_and_can_be_retried() {
+    use daedalus_proto::agent_bus::Participant;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Inbox retry");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![Participant {
+                name: "builder".into(),
+                pane,
+                online: true,
+            }],
+            ..Board::default()
+        },
+    );
+    let request = Request::Inbox {
+        name: "builder".into(),
+        after: 0,
+    };
+    w.app.activate_agent_board(Action::Inbox("builder".into()));
+    let ticket = board_request(&w, id, request.clone());
+    let displayed = |w: &Workbench, text: &str| {
+        rendered_board(w)
+            .items
+            .iter()
+            .any(|item| item.label == text)
+    };
+    assert!(displayed(&w, "Loading inbox…"));
+    board_reply(&mut w, id, ticket, Err("Fixture inbox unavailable".into()));
+    assert!(displayed(&w, "Fixture inbox unavailable"));
+    assert!(!displayed(&w, "Loading inbox…"));
+    assert!(displayed(&w, "Refresh inbox"));
+    w.app
+        .activate_agent_board(Action::RefreshInbox("builder".into()));
+    board_request(&w, id, request);
+    assert!(displayed(&w, "Loading inbox…"));
+}
+
+#[test]
 fn changing_inbox_member_or_workspace_rejects_delayed_messages() {
     use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Reply};
     use daedalus_ui::agent_board::Tab;

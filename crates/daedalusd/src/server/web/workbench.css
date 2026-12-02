@@ -2220,6 +2220,8 @@ body:has(#agent-board:not([hidden])) > .layout > main {
   padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--accent); background: var(--panel);
   margin-block-end: var(--space-3);
 }
+#board-status[data-error]:not(:empty) { border-inline-start-color: var(--danger); }
+#timeline-status[data-error] { color: var(--danger); }
 #board-content { display: grid; align-items: start; gap: 24px; }
 #board-destinations { min-width: 0; }
 #board-tasks > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }

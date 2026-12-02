@@ -9342,6 +9342,55 @@ test("Agent Board manual refresh preserves focus and coalesces repeated activati
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
 });
 
+test("Agent Board Activity distinguishes loading, failure, and an empty result", async (t) => {
+  const { page, state } = await start(t);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
+  await board.getByText("Loading Agent Board…", { exact: true }).waitFor({ state: "hidden" });
+  let release;
+  let entered;
+  const held = new Promise((resolve) => { release = resolve; });
+  const started = new Promise((resolve) => { entered = resolve; });
+  t.after(release);
+  state.agentBeforeRequest = (request) => {
+    if (request.action !== "agent.timeline") return;
+    entered();
+    return held;
+  };
+  await board.getByRole("button", { name: "Activity", exact: true }).click();
+  await started;
+  const status = board.locator("#timeline-status");
+  assert.equal(await status.textContent(), "Loading activity…");
+  await refresh.press("Enter");
+  await board.getByText("Refreshing board…", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+  assert(!await board.getByText("Board refreshed.", { exact: true }).count());
+  release("Fixture activity unavailable");
+  await status.getByText("Fixture activity unavailable", { exact: true }).waitFor();
+  await board.getByText("Could not refresh activity.", { exact: true }).waitFor();
+  assert.equal(await refresh.getAttribute("aria-disabled"), null);
+  assert(await refresh.evaluate((button) => button === document.activeElement));
+  state.agentBeforeRequest = null;
+  await refresh.press("Enter");
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  await status.getByText("The Agent Board has no recorded activity.", { exact: true }).waitFor();
+
+  state.board.recent = [{ sequence: 12, kind: "message", from: "lead", to: "builder", text: "Checks recorded" }];
+  await refresh.press("Enter");
+  await board.getByText("Board refreshed.", { exact: true }).waitFor();
+  const retained = board.locator("#board-timeline-list").getByText(/Checks recorded/);
+  await retained.waitFor();
+  state.agentBeforeRequest = (request) => request.action === "agent.timeline" ? "Activity refresh unavailable" : undefined;
+  await refresh.press("Enter");
+  await board.getByText("Could not refresh activity.", { exact: true }).waitFor();
+  assert(await retained.isVisible());
+  assert.equal(await status.textContent(), "Activity refresh unavailable");
+  assert.notEqual(await status.getAttribute("data-error"), null);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-activity-retry.png") });
+});
+
 test("Agent Board Inbox follows roster changes at phone width", async (t) => {
   const { page, state, calls } = await start(t);
   const preference = "daedalus.browser.inbox." + fixture.workspace;

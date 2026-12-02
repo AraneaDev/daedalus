@@ -7,7 +7,11 @@ const isCurrentBoard = (view) => view === boardView && view.workspace === worksp
   view.generation === workspaceGeneration;
 const agentRead = (view, action, fields = {}) =>
   actionRpc(action, { workspace_id: view.workspace, ...fields }, "AgentBus");
-const boardStatus = (message) => { byId("board-status").textContent = message; };
+function boardStatus(message, failed = false) {
+  const notice = byId("board-status");
+  notice.toggleAttribute("data-error", failed);
+  notice.textContent = message;
+}
 const boardParticipants = (view) => view.state?.participants ?? [];
 const onlineMembers = (view) => boardParticipants(view).filter(({ online }) => online);
 const participantOptions = (members) => members.map(({ name }) => [name, name]);
@@ -68,6 +72,7 @@ function showAgentBoard(focus = true) {
   renderApprovalPolicy(view);
   byId("inbox-thread").hidden = true;
   byId("inbox-status").textContent = "";
+  byId("timeline-status").textContent = "";
   fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
   resetAgentPicker("join-agent-pane");
   fillSelect(byId("join-agent-pane"), []);
@@ -154,6 +159,17 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
       return;
     }
     if (!isCurrentBoard(view) || view.writing) return;
+    if (view.section === "activity") {
+      const timeline = readTimeline(view);
+      if (fromButton) {
+        const updated = await timeline;
+        if (!isCurrentBoard(view) || view.writing) return;
+        if (!updated && view.section === "activity") {
+          boardStatus("Could not refresh activity.", true);
+          return;
+        }
+      }
+    }
     if (explicit) {
       if (checking && view.requireCheck === checking) {
         boardStatus("Board refreshed. Check the current assignments before taking another action.");
@@ -164,10 +180,9 @@ async function refreshBoard(view, explicit = false, fromButton = false) {
     }
     if (view.section === "participants" && explicit) void readAgentList(view);
     if (view.section === "inbox") void readInbox(view);
-    if (view.section === "activity") void readTimeline(view);
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
-      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message);
+      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true);
     }
   }
 }
@@ -1250,27 +1265,41 @@ function renderTimeline(view) {
     return item;
   }), "button");
   renderResultDetails(view);
-  byId("timeline-status").textContent = view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
-    !events.length ? "The Agent Board has no recorded activity." : "";
+  const status = view.timelineRead ? "Loading activity…" : view.timelineError ||
+    (view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
+      !events.length && view.timelineLoaded ? "The Agent Board has no recorded activity." : "");
+  const notice = byId("timeline-status");
+  notice.toggleAttribute("data-error", Boolean(!view.timelineRead && view.timelineError));
+  if (notice.textContent !== status) notice.textContent = status;
 }
-async function readTimeline(view) {
-  if (!isCurrentBoard(view) || !view.state || view.timelineLoading) return;
-  view.timelineLoading = true;
-  renderTimeline(view);
-  const latest = view.state?.recent.at(-1)?.sequence ?? 0;
-  try {
-    for (;;) {
-      const previous = view.timeline.cursor;
-      const { page } = await agentRead(view, "agent.timeline", { after: previous });
-      if (!isCurrentBoard(view)) return;
-      view.timeline = appendEventPage(view.timeline, page);
-      if (page.cursor >= latest || page.cursor <= previous) break;
+function readTimeline(view) {
+  if (!isCurrentBoard(view) || !view.state) return Promise.resolve(false);
+  if (view.timelineRead) return view.timelineRead;
+  view.timelineRead = fetchTimeline(view).then((updated) => {
+    if (updated) {
+      view.timelineLoaded = true;
+      view.timelineError = "";
     }
-    renderTimeline(view);
-  } catch (error) {
-    if (isCurrentBoard(view)) byId("timeline-status").textContent = error.message;
-  } finally {
-    view.timelineLoading = false;
+    return updated;
+  }, (error) => {
+    view.timelineError = error.message;
+    return false;
+  }).finally(() => {
+    view.timelineRead = null;
+    if (isCurrentBoard(view)) renderTimeline(view);
+  });
+  renderTimeline(view);
+  return view.timelineRead;
+}
+
+async function fetchTimeline(view) {
+  const latest = view.state.recent.at(-1)?.sequence ?? 0;
+  for (;;) {
+    const previous = view.timeline.cursor;
+    const { page } = await agentRead(view, "agent.timeline", { after: previous });
+    if (!isCurrentBoard(view)) return false;
+    view.timeline = appendEventPage(view.timeline, page);
+    if (page.cursor >= latest || page.cursor <= previous) return true;
   }
 }
 on("refresh-timeline", "click", () => void readTimeline(boardView));

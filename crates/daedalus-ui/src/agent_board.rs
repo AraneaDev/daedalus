@@ -972,7 +972,16 @@ fn inbox_rows(panel: &AgentBoard, board: &Board, width: usize, span: f32, scale:
                     .retain(|_, cached| std::mem::take(&mut cached.seen));
             });
         } else {
-            rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
+            let loading = panel.inbox_load_pending
+                || matches!(&panel.active_request, Some(Request::Inbox { name: pending, .. }) if pending == name);
+            if loading {
+                rows.push(vec![label("Loading inbox…", Appearance::Muted)]);
+            } else if panel.error.is_none() {
+                rows.push(vec![label(
+                    "Inbox unavailable. Use Refresh inbox to try again.",
+                    Appearance::Muted,
+                )]);
+            }
         }
     }
     rows
