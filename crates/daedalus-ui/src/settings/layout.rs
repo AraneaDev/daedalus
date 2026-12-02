@@ -687,11 +687,17 @@ fn push_row(
     };
     let count = row.len() as f32;
     let gap = 7. * unit;
-    let compact_close = row.contains(&ForwardOutput) && row.contains(&Cancel);
-    let close_width = if compact_close { 36. * unit } else { 0. };
-    let available = width - (count - 1.) * gap - close_width;
+    let available = width - (count - 1.) * gap;
+    let launch_width = 132. * unit;
+    let (fixed_control, fixed_width) = if row.contains(&ForwardOutput) && row.contains(&Cancel) {
+        (Some(Cancel), 36. * unit)
+    } else if matches!(row, [Cancel, Save, Launch]) && available / count < launch_width {
+        (Some(Launch), launch_width)
+    } else {
+        (None, 0.)
+    };
     let weights = |control| match control {
-        Cancel if compact_close => 0.,
+        control if Some(control) == fixed_control => 0.,
         ForwardOutput if row.len() == 4 => 1.6,
         ForwardOutput if row.len() == 2 => 1.3,
         CustomBack if row.len() == 3 => 1.2,
@@ -702,10 +708,10 @@ fn push_row(
     let total = row.iter().copied().map(weights).sum::<f32>();
     let mut left = x;
     for &control in row {
-        let part = if control == Cancel && compact_close {
-            close_width
+        let part = if Some(control) == fixed_control {
+            fixed_width
         } else {
-            available * weights(control) / total
+            (available - fixed_width) * weights(control) / total
         };
         controls.push((control, Rect::new(left, y, part, 36. * unit)));
         left += part + gap;

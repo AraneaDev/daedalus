@@ -1085,6 +1085,11 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 }
 #settings-actions > #settings-notice > #load-settings-current { margin-block-start: var(--space-1); }
 #settings-actions button { flex: 0 1 auto; }
+#settings-actions:has(#settings-save-launch:not([hidden])) > button:focus-visible { outline-offset: -1px; }
+@media (min-width: 781px) and (pointer: fine) {
+  #settings-actions:has(#settings-save-launch:not([hidden])) { column-gap: 7px; }
+  #settings-actions:has(#settings-save-launch:not([hidden])) > button { min-height: 36px; }
+}
 #settings-assignment-picker:not(:empty) {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: var(--space-1); margin-top: var(--space-2);

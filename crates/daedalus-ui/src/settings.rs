@@ -878,9 +878,12 @@ impl SettingsDialog {
             };
         }
         match self.page {
+            Page::Assignments if self.assignments.is_empty() => {
+                ["Add a command or agent preset.", ""]
+            }
             Page::Assignments => [
-                "Save commands for this workspace.",
-                "Save & launch starts the open preset unless launch checkboxes are marked.",
+                "Save & launch starts marked presets,",
+                "or the open preset if none are marked.",
             ],
             Page::PaneWidgets if self.cargo_shortcuts_available => [
                 "Shortcuts appear in Cargo workspaces.",

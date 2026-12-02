@@ -6684,6 +6684,7 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   await settings.getByText(/Runner · Spawn failed/i).waitFor();
   const retry = settings.getByRole("button", { name: "Retry failed launches", exact: true });
   assert((await retry.boundingBox()).height >= 44);
+  assert(await retry.evaluate((button) => button === document.activeElement));
   assert(await retry.evaluate((node) =>
     getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/refresh.svg")));
   await retry.click();
@@ -6707,6 +6708,40 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
     ["setup.launch_reviewed", ["runner"]],
   ]);
   assert.deepEqual(writes[1].expected.assignments, assignments);
+});
+
+test("Launch presets keep a newer selection when a partial launch finishes", async (t) => {
+  const assignments = [
+    { id: "agent", name: "Review", role: "agent", argv: ["cat"] },
+    { id: "runner", name: "Checks", role: "runner", argv: ["missing-check"] },
+  ];
+  const { page, state } = await start(t, { ...userWorkspace, setup: assignments });
+  state.launches = 1;
+  state.settings.document.assignments = assignments;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const runner = settings.getByRole("button", { name: "Checks · Runner", exact: true });
+  const review = settings.getByRole("button", { name: "Review · Agent", exact: true });
+  await runner.click();
+  const launch = settings.getByRole("button", { name: "Save and launch selected", exact: true });
+  await launch.click();
+  await poll(() => state.launches === 2);
+  await review.press("Enter");
+  assert(await review.evaluate((button) => button === document.activeElement));
+  release();
+  await settings.getByText("Shared settings saved. Some terminals failed to start.").waitFor();
+  await page.waitForFunction(() => !document.getElementById("settings").dataset.busy);
+  assert.equal(await review.getAttribute("aria-current"), "true");
+  assert(await review.evaluate((button) => button === document.activeElement));
 });
 
 test("Launch presets create editable Agent and command drafts with the same phone shortcuts", async (t) => {
@@ -6782,6 +6817,12 @@ test("Launch presets align their wide field values and actions", async (t) => {
   const addBounds = await add.boundingBox();
   assert(Math.abs(mark.y + mark.height / 2 - remove.y - remove.height / 2) <= 2);
   assert(Math.abs(remove.x + remove.width - addBounds.x - addBounds.width) <= 1);
+  const footer = settings.locator("#settings-actions");
+  assert.equal(await footer.evaluate((node) => getComputedStyle(node).columnGap), "7px");
+  const actions = await footer.getByRole("button").evaluateAll((buttons) =>
+    buttons.map((button) => button.getBoundingClientRect()));
+  assert.equal(actions.length, 3);
+  assert(actions.every(({ height, width }) => height === 36 && Math.abs(width - actions[0].width) <= 1));
 
   await page.setViewportSize({ width: 320, height: 640 });
   assert(await fields[0].evaluate((input) => {
@@ -6845,6 +6886,8 @@ test("Launch presets update the heading position and preserve focus as presets a
   await position.waitFor({ timeout: 1500 });
   const assertPosition = async (label) => assert.equal(await position.textContent(), label);
   await assertPosition("No assignments");
+  const emptyHint = settings.getByText("Add a command or agent preset.", { exact: true });
+  assert(await emptyHint.isVisible());
   const launch = settings.getByRole("button", { name: "Save and launch selected", exact: true });
   const addCommand = settings.getByRole("button", { name: "Add command", exact: true });
   const remove = settings.getByRole("button", { name: "Remove assignment", exact: true });
@@ -6853,6 +6896,10 @@ test("Launch presets update the heading position and preserve focus as presets a
   await addCommand.click();
   await assertPosition("1 of 1");
   assert(await launch.isEnabled());
+  assert(!await emptyHint.isVisible());
+  assert.equal(await launch.getAttribute("aria-describedby"), "settings-launch-hint");
+  assert.equal((await settings.locator("#settings-launch-hint").innerText()).replace(/\s+/g, " "),
+    "Save & launch starts marked presets, or the open preset if none are marked.");
   await settings.getByRole("button", { name: "Add Claude", exact: true }).click();
   await assertPosition("2 of 2");
   const claude = settings.getByRole("button", { name: "claude · Agent", exact: true });

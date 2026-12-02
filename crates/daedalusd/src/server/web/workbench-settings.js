@@ -308,6 +308,7 @@ function selectSettingsAssignment(selected) {
   const position = byId("settings-launch-position");
   const label = selected ? `${index + 1} of ${fields.length}` : "No assignments";
   if (position.textContent !== label) position.textContent = label;
+  byId("settings-launch-empty").hidden = Boolean(selected);
   byId("settings-launch-hint").hidden = !selected;
   syncSettingsLaunchControls();
 }
@@ -580,25 +581,26 @@ on("shared-settings-form", "submit", (event) => {
   const origin = document.activeElement;
   const launchSection = browserSettings.section === "launch";
   const inSection = captureSettingsSection();
+  let recoverLaunchFocus = true;
   void inDialog("settings", "settings-status", event.submitter, async () => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
-    const { document, launch } = buildSettingsDraft();
+    const { document: draft, launch } = buildSettingsDraft();
     const baseline = browserSettings.baseline;
-    const assignments = document.assignments;
+    const assignments = draft.assignments;
     let starting = [];
     if (event.submitter === byId("settings-save-launch")) {
       starting = launch.length ? launch : [browserSettings.assignmentId].filter(Boolean);
     }
     const savedAssignments = baseline.document.assignments ?? [];
-    document.assignments = savedAssignments;
+    draft.assignments = savedAssignments;
     const setupChanged = assignments.length !== savedAssignments.length || assignments.some((assignment, index) => {
       const saved = savedAssignments[index];
       return assignment.id !== saved.id || assignment.name !== saved.name || assignment.role !== saved.role ||
         JSON.stringify(assignment.argv) !== JSON.stringify(saved.argv);
     });
-    if (stringifyWorkbenchJson(document) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
-      const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document, scope: null });
+    if (stringifyWorkbenchJson(draft) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
+      const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document: draft, scope: null });
       const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
       if (!state) return;
       if (state.revision > 0) browserSettings.reviewedSetup = structuredClone(state.document.assignments);
@@ -614,7 +616,11 @@ on("shared-settings-form", "submit", (event) => {
       if (result.committed) {
         const saved = await loadSettingsState(target);
         focusSelection = launchSection && canFocusPreset(inSection, origin);
+        recoverLaunchFocus = focusSelection;
+        const keepPresetFocus = launchSection && inSection() &&
+          document.activeElement?.matches('#settings-assignment-picker button[aria-current="true"]');
         replaceSettingsDraft(saved);
+        if (keepPresetFocus) focusCurrentPreset();
         if (!starting.length) {
           showSettingsSaved(focusSelection);
           return;
@@ -627,7 +633,9 @@ on("shared-settings-form", "submit", (event) => {
     }
   }).finally(() => {
     syncSettingsLaunchControls();
-    if (!launchSection && origin === event.submitter && inSection() && document.activeElement === document.body) {
+    if (launchSection && recoverLaunchFocus) {
+      restorePresetActionFocus(inSection, origin);
+    } else if (!launchSection && origin === event.submitter && inSection() && document.activeElement === document.body) {
       origin.focus({ preventScroll: true });
     }
   });
@@ -641,6 +649,18 @@ function clearSettingsLaunch() {
 }
 function canFocusPreset(inSection, origin) {
   return inSection() && (document.activeElement === document.body || document.activeElement === origin);
+}
+
+function restorePresetActionFocus(inSection, origin) {
+  if (byId("settings").dataset.busy || !canFocusPreset(inSection, origin)) return;
+  for (const id of ["load-settings-current", "settings-retry-launch"]) {
+    const recovery = byId(id);
+    if (!recovery.hidden && !recovery.disabled) {
+      recovery.focus();
+      return;
+    }
+  }
+  origin?.focus({ preventScroll: true });
 }
 
 function focusCurrentPreset() {
@@ -689,7 +709,7 @@ on("settings-retry-launch", "click", (event) => {
     });
     await refreshWorkspace(true);
     await showSettingsLaunchResult(target, result, canFocusPreset(inSection, trigger));
-  });
+  }).finally(() => restorePresetActionFocus(inSection, trigger));
 });
 
 const widgetLevels = { info: "Status", ok: "OK", warn: "Warning", error: "Error" };

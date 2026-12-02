@@ -605,6 +605,45 @@ fn widget_output_uses_a_header_close_and_monospace_wells() {
 }
 
 #[test]
+fn compact_launch_presets_fit_guidance_and_the_launch_button() {
+    use crate::renderer::workbench_icons::WorkbenchIcon;
+
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    let empty = frame.labels(320., 480.);
+    assert!(
+        empty
+            .iter()
+            .any(|label| label == "Add a command or agent preset.")
+    );
+    frame.state.settings.activate(Control::Claude);
+    frame.labels(320., 480.);
+
+    for label in [
+        "Save & launch starts marked presets,",
+        "or the open preset if none are marked.",
+        "Save & launch",
+    ] {
+        let item = frame
+            .renderer
+            .modal_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == label)
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let run = item.buffer.layout_runs().next().unwrap();
+        assert_eq!(run.glyphs.last().unwrap().end, label.len(), "{label}");
+        if label == "Save & launch" {
+            assert!(frame.renderer.modal_glyphs.iter().any(|glyph| {
+                glyph.id == WorkbenchIcon::Launch as u16
+                    && glyph.left >= item.bounds.left as f32
+                    && glyph.left + glyph.width < item.left
+                    && glyph.top >= item.bounds.top as f32
+            }));
+        }
+    }
+}
+
+#[test]
 fn wide_launch_preset_values_use_the_same_column() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);
