@@ -112,8 +112,8 @@ jobs:
         working-directory: ${{ runner.temp }}/workbench-screenshots
         run: |
           for screenshot in \
-            desktop/{workbench-2560,footer-widgets,compact-footer-widgets,workspace-sidebar,agent-coordination,agent-board-participants,agent-board-participants-compact,add-agent,workspace-settings,workspace-preferences,pane-widgets,custom-widgets,widget-editor,widget-appearance,widget-live-preview}.png \
-            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-footer-widgets,browser-compact-footer-widgets,browser-sidebar,browser-preferences,browser-local-approval,browser-launch-presets,browser-widget-editor,browser-custom-widgets,browser-widget-actions-refreshed,browser-agent-board-participants,browser-agent-board-activity-retry,browser-agent-participant-blocker,browser-agent-participant-actions-phone,browser-widget-live-preview}.png; do
+            desktop/{workbench-2560,footer-widgets,compact-footer-widgets,workspace-sidebar,agent-coordination,agent-board-participants,agent-board-participants-compact,add-agent,workspace-settings,workspace-preferences,pane-widgets,custom-widgets,widget-editor,widget-appearance,widget-live-preview,widget-standalone-preview}.png \
+            browser/{daedalus-workbench-wide,daedalus-workbench-narrow,browser-footer-widgets,browser-compact-footer-widgets,browser-sidebar,browser-preferences,browser-local-approval,browser-launch-presets,browser-widget-editor,browser-custom-widgets,browser-widget-actions-refreshed,browser-agent-board-participants,browser-agent-board-activity-retry,browser-agent-participant-blocker,browser-agent-participant-actions-phone,browser-widget-live-preview,browser-standalone-widget-preview}.png; do
             format=$(identify -regard-warnings -format '%m' "$screenshot")
             if [[ "$format" != PNG ]]; then
               echo "Expected a PNG capture at $screenshot." >&2

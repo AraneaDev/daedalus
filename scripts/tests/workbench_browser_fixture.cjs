@@ -4059,16 +4059,23 @@ test("custom widget strip and preview honor appearance and keep configured actio
     { id: "validate", name: "Validate config", definition: definition({ icon: "↻", style: "button", primary_action: "run", appearance: { accent: "#70C9E3", status: "text" } }, "Validate config") },
     { id: "logs", name: "Open logs", definition: definition({ style: "button", primary_action: "run", appearance: { width: 174, status: "light_and_text" } }, "Open logs") },
   ].map((widget) => ({ ...widget, pinned: true }));
+  const latePreview = Promise.withResolvers();
   const { page, calls } = await start(t, userWorkspace, async (page, state) => {
     state.settings.document.widgets = widgets;
     await page.emulateMedia({ colorScheme: "dark" });
     await page.route("**/api/v2/actions/widget.results", (route) => route.fulfill({ json: {
       cursor: fixture.cursor, result: rpc("WidgetResults", results),
     } }));
-    await page.route("**/api/v2/actions/widget.preview", (route) => route.fulfill({ json: {
-      cursor: fixture.cursor,
-      result: rpc("WidgetResult", results[route.request().postDataJSON().request.name === "Release checklist" ? 2 : 0].result),
-    } }));
+    await page.route("**/api/v2/actions/widget.preview", async (route) => {
+      const name = route.request().postDataJSON().request.name;
+      if (name === "Check stale preview") await latePreview.promise;
+      const id = { "Release checklist": "release", "Health API": "service" }[name] ?? "checks";
+      const { result } = results.find((report) => report.id === id);
+      return route.fulfill({ json: {
+        cursor: fixture.cursor,
+        result: rpc("WidgetResult", id === "service" ? { ...result, level: "ok" } : result),
+      } });
+    });
   });
   await page.setViewportSize({ width: 1920, height: 800 });
   const strip = page.getByRole("region", { name: "Pinned widgets" });
@@ -4188,6 +4195,30 @@ test("custom widget strip and preview honor appearance and keep configured actio
   assert(await pendingPreview.getByText("—", { exact: true }).isVisible());
   assert.equal(await pendingPreview.locator("progress").getAttribute("aria-hidden"), "true");
   if (capture) await preview.screenshot({ path: join(capture, "browser-widget-live-preview.png") });
+  await editor.getByRole("button", { name: "Back to Settings" }).click();
+  await settings.getByRole("group", { name: "Choose widget" })
+    .getByRole("button", { name: "Health API", exact: true }).click();
+  await settings.getByRole("article").filter({ has: page.getByRole("heading", { name: "Health API", exact: true }) })
+    .getByRole("button", { name: "Edit widget" }).click();
+  const previewButton = editor.getByRole("button", { name: "Preview widget" });
+  await previewButton.click();
+  await preview.getByRole("button", { name: "Health API" }).waitFor();
+  assert(await preview.getByRole("button", { name: "Health API" }).isDisabled());
+  assert(await preview.locator(".widget-indicator").isVisible());
+  if (capture) await preview.screenshot({ path: join(capture, "browser-standalone-widget-preview.png") });
+  const name = editor.getByRole("textbox", { name: "Widget name" });
+  await name.fill("Check stale preview");
+  assert.equal(await preview.count(), 0);
+  try {
+    const request = page.waitForRequest((request) => request.url().endsWith("/api/v2/actions/widget.preview"));
+    await previewButton.click();
+    await request;
+    await name.fill("Current draft");
+  } finally {
+    latePreview.resolve();
+  }
+  await page.waitForFunction(() => !document.getElementById("preview-widget-editor").disabled);
+  assert.equal(await preview.count(), 0);
 });
 
 test("pinned widget chips give their action labels room before status text", async (t) => {

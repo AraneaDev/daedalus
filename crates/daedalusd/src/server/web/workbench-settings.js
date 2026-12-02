@@ -1055,7 +1055,7 @@ async function openWidgetEditor(kind, item, definition = item?.definition, isCur
   showWidgetEditorPage("definition");
   byId("widget-editor-reload").hidden = true;
   byId("widget-editor-status").textContent = item?.template && kind === "widget" ? "Saving this definition will customize the widget." : "";
-  byId("widget-preview-result").replaceChildren();
+  clearWidgetPreview();
   if (byId("settings").open) swapDialog("settings", "widget-editor");
   else showDialog("widget-editor");
   if (kind === "widget") void loadWidgetTemplateChoices(editorState);
@@ -1109,7 +1109,7 @@ on("load-widget-template", "click", () => {
     }, template.definition);
     editor.appliedTemplate = { template, definition: stringifyWorkbenchJson(editorDefinition()) };
   }
-  byId("widget-preview-result").replaceChildren();
+  clearWidgetPreview();
   byId("widget-editor-status").textContent = template ? "Template loaded. Review the draft before saving." : "Template link removed.";
   syncLoadWidgetTemplate();
   if (!template) widgetTemplateSelect.focus({ preventScroll: true });
@@ -1406,6 +1406,7 @@ function updateElementOrder() {
   byId("widget-element-navigation").hidden = rows.length < 2;
   syncWidgetElementNavigation();
   renderSelectedWidgetElement();
+  clearChangedWidgetPreview();
 }
 function renderSelectedWidgetElement() {
   const rows = [...widgetElements.children];
@@ -1581,7 +1582,7 @@ on("apply-widget-definition", "click", () => {
     populateWidgetDefinition(readFullWidgetDefinition());
     editorState.definitionVersion++;
     closeFullWidgetDefinition();
-    byId("widget-preview-result").replaceChildren();
+    clearWidgetPreview();
     status.textContent = "Definition applied to the draft.";
   } catch (error) {
     widgetDefinitionJson.setAttribute("aria-invalid", "true");
@@ -1631,6 +1632,16 @@ on("save-template-from-widget", "click", (event) => {
   }, "Saving template…");
 });
 
+function clearWidgetPreview() {
+  byId("widget-preview-result").replaceChildren();
+  if (editorState) editorState.previewDraft = null;
+}
+function clearChangedWidgetPreview() {
+  if (editorState?.previewDraft != null && editorDraft() !== editorState.previewDraft) clearWidgetPreview();
+}
+on("widget-form", "input", clearChangedWidgetPreview);
+on("widget-form", "change", clearChangedWidgetPreview);
+
 on("preview-widget-editor", "click", (event) => {
   if (!byId("widget-form").reportValidity()) return;
   void inDialog("widget-editor", "widget-editor-status", event.currentTarget, async () => {
@@ -1639,10 +1650,16 @@ on("preview-widget-editor", "click", (event) => {
     const definition = editorDefinition();
     const editor = editorState;
     const version = editor.definitionVersion;
-    const isCurrent = () => editorState === editor && editor.definitionVersion === version && byId("widget-editor").open;
+    const generation = workspaceGeneration;
+    const draft = editorDraft();
+    const isCurrent = () => editorState === editor && editor.definitionVersion === version &&
+      editor.workspace === workspaceId && workspaceGeneration === generation && byId("widget-editor").open &&
+      editorDraft() === draft;
+    clearWidgetPreview();
     const result = await actionRpc("widget.preview", { workspace_id: editor.workspace, name, definition }, "WidgetResult")
       .catch((error) => { if (isCurrent()) throw error; });
     if (isCurrent()) {
+      editor.previewDraft = draft;
       byId("widget-preview-result").replaceChildren(widgetSurfaces.renderWidgetStripItem(name, definition, result));
     }
   });

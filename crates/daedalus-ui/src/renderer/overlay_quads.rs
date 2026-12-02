@@ -279,10 +279,10 @@ impl OverlayQuads<'_> {
         if let Some(preview) = &layout.live_widget_preview
             && let Some((name, definition, result)) = state.settings.custom.tested_widget_sample()
         {
-            super::footer_widget::FooterWidget::appearance_sample(
+            super::footer_widget::FooterWidget::from_definition(
                 name,
-                &definition.display,
-                result,
+                Some(definition),
+                Some(result),
             )
             .paint_rows(quads, preview.bounds, &preview.rows, theme, unit);
         }

@@ -1861,7 +1861,10 @@ fn changing_the_edited_widget_does_not_rebase_its_draft() {
 
 #[test]
 fn duplicate_widget_test_keeps_the_in_flight_preview() {
-    use daedalus_proto::{StatusLevel, workbench::WidgetResult};
+    use daedalus_proto::{
+        StatusLevel,
+        workbench::{NamedAction, WidgetAction, WidgetResult, WidgetStyle},
+    };
 
     let ws = workspace("Preview admission");
     let id = ws.id;
@@ -1876,6 +1879,14 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
     apply_control(&mut w, Control::CustomWidgetsPage);
     apply_control(&mut w, Control::CustomNew);
     w.app.state.settings.set_value(Control::CustomName, "Draft");
+    let draft = w.app.state.settings.custom.draft.as_mut().unwrap();
+    draft.definition.display.style = WidgetStyle::Button;
+    draft.definition.display.primary_action = Some("check".into());
+    draft.definition.actions.push(NamedAction {
+        id: "check".into(),
+        label: "Run checks".into(),
+        action: WidgetAction::Diff,
+    });
     apply_control(&mut w, Control::CustomPreview);
     let UiCommand::Workbench { operation, .. } = w.command() else {
         panic!("preview");
@@ -1904,6 +1915,14 @@ fn duplicate_widget_test_keeps_the_in_flight_preview() {
             .map(|result| result.label.as_str()),
         Some("Ready")
     );
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree(&w.app.state, 1000., 720., 1., &mut controls);
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == accesskit::Role::Button
+            && node.label() == Some("Draft · Run checks · OK · Ready")
+            && node.is_disabled()
+            && !node.supports_action(accesskit::Action::Click)
+    }));
 }
 
 #[test]

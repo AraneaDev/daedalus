@@ -224,8 +224,8 @@ primary_action = "open"
 [widgets.definition.display.appearance]
 accent = "#67D0AC"
 surface = "automatic"
-status = "light_and_text"
-width = 242
+status = "light"
+width = 164
 [[widgets.definition.sources]]
 id = "http"
 kind = "port"
@@ -455,6 +455,12 @@ settings_control "Edit Release checklist" activate
 settings_control "Preview widget" activate
 settings_control "Preview result"
 capture_settings widget-live-preview 852
+settings_control "Back to Settings" activate
+settings_control "Health API" activate
+settings_control "Edit Health API" activate
+settings_control "Preview widget" activate
+settings_control "Preview result"
+capture_settings widget-standalone-preview 852
 
 install -m644 "$scratch/"*.png "$out/"
 printf 'Captured the workbench and feature screenshots in %s\n' "$out"

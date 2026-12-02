@@ -126,7 +126,12 @@ pub(super) fn fields(
             let group_id = id(settings, index as u64);
             let mut group = named(Role::Group, "Widget preview");
             group.set_bounds(bounds(preview.bounds));
-            for cell in preview.rows.iter().flat_map(|row| &row.cells) {
+            for cell in preview
+                .rows
+                .iter()
+                .flat_map(|row| &row.cells)
+                .chain(&preview.standalone)
+            {
                 let mut node =
                     super::terminals::widget_cell_node(cell.bounds, &cell.text, cell.kind);
                 if node.role() == Role::Button {

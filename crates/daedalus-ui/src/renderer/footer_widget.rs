@@ -5,8 +5,8 @@ use crate::layout::footer::{
 };
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{
-    NamedAction, WidgetDisplay, WidgetElement, WidgetResult, WidgetStatusPresentation, WidgetStyle,
-    WidgetSurface,
+    NamedAction, WidgetDefinition, WidgetDisplay, WidgetElement, WidgetResult,
+    WidgetStatusPresentation, WidgetStyle, WidgetSurface,
 };
 
 pub(super) struct FooterWidget<'a> {
@@ -21,18 +21,27 @@ impl<'a> FooterWidget<'a> {
         let document = &state.workbench.as_ref()?.1.document;
         let widget = document.widgets.get(index?)?;
         let definition = document.widget_definition(widget);
-        Some(Self {
-            name: &widget.name,
+        let result = state
+            .widget_results
+            .iter()
+            .find(|report| report.id == widget.id)
+            .map(|report| &report.result);
+        Some(Self::from_definition(&widget.name, definition, result))
+    }
+
+    pub(super) fn from_definition(
+        name: &'a str,
+        definition: Option<&'a WidgetDefinition>,
+        result: Option<&'a WidgetResult>,
+    ) -> Self {
+        Self {
+            name,
             display: definition.map(|definition| &definition.display),
             action: definition
                 .filter(|definition| definition.display.elements.is_empty())
-                .and_then(|definition| definition.primary_action()),
-            result: state
-                .widget_results
-                .iter()
-                .find(|report| report.id == widget.id)
-                .map(|report| &report.result),
-        })
+                .and_then(WidgetDefinition::primary_action),
+            result,
+        }
     }
 
     pub(super) fn appearance_sample(

@@ -70,6 +70,7 @@ pub struct WidgetFooterRow {
 pub struct WidgetFooterPreview {
     pub bounds: Rect,
     pub rows: Vec<WidgetFooterRow>,
+    pub standalone: Option<WidgetFooterCell>,
 }
 
 impl WidgetFooterPreview {
@@ -80,8 +81,43 @@ impl WidgetFooterPreview {
         available_width: f32,
         scale: f32,
     ) -> Option<Self> {
-        if definition.display.elements.is_empty() || available_width <= 0. {
+        if available_width <= 0. {
             return None;
+        }
+        if definition.display.elements.is_empty() {
+            let width = definition
+                .display
+                .appearance
+                .width
+                .map_or(WIDGET_BUTTON_MAX_LOGICAL_WIDTH, f32::from)
+                * scale;
+            let bounds = Rect::new(0., 0., width.min(available_width), 24. * scale);
+            let action = definition.primary_action();
+            let title = action.filter(|action| action.label != name).map_or_else(
+                || name.to_owned(),
+                |action| format!("{name} · {}", action.label),
+            );
+            let text = if definition.display.appearance.status == WidgetStatusPresentation::Light
+                || result.level != StatusLevel::Info
+                || result.label != name
+                || !result.details.is_empty()
+            {
+                format!("{title} · {}", result.status_text())
+            } else {
+                title
+            };
+            return Some(Self {
+                bounds,
+                rows: Vec::new(),
+                standalone: Some(WidgetFooterCell {
+                    bounds,
+                    text,
+                    icon: None,
+                    value_start: None,
+                    kind: action
+                        .map_or(WidgetFooterCellKind::Text, |_| WidgetFooterCellKind::Button),
+                }),
+            });
         }
         let mut definition = definition.clone();
         let elements = &mut definition.display.elements;
@@ -154,12 +190,16 @@ impl WidgetFooterPreview {
         Some(Self {
             bounds: Rect::new(0., 0., width, rows.len() as f32 * row_height),
             rows,
+            standalone: None,
         })
     }
 
     pub(crate) fn place(&mut self, x: f32, y: f32) {
         self.bounds.x = x;
         self.bounds.y = y;
+        if let Some(cell) = &mut self.standalone {
+            cell.bounds = self.bounds;
+        }
         for row in &mut self.rows {
             for cell in &mut row.cells {
                 cell.bounds.x += x;

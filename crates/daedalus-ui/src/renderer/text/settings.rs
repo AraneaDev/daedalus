@@ -875,6 +875,18 @@ impl TextRenderer {
             self.modal_items.extend(items.into_iter().flatten());
         }
         if let Some(preview) = &layout.live_widget_preview {
+            if preview.standalone.is_some()
+                && let Some((name, definition, result)) = dialog.custom.tested_widget_sample()
+            {
+                let widget = crate::renderer::footer_widget::FooterWidget::from_definition(
+                    name,
+                    Some(definition),
+                    Some(result),
+                );
+                let items =
+                    self.standalone_widget_text(Some(&widget), preview.bounds, theme, scale);
+                self.modal_items.extend(items.into_iter().flatten());
+            }
             for row in &preview.rows {
                 let items = self.widget_row_text(row, theme, scale);
                 self.modal_items.extend(items);
