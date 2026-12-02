@@ -251,7 +251,8 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         .iter()
         .find(|(_, node)| node.label() == Some("Goal"))
         .unwrap();
-    assert_eq!(goal.role(), Role::TextInput);
+    assert_eq!(goal.role(), Role::MultilineTextInput);
+    assert!(goal.is_required());
     assert!(goal.supports_action(AccessAction::SetValue));
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let field = layout
@@ -386,7 +387,6 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         )
         .is_none()
     );
-    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let layout = w.app.layout_for(metrics);
     let tree = accessibility::workbench_tree_with_layout(
         &w.app.state,
@@ -397,25 +397,36 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
         None,
         Some(&layout),
     );
-    let node = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some("Goal"))
-        .unwrap()
-        .0;
+    let field_node = |label| {
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.role(), Role::MultilineTextInput);
+        assert!(node.is_required());
+        *id
+    };
     let request = ActionRequest {
         action: AccessAction::SetValue,
-        data: Some(ActionData::Value("Run checks".into())),
+        data: Some(ActionData::Value("Run checks\r\nCollect logs".into())),
         target_tree: TreeId::ROOT,
-        target_node: node,
+        target_node: field_node("Goal"),
     };
     let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
     w.app.activate_agent_board(action);
-    w.app.activate_agent_board(Action::SetField(
-        Field::DoneWhen,
-        session,
-        "Checks pass".into(),
-    ));
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("Checks pass".into())),
+        target_tree: TreeId::ROOT,
+        target_node: field_node("Done when"),
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request).unwrap();
+    w.app.activate_agent_board(action);
+    w.app.modifiers = winit::keyboard::ModifiersState::SHIFT;
+    press(&mut w, NamedKey::Enter);
+    w.app.modifiers = winit::keyboard::ModifiersState::empty();
+    assert!(w.app.agent_board_text("Logs are saved"));
     let &(artifact_node, ref artifacts) = tree
         .nodes
         .iter()
@@ -446,7 +457,7 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
     );
     press(&mut w, NamedKey::Enter);
     assert!(
-        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, artifacts }, .. } if from == "lead" && to == "builder" && goal == "Run checks" && done_when == "Checks pass" && artifacts == ["reports/a,b.txt", "notes.md", "logs/test.txt"])
+        matches!(w.command(), UiCommand::AgentBoard { request: Request::Dispatch { from, to, goal, done_when, artifacts }, .. } if from == "lead" && to == "builder" && goal == "Run checks\nCollect logs" && done_when == "Checks pass\nLogs are saved" && artifacts == ["reports/a,b.txt", "notes.md", "logs/test.txt"])
     );
     assert_eq!(
         w.app.state.agent_board.snapshot.as_ref().unwrap().mode,

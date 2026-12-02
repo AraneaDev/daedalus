@@ -120,8 +120,8 @@ impl TextRenderer {
                     .as_ref()
                     .filter(|editor| editor.session == session)
                 {
-                    if field == Field::Artifacts {
-                        self.board_artifact_text(spec, editor, theme);
+                    if field.is_multiline() {
+                        self.board_multiline_field(spec, field, editor, theme);
                     } else {
                         self.board_field_text(spec, field.label(), editor.value(field), 0., theme);
                     }
@@ -176,22 +176,40 @@ impl TextRenderer {
         }
     }
 
-    fn board_artifact_text(&mut self, spec: ChromeLineSpec<'_>, editor: &Editor, theme: &Theme) {
-        let value = editor.value(Field::Artifacts);
+    fn board_multiline_field(
+        &mut self,
+        spec: ChromeLineSpec<'_>,
+        field: Field,
+        editor: &Editor,
+        theme: &Theme,
+    ) {
+        let value = editor.value(field);
+        let caption = if field == Field::Artifacts {
+            "Artifact references"
+        } else {
+            field.label()
+        };
         if !value.contains('\n') {
-            self.board_field_text(spec, "Artifact references", value, 0., theme);
+            self.board_field_text(spec, caption, value, 0., theme);
             return;
         }
         let lines: Vec<_> = value.split('\n').collect();
         let count = lines.len();
-        let end = count.saturating_sub(editor.artifact_lines_from_end).max(1);
+        let end = count
+            .saturating_sub(editor.preview_lines_from_end(field))
+            .max(1);
         let scale = self.scale_factor;
         let line_height = 14. * scale;
         let visible = ((spec.bounds.height / line_height).floor() as usize).clamp(1, 2);
         let caption = if count > visible {
-            format!("Artifacts · {end}/{count}")
+            let short_label = if field == Field::Artifacts {
+                "Artifacts"
+            } else {
+                caption
+            };
+            format!("{short_label} · {end}/{count}")
         } else {
-            "Artifact references".into()
+            caption.into()
         };
         let spec = self.board_field_value_spec(spec, &caption, 0., theme);
         let shown = &lines[end.saturating_sub(visible)..end];
@@ -199,7 +217,7 @@ impl TextRenderer {
             spec.bounds.y + ((spec.bounds.height - shown.len() as f32 * line_height) / 2.).max(0.);
         for (index, line) in shown.iter().enumerate() {
             self.push_chrome_line(ChromeLineSpec {
-                text: line,
+                text: line.trim_end_matches('\r'),
                 top: top + index as f32 * line_height,
                 font_size_logical: 12.,
                 line_height_logical: 14.,
@@ -274,7 +292,11 @@ mod tests {
         let theme = Theme::dark();
         let mut state = AppState::new();
         let mut draft = Editor::new(EditorKind::Dispatch, &Board::default());
-        draft.set_value(Field::Goal, "Verify workspace checks".into());
+        draft.set_value(
+            Field::Goal,
+            "Verify workspace checks\nCollect logs\nPost the report".into(),
+        );
+        draft.scroll_lines(Field::Goal, true);
         draft.set_value(Field::DoneWhen, "The release checks pass".into());
         draft.set_value(Field::Artifacts, "report.txt\nnotes.md".into());
         let session = draft.session;
@@ -329,6 +351,8 @@ mod tests {
             let done = text("The release checks pass");
             assert_eq!(recipient.left, goal.left);
             assert_eq!(recipient.left, done.left);
+            assert_eq!(goal.left, text("Collect logs").left);
+            assert!(goal.top < text("Collect logs").top);
             assert_eq!(recipient.left, text("report.txt").left);
             assert_eq!(recipient.left, text("notes.md").left);
             assert_eq!(
@@ -336,7 +360,7 @@ mod tests {
                 theme.text_muted.to_glyphon_color()
             );
             assert_eq!(
-                text("Goal").default_color,
+                text("Goal · 2/3").default_color,
                 theme.text_muted.to_glyphon_color()
             );
             assert_eq!(goal.default_color, theme.text_primary.to_glyphon_color());

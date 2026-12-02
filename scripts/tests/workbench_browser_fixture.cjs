@@ -5216,6 +5216,17 @@ test("Agent Board makes approval explicit and lets the selected participant clai
         node.getBoundingClientRect().height >= 44;
     }), "the compact Recipient select has visible keyboard focus and a 44px target");
     await recipient.selectOption("worker");
+    for (const label of ["Goal", "Done when"]) {
+      const field = dispatch.getByLabel(label, { exact: true });
+      assert(await field.evaluate((node) =>
+        node instanceof HTMLTextAreaElement && node.rows === 2 &&
+        node.required && getComputedStyle(node).resize === "vertical"));
+      await field.fill("First line");
+      await field.press("End");
+      await field.press("Enter");
+      await field.press("X");
+      assert.equal(await field.inputValue(), "First line\nX");
+    }
     await dispatch.getByLabel("Goal").fill(goal);
     await dispatch.getByLabel("Done when").fill("Output is green");
     await dispatch.getByLabel(/Artifact references/).fill("test-report.txt");

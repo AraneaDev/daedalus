@@ -53,7 +53,7 @@ pub(super) fn append(
     if let Some(board) = &layout.agent_board {
         let mut node = named(Role::Group, "Agent Board");
         node.set_bounds(bounds(board.bounds));
-        let mut next_artifact_run = 1u64 << 63;
+        let mut next_editor_run = 1u64 << 63;
         for (index, item) in board.items.iter().enumerate() {
             let id = item_id(workspace, board.editor_session, index, item);
             if let Some(Action::Field(field, session)) = &item.action
@@ -65,14 +65,21 @@ pub(super) fn append(
             {
                 let value = editor.value(*field);
                 let end = value.len()..value.len();
-                let mut child = if *field == agent_board::Field::Artifacts {
-                    editable_multiline_field(
+                let mut child = if field.is_multiline() {
+                    let mut field_node = editable_multiline_field(
                         field.label(),
                         value,
                         end,
-                        &mut next_artifact_run,
+                        &mut next_editor_run,
                         nodes,
-                    )
+                    );
+                    if *field != agent_board::Field::Artifacts {
+                        field_node.set_required();
+                    }
+                    field_node.set_description(
+                        "Shift+Enter adds a line. Page Up and Page Down show more lines.",
+                    );
+                    field_node
                 } else {
                     let run = NodeId(id.0 ^ 0x0100_0000_0000_0000);
                     editable_field(field.label(), value, run, end, nodes)

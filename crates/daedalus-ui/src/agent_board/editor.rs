@@ -104,11 +104,24 @@ impl Field {
         }
     }
 
+    pub fn is_multiline(self) -> bool {
+        matches!(
+            self,
+            Self::Goal
+                | Self::DoneWhen
+                | Self::Artifacts
+                | Self::Message
+                | Self::Result
+                | Self::Note
+                | Self::Reason
+        )
+    }
+
     pub fn filter_input(self, raw: &str) -> Option<String> {
-        if self != Self::Artifacts {
+        if !self.is_multiline() {
             return crate::input::filter_modal_text(raw, true);
         }
-        let text: String = normalize_artifact_lines(raw)
+        let text: String = normalize_line_endings(raw)
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
             .collect();
@@ -148,7 +161,7 @@ pub struct Editor {
     pub context: Option<String>,
     pub recipient_picker_open: bool,
     original_artifacts: Option<Vec<String>>,
-    pub artifact_lines_from_end: usize,
+    preview_lines_from_end: [usize; 10],
     select_all: bool,
     pub error: Option<String>,
 }
@@ -197,7 +210,7 @@ impl Editor {
             context: None,
             recipient_picker_open: false,
             original_artifacts: None,
-            artifact_lines_from_end: 0,
+            preview_lines_from_end: [0; 10],
             select_all: true,
             error: None,
         }
@@ -233,7 +246,7 @@ impl Editor {
             editor.set_value(Field::DoneWhen, task.done_when.clone());
             editor.set_value(
                 Field::Artifacts,
-                normalize_artifact_lines(&task.artifacts.join("\n")),
+                normalize_line_endings(&task.artifacts.join("\n")),
             );
             editor.original_artifacts = Some(task.artifacts.clone());
         }
@@ -278,9 +291,7 @@ impl Editor {
 
     pub fn set_value(&mut self, field: Field, text: String) {
         if self.fields().contains(&field) {
-            if field == Field::Artifacts {
-                self.artifact_lines_from_end = 0;
-            }
+            self.preview_lines_from_end[field.slot()] = 0;
             self.values[field.slot()] = text;
             self.error = None;
             self.select_all = false;
@@ -289,9 +300,7 @@ impl Editor {
 
     pub fn append(&mut self, field: Field, text: &str) {
         if self.fields().contains(&field) {
-            if field == Field::Artifacts {
-                self.artifact_lines_from_end = 0;
-            }
+            self.preview_lines_from_end[field.slot()] = 0;
             if self.select_all {
                 self.values[field.slot()].clear();
             }
@@ -303,9 +312,7 @@ impl Editor {
 
     pub fn backspace(&mut self, field: Field) {
         if self.fields().contains(&field) {
-            if field == Field::Artifacts {
-                self.artifact_lines_from_end = 0;
-            }
+            self.preview_lines_from_end[field.slot()] = 0;
             let value = &mut self.values[field.slot()];
             if self.select_all {
                 value.clear();
@@ -317,11 +324,15 @@ impl Editor {
         }
     }
 
-    pub fn scroll_artifact_lines(&mut self, older: bool) {
-        let line_count = self.value(Field::Artifacts).split('\n').count();
-        let delta = if older { 1 } else { -1 };
-        self.artifact_lines_from_end = self
-            .artifact_lines_from_end
+    pub fn preview_lines_from_end(&self, field: Field) -> usize {
+        self.preview_lines_from_end[field.slot()]
+    }
+
+    pub fn scroll_lines(&mut self, field: Field, earlier: bool) {
+        let line_count = self.value(field).split('\n').count();
+        let delta = if earlier { 1 } else { -1 };
+        let offset = &mut self.preview_lines_from_end[field.slot()];
+        *offset = offset
             .saturating_add_signed(delta)
             .min(line_count.saturating_sub(1));
     }
@@ -329,7 +340,7 @@ impl Editor {
     fn artifact_references(&self) -> Vec<String> {
         let text = self.value(Field::Artifacts);
         if let Some(original) = &self.original_artifacts
-            && text == normalize_artifact_lines(&original.join("\n"))
+            && text == normalize_line_endings(&original.join("\n"))
         {
             return original.clone();
         }
@@ -433,7 +444,7 @@ impl Editor {
     }
 }
 
-fn normalize_artifact_lines(value: &str) -> String {
+fn normalize_line_endings(value: &str) -> String {
     value.replace("\r\n", "\n").replace('\r', "\n")
 }
 

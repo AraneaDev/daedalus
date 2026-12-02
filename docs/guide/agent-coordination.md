@@ -35,10 +35,12 @@ Use **Recipient** in the task draft to choose an online participant. On desktop,
 **Down** on the picker to open it, use the arrow keys to choose a participant, and press
 **Enter** to confirm. The expanded picker also has a **To** field for typing a name.
 
-Add artifact references one per line. On desktop, **Shift+Enter** adds a line, and **Page Up**
-and **Page Down** review references in the compact field. Desktop still accepts a single-line
-comma-separated list. Add a line break to keep a comma inside a single reference. **Enter**
-submits the desktop draft.
+On desktop, **Shift+Enter** adds a line in a goal, completion condition, artifact list,
+message, result, revision note, or cancellation reason. **Page Up** and **Page Down** show
+more lines in the focused field. **Enter** submits the draft.
+
+Add artifact references one per line. Desktop also accepts a single-line comma-separated
+list. Add a line break to keep a comma inside a single reference.
 
 Give the coding agent its participant name and workspace ID so it can claim work from its
 pane. `next` polls an empty inbox for the given number of seconds and returns a task with its ID,

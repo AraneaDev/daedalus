@@ -760,8 +760,8 @@ function closeBoardOperation(view, focus = true) {
 function updateBoardOperationOptions(view) {
   view.operation?.refreshOptions?.();
 }
-function requiredText(parent, id, label, maximum, value = "") {
-  const input = labeledArea(parent, id, label, value, 3);
+function requiredText(parent, id, label, maximum, value = "", rows = 3) {
+  const input = labeledArea(parent, id, label, value, rows);
   input.required = true;
   input.maxLength = maximum;
   return input;
@@ -810,8 +810,8 @@ function openDispatch(view, brief = null, context = "") {
       fields.append(element("h3", "Previous result"), result);
     }
     requiredSelect(fields, "dispatch-recipient", "Recipient", [["", "Choose an online recipient"]], "");
-    requiredText(fields, "dispatch-goal", "Goal", 4096, brief?.goal);
-    requiredText(fields, "dispatch-done", "Done when", 2048, brief?.done_when);
+    requiredText(fields, "dispatch-goal", "Goal", 4096, brief?.goal, 2);
+    requiredText(fields, "dispatch-done", "Done when", 2048, brief?.done_when, 2);
     const artifactField = labeledArea(
       fields, "dispatch-artifacts", "Artifact references, one per line", originalArtifacts.join("\n"), 2,
     );

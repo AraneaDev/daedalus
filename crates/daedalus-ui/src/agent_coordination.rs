@@ -783,7 +783,7 @@ impl DaedalusApp {
                 Key::Named(NamedKey::Backspace) if !primary => editor.backspace(field),
                 Key::Named(NamedKey::Enter) if repeat => {}
                 Key::Named(NamedKey::Enter)
-                    if field == Field::Artifacts
+                    if field.is_multiline()
                         && self.modifiers.shift_key()
                         && !primary
                         && !self.modifiers.alt_key() =>
@@ -792,9 +792,9 @@ impl DaedalusApp {
                 }
                 Key::Named(NamedKey::Enter) => self.activate_agent_board(Action::Submit),
                 Key::Named(direction @ (NamedKey::PageUp | NamedKey::PageDown))
-                    if field == Field::Artifacts =>
+                    if field.is_multiline() =>
                 {
-                    editor.scroll_artifact_lines(*direction == NamedKey::PageUp);
+                    editor.scroll_lines(field, *direction == NamedKey::PageUp);
                 }
                 Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                     self.move_agent_board_focus(
