@@ -35,6 +35,7 @@ pub(super) struct PointerState {
     divider_drag: Option<DividerDrag>,
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     settings_scroll_drag: Option<(u64, f32)>,
+    sidebar_scroll_drag: Option<(Option<WorkspaceId>, f32)>,
     drag_anchor: Option<(SelectionSurface, CellPos)>,
     last_click: Option<(Instant, SelectionSurface, u16, u16)>,
     terminal_press: Option<TerminalPress>,
@@ -81,6 +82,7 @@ impl PointerState {
         self.divider_drag = None;
         self.drag_anchor = None;
         self.settings_scroll_drag = None;
+        self.sidebar_scroll_drag = None;
     }
 
     pub(super) fn cancel_gestures(&mut self) {
@@ -234,7 +236,9 @@ impl DaedalusApp {
         } = metrics;
         let (x, y) = self.pointer.position;
         let layout = self.layout_for(metrics);
-        if self.handle_viewport_controls(&layout, scale_factor) {
+        if self.drag_sidebar_scrollbar(&layout, scale_factor, None)
+            || self.handle_viewport_controls(&layout, scale_factor)
+        {
             return;
         }
         let target = hit_test(
@@ -645,6 +649,18 @@ impl DaedalusApp {
             return;
         }
         self.pointer.board_scroll_drag = None;
+        if let Some((workspace, grab)) = self.pointer.sidebar_scroll_drag
+            && workspace == self.state.active_workspace_id
+            && let Some(metrics) = metrics
+            && self.drag_sidebar_scrollbar(
+                &self.layout_for(metrics),
+                metrics.scale_factor,
+                Some(grab),
+            )
+        {
+            return;
+        }
+        self.pointer.sidebar_scroll_drag = None;
         self.update_diagnostic_action_hover(metrics);
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_divider(x, y) {
@@ -664,6 +680,48 @@ impl DaedalusApp {
         {
             self.drag_selection(metrics);
         }
+    }
+
+    fn drag_sidebar_scrollbar(
+        &mut self,
+        layout: &WorkspaceLayout,
+        scale: f32,
+        grab: Option<f32>,
+    ) -> bool {
+        if self
+            .state
+            .active_overlay()
+            .is_some_and(|overlay| overlay != ActiveOverlay::Search)
+        {
+            return false;
+        }
+        let Some(list) = layout.sidebar_content.as_ref() else {
+            return false;
+        };
+        let Some((track, thumb)) = list.scrollbar else {
+            return false;
+        };
+        let (x, y) = self.pointer.position;
+        if grab.is_none() && !list.scrollbar_hit(x, y, scale) {
+            return false;
+        }
+        let grab = grab.unwrap_or_else(|| {
+            if y >= thumb.y && y < thumb.bottom() {
+                y - thumb.y
+            } else {
+                thumb.height / 2.
+            }
+        });
+        self.pointer.sidebar_scroll_drag = Some((self.state.active_workspace_id, grab));
+        let travel = track.height - thumb.height;
+        if travel > 0. {
+            let first = list.scroll_index((y - track.y - grab) / travel);
+            if first != list.visible.start {
+                self.state.sidebar_first = first;
+                self.request_redraw();
+            }
+        }
+        true
     }
 
     fn drag_settings_scrollbar(

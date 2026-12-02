@@ -73,6 +73,26 @@ impl Rect {
     }
 }
 
+pub(crate) const SCROLLBAR_GUTTER: f32 = 10.;
+
+pub(crate) fn vertical_scrollbar(
+    viewport: Rect,
+    scale: f32,
+    content_height: f32,
+    fraction: f32,
+) -> (Rect, Rect) {
+    let track = Rect::new(
+        viewport.right() - 5. * scale,
+        viewport.y,
+        3. * scale,
+        viewport.height,
+    );
+    let height = (track.height * viewport.height / content_height)
+        .clamp((18. * scale).min(track.height), track.height);
+    let y = track.y + (track.height - height) * fraction;
+    (track, Rect::new(track.x, y, track.width, height))
+}
+
 /// Physical-pixel layout metrics derived from a window's HiDPI `scale_factor`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutMetrics {

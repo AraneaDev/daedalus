@@ -1732,17 +1732,12 @@ fn board_scrollbar(
     max_first: usize,
 ) -> Option<(Rect, Rect)> {
     (max_first > 0).then(|| {
-        let track = Rect::new(
-            viewport.right() - 5. * scale,
-            viewport.y,
-            3. * scale,
-            viewport.height,
-        );
-        let total = *offsets.last().unwrap();
-        let height = (track.height * viewport.height / total)
-            .clamp((18. * scale).min(track.height), track.height);
-        let y = track.y + (track.height - height) * (offsets[first] / offsets[max_first]);
-        (track, Rect::new(track.x, y, track.width, height))
+        crate::layout::vertical_scrollbar(
+            viewport,
+            scale,
+            *offsets.last().unwrap(),
+            offsets[first] / offsets[max_first],
+        )
     })
 }
 

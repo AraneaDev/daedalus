@@ -8,8 +8,9 @@ processes running as you switch workspaces or close a client.
 Choose **+ Workspace** to enter a name and a project folder on the daemon host. Select
 **Create only** to save the workspace without starting any terminals. If the daemon refuses
 the folder, the form keeps your entries and selects the folder for correction.
-The workspace rail groups linked worktrees by repository. **Workspace details** shows the
-selected workspace’s folder, Git state, detected tools, and reported checks. Daedalus recognizes
+The workspace rail groups linked worktrees by repository. When the rail fills, scroll over it or
+drag its scrollbar to reach the lower entries. **Workspace details** shows the selected workspace’s
+folder, Git state, detected tools, and reported checks. Daedalus recognizes
 Compose, Cargo, npm, Composer, Python, and Make, and preserves the commands you set in
 `.daedalus.toml`.
 

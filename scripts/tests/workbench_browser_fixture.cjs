@@ -7633,6 +7633,35 @@ test("duplicate rail cards show their distinct locations and keep restored focus
   assert(await rail.evaluate((node) => node.scrollTop > 0));
 });
 
+test("desktop browser workspace rail scrolls independently of the active terminal", async (t) => {
+  const active = { ...userWorkspace, name: "Release workspace" };
+  const { page } = await start(t, active, (_, state) => {
+    state.workspaces = [active, ...Array.from({ length: 14 }, (_, index) => {
+      const suffix = String(index + 1).padStart(2, "0");
+      return { ...active, id: "14760000-0000-4000-8000-0000000000" + suffix,
+        name: "Rail workspace " + suffix, root_dir: "/fixture/rail-" + suffix,
+        project: { repository: null, tools: [] }, slot_index: index + 3, git_branch: null, panes: [] };
+    })];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const rail = page.getByRole("navigation", { name: "Workspaces", exact: true });
+  const terminal = page.locator("#terminal-viewport");
+  await terminal.waitFor();
+  const pane = await page.locator("#pane-id").textContent();
+  const bounds = await rail.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 24);
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(() => {
+    const rail = document.getElementById("workspace-rail");
+    return rail.scrollTop > 0 && Math.abs(rail.scrollHeight - rail.clientHeight - rail.scrollTop) <= 1;
+  });
+  assert.equal(await page.locator("#pane-id").textContent(), pane);
+  assert(await page.getByRole("heading", { name: active.name, exact: true }).isVisible());
+  const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (captures) await page.screenshot({ path: join(captures, "browser-workspace-rail-scrollbar.png") });
+});
+
 test("workspace rail exposes Docker health without overlapping phone actions", async (t) => {
   const healthy = { name: "api", service: "api", state: "Running", health: "healthy", ports: [8080] };
   const degraded = { name: "worker", service: "worker", state: "running", health: "unhealthy", ports: [] };

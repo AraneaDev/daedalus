@@ -733,5 +733,17 @@ settings_control "Orchestrator · lead · Online"
 settings_control "Propose task"
 capture agent-board-orchestrator 1440x900+0+0
 
+settings_control "Back to terminals" activate
+for number in {01..14}; do
+    mkdir -p "$scratch/rail-$number"
+    "$bin/daedalus-ctl" workspace create --dir "$scratch/rail-$number" "Rail workspace $number" >/dev/null
+done
+settings_control "Rail workspace 01" center >/dev/null
+xdotool mousemove --window "$window" 354 125 mousedown 1 sleep .1 \
+    mousemove --window "$window" 354 810 sleep .1 mouseup 1
+settings_control "Rail workspace 14" center >/dev/null
+settings_control "Connected. Running widget preview…" hidden
+capture workspace-rail-scrollbar 1440x900+0+0
+
 install -m644 "$scratch/"*.png "$out/"
 printf 'Captured the workbench and feature screenshots in %s\n' "$out"

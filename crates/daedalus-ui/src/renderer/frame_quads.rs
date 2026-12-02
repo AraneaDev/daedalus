@@ -523,6 +523,9 @@ pub(super) fn collect_sidebar_quads(
             ));
         }
     }
+    if let Some((track, thumb)) = cards.list.scrollbar {
+        paint_scrollbar(quads, track, thumb, theme, s);
+    }
     if let Some(workspace) = state.active_workspace()
         && !rows.contains(&crate::sidebar_content::SidebarRow::RailActions)
     {

@@ -2223,6 +2223,46 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
 }
 
 #[test]
+fn workspace_rail_scrollbar_drags_without_activating_a_workspace() {
+    let metrics = ViewportMetrics {
+        size: (1440, 600).into(),
+        scale_factor: 1.5,
+        cell: (12., 24.),
+    };
+    let mut w = Workbench::new();
+    let workspaces = (0..24)
+        .map(|n| workspace(&format!("project-{n}")))
+        .collect();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(workspaces));
+    w.app.state.sidebar_override = Some(true);
+    let active = w.app.state.active_workspace_id;
+    let pane = w.app.state.focused_pane_id();
+    let layout = w.app.layout_for(metrics);
+    let sidebar = layout.sidebar.unwrap();
+    let list = layout.sidebar_content.unwrap();
+    let gutter_x = sidebar.right() - 3. * metrics.scale_factor;
+    let top = list.rects[0].y + 3. * metrics.scale_factor;
+
+    w.app.move_pointer(gutter_x, top, Some(metrics));
+    w.app.click_at(metrics);
+    w.app
+        .move_pointer(gutter_x, sidebar.bottom(), Some(metrics));
+    assert_eq!(w.app.state.sidebar_first, list.max_first);
+    assert!(list.max_first > 0);
+    w.app.handle_left_mouse_up();
+    w.app.move_pointer(gutter_x, top, Some(metrics));
+    assert_eq!(w.app.state.sidebar_first, list.max_first);
+
+    w.app.click_at(metrics);
+    assert_eq!(w.app.state.sidebar_first, 0);
+    w.app.handle_left_mouse_up();
+    assert_eq!(w.app.state.active_workspace_id, active);
+    assert_eq!(w.app.state.focused_pane_id(), pane);
+    assert!(w.idle());
+}
+
+#[test]
 fn wheel_gestures_target_hovered_panel_and_modal_without_scrolling_the_terminal_behind_it() {
     let metrics = ViewportMetrics {
         size: (1440, 600).into(),

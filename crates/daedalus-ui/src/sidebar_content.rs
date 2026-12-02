@@ -1,6 +1,7 @@
 use crate::layout::{
-    LayoutMetrics, Rect, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT, SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList,
-    sidebar_new_workspace_rect, sidebar_new_worktree_rect,
+    LayoutMetrics, Rect, SCROLLBAR_GUTTER, SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
+    SIDEBAR_ROW_LOGICAL_HEIGHT, SidebarList, sidebar_new_workspace_rect, sidebar_new_worktree_rect,
+    vertical_scrollbar,
 };
 use crate::state::{AppState, WorkspaceView};
 use daedalus_proto::{
@@ -317,6 +318,8 @@ pub struct SidebarContent {
     pub visible: Range<usize>,
     pub rects: Vec<Rect>,
     pub arrows: Option<(Rect, Rect)>,
+    pub scrollbar: Option<(Rect, Rect)>,
+    row_offsets: Vec<f32>,
     pub max_first: usize,
     pub new_workspace: Rect,
     pub new_worktree: Rect,
@@ -535,6 +538,25 @@ impl SidebarContent {
         )
     }
 
+    pub fn scrollbar_hit(&self, x: f32, y: f32, scale: f32) -> bool {
+        self.scrollbar.is_some_and(|(track, _)| {
+            let gutter = SCROLLBAR_GUTTER * LayoutMetrics::for_scale(scale).scale_factor;
+            Rect::new(track.x - gutter / 2., track.y, gutter, track.height).contains(x, y)
+        })
+    }
+
+    pub fn scroll_index(&self, fraction: f32) -> usize {
+        let offsets = &self.row_offsets[..=self.max_first];
+        let target = offsets[self.max_first] * fraction.clamp(0., 1.);
+        let next = offsets.partition_point(|offset| *offset < target);
+        let prior = next.saturating_sub(1);
+        if next < offsets.len() && target - offsets[prior] > offsets[next] - target {
+            next
+        } else {
+            prior
+        }
+    }
+
     fn layout(
         rows: Vec<SidebarRow>,
         workspaces: &[WorkspaceView],
@@ -559,15 +581,26 @@ impl SidebarContent {
         let top = sidebar.y + m.sidebar_header_height;
         let limit = sidebar.bottom() - m.sidebar_pad - m.sidebar_new_btn_height - m.sidebar_row_gap;
         let available = (limit - top).max(0.);
+        let row_sizes: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let gap = if matches!(row, SidebarRow::Repository(_)) {
+                    0.
+                } else {
+                    m.sidebar_row_gap
+                };
+                (row.height(workspaces, &locations, scale), gap)
+            })
+            .collect();
+        let mut row_offsets = Vec::with_capacity(rows.len() + 1);
+        row_offsets.push(0.);
+        for (height, gap) in &row_sizes {
+            row_offsets.push(row_offsets.last().unwrap() + height + gap);
+        }
         let mut last_page_height = 0.;
         let mut max_first = rows.len();
-        for row in rows.iter().rev() {
-            let gap = if matches!(row, SidebarRow::Repository(_)) {
-                0.
-            } else {
-                m.sidebar_row_gap
-            };
-            let step = row.height(workspaces, &locations, scale) + gap;
+        for (height, gap) in row_sizes.iter().rev() {
+            let step = height + gap;
             if last_page_height > 0. && last_page_height + step > available {
                 break;
             }
@@ -575,17 +608,27 @@ impl SidebarContent {
             max_first -= 1;
         }
         let first = first.min(max_first);
+        let scrollbar = (max_first > 0
+            && available > 0.
+            && sidebar.width >= SCROLLBAR_GUTTER * scale)
+            .then(|| {
+                vertical_scrollbar(
+                    Rect::new(sidebar.x, top, sidebar.width, available),
+                    scale,
+                    row_offsets[rows.len()],
+                    row_offsets[first] / row_offsets[max_first],
+                )
+            });
+        let trailing_pad = if scrollbar.is_some() {
+            m.sidebar_pad.max(SCROLLBAR_GUTTER * scale)
+        } else {
+            m.sidebar_pad
+        };
         let mut y = top;
         let mut rects = Vec::new();
         let mut has_workspace = false;
-        for row in &rows[first..] {
-            let h = row.height(workspaces, &locations, scale);
+        for (row, &(h, gap)) in rows[first..].iter().zip(&row_sizes[first..]) {
             let is_workspace = matches!(row, SidebarRow::Workspace(_));
-            let gap = if matches!(row, SidebarRow::Repository(_)) {
-                0.
-            } else {
-                m.sidebar_row_gap
-            };
             let may_condense = rects.is_empty() || (is_workspace && !has_workspace);
             if y + h + gap > limit && (!may_condense || limit - y < m.header_height.min(h)) {
                 break;
@@ -593,7 +636,7 @@ impl SidebarContent {
             let rect = Rect::new(
                 sidebar.x + m.sidebar_pad,
                 y,
-                (sidebar.width - 2. * m.sidebar_pad).max(0.),
+                (sidebar.width - m.sidebar_pad - trailing_pad).max(0.),
                 h.min(limit - y),
             );
             rects.push(rect);
@@ -625,6 +668,8 @@ impl SidebarContent {
             visible,
             rects,
             arrows,
+            scrollbar,
+            row_offsets,
             max_first,
             new_workspace,
             new_worktree,
