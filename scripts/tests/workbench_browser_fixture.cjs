@@ -9029,13 +9029,41 @@ test("Agent Board Activity retains a blocked result after the original brief exp
     return rect.top >= 0 && rect.bottom <= innerHeight &&
       node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   });
+  const footer = draft.locator(".board-operation-footer");
+  const main = page.locator("main");
+  const viewport = await main.boundingBox();
+  const footerBounds = await footer.boundingBox();
+  const tailGap = viewport.y + viewport.height - footerBounds.y - footerBounds.height;
+  assert(tailGap >= 0 && tailGap <= 24, "a short wide draft pins its footer to the bottom");
+  assert(await main.evaluate((node) => node.scrollHeight <= node.clientHeight + 1));
+  assert(await isReachable(submit));
+  assert(await isReachable(back));
+  const notice = page.locator("#workbench-notices #status");
+  const priorNotice = await notice.evaluate((node) => {
+    const prior = node.textContent;
+    node.textContent = "A workbench notice";
+    return prior;
+  });
+  const noticeBounds = await notice.boundingBox();
+  assert(noticeBounds.y + noticeBounds.height <= (await submit.boundingBox()).y,
+    "workbench notices leave the pinned actions visible");
+  await notice.evaluate((node, text) => { node.textContent = text; }, priorNotice);
   for (const width of [1100, 320]) {
     await page.setViewportSize({ width, height: 360 });
     await draftHeading.scrollIntoViewIfNeeded();
     assert(await isReachable(submit), `proposal action is visible at ${width}px`);
     assert(await isReachable(back), `Back is visible at ${width}px`);
-    await draft.getByLabel(/Artifact references/).focus();
+    if (width === 1100) {
+      assert(await main.evaluate((node) => node.scrollHeight > node.clientHeight));
+    }
+    const artifacts = draft.getByLabel(/Artifact references/);
+    await artifacts.focus();
     assert(await isReachable(submit), `proposal action stays visible after moving focus at ${width}px`);
+    assert(await isReachable(artifacts), `the focused artifact field is not covered at ${width}px`);
+    await page.keyboard.press("Tab");
+    assert(await back.evaluate((node) => node === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert(await submit.evaluate((node) => node === document.activeElement));
   }
 
   await draft.getByLabel("Goal").fill("Restore access");

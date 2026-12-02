@@ -2265,8 +2265,21 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #agent-board #board-operation-fields > select { min-height: 44px; }
 }
 @media (min-width: 860px) {
+  #agent-board:has(> #board-content[data-panel="editor"]) {
+    display: flex; flex: none; flex-direction: column; min-block-size: 100%;
+  }
+  body:has(#agent-board:not([hidden]) > #board-content[data-panel="editor"]) #workbench-notices {
+    inset-block-end: 88px;
+  }
+  #board-content[data-panel="editor"] { flex: 1 0 auto; align-items: stretch; }
+  #board-content[data-panel="editor"] :is(#board-operation, #board-operation-form) {
+    display: flex; flex-direction: column;
+  }
+  #board-content[data-panel="editor"] #board-operation-form { flex: 1 0 auto; }
+  #board-content[data-panel="editor"] .board-operation-footer { margin-block-start: auto; }
   #board-content[data-panel="editor"] #board-operation-fields {
     grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
+    margin-block-end: var(--space-3);
   }
   #board-content[data-panel="editor"] #board-operation-fields > * { grid-column: 1 / -1; }
   #board-content[data-panel="editor"] #board-operation-fields > label[for] {
