@@ -274,23 +274,28 @@ on("settings", "keydown", (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !event.target.matches("button, summary")) return;
   if (browserSettings.section !== "launch" && !currentWidgetSettingsView()) return;
-  const content = byId("settings-content");
-  const area = getComputedStyle(content).overflowY === "auto" ? content : event.currentTarget;
-  const maximum = area.scrollHeight - area.clientHeight;
-  if (maximum <= 0) return;
-  const page = Math.max(1, area.clientHeight - 24);
-  let top = area.scrollTop;
-  switch (event.key) {
-    case "ArrowUp": top -= 24; break;
-    case "ArrowDown": top += 24; break;
-    case "PageUp": top -= page; break;
-    case "PageDown": top += page; break;
-    case "Home": top = 0; break;
-    case "End": top = maximum; break;
-    default: return;
+  const boundary = event.key === "Home" || event.key === "End";
+  for (const area of [byId("settings-content"), event.currentTarget]) {
+    if (getComputedStyle(area).overflowY !== "auto") continue;
+    const maximum = area.scrollHeight - area.clientHeight;
+    if (maximum <= 0) continue;
+    const page = Math.max(1, area.clientHeight - 24);
+    let top = area.scrollTop;
+    switch (event.key) {
+      case "ArrowUp": top -= 24; break;
+      case "ArrowDown": top += 24; break;
+      case "PageUp": top -= page; break;
+      case "PageDown": top += page; break;
+      case "Home": top = 0; break;
+      case "End": top = maximum; break;
+      default: return;
+    }
+    const next = Math.max(0, Math.min(top, maximum));
+    if (next === area.scrollTop) continue;
+    event.preventDefault();
+    area.scrollTop = next;
+    if (!boundary) return;
   }
-  event.preventDefault();
-  area.scrollTop = top;
 });
 
 function replaceSettingsDraft(state) {

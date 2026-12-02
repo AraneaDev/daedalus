@@ -4555,12 +4555,13 @@ test("widget reports scroll from the settings header in compact viewports", asyn
     } }));
   }, { ignoreDefaultArgs: ["--hide-scrollbars"] });
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
-  for (const [width, height, scrollerId] of [[768, 480, "settings-content"], [390, 480, "settings"]]) {
-    await page.setViewportSize({ width, height });
+  const scrollerId = "settings-content";
+  const scroller = settings.locator("#" + scrollerId);
+  for (const width of [768, 390]) {
+    await page.setViewportSize({ width, height: 480 });
     await page.getByRole("region", { name: "Pinned widgets" }).getByRole("button", { name, exact: true }).click();
     await settings.getByText("Reading 1", { exact: true }).waitFor();
     const close = settings.getByRole("button", { name: "Close", exact: true });
-    const scroller = page.locator("#" + scrollerId);
     await close.focus();
     await page.keyboard.press("Home");
     assert(await close.evaluate((node) => node.matches(":focus-visible")));
@@ -4571,17 +4572,26 @@ test("widget reports scroll from the settings header in compact viewports", asyn
       const area = document.getElementById(id);
       return Math.abs(area.scrollTop + area.clientHeight - area.scrollHeight) < 2;
     }, scrollerId, { timeout: 5000 });
-    assert(await settings.locator("dd").filter({ hasText: "End of the report." }).evaluate((node, id) => {
+    const reportTail = await settings.locator("dd").filter({ hasText: "End of the report." }).evaluate((node, id) => {
       const area = document.getElementById(id).getBoundingClientRect();
       const lastLine = document.createRange();
       const text = node.lastChild;
       lastLine.setStart(text, text.length - "End of the report.".length);
       lastLine.setEnd(text, text.length);
       const tail = lastLine.getBoundingClientRect();
-      return tail.top >= area.top && tail.bottom <= area.bottom;
-    }, scrollerId));
+      const dialog = node.closest("dialog");
+      const header = dialog.querySelector(":scope > header").getBoundingClientRect();
+      return {
+        top: Math.max(area.top, header.bottom),
+        bottom: Math.min(area.bottom, dialog.getBoundingClientRect().bottom),
+        tailTop: tail.top,
+        tailBottom: tail.bottom,
+      };
+    }, scrollerId);
+    assert(reportTail.tailTop >= reportTail.top && reportTail.tailBottom <= reportTail.bottom,
+      `report tail at ${width}px: ${JSON.stringify(reportTail)}`);
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-    if (capture && scrollerId === "settings-content") {
+    if (capture && width === 768) {
       await settings.screenshot({ path: join(capture, "browser-widget-report-keyboard-end.png") });
     }
     await page.keyboard.press("Home");
@@ -8866,6 +8876,71 @@ test("pinned widget errors and a successful retry use notices while retaining fo
   }
 });
 
+test("A workspace modal keeps the mobile page at its original scroll position", async (t) => {
+  const { page } = await start(t, userWorkspace, undefined, { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.setViewportSize({ width: 400, height: 460 });
+  const trigger = page.getByRole("button", { name: "Workspace settings", exact: true });
+  await trigger.waitFor();
+  const background = () => page.evaluate(() => ({
+    offset: document.scrollingElement.scrollTop,
+    gutter: innerWidth - document.documentElement.clientWidth,
+    terminalWidth: document.querySelector(".terminal-viewport").clientWidth,
+  }));
+  await page.evaluate(() => window.scrollTo(0, 80));
+  const behind = page.locator(".layout");
+  const thumb = (area) => area.evaluate((node) =>
+    getComputedStyle(node).getPropertyValue("--scrollbar-thumb").trim());
+  const before = await background();
+  const originalThumb = await thumb(behind);
+  assert(before.offset > 0 && before.gutter > 0, "the fixture has a scrollable page behind the dialog");
+  assert.notEqual(originalThumb, "transparent");
+  await trigger.evaluate((button) => button.focus({ preventScroll: true }));
+  await page.keyboard.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.waitFor();
+  await page.mouse.move(2, 2);
+  await page.mouse.wheel(0, -180);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const locked = await background();
+  assert.equal(locked.offset, before.offset, "a wheel gesture outside the dialog keeps the page still");
+  assert.equal(locked.terminalWidth, before.terminalWidth, "the terminal keeps its width behind a modal");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY), "hidden");
+  assert.equal(await thumb(behind), "transparent", "scrollbars behind the modal are hidden");
+  assert.equal(await thumb(settings), originalThumb, "the modal keeps the active scrollbar colors");
+
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  assert(await trigger.evaluate((button) => button === document.activeElement));
+  assert.deepEqual(await background(), before);
+  assert.equal(await thumb(behind), originalThumb);
+  await page.mouse.wheel(0, -180);
+  await page.waitForFunction(() => document.scrollingElement.scrollTop === 0);
+
+  const afterLayout = () => page.evaluate(() =>
+    new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await trigger.click();
+  await settings.waitFor();
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await afterLayout();
+  const wideWhileOpen = await background();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+  const wide = await background();
+  assert.equal(wide.gutter, 0);
+  assert.equal(wideWhileOpen.terminalWidth, wide.terminalWidth,
+    "resizing to a wide viewport removes the compact gutter while the modal stays open");
+
+  await trigger.click();
+  await settings.waitFor();
+  assert.deepEqual(await background(), wide, "a page without a scrollbar keeps its full width");
+  await page.setViewportSize({ width: 400, height: 460 });
+  await afterLayout();
+  assert.equal((await background()).terminalWidth, before.terminalWidth,
+    "resizing to a compact viewport preserves the gutter while the modal stays open");
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
+});
+
 test("Custom widgets scroll to later choices and open the selected editor", async (t) => {
   const names = ["Worktree", "Checks", "Health API", "Release checklist", "Validate config",
     "Dependency audit", "Static analysis", "Deployment readiness"];
@@ -8896,7 +8971,13 @@ test("Custom widgets scroll to later choices and open the selected editor", asyn
   await last.press("Enter");
   assert.equal(await last.getAttribute("aria-current"), "true");
   assert(await last.evaluate((node) => node === document.activeElement));
-  assert(await settings.evaluate((node) => node.scrollTop > 0));
+  assert(await scroll() > 0, "the compact chooser scrolls inside its settings pane");
+  assert.equal(await settings.evaluate((node) => node.scrollTop), 0);
+  assert(await settings.getByRole("button", { name: "Custom widgets", exact: true })
+    .evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), "the section controls are reachable after scrolling the chooser");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.mouse.move(0, 0);
@@ -8938,10 +9019,12 @@ test("widget details scroll to the final declared action", async (t) => {
   if (await readings.getAttribute("open") !== null) await readings.locator("summary").press("Enter");
   const disclosure = settings.getByText("Other declared actions", { exact: true });
   await disclosure.press("Enter");
-  const top = () => settings.evaluate((node) => node.scrollTop);
+  const top = () => settings.locator("#settings-content").evaluate((node) => node.scrollTop);
   const initial = await top();
+  const outerTop = await settings.evaluate((node) => node.scrollTop);
   await disclosure.press("PageDown");
   assert(await top() > initial);
+  assert.equal(await settings.evaluate((node) => node.scrollTop), outerTop);
   const actions = settings.getByRole("button", { name: /^Inspect change / });
   assert.equal(await actions.count(), 12);
   const last = actions.last();
@@ -8965,6 +9048,27 @@ test("widget details scroll to the final declared action", async (t) => {
   await page.setViewportSize({ width: 320, height: 400 });
   await last.scrollIntoViewIfNeeded();
   assert(await closeReachable(), "Close stays reachable on a phone");
+
+  await page.setViewportSize({ width: 320, height: 240 });
+  await close.evaluate((button) => button.focus({ preventScroll: true }));
+  await settings.evaluate((dialog) => {
+    dialog.scrollTop = 0;
+    const content = dialog.querySelector("#settings-content");
+    content.scrollTop = content.scrollHeight;
+  });
+  await page.keyboard.press("PageDown");
+  assert(await settings.evaluate((dialog) => dialog.scrollTop > 0),
+    "a short dialog scrolls when the pane reaches the end");
+  assert(await closeReachable(), "Close stays reachable during short-dialog scrolling");
+  const positions = () => settings.evaluate((dialog) =>
+    [dialog, dialog.querySelector("#settings-content")].map((area) => ({
+      offset: area.scrollTop, end: area.scrollHeight - area.clientHeight,
+    })));
+  await page.keyboard.press("Home");
+  assert((await positions()).every(({ offset }) => offset === 0), "Home returns both scroll areas to the start");
+  await page.keyboard.press("End");
+  assert((await positions()).every(({ offset, end }) => Math.abs(offset - end) < 2),
+    "End reaches the bottom of both scroll areas");
   await last.press("Enter");
   await settings.getByText("OK · Declared action performed", { exact: true }).waitFor();
   const invocation = calls.find(({ request }) => request.action === "widget.invoke").request;

@@ -1946,9 +1946,21 @@ const dialogs = [...document.querySelectorAll("dialog")];
 const noticeVisibility = new MutationObserver(syncWorkspaceNoticeTimer);
 for (const dialog of dialogs) noticeVisibility.observe(dialog, { attributeFilter: ["open"] });
 const dialogOrigins = new WeakMap();
+window.addEventListener("resize", () => {
+  if (dialogs.some((dialog) => dialog.open)) {
+    const root = document.documentElement;
+    root.toggleAttribute("data-modal-scroll-gutter", root.scrollHeight > root.clientHeight);
+  }
+});
+
 function showDialog(id, origin = document.activeElement) {
   const dialog = byId(id);
   if (dialog.open) return;
+  if (!dialogs.some((item) => item.open)) {
+    // Locking page scroll should not change the terminal viewport width.
+    const root = document.documentElement;
+    root.toggleAttribute("data-modal-scroll-gutter", innerWidth > root.clientWidth);
+  }
   dialogOrigins.set(dialog, origin);
   dialog.showModal();
 }
@@ -1963,10 +1975,12 @@ for (const dialog of dialogs) {
     if (dialog.dataset.busy) event.preventDefault();
   });
   dialog.addEventListener("close", () => {
+    if (dialogs.some((dialog) => dialog.open)) return;
+    document.documentElement.removeAttribute("data-modal-scroll-gutter");
     const origin = dialogOrigins.get(dialog);
     const target = origin?.matches(".terminal-tab-close") ? terminalTabCloseFocus(origin) : origin;
     const focused = document.activeElement;
-    if (!dialogs.some((dialog) => dialog.open) && target?.isConnected && target.getClientRects().length && !target.disabled &&
+    if (target?.isConnected && target.getClientRects().length && !target.disabled &&
         (focused === document.body || focused === origin || dialog.contains(focused))) {
       focusWorkspaceRailControl(target);
     }

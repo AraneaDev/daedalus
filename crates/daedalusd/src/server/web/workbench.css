@@ -67,6 +67,7 @@
   }
   @supports not selector(::-webkit-scrollbar) {
     :root { scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track); }
+    body:has(dialog:modal) > .layout { scrollbar-color: transparent transparent; }
     :where(*) { scrollbar-width: thin; }
   }
 }
@@ -789,6 +790,13 @@ dialog {
   color: var(--text); padding: var(--dialog-inset); border-radius: var(--radius); font-size: 13px;
   max-width: min(570px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); width: 100%; overflow: auto;
 }
+html:has(dialog:modal) { overflow: hidden; }
+html[data-modal-scroll-gutter]:has(dialog:modal) { scrollbar-gutter: stable; }
+body:has(dialog:modal) > .layout {
+  --scrollbar-thumb: transparent;
+  --scrollbar-track: transparent;
+}
+dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgb(0 0 0 / 55%); }
 dialog > :is(header, h2) {
   margin: calc(-1 * var(--dialog-inset)) calc(-1 * var(--dialog-inset)) var(--space-3);
@@ -1076,6 +1084,13 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 @media (max-width: 743px) {
   #settings { scroll-padding-block-start: calc(54px + var(--space-2)); }
   #settings > header { position: sticky; inset-block-start: calc(-1 * var(--dialog-inset)); z-index: 1; }
+  #settings[open]:has(#settings-widgets:not([hidden])) { display: flex; flex-direction: column; }
+  #settings[open]:has(#settings-widgets:not([hidden])) > :not(#settings-content) { flex: none; }
+  #settings:has(#settings-widgets:not([hidden])) > #settings-content {
+    /* Keep room for long readings and their actions when the dialog is short. */
+    flex: 1 1 auto; min-block-size: min(18rem, 65dvh);
+    overflow: auto; scrollbar-gutter: stable;
+  }
 }
 :is(#settings-content, #shared-settings-form, #widget-editor-content) > section > h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 400; }
 #settings-launch-heading {
