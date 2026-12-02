@@ -575,15 +575,22 @@ button[data-role="runner"] { --role-color: var(--runner); }
 }
 .terminal-icon-button {
   display: inline-flex; align-items: center; justify-content: center; min-width: 24px;
+  min-height: var(--button-min-height);
   border-color: transparent; background: transparent; color: var(--text);
 }
 .terminal-icon-button[aria-expanded="true"] { background: var(--tint); }
 #terminal-layout #terminals .image-preview-tab .terminal-tab-select[aria-current="true"] { color: var(--text); }
 #terminals .image-preview-tab .terminal-tab-select::before { inline-size: 14px; }
 :is(.terminal-header, .split-pane header, .split-empty header) .terminal-add-agent {
-  flex: 0 0 auto; width: 116px; min-height: 20px; margin-inline-start: auto;
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  width: 116px; min-height: var(--button-min-height); margin-inline-start: auto;
   padding: 1px 5px; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--well); color: var(--accent); font: 500 12px/16px system-ui, sans-serif;
+  background: var(--well); color: var(--accent); font: 400 12px/16px system-ui, sans-serif;
+}
+.terminal-add-agent > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.terminal-add-agent > span::before {
+  content: ""; flex: 0 0 12px; height: 12px; background: currentColor;
+  mask: url("/workbench-icons/add.svg") center / contain no-repeat;
 }
 :is(.terminal-header, .split-pane header, .split-empty header) .terminal-add-agent:hover {
   background: var(--tint); color: var(--accent);
@@ -616,11 +623,11 @@ button[data-role="runner"] { --role-color: var(--runner); }
   #terminal-layout[data-split="true"] .terminal-header { min-height: var(--split-header-height); }
   .terminal-tabs { flex: 1 1 0; }
   #terminals { gap: 2px; padding: 0; }
-  .terminal-header button { min-height: 23px; padding: 1px 5px; }
+  .terminal-header button { min-height: var(--button-height); padding: 1px 5px; }
   .terminal-bar { flex: none; flex-wrap: nowrap; gap: 2px; padding: 0; }
   #terminal-layout:not([data-split="true"]) #terminals .terminal-tab { min-inline-size: min(100%, 146px); font-size: 14px; }
   #terminal-layout:not([data-split="true"]) #terminals .terminal-tab-select {
-    min-height: 28px; padding-inline: 9px; font-size: inherit; color: var(--muted);
+    min-height: var(--button-height); padding-inline: 9px; font-size: inherit; color: var(--muted);
   }
   #terminal-layout:not([data-split="true"]) #terminals .terminal-tab:has([aria-current="true"]) {
     background: color-mix(in srgb, var(--text) 8%, transparent);
@@ -629,9 +636,9 @@ button[data-role="runner"] { --role-color: var(--runner); }
   #terminal-layout:not([data-split="true"]) .terminal-viewport { padding: 4px 5px; }
   #terminal-layout[data-split="true"] :is(.terminal-viewport, .split-pane pre) { padding: 6px; }
   #terminal-layout[data-split="true"] .terminal-viewport { scrollbar-gutter: auto; }
-  #terminal-layout[data-split="true"] .terminal-bar .terminal-icon-button { width: 24px; min-height: 26px; }
+  #terminal-layout[data-split="true"] .terminal-bar .terminal-icon-button { width: 24px; }
   #terminal-layout[data-split="true"] #terminals .terminal-tab { min-inline-size: min(100%, 96px); }
-  #terminal-layout[data-split="true"] #terminals .terminal-tab-select { min-height: 28px; }
+  #terminal-layout[data-split="true"] #terminals .terminal-tab-select { min-height: var(--button-height); }
 }
 @media (max-width: 780px), (pointer: coarse) {
   .terminal-header .terminal-icon-button { min-width: 44px; }
@@ -644,7 +651,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
     background: transparent;
   }
   .terminal-add-agent > span {
-    display: inline-flex; align-items: center; min-height: 23px; padding-inline: 8px;
+    min-height: var(--button-height); padding-inline: 8px;
     border: 1px solid var(--line); border-radius: 999px;
   }
   .terminal-add-agent:hover > span { background: var(--tint); }
@@ -727,12 +734,12 @@ button[data-role="runner"] { --role-color: var(--runner); }
 #previous-match { grid-area: previous; }
 #next-match { grid-area: next; }
 #search-form label.checkbox { grid-area: case; justify-content: center; }
-#search-form button { justify-content: center; min-height: 44px; }
+#search-form button { justify-content: center; }
 #search-result { grid-area: status; }
 #search-result:empty { display: none; }
 #search-position { display: none; }
 @media (max-width: 780px), (pointer: coarse) {
-  #search-form label.checkbox { min-height: 44px; }
+  #search-form :is(button, label.checkbox) { min-height: var(--control-touch-height); }
 }
 @media (min-width: 781px) and (not (pointer: coarse)) {
   #search-form {
@@ -744,10 +751,11 @@ button[data-role="runner"] { --role-color: var(--runner); }
   #terminal-layout[data-split="true"] #search-form { inset-block-start: calc(var(--split-header-height) + 6px); }
   #search-form .controls {
     grid-template-areas: "query query status submit" "previous next case case";
-    grid-template-columns: 28% 22% minmax(0, 1fr) 28px;
-    grid-template-rows: 27px 27px; gap: 0;
+    grid-template-columns: 28% 22% minmax(0, 1fr) var(--button-height);
+    grid-template-rows: var(--field-height) var(--button-height); align-items: center; gap: 0;
   }
-  #search-form :is(button, #search, label.checkbox) { min-height: 0; padding: 1px 5px; font-size: 12px; }
+  #search-form :is(button, #search, label.checkbox) { padding: 1px 5px; font-size: 12px; }
+  #search-form label.checkbox { min-height: var(--button-height); }
   #search-form :is(button, #search) { border-color: transparent; background: transparent; }
   #search-form button:hover:not(:disabled) { background: var(--tint); }
   #search-form label.checkbox input { width: 12px; height: 12px; }
@@ -2073,7 +2081,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   #sharing-review-items dd { padding-top: 0; }
 }
 #terminal-layout[data-split="true"] {
-  --split-header-height: 26px;
+  --split-header-height: calc(var(--button-height) + 2px);
   --split-stacked: 0;
   --split-gutter: 8px;
   --split-areas: "agent divider-primary service" "agent divider-primary divider-secondary" "agent divider-primary runner";
@@ -2149,7 +2157,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   .split-pane > header > .terminal-add-agent { grid-area: 3 / 1 / 4 / -1; }
 }
 .split-pane header button {
-  min-height: 23px; padding: 1px 5px; border-color: transparent;
+  min-height: var(--button-height); padding: 1px 5px; border-color: transparent;
   background: transparent; color: var(--muted); font-size: .82rem; font-weight: 400;
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }

@@ -513,6 +513,17 @@ fn add_agent_header_button_uses_the_workbench_control_weight() {
         glyphon::Weight::NORMAL
     );
     assert_eq!(label.buffer.metrics().font_size, 12.);
+    let button = frame
+        .layout
+        .pane(PaneRole::Agent)
+        .unwrap()
+        .action_pill
+        .unwrap();
+    assert_eq!(button.height, crate::layout::BUTTON_HEIGHT);
+    assert!(frame.renderer.toolbar_glyphs.iter().any(|glyph| {
+        glyph.id == crate::renderer::workbench_icons::WorkbenchIcon::Add as u16
+            && button.contains(glyph.left, glyph.top)
+    }));
 }
 
 #[test]
@@ -642,10 +653,9 @@ fn search_frame_displays_query_case_and_received_empty_result() {
     search.set_results(32, vec![]);
     frame.state.search = Some(search);
     let labels = frame.labels(1200., 800.);
-    for expected in ["Search: compile|", "No matches"] {
+    for expected in ["Search: compile|", "No matches", "Match case (F4)"] {
         assert!(labels.contains(&expected.to_owned()), "{labels:?}");
     }
-    assert!(labels.iter().any(|s| s.contains("On")));
     assert_eq!(
         frame
             .renderer
@@ -656,6 +666,8 @@ fn search_frame_displays_query_case_and_received_empty_result() {
         [
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronUp as u16,
             crate::renderer::workbench_icons::WorkbenchIcon::ChevronDown as u16,
+            crate::renderer::workbench_icons::WorkbenchIcon::Search as u16,
+            crate::renderer::workbench_icons::WorkbenchIcon::Check as u16,
         ]
     );
 }

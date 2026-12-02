@@ -1177,7 +1177,7 @@ mod tests {
         let mut state = agent_workspace();
         let pane = state.focused_pane_id().unwrap();
         state.toggle_search(pane);
-        let bar = Rect::new(330., 39., 340., 58.);
+        let bar = Rect::new(330., 39., 340., 63.);
         let mut controls = TerminalControls::default();
         let render = |state: &AppState, controls: &mut TerminalControls| {
             workbench_tree_with_layout(state, 1000., 600., 1., controls, Some(bar), None)
@@ -1195,8 +1195,10 @@ mod tests {
             .find(|entry| entry.0 == SEARCH)
             .unwrap()
             .1;
-        let [query, prev, next, case] = group.children() else {
-            panic!("expected a query, two navigation buttons and a match-case toggle");
+        let [query, submit, prev, next, case] = group.children() else {
+            panic!(
+                "expected a query, search button, two navigation buttons and a match-case toggle"
+            );
         };
         assert_eq!(first.focus, *query);
         let query_node = &first.nodes.iter().find(|(id, _)| id == query).unwrap().1;
@@ -1206,6 +1208,12 @@ mod tests {
                 bar
             )))
         );
+        let submit_node = &first.nodes.iter().find(|(id, _)| id == submit).unwrap().1;
+        let submit_rect = daedalus_ui::layout::overlays::search_submit_rect(bar);
+        assert_eq!(submit_rect.height, 29.);
+        assert_eq!(submit_node.bounds(), Some(bounds(submit_rect)));
+        assert!(submit_node.is_disabled());
+        assert_eq!(super::action(&state, &click(*submit), &controls), None);
         assert_eq!(query_node.role(), Role::TextInput);
         assert!(query_node.supports_action(Action::SetValue));
         let set_query = ActionRequest {
@@ -1244,6 +1252,10 @@ mod tests {
             }],
         );
         let populated = render(&state, &mut controls);
+        assert_eq!(
+            super::action(&state, &click(*submit), &controls),
+            Some(UiAction::SearchSubmit)
+        );
         let toggle = &populated
             .nodes
             .iter()
@@ -1263,6 +1275,7 @@ mod tests {
 
         state.close_search();
         state.toggle_search(pane);
+        assert_eq!(super::action(&state, &click(*submit), &controls), None);
         assert_eq!(super::action(&state, &click(*case), &controls), None);
         render(&state, &mut controls);
         assert_eq!(super::action(&state, &click(*case), &controls), None);

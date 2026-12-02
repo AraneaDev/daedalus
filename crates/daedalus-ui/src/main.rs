@@ -735,6 +735,7 @@ impl DaedalusApp {
             | UiAction::SearchSelectAll
             | UiAction::SearchToggleCase
             | UiAction::SearchNext
+            | UiAction::SearchSubmit
             | UiAction::SearchPrev
             | UiAction::SearchCancel => self.handle_search_action(action),
             UiAction::CloseTerminal

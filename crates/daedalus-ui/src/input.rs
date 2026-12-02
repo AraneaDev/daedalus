@@ -111,6 +111,7 @@ pub enum UiAction {
     SearchMove(SearchMove, bool),
     SearchSelectAll,
     SearchNext,
+    SearchSubmit,
     SearchPrev,
     SearchToggleCase,
     SearchCancel,

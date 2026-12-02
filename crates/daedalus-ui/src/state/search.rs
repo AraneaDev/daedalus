@@ -54,6 +54,14 @@ impl SearchState {
         self.error = None;
     }
 
+    pub fn resubmit(&mut self) -> bool {
+        if self.query.is_empty() {
+            return false;
+        }
+        self.invalidate_results();
+        true
+    }
+
     pub fn disconnected(&mut self) {
         if !self.query.is_empty() {
             self.invalidate_results();

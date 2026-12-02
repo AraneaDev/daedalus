@@ -1738,6 +1738,10 @@ on("search-form", "keydown", (event) => {
   if (event.key === "Escape") {
     event.stopPropagation();
     toggleSearch(false);
+  } else if (event.key === "F4" && !event.isComposing && !event.ctrlKey &&
+      !event.altKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault();
+    byId("case-sensitive").click();
   } else if (event.target === byId("search") && event.key === "Enter"
       && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey
       && terminal.matches.length) {

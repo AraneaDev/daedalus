@@ -1155,7 +1155,7 @@ test("selected tab closes by identity and keeps keyboard focus and touch targets
   const add = page.getByRole("button", { name: "Add agent", exact: true });
   const addAgent = await add.boundingBox();
   const pill = await add.getByText("Add agent", { exact: true }).boundingBox();
-  assert(addAgent.width >= 44 && addAgent.height >= 44 && pill.height <= 26);
+  assert(addAgent.width >= 44 && addAgent.height >= 44 && pill.height === 29);
   const toolbar = await page.locator("#terminal-actions").boundingBox();
   assert(Math.abs(addAgent.y - toolbar.y) <= 1);
 
@@ -2916,9 +2916,15 @@ test("terminal search moves between history and live rows without sending input"
   const { page, calls, state } = await start(t);
   await page.setViewportSize({ width: 1440, height: 900 });
   state.sendDelta = true;
-  await page.getByRole("button", { name: "Find", exact: true }).click();
-  assert.equal(await page.locator("#search-form").evaluate((node) => node.offsetHeight), 58);
+  const find = page.getByRole("button", { name: "Find", exact: true });
+  assert.equal((await find.boundingBox()).height, 29);
+  const addAgent = page.getByRole("button", { name: "Add agent", exact: true });
+  assert.equal((await addAgent.boundingBox()).height, 29);
+  assert(await addAgent.locator("span").evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/add.svg")));
+  await find.click();
   const query = page.getByLabel("Find terminal text");
+  assert.equal((await query.boundingBox()).height, 34);
   assert(await query.evaluate((node) => {
     const style = getComputedStyle(node);
     return node === document.activeElement && style.outlineStyle === "none"
@@ -2926,12 +2932,19 @@ test("terminal search moves between history and live rows without sending input"
   }));
   for (const [name, icon] of [["Search terminal", "search"], ["Previous match", "chevron-up"], ["Next match", "chevron-down"]]) {
     const control = page.getByRole("button", { name, exact: true });
+    assert.equal((await control.boundingBox()).height, 29);
     const mask = await control.evaluate((node) => getComputedStyle(node, "::before").maskImage);
     assert(mask.includes(`/workbench-icons/${icon}.svg`));
     assert((await page.request.get(new URL(`/workbench-icons/${icon}.svg`, page.url()).href)).ok());
   }
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 900, height: 720 });
+  }
   await query.fill("earlier");
-  await page.getByLabel("Match case").check();
+  await query.press("F4");
+  assert(await page.getByLabel("Match case").isChecked());
   await query.press("Enter");
   await page.getByTestId("terminal-output").getByText("Earlier row", { exact: false }).waitFor();
   await query.press("Enter");
@@ -2939,6 +2952,7 @@ test("terminal search moves between history and live rows without sending input"
   await page.getByTestId("terminal-output").getByText("Delta arrived", { exact: false }).waitFor();
   const position = page.locator("#search-position");
   await position.getByText("(2/2)", { exact: true }).waitFor();
+  if (capture) await page.screenshot({ path: join(capture, "browser-terminal-find.png") });
   assert(await position.evaluate((node) =>
     node.scrollWidth <= node.clientWidth && node.getAttribute("aria-hidden") === "true"));
   assert.match(await page.getByRole("status").filter({ hasText: "2 of 2" }).textContent(), /row \d+.*2 of 2/);
@@ -8557,7 +8571,7 @@ test("terminal chrome matches focused and split indicators and uses saved passiv
   assert.deepEqual(await tab.evaluate((node) => {
     const style = getComputedStyle(node);
     return [node.parentElement.offsetWidth, node.offsetHeight, style.fontSize, style.color];
-  }), [146, 28, "14px", "rgb(0, 116, 74)"]);
+  }), [146, 29, "14px", "rgb(0, 116, 74)"]);
   assert.equal(await capture.evaluate((node) => getComputedStyle(node.parentElement).paddingLeft), "5px");
   assert(await page.getByTestId("terminal-" + secondPane).evaluate((node) =>
     node.parentElement.getBoundingClientRect().right <= node.closest("#terminals").getBoundingClientRect().right));
@@ -12143,7 +12157,7 @@ test("Add agent follows the Agent header and launches only an Agent", async (t) 
   await page.setViewportSize({ width: 320, height: 720 });
   const bounds = await add.boundingBox();
   assert(bounds.width >= 44 && bounds.height >= 44);
-  assert((await add.getByText("Add agent", { exact: true }).boundingBox()).height <= 26);
+  assert.equal((await add.getByText("Add agent", { exact: true }).boundingBox()).height, 29);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await add.press("Enter");
   assert.equal(await page.locator("#pane-id").textContent(), runner.id);

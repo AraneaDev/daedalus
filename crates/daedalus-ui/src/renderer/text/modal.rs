@@ -11,8 +11,9 @@ use crate::layout::overlays::{
     close_modal_compose_rect, close_modal_confirm_rect, close_modal_dirty_banner_rect,
     close_modal_force_rect, close_modal_metrics, close_modal_worktree_rect,
     close_workspace_modal_rect, command_palette_query_rect, modal_choice_box, picker_content_scale,
-    picker_item_rect, preset_picker_layout, search_controls, worktree_button_rects,
-    worktree_content_scale, worktree_input_rect, worktree_modal_rect,
+    picker_item_rect, preset_picker_layout, search_case_box, search_controls, search_query_rect,
+    search_submit_rect, worktree_button_rects, worktree_content_scale, worktree_input_rect,
+    worktree_modal_rect,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{
@@ -1096,12 +1097,7 @@ impl TextRenderer {
         };
         let [prev, next, case] = search_controls(bar);
         let compact = bar.width < 260.0 * s;
-        let case_label = match (compact, search.case_sensitive) {
-            (true, true) => "Aa: On",
-            (true, false) => "Aa: Off",
-            (false, true) => "Match case: On (F4)",
-            (false, false) => "Match case: Off (F4)",
-        };
+        let case_label = if compact { "Aa" } else { "Match case (F4)" };
         let has_matches = !search.matches.is_empty();
         for (rect, icon) in [
             (prev, WorkbenchIcon::ChevronUp),
@@ -1117,27 +1113,37 @@ impl TextRenderer {
             };
             self.modal_icon(icon, rect, 14.0 * s, color);
         }
-        for (rect, label) in search
-            .error
-            .is_some()
-            .then_some((next, "Retry"))
-            .into_iter()
-            .chain([(case, case_label)])
-        {
-            let pad = (6.0 * s).min(rect.width * 0.1);
-            self.push_modal_button(ChromeLineSpec {
-                text: label,
-                left: rect.x + pad,
-                top: rect.y + (rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
-                max_w: (rect.width - 2.0 * pad).max(0.0),
-                bounds: rect,
-                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
-                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
-                color: theme.text_primary,
-                bold: rect == case && search.case_sensitive,
-            });
+        let submit_color = if search.query.is_empty() {
+            theme.text_muted
+        } else {
+            theme.text_primary
+        };
+        self.modal_icon(
+            WorkbenchIcon::Search,
+            search_submit_rect(bar),
+            14. * s,
+            submit_color,
+        );
+        if search.error.is_some() {
+            self.modal_icon_button("Retry", next, WorkbenchIcon::Refresh, s, theme.text_primary);
         }
-        let bar = crate::layout::overlays::search_query_rect(bar);
+        let case_box = search_case_box(case, s);
+        if search.case_sensitive {
+            self.modal_icon(WorkbenchIcon::Check, case_box, 10. * s, theme.bg_pane);
+        }
+        let case_left = case_box.right() + 6. * s;
+        self.push_modal_line(ChromeLineSpec {
+            text: case_label,
+            left: case_left,
+            top: case.y + (case.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,
+            max_w: (case.right() - case_left).max(0.),
+            bounds: case,
+            font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+            line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+            color: theme.text_primary,
+            bold: false,
+        });
+        let bar = search_query_rect(bar);
         let columns = layout.terminal_search_pane(state).map(|pane| pane.cols);
         let counter = search.status_label(columns).unwrap_or_default();
         let pad = (8.0 * s).min(bar.width * 0.25);

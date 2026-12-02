@@ -5,7 +5,7 @@ use daedalus_ui::layout::overlays::{
     action_palette_layout, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
     close_workspace_modal_rect, picker_item_rect, preset_picker_layout, search_controls,
-    worktree_button_rects, worktree_modal_rect,
+    search_submit_rect, worktree_button_rects, worktree_modal_rect,
 };
 use daedalus_ui::settings::SettingsAction;
 use daedalus_ui::state::{ActiveOverlay, AgentPreset, AppState};
@@ -158,6 +158,9 @@ pub(super) fn search_click(bar: Rect, x: f32, y: f32) -> Option<UiAction> {
     if !bar.contains(x, y) {
         return None;
     }
+    if search_submit_rect(bar).contains(x, y) {
+        return Some(UiAction::SearchSubmit);
+    }
     let actions = [
         UiAction::SearchPrev,
         UiAction::SearchNext,
@@ -252,9 +255,11 @@ mod tests {
 
     #[test]
     fn search_clicks_use_the_rendered_control_regions() {
-        let bar = Rect::new(20.0, 40.0, 340.0, 58.0);
+        let bar = Rect::new(20.0, 40.0, 340.0, 63.0);
         assert_eq!(search_click(bar, 10.0, 60.0), None);
         assert_eq!(search_click(bar, 180.0, 54.0), Some(UiAction::Ignore));
+        assert_eq!(search_click(bar, 340.0, 56.0), Some(UiAction::SearchSubmit));
+
         assert_eq!(search_click(bar, 48.0, 84.0), Some(UiAction::SearchPrev));
         assert_eq!(search_click(bar, 150.0, 84.0), Some(UiAction::SearchNext));
         assert_eq!(

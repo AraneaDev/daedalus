@@ -1,4 +1,4 @@
-use super::{PaneRect, Rect};
+use super::{BUTTON_HEIGHT, FIELD_HEIGHT, PaneRect, Rect, button_in};
 use crate::state::{AgentPreset, CloseWorkspaceControl, CloseWorkspaceModalState};
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
@@ -16,7 +16,7 @@ const WORKTREE_INPUT_LOGICAL_HEIGHT: f32 = 36.0;
 const WORKTREE_PAD_LOGICAL: f32 = 20.0;
 
 const SEARCH_BAR_LOGICAL_WIDTH: f32 = 340.0;
-const SEARCH_BAR_LOGICAL_HEIGHT: f32 = 58.0;
+const SEARCH_BAR_LOGICAL_HEIGHT: f32 = FIELD_HEIGHT + BUTTON_HEIGHT;
 
 const CLOSE_MODAL_LOGICAL_WIDTH: f32 = 440.0;
 const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 272.0;
@@ -187,13 +187,25 @@ pub fn search_bar_rect(pane_rect: &PaneRect, scale_factor: f32) -> Rect {
     Rect::new(x, y, bar_w, bar_h)
 }
 
+fn search_query_height(bar: Rect) -> f32 {
+    bar.height * FIELD_HEIGHT / SEARCH_BAR_LOGICAL_HEIGHT
+}
+
 pub fn search_query_rect(bar: Rect) -> Rect {
-    Rect::new(bar.x, bar.y, bar.width, bar.height * 0.5)
+    let submit = search_submit_rect(bar);
+    Rect::new(bar.x, bar.y, submit.x - bar.x, search_query_height(bar))
+}
+
+pub fn search_submit_rect(bar: Rect) -> Rect {
+    let unit = bar.height / SEARCH_BAR_LOGICAL_HEIGHT;
+    let width = (BUTTON_HEIGHT * unit).min(bar.width * 0.25);
+    let slot = Rect::new(bar.right() - width, bar.y, width, search_query_height(bar));
+    button_in(slot, unit)
 }
 
 /// Previous, next and match-case hit areas occupy the lower row of the search bar.
 pub fn search_controls(bar: Rect) -> [Rect; 3] {
-    let y = bar.y + bar.height * 0.5;
+    let y = bar.y + search_query_height(bar);
     let h = bar.bottom() - y;
     let first = bar.width * 0.28;
     let second = bar.width * 0.22;
@@ -202,6 +214,16 @@ pub fn search_controls(bar: Rect) -> [Rect; 3] {
         Rect::new(bar.x + first, y, second, h),
         Rect::new(bar.x + first + second, y, bar.width - first - second, h),
     ]
+}
+
+pub(crate) fn search_case_box(case: Rect, scale: f32) -> Rect {
+    let size = (12. * scale).min(case.height).min(case.width * 0.25);
+    Rect::new(
+        case.x + size,
+        case.y + (case.height - size) / 2.,
+        size,
+        size,
+    )
 }
 
 /// Computes the centered physical-pixel rectangle of the "Close Workspace" confirmation modal.

@@ -895,7 +895,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
     assert!(matches!(w.command(), UiCommand::SearchPane { query, .. } if query == "test"));
     w.app.handle_ui_action(UiAction::SearchToggleCase);
     let UiCommand::SearchPane {
-        generation,
+        generation: before_submit,
         case_sensitive,
         ..
     } = w.command()
@@ -903,6 +903,19 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         panic!("expected search")
     };
     assert!(case_sensitive);
+    w.app.handle_ui_action(UiAction::SearchSubmit);
+    let UiCommand::SearchPane {
+        generation,
+        query,
+        case_sensitive,
+        ..
+    } = w.command()
+    else {
+        panic!("expected an explicit search request");
+    };
+    assert_eq!(query, "test");
+    assert!(case_sensitive);
+    assert_ne!(before_submit, generation);
     let results = |generation| UiEvent::SearchResults {
         pane_id: pane,
         generation,
@@ -918,6 +931,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
             .collect(),
     };
     w.app.handle_daemon_event(results(old));
+    w.app.handle_daemon_event(results(before_submit));
     assert!(w.app.state.search.as_ref().unwrap().matches.is_empty());
     w.app.handle_daemon_event(results(generation));
     assert_eq!(w.app.state.search.as_ref().unwrap().current_index, 0);

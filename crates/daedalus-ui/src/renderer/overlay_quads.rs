@@ -1,6 +1,6 @@
 use super::{
     QuadInstance, Rect, Rgba, Theme, WorkspaceLayout, push_control, push_focus_underline,
-    push_rect_border, selection_background,
+    selection_background,
 };
 use crate::layout::overlays::{
     PICKER_HEADER_LOGICAL_HEIGHT, WORKTREE_HEADER_LOGICAL_HEIGHT, action_palette_layout,
@@ -8,8 +8,8 @@ use crate::layout::overlays::{
     close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
     close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect,
     command_palette_query_rect, modal_choice_box, picker_content_scale, picker_item_rect,
-    preset_picker_layout, search_controls, search_query_rect, worktree_button_rects,
-    worktree_content_scale, worktree_input_rect, worktree_modal_rect,
+    preset_picker_layout, search_case_box, search_controls, search_query_rect,
+    worktree_button_rects, worktree_content_scale, worktree_input_rect, worktree_modal_rect,
 };
 use crate::settings::{Control, OutputRow};
 use crate::state::{ActiveOverlay, AppState, ConnectionState};
@@ -818,16 +818,26 @@ impl OverlayQuads<'_> {
         if let Some(ref search) = state.search
             && let Some(bar) = layout.terminal_search_bar(state, s)
         {
-            quads.push(QuadInstance::new(bar, theme.picker_bg.with_alpha(1.0)));
-            for (idx, rect) in search_controls(bar).into_iter().enumerate() {
-                let border = if idx == 2 && search.case_sensitive {
-                    theme.border_focused
-                } else {
-                    theme.border_unfocused
-                };
-                push_rect_border(quads, rect, border_w, border);
-            }
-            push_rect_border(quads, bar, border_w, theme.border_unfocused);
+            push_control(
+                quads,
+                bar,
+                theme.picker_bg.with_alpha(1.0),
+                theme.border_unfocused,
+                border_w,
+                5. * s,
+            );
+            let [_, _, case] = search_controls(bar);
+            let ink = if search.case_sensitive {
+                theme.border_focused
+            } else {
+                theme.border_unfocused
+            };
+            let fill = if search.case_sensitive {
+                ink
+            } else {
+                theme.bg_pane
+            };
+            push_control(quads, search_case_box(case, s), fill, ink, border_w, 2. * s);
             push_focus_underline(quads, search_query_rect(bar), s, theme.text_muted);
         }
     }

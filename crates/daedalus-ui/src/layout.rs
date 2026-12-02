@@ -8,7 +8,7 @@ pub const SIDEBAR_LOGICAL_WIDTH: f32 = 240.0;
 pub const CARGO_BAR_LOGICAL_HEIGHT: f32 = 34.;
 pub const WIDGET_BUTTON_MIN_LOGICAL_WIDTH: f32 = daedalus_proto::workbench::MIN_WIDGET_WIDTH as f32;
 pub const WIDGET_BUTTON_GAP_LOGICAL: f32 = 5.;
-pub const HEADER_LOGICAL_HEIGHT: f32 = 26.0;
+pub const HEADER_LOGICAL_HEIGHT: f32 = BUTTON_HEIGHT + 2.0;
 const FOCUSED_HEADER_LOGICAL_HEIGHT: f32 = 34.0;
 const TAB_LABEL_PADDING: f32 = 10.0;
 const TAB_CLOSE_LOGICAL_WIDTH: f32 = 28.0;
@@ -30,7 +30,6 @@ pub const SIDEBAR_NEW_BTN_LOGICAL_HEIGHT: f32 = 24.0;
 const AGENT_PILL_LOGICAL_WIDTH: f32 = 116.0;
 const RUNNER_PILL_LOGICAL_WIDTH: f32 = 176.0;
 const PILL_MARGIN_X_LOGICAL: f32 = 6.0;
-const PILL_MARGIN_Y_LOGICAL: f32 = 3.0;
 
 /// Axis-aligned rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -407,7 +406,7 @@ impl WorkspaceLayout {
         if tools.is_empty() || row.height < 18. * scale {
             return;
         }
-        let height = (26. * scale).min(row.height);
+        let height = (BUTTON_HEIGHT * scale).min(row.height);
         let left = edge - tools.len() as f32 * pitch;
         let top = row.y + (row.height - height) / 2.;
         pane.terminal_tools_bounds = Some(Rect::new(left, top, edge - left, height));
@@ -1012,22 +1011,17 @@ fn build_pane_rect(
     let header = Rect::new(outer.x, outer.y, outer.width.max(0.0), header_h);
     let action_pill = pill_logical_w.and_then(|logical_w| {
         let margin_x = PILL_MARGIN_X_LOGICAL * metrics.scale_factor;
-        let margin_y = PILL_MARGIN_Y_LOGICAL * metrics.scale_factor
-            + (header_row_height - metrics.header_height) * 0.5;
         let max_w = (header.width - 2.0 * margin_x).max(0.0);
         let logical_w = if narrow { 72. } else { logical_w };
         let pill_w = (logical_w * metrics.scale_factor).min(max_w);
-        let pill_h = (header.height.min(header_row_height) - 2.0 * margin_y).max(0.0);
-        if pill_w > 0.0 && pill_h > 0.0 {
-            Some(Rect::new(
-                header.right() - margin_x - pill_w,
-                header.bottom() - margin_y - pill_h,
-                pill_w,
-                pill_h,
-            ))
-        } else {
-            None
-        }
+        let row_height = header.height.min(header_row_height);
+        let row = Rect::new(
+            header.right() - margin_x - pill_w,
+            header.bottom() - row_height,
+            pill_w,
+            row_height,
+        );
+        (pill_w > 0. && row_height > 0.).then(|| button_in(row, metrics.scale_factor))
     });
 
     let body_y = outer.y + header_h;
