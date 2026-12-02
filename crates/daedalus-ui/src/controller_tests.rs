@@ -2431,6 +2431,13 @@ fn daemon_backed_settings_save_sends_the_setup_and_follows_changes_from_the_daem
         request_id,
         result: Ok(()),
     });
+    assert!(w.app.state.settings.open);
+    assert_eq!(
+        w.app.state.settings.preset_launch_feedback(),
+        Some(("Shared settings saved.", false))
+    );
+    assert!(w.idle());
+    w.app.settings_key(&Key::Named(NamedKey::Escape));
     assert!(!w.app.state.settings.open);
     let renamed = runner_entry("Renamed");
     w.app.handle_daemon_event(UiEvent::ProjectSetupChanged {
@@ -2465,7 +2472,18 @@ fn old_daemon_keeps_setups_in_local_files_and_sends_nothing() {
     w.app
         .handle_settings_action(SettingsAction::Save(vec![entry.clone()]));
     assert!(w.idle());
-    assert_eq!(daedalus_ui::assignments::load(id).unwrap(), vec![entry]);
+    assert_eq!(
+        daedalus_ui::assignments::load(id).unwrap(),
+        std::slice::from_ref(&entry)
+    );
+    assert!(w.app.state.settings.open);
+    let mut renamed = entry;
+    renamed.name = "Next saved edit".into();
+    w.app
+        .handle_settings_action(SettingsAction::Save(vec![renamed.clone()]));
+    assert_eq!(daedalus_ui::assignments::load(id).unwrap(), [renamed]);
+    assert!(w.app.state.settings.open);
+    assert!(w.idle());
 }
 
 #[test]

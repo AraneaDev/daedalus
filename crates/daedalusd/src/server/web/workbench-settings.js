@@ -436,7 +436,8 @@ function currentSettingsWorkspace() {
 }
 on("shared-settings-form", "submit", (event) => {
   event.preventDefault();
-  const inSection = captureSettingsSection();
+  const origin = document.activeElement;
+  const inSection = browserSettings.section === "launch" ? captureSettingsSection() : () => false;
   void inDialog("settings", "settings-status", event.submitter, async () => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
@@ -447,35 +448,40 @@ on("shared-settings-form", "submit", (event) => {
     if (event.submitter === byId("settings-save-launch")) {
       starting = launch.length ? launch : [browserSettings.assignmentId].filter(Boolean);
     }
-    let expected = { assignments: browserSettings.reviewedSetup };
-    document.assignments = baseline.document.assignments;
-    const setupChanged = JSON.stringify(assignments) !== JSON.stringify(document.assignments);
+    const savedAssignments = baseline.document.assignments ?? [];
+    document.assignments = savedAssignments;
+    const setupChanged = assignments.length !== savedAssignments.length || assignments.some((assignment, index) => {
+      const saved = savedAssignments[index];
+      return assignment.id !== saved.id || assignment.name !== saved.name || assignment.role !== saved.role ||
+        JSON.stringify(assignment.argv) !== JSON.stringify(saved.argv);
+    });
     if (stringifyWorkbenchJson(document) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
       const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document, scope: null });
       const state = adoptSettingsReply(result, target, "Workspace settings changed since you opened Settings. Your draft is available for review.");
       if (!state) return;
-      expected = { assignments: state.revision > 0 ? state.document.assignments : expected.assignments };
+      if (state.revision > 0) browserSettings.reviewedSetup = structuredClone(state.document.assignments);
     }
     clearSettingsLaunch();
     if (setupChanged || starting.length) {
       let focusSelection = false;
       const result = await execute("setup.save_and_launch", {
-        workspace_id: target, expected, assignments, launch: starting, ...terminalSize(),
+        workspace_id: target, expected: { assignments: browserSettings.reviewedSetup },
+        assignments, launch: starting, ...terminalSize(),
       });
       await refreshWorkspace(true);
       if (result.committed) {
         const saved = await loadSettingsState(target);
-        focusSelection = canFocusPreset(inSection, event.submitter);
+        focusSelection = canFocusPreset(inSection, origin);
         replaceSettingsDraft(saved);
         if (!starting.length) {
-          settingsStatus("Shared settings saved.");
+          showSettingsSaved(focusSelection);
           return;
         }
       }
       await showSettingsLaunchResult(target, result, focusSelection);
     } else {
       await refreshWorkspace(true);
-      settingsStatus("Shared settings saved.");
+      showSettingsSaved(canFocusPreset(inSection, origin));
     }
   }).finally(syncSettingsLaunchControls);
 });
@@ -486,8 +492,18 @@ function clearSettingsLaunch() {
   byId("settings-launch-outcomes").hidden = true;
   byId("settings-retry-launch").hidden = true;
 }
-function canFocusPreset(inSection, trigger) {
-  return inSection() && (document.activeElement === document.body || document.activeElement === trigger);
+function canFocusPreset(inSection, origin) {
+  return inSection() && (document.activeElement === document.body || document.activeElement === origin);
+}
+
+function focusCurrentPreset() {
+  const current = byId("settings-assignment-picker").querySelector('[aria-current="true"]');
+  (current ?? byId("settings-sections").querySelector('[data-settings-section="launch"]')).focus();
+}
+
+function showSettingsSaved(focusSelection) {
+  settingsStatus("Shared settings saved.");
+  if (focusSelection) focusCurrentPreset();
 }
 
 async function showSettingsLaunchResult(target, result, focusSelection) {
@@ -502,10 +518,7 @@ async function showSettingsLaunchResult(target, result, focusSelection) {
   if (!failed.length) {
     clearSettingsLaunch();
     settingsStatus("Shared settings saved and selected terminals started.");
-    if (focusSelection) {
-      const current = byId("settings-assignment-picker").querySelector('[aria-current="true"]');
-      (current ?? byId("settings-actions").querySelector("[data-close]")).focus();
-    }
+    if (focusSelection) focusCurrentPreset();
     return;
   }
   browserSettings.launch = { expected: result.baseline, pending: failed.map(({ assignment_id: id }) => id) };

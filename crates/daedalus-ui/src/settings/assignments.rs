@@ -194,7 +194,7 @@ impl SettingsDialog {
         }
     }
 
-    pub fn clear_launch_marks(&mut self) {
+    pub(super) fn clear_launch_marks(&mut self) {
         for draft in &mut self.assignments.drafts {
             draft.launch_after_saving = false;
         }

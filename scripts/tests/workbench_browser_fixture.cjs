@@ -508,6 +508,12 @@ async function start(t, workspace = userWorkspace, configurePage) {
           return { assignment_id: id, role, pane, error_code: pane ? null : "spawn_failed" };
         });
         state.workspace = { ...state.workspace, setup: assignments, panes: [...state.workspace.panes, ...outcomes.flatMap(({ pane }) => pane ?? [])] };
+        if (data.action === "setup.save_and_launch" && !data.launch.length) {
+          state.settings = {
+            revision: state.settings.revision ? state.settings.revision + 1 : 0,
+            document: { ...state.settings.document, assignments },
+          };
+        }
         result = { type: "setup", value: { committed: true, baseline: { assignments }, outcomes } };
         break;
       }
@@ -6003,6 +6009,83 @@ for (const mode of ["open preset", "marked presets", "save only"]) {
       [mode === "open preset" ? ["runner"] : mode === "marked presets" ? ["agent", "runner"] : []]);
   });
 }
+
+test("Launch presets keep plain Save open with safe focus and no launch", async (t) => {
+  const assignments = [
+    { id: "agent", name: "Review", role: "agent", argv: ["cat"] },
+    { id: "runner", name: "Checks", role: "runner", argv: ["cargo", "test"] },
+  ];
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: assignments });
+  // The daemon serializes saved assignment keys in this order.
+  state.settings.document.assignments = assignments.map(({ argv, id, name, role }) => ({ argv, id, name, role }));
+  state.launches = 1;
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const name = settings.getByRole("textbox", { name: "Assignment name" });
+  const marked = settings.getByRole("checkbox", { name: "Launch after saving" });
+  const save = settings.getByRole("button", { name: "Save shared settings" });
+  const status = settings.locator("#settings-actions").getByRole("status").filter({ hasText: "Shared settings saved." });
+  const originalPaneCount = state.workspace.panes.length;
+
+  await settings.getByRole("button", { name: "Checks · Runner", exact: true }).click();
+  await marked.check();
+  await save.click();
+  await status.waitFor({ timeout: 3500 });
+  assert(await settings.getByRole("button", { name: "Checks · Runner", exact: true })
+    .evaluate((button) => button === document.activeElement));
+  assert(await marked.isChecked());
+  assert(!calls.some(({ request }) => request.action === "setup.save_and_launch"));
+
+  await name.fill("Updated checks");
+  await name.press("Enter");
+  await status.waitFor({ timeout: 3500 });
+  const selected = settings.getByRole("button", { name: "Updated checks · Runner", exact: true });
+  assert(await selected.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press("Enter");
+  await status.waitFor();
+  assert.equal(await name.inputValue(), "Updated checks");
+  assert(!await marked.isChecked());
+  const writes = calls.filter(({ request }) => request.action.startsWith("setup.") && request.action !== "setup.inspect");
+  assert.deepEqual(writes.map(({ request }) => [request.action, request.launch]),
+    [["setup.save_and_launch", []]]);
+  assert.equal(state.workspace.panes.length, originalPaneCount);
+});
+
+test("Launch presets use the latest saved baseline across consecutive saves", async (t) => {
+  const { page, calls, state } = await start(t, { ...userWorkspace, setup: null });
+  state.settings = { revision: 0, document: { ...state.settings.document, assignments: [] } };
+  state.launches = 1;
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  const save = settings.getByRole("button", { name: "Save shared settings" });
+  const status = settings.locator("#settings-actions").getByRole("status").filter({ hasText: "Shared settings saved." });
+  await save.click();
+  await status.waitFor({ timeout: 3500 });
+  assert.equal(state.settings.revision, 1);
+  const launchSection = settings.getByRole("navigation", { name: "Settings sections" })
+    .getByRole("button", { name: "Launch presets", exact: true });
+  assert(await launchSection.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press("Enter");
+  await status.waitFor();
+
+  await settings.getByRole("button", { name: "Add Codex", exact: true }).click();
+  await save.click();
+  await status.waitFor({ timeout: 3500 });
+  const setupWrites = () => calls.filter(({ request }) => request.action === "setup.save_and_launch").map(({ request }) => request);
+  const [first] = setupWrites();
+  assert.deepEqual(first.expected.assignments, []);
+  assert.deepEqual(first.launch, []);
+  await settings.getByRole("textbox", { name: "Assignment name" }).fill("Review");
+  await save.click();
+  await status.waitFor({ timeout: 3500 });
+  const [, second] = setupWrites();
+  assert.deepEqual(second.expected.assignments, first.assignments);
+  assert.deepEqual(second.launch, []);
+  assert.equal(second.assignments[0].name, "Review");
+});
 
 test("Launch presets retry only the failed preset on a phone", async (t) => {
   const assignments = [

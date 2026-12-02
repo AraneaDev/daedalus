@@ -107,12 +107,13 @@ impl DaedalusApp {
                 self.state.action_palette.close();
                 self.state.picker.close();
                 self.diagnostic_ticket = None;
-                self.state.settings.begin(entries);
+                self.state
+                    .settings
+                    .begin_with_setup_baseline(entries, baseline);
                 self.state.settings.widget_workspace = Some(id);
                 self.state.settings.diagnostics.theme = self.ui_config.theme;
                 self.state.settings.cargo_shortcuts_available =
                     self.state.workbench_capable || self.state.cargo_shortcuts_available();
-                self.state.settings.setup_baseline = baseline;
                 self.prepare_workbench_settings(id);
                 self.state.settings.set_automatic_widgets(
                     self.state.has_widget_source(PaneRole::Service),
@@ -363,7 +364,11 @@ impl DaedalusApp {
                 }
             }
             Ok(None) => {
-                self.state.settings.setup_baseline.assignments = local_baseline;
+                if let Some(assignments) = local_baseline {
+                    self.state
+                        .settings
+                        .adopt_saved_assignments(assignments, !launch.is_empty());
+                }
                 self.complete_workspace_settings_save(workspace, launch);
             }
             Err(error) => self.state.settings.error = Some(error),
@@ -566,9 +571,8 @@ impl DaedalusApp {
         launch: Vec<Assignment>,
     ) {
         self.refresh_workspace_setup(workspace);
-        self.state.settings.clear_launch_marks();
         if launch.is_empty() {
-            self.state.settings.open = false;
+            self.state.settings.confirm_preset_save();
         } else {
             self.launch_workspace_presets(workspace, launch, None);
         }

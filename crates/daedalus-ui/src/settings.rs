@@ -305,6 +305,7 @@ pub struct SettingsDialog {
     pane_widget_baseline: WorkspaceWidgets,
     pub widget_workspace: Option<WorkspaceId>,
     pub setup_baseline: ProjectSetupBaseline,
+    initial_preset_defaults: Vec<Assignment>,
     pub widgets_saved: bool,
     automatic_service_widget: bool,
     automatic_runner_widget: bool,
@@ -380,9 +381,22 @@ impl SettingsDialog {
         }
         let pending = self.pending_save.take()?;
         if saved {
-            self.setup_baseline.assignments = Some(pending.assignments);
+            self.adopt_saved_assignments(pending.assignments, !pending.launch.is_empty());
         }
         Some(pending.launch)
+    }
+
+    pub fn adopt_saved_assignments(&mut self, assignments: Vec<Assignment>, launching: bool) {
+        let previous = self
+            .setup_baseline
+            .assignments
+            .as_deref()
+            .unwrap_or(&self.initial_preset_defaults);
+        if launching || previous != assignments.as_slice() {
+            self.clear_launch_marks();
+        }
+        self.setup_baseline.assignments = Some(assignments);
+        self.initial_preset_defaults.clear();
     }
 
     pub fn fail_pending_save(&mut self, message: String) {
@@ -489,11 +503,26 @@ impl SettingsDialog {
     }
 
     pub fn begin(&mut self, entries: Vec<Assignment>) {
+        self.begin_with_setup_baseline(entries, ProjectSetupBaseline::default());
+    }
+
+    pub fn begin_with_setup_baseline(
+        &mut self,
+        entries: Vec<Assignment>,
+        setup_baseline: ProjectSetupBaseline,
+    ) {
         self.detach_status_feedback();
+        let initial_preset_defaults = if setup_baseline.assignments.is_none() {
+            entries.clone()
+        } else {
+            Vec::new()
+        };
         *self = Self {
             open: true,
             revision: self.revision.wrapping_add(1),
             assignments: assignments::AssignmentPage::new(entries),
+            setup_baseline,
+            initial_preset_defaults,
             pending_status: self.pending_status.take(),
             ..Default::default()
         };
@@ -1639,6 +1668,61 @@ mod tests {
         assert!(dialog.hint().contains("All text selected"));
         dialog.insert_text("Post-launch edit");
         assert_eq!(dialog.preset_launch_feedback(), None);
+    }
+
+    #[test]
+    fn plain_preset_save_preserves_unchanged_marks_and_clears_an_old_retry() {
+        let saved = crate::assignments::CargoPreset::Check.assignment();
+        let workspace = WorkspaceId::new();
+        let mut dialog = SettingsDialog::default();
+        dialog.begin(vec![saved.clone()]);
+        dialog.activate(LaunchAfterSaving);
+        dialog.adopt_saved_assignments(vec![saved.clone()], false);
+        assert_eq!(dialog.checkbox_checked(LaunchAfterSaving), Some(true));
+
+        let request = dialog.start_preset_launch(workspace);
+        assert!(dialog.finish_preset_launch(
+            workspace,
+            request,
+            Ok(vec![(saved.clone(), "Executable missing".into())])
+        ));
+        assert!(dialog.enabled(RetryPresetLaunch));
+        let request = dialog.start_save(workspace, Vec::new(), vec![saved.clone()]);
+        assert_eq!(
+            dialog.finish_save(workspace, request, true),
+            Some(Vec::new())
+        );
+        dialog.confirm_preset_save();
+        assert_eq!(dialog.focus, SelectAssignment(0));
+        assert_eq!(
+            dialog.preset_launch_feedback(),
+            Some(("Shared settings saved.", false))
+        );
+        assert_eq!(dialog.checkbox_checked(LaunchAfterSaving), Some(true));
+        assert!(!dialog.enabled(RetryPresetLaunch));
+
+        dialog.set_value(Name, "Next edit");
+        let SettingsAction::Save(changed) = dialog.activate(Save) else {
+            panic!("expected save")
+        };
+        let request = dialog.start_save(workspace, Vec::new(), changed.clone());
+        assert_eq!(
+            dialog.finish_save(workspace, request, true),
+            Some(Vec::new())
+        );
+        dialog.confirm_preset_save();
+        assert_eq!(dialog.value(Name), Some("Next edit"));
+        assert_eq!(dialog.setup_baseline.assignments, Some(changed));
+        assert_eq!(dialog.checkbox_checked(LaunchAfterSaving), Some(false));
+
+        dialog.begin(Vec::new());
+        dialog.confirm_preset_save();
+        assert_eq!(dialog.focus, AssignmentsPage);
+        assert!(matches!(
+            dialog.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            SettingsAction::None
+        ));
+        assert!(dialog.open);
     }
 
     #[test]

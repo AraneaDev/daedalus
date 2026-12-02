@@ -42,13 +42,9 @@ impl SettingsDialog {
         self.revision = self.revision.wrapping_add(1);
         match result {
             Ok(failures) if failures.is_empty() => {
-                self.preset_launch.result =
-                    Some(Ok("Shared settings saved and selected terminals started."));
-                self.focus = if self.assignments.is_empty() {
-                    Control::Cancel
-                } else {
-                    Control::SelectAssignment(self.assignments.selected)
-                };
+                self.show_preset_confirmation(
+                    "Shared settings saved and selected terminals started.",
+                );
             }
             Ok(failures) => {
                 self.preset_launch.result =
@@ -62,6 +58,26 @@ impl SettingsDialog {
             }
         }
         true
+    }
+
+    pub fn confirm_preset_save(&mut self) {
+        if self.open && self.is_assignments_page() {
+            self.show_preset_confirmation("Shared settings saved.");
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn show_preset_confirmation(&mut self, message: &'static str) {
+        self.preset_launch = PresetLaunch {
+            result: Some(Ok(message)),
+            ..PresetLaunch::default()
+        };
+        let focus = if self.assignments.is_empty() {
+            Control::AssignmentsPage
+        } else {
+            Control::SelectAssignment(self.assignments.selected)
+        };
+        self.set_focus(focus);
     }
 
     pub(super) fn clear_preset_launch_success(&mut self) {
