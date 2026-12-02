@@ -838,8 +838,18 @@
         </section>
         <section id="widget-editor-elements" data-widget-page="elements" hidden>
           <h3 class="dialog-icon" data-icon="board">Elements</h3>
+          <div id="widget-element-additions" role="group" aria-label="Add widget elements">
+            <button id="add-widget-element" type="button" class="dialog-icon" data-icon="add" data-element-kind="label" aria-label="Add label">Label</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="status" aria-label="Add status">Status</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="counter" aria-label="Add counter">Counter</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="progress" aria-label="Add progress">Progress</button>
+            <button type="button" class="dialog-icon" data-icon="add" data-element-kind="button" aria-label="Add button">Button</button>
+          </div>
+          <div id="widget-element-navigation" hidden>
+            <label class="workspace-composer-field"><span>Go to element</span><select id="widget-element-select"></select></label>
+            <button id="go-to-widget-element" type="button" class="dialog-icon" data-icon="forward" aria-label="Go to selected element" disabled>Go</button>
+          </div>
           <div id="widget-elements"></div>
-          <button id="add-widget-element" type="button" class="dialog-icon" data-icon="add">Add element</button>
         </section>
         <section id="widget-editor-advanced" data-widget-page="advanced" hidden>
           <h3 class="dialog-icon" data-icon="settings">Advanced</h3>

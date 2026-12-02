@@ -998,6 +998,7 @@ function populateEditor(item, defined) {
   loadWidgetDefinitionFields();
   byId("widget-elements").replaceChildren();
   (display.elements ?? []).forEach((entry) => addWidgetElement(entry));
+  updateElementOrder();
   renderWidgetAppearanceSample();
 }
 
@@ -1152,9 +1153,11 @@ function commitWidgetDefinitionEdits() {
 }
 
 const widgetElementOptions = [["label", "Label"], ["status", "Status"], ["counter", "Counter"], ["progress", "Progress"], ["button", "Button"]];
-function addWidgetElement(entry = { kind: "label" }) {
+const widgetElementSelect = byId("widget-element-select");
+function addWidgetElement(entry) {
   const id = "element-" + crypto.randomUUID();
   const group = element("fieldset");
+  group.id = id;
   group.className = "widget-element";
   const legend = element("legend");
   group.append(legend);
@@ -1173,15 +1176,18 @@ function addWidgetElement(entry = { kind: "label" }) {
       (moved.disabled ? (direction < 0 ? down : up) : moved).focus();
     }
   }
-  const up = button("Move up", () => move(-1));
-  const down = button("Move down", () => move(1));
+  const up = button("Move up", () => move(-1), null, "chevron-up");
+  const down = button("Move down", () => move(1), null, "chevron-down");
   controls.append(up, down, button("Remove element", () => {
+    const next = group.nextElementSibling ?? group.previousElementSibling;
     group.remove();
     updateElementOrder();
-    byId("add-widget-element").focus();
-  }));
+    if (next) next.focusEditor();
+    else byId("add-widget-element").focus();
+  }, null, "close"));
   group.append(controls);
-  group.reorder = { legend, up, down };
+  group.reorder = { legend, up, down, type };
+  group.focusEditor = () => (byId(id + "-field") ?? fields.querySelector("input") ?? type).focus();
 
   function renderFields(value) {
     fields.replaceChildren();
@@ -1208,22 +1214,54 @@ function addWidgetElement(entry = { kind: "label" }) {
       ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, key === "max" ? readProgressMaximum(input.value) : input.value.trim() || null])),
     });
   }
-  type.addEventListener("change", () => renderFields({}));
+  type.addEventListener("change", () => {
+    renderFields({});
+    updateElementOrder();
+  });
   renderFields(entry);
   byId("widget-elements").append(group);
-  updateElementOrder();
-  return group.querySelector("input") ?? type;
+  return group;
 }
 function updateElementOrder() {
   const rows = [...byId("widget-elements").children];
+  const selected = widgetElementSelect.value;
+  const options = [new Option("Choose element", "")];
   rows.forEach((row, index) => {
-    const { legend, up, down } = row.reorder;
+    const { legend, up, down, type } = row.reorder;
     legend.textContent = "Element " + (index + 1);
     up.disabled = index === 0;
     down.disabled = index === rows.length - 1;
+    const kind = type.selectedOptions[0]?.textContent;
+    options.push(new Option(kind ? legend.textContent + " · " + kind : legend.textContent, row.id));
+  });
+  widgetElementSelect.replaceChildren(...options);
+  widgetElementSelect.value = rows.some((row) => row.id === selected) ? selected : "";
+  byId("widget-element-navigation").hidden = rows.length < 2;
+  syncWidgetElementNavigation();
+}
+function syncWidgetElementNavigation() {
+  byId("go-to-widget-element").disabled = !widgetElementSelect.value;
+}
+on("widget-element-select", "change", syncWidgetElementNavigation);
+on("go-to-widget-element", "click", () => byId(widgetElementSelect.value)?.focusEditor());
+for (const shortcut of byId("widget-element-additions").querySelectorAll("[data-element-kind]")) {
+  shortcut.addEventListener("click", () => {
+    const kind = shortcut.dataset.elementKind;
+    const entry = { kind };
+    if (kind === "counter" || kind === "progress") {
+      entry.source = availableWidgetEditorArray("sources")?.[0]?.id ?? "main";
+      entry.field = "count";
+    }
+    if (kind === "button") {
+      const actions = availableWidgetEditorArray("actions");
+      const available = actions && widgetDefinitionEdits.has("url") ? widgetActionsWithUrl(actions) : actions;
+      entry.action = available?.[0]?.id;
+    }
+    const row = addWidgetElement(entry);
+    updateElementOrder();
+    row.focusEditor();
   });
 }
-on("add-widget-element", "click", () => addWidgetElement().focus());
 
 function readProgressMaximum(value) {
   const invalid = "Progress maximum must be an integer from 1 to 9223372036854775807.";
@@ -1328,7 +1366,7 @@ function editorDraft() {
   // Keep the form's raw values so incomplete JSON and partially typed numbers survive a save.
   return JSON.stringify([editorState.templateId,
     ...[...byId("widget-form").querySelectorAll("input, select, textarea")]
-      .filter((field) => field !== widgetTemplateSelect)
+      .filter((field) => field !== widgetTemplateSelect && field !== widgetElementSelect)
       .map((field) => ["checkbox", "radio"].includes(field.type) ? field.checked : [field.value, field.validity.badInput]),
   ]);
 }

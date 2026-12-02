@@ -1545,7 +1545,23 @@ dialog section > label, #sharing-new-root label, #board-operation-fields > label
 dialog section > .checkbox { display: flex; }
 dialog button[type="submit"]:not(.dialog-actions button) { margin-block-start: var(--space-2); }
 dialog input[type="number"], #preference-font { width: auto; }
+#widget-element-additions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-end: 6px; }
+#widget-element-additions button { flex: 1 1 105px; }
+#widget-element-navigation { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 6px; }
+#widget-editor-elements button {
+  justify-content: center; min-height: 36px; padding: 3px var(--space-2); font-size: 13px;
+}
+@media (max-width: 780px), (pointer: coarse) {
+  #widget-editor-elements :is(button, input, select) { min-height: 44px; }
+}
+@media (max-width: 520px) {
+  #widget-element-navigation .workspace-composer-field {
+    grid-template-columns: minmax(0, 1fr); gap: 0; padding-block-start: var(--space-1);
+  }
+  #go-to-widget-element { align-self: end; }
+}
 #widget-elements > fieldset { margin-inline: 0; }
+#widget-elements .controls { margin-block-start: 6px; }
 #widget-settings-picker {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1);
   margin-block: var(--space-2);

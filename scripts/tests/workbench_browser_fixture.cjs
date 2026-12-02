@@ -106,6 +106,7 @@ async function start(t, workspace = userWorkspace, configurePage) {
       "/workbench-icons/activity.svg": ["../../../../../assets/workbench-icons/activity.svg", "image/svg+xml"],
       "/workbench-icons/command-search.svg": ["../../../../../assets/workbench-icons/command-search.svg", "image/svg+xml"],
       "/workbench-icons/split.svg": ["../../../../../assets/workbench-icons/split.svg", "image/svg+xml"],
+      "/workbench-icons/forward.svg": ["../../../../../assets/workbench-icons/forward.svg", "image/svg+xml"],
       "/workbench-icons/focus.svg": ["../../../../../assets/workbench-icons/focus.svg", "image/svg+xml"],
       "/workbench-icons/board.svg": ["../../../../../assets/workbench-icons/board.svg", "image/svg+xml"],
       "/workbench-icons/sun.svg": ["../../../../../assets/workbench-icons/sun.svg", "image/svg+xml"],
@@ -4494,6 +4495,61 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   assert(await pin.getByRole("checkbox").isChecked());
 });
 
+test("widget Elements can add by type and jump to the same draft after reordering", async (t) => {
+  const { page, calls } = await start(t);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "New widget", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New widget" });
+  await editor.getByLabel("Widget name").fill("Element example");
+  await editor.getByLabel("Published status key").fill("ci.health");
+  await editor.getByLabel("Open URL").fill("https://example.test/health");
+  await editor.getByRole("button", { name: "Elements", exact: true }).click();
+  const element = (number) => editor.getByRole("group", { name: "Element " + number, exact: true });
+  const goTo = editor.getByRole("combobox", { name: "Go to element", exact: true });
+  assert.equal(await goTo.count(), 0);
+
+  const kinds = ["label", "status", "counter", "progress", "button"];
+  for (const [index, kind] of kinds.entries()) {
+    const add = editor.getByRole("button", { name: "Add " + kind, exact: true });
+    assert((await add.boundingBox()).height >= 44);
+    await add.press("Enter");
+    assert.equal(await element(index + 1).getByLabel("Element type").inputValue(), kind);
+  }
+  await element(1).getByLabel("Label text").fill("Service health");
+  assert.equal(await element(3).getByLabel("Source ID").inputValue(), "main");
+  assert.equal(await element(3).getByLabel("Field", { exact: true }).inputValue(), "count");
+  assert.equal(await element(4).getByLabel("Maximum").inputValue(), "100");
+  assert(await element(5).getByLabel("Action ID").inputValue());
+
+  await goTo.selectOption({ label: "Element 4 · Progress" });
+  assert((await goTo.boundingBox()).width >= 160);
+  const target = await goTo.inputValue();
+  const go = editor.getByRole("button", { name: "Go to selected element", exact: true });
+  await go.press("Enter");
+  const field = element(4).getByLabel("Field", { exact: true });
+  assert(await field.evaluate((node) => node === document.activeElement));
+  await field.fill("passed");
+  await element(4).getByRole("button", { name: "Move up" }).press("Enter");
+  assert.equal(await goTo.inputValue(), target);
+  assert.equal(await goTo.locator("option:checked").textContent(), "Element 3 · Progress");
+  await go.press("Enter");
+  assert.equal(await element(3).getByLabel("Field", { exact: true }).inputValue(), "passed");
+  await element(2).getByRole("button", { name: "Remove element" }).press("Enter");
+  assert.equal(await goTo.inputValue(), target);
+  assert.equal(await goTo.locator("option:checked").textContent(), "Element 2 · Progress");
+  assert(await element(2).getByLabel("Field", { exact: true }).evaluate((node) => node === document.activeElement));
+
+  await editor.getByRole("button", { name: "Save widget", exact: true }).press("Enter");
+  await settings.getByText("Widget saved.", { exact: true }).waitFor();
+  const { definition } = calls.find(({ request }) => request.action === "widget.create").request.widget;
+  assert.deepEqual(definition.display.elements.map(({ kind }) => kind), ["label", "progress", "counter", "button"]);
+  assert.equal(definition.display.elements[1].field, "passed");
+  assert.equal(definition.display.elements[3].action, definition.actions[0].id);
+});
+
 test("widget Definition edits common sources and Appearance previews locally", async (t) => {
   const { page, calls } = await start(t);
   await page.setViewportSize({ width: 350, height: 780 });
@@ -4524,7 +4580,7 @@ test("widget Definition edits common sources and Appearance previews locally", a
   assert.equal(await sample.locator("article").getAttribute("data-surface"), "outline");
   assert(!calls.some(({ request }) => request.action === "widget.preview"));
   await editor.getByRole("button", { name: "Elements", exact: true }).click();
-  const add = editor.getByRole("button", { name: "Add element" });
+  const add = editor.getByRole("button", { name: "Add label" });
   await add.click();
   await editor.getByLabel("Label text").fill("First");
   await add.click();
@@ -4834,7 +4890,7 @@ test("settings preserve a stale draft and widget preview and create use the revi
   assert(await editor.getByLabel("Accent (#RRGGBB)").evaluate((node) => node === document.activeElement));
   await editor.getByLabel("Accent (#RRGGBB)").clear();
   await editor.getByRole("button", { name: "Elements", exact: true }).click();
-  await editor.getByRole("button", { name: "Add element" }).click();
+  await editor.getByRole("button", { name: "Add label" }).click();
   await editor.getByLabel("Label text").fill("Checks");
   await editor.getByRole("button", { name: "Preview widget" }).click();
   await editor.getByText(/Checks passing/).waitFor();
