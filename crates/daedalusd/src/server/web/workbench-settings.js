@@ -108,14 +108,19 @@ on("preference-activity", "change", () => {
   syncBrowserPreferences();
 });
 
+const settingsActions = byId("settings-actions");
+new ResizeObserver(() => {
+  byId("settings").style.setProperty("--settings-actions-height", settingsActions.offsetHeight + "px");
+}).observe(settingsActions);
+
 function showSettingsDraft(section) {
   const visible = Boolean(browserSettings.baseline) && settingsDraftTabs.includes(section);
   byId("settings-shared").hidden = !visible;
-  byId("settings-actions").hidden = !visible;
+  settingsActions.hidden = !visible;
   byId("settings-save-launch").hidden = section !== "launch";
-  const notice = byId("settings-status");
-  const noticeHome = byId(visible && section === "launch" ? "settings-actions" : "settings-notice");
-  if (notice.parentElement !== noticeHome) noticeHome.prepend(notice);
+  const notice = byId("settings-notice");
+  if (visible && notice.parentElement !== settingsActions) settingsActions.prepend(notice);
+  if (!visible && notice.parentElement === settingsActions) byId("settings-content").before(notice);
   for (const panel of byId("shared-settings-form").querySelectorAll("[data-settings-draft]")) {
     panel.hidden = panel.dataset.settingsDraft !== section;
   }
@@ -519,7 +524,8 @@ function currentSettingsWorkspace() {
 on("shared-settings-form", "submit", (event) => {
   event.preventDefault();
   const origin = document.activeElement;
-  const inSection = browserSettings.section === "launch" ? captureSettingsSection() : () => false;
+  const launchSection = browserSettings.section === "launch";
+  const inSection = captureSettingsSection();
   void inDialog("settings", "settings-status", event.submitter, async () => {
     syncSettingsLaunchControls();
     const target = currentSettingsWorkspace();
@@ -553,7 +559,7 @@ on("shared-settings-form", "submit", (event) => {
       await refreshWorkspace(true);
       if (result.committed) {
         const saved = await loadSettingsState(target);
-        focusSelection = canFocusPreset(inSection, origin);
+        focusSelection = launchSection && canFocusPreset(inSection, origin);
         replaceSettingsDraft(saved);
         if (!starting.length) {
           showSettingsSaved(focusSelection);
@@ -563,9 +569,14 @@ on("shared-settings-form", "submit", (event) => {
       await showSettingsLaunchResult(target, result, focusSelection);
     } else {
       await refreshWorkspace(true);
-      showSettingsSaved(canFocusPreset(inSection, origin));
+      showSettingsSaved(launchSection && canFocusPreset(inSection, origin));
     }
-  }).finally(syncSettingsLaunchControls);
+  }).finally(() => {
+    syncSettingsLaunchControls();
+    if (!launchSection && origin === event.submitter && inSection() && document.activeElement === document.body) {
+      origin.focus({ preventScroll: true });
+    }
+  });
 });
 
 function clearSettingsLaunch() {

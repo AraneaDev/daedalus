@@ -7537,6 +7537,56 @@ test("pane widget settings keep Cargo shortcuts reachable and save visibility by
   assert(await check.isChecked());
 });
 
+test("Workspace and Pane widgets keep Save and conflict recovery visible on a phone", async (t) => {
+  const { page, state } = await start(t);
+  await page.setViewportSize({ width: 320, height: 420 });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const footer = settings.locator("#settings-actions");
+  const save = footer.getByRole("button", { name: "Save shared settings" });
+  const buttonIsReachable = (button) => button.evaluate((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return y >= 0 && y + height <= innerHeight &&
+      node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  });
+
+  await save.waitFor();
+  await settings.evaluate((dialog) => { dialog.scrollTop = 0; });
+  assert(await buttonIsReachable(save), "Workspace Save should be visible before scrolling");
+  const pane = settings.getByRole("button", { name: "Pane widgets", exact: true });
+  await pane.click();
+  await settings.evaluate((dialog) => { dialog.scrollTop = 0; });
+  assert(await buttonIsReachable(save), "Pane widgets Save should be visible before scrolling");
+
+  const runner = settings.getByRole("group", { name: "Runner", exact: true });
+  const label = runner.getByRole("textbox", { name: "Label", exact: true });
+  await label.focus();
+  assert(await label.evaluate((node) => node.getBoundingClientRect().bottom <=
+    document.getElementById("settings-actions").getBoundingClientRect().top + 1));
+  await label.fill("My runner");
+
+  state.settingsConflict = true;
+  await save.press("Enter");
+  await footer.getByRole("status").getByText("Workspace settings changed", { exact: false }).waitFor();
+  const recover = footer.getByRole("button", { name: "Load current settings", exact: true });
+  assert(await buttonIsReachable(recover));
+  assert.equal(await label.inputValue(), "My runner");
+  await recover.press("Enter");
+  assert(await pane.evaluate((node) => node === document.activeElement));
+  assert.equal(await label.inputValue(), "");
+  await save.press("Enter");
+  await footer.getByRole("status").getByText("Shared settings saved.", { exact: true }).waitFor();
+  assert(await save.evaluate((node) => node === document.activeElement));
+  assert(await buttonIsReachable(save));
+
+  await page.setViewportSize({ width: 320, height: 280 });
+  await label.scrollIntoViewIfNeeded();
+  await label.focus();
+  assert(await buttonIsReachable(label));
+  await save.scrollIntoViewIfNeeded();
+  assert(await buttonIsReachable(save));
+});
+
 test("pane widget settings offer desktop presets and preserve custom values", async (t) => {
   const { page, state } = await start(t, userWorkspace, (_, state) => {
     state.settings.document.pane_widgets = {

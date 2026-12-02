@@ -984,14 +984,19 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   .status-agent-field > #status-agent-display { min-height: 0; padding-block-start: 0; }
 }
 @media (max-width: 743px) {
-  #settings:has(:is(#status-editor-back, #settings-save-launch):not([hidden])) { scroll-padding-block-end: 100px; }
-  :is(#diagnostics-footer:has(#status-editor-back:not([hidden])), #settings-actions:has(#settings-save-launch:not([hidden]))) {
+  #settings:has(#status-editor-back:not([hidden])) { scroll-padding-block-end: 100px; }
+  #settings:has(#settings-actions:not([hidden])) { scroll-padding-block-end: var(--settings-actions-height, 100px); }
+  :is(#diagnostics-footer:has(#status-editor-back:not([hidden])), #settings-actions:not([hidden])) {
     position: sticky; inset-block-end: calc(-1 * var(--dialog-inset)); z-index: 1;
     margin-block-start: var(--space-2); padding-block: var(--space-2); border-top: 1px solid var(--line);
     padding-block-end: calc(var(--space-2) + var(--dialog-inset));
     background: var(--panel);
   }
-  #settings-actions:has(#settings-save-launch:not([hidden])) { gap: var(--space-1); }
+  #settings-actions:not([hidden]) { gap: var(--space-1); }
+}
+@media (max-width: 743px) and (max-height: 319px) {
+  #settings:has(#settings-actions:not([hidden]) > #settings-save-launch[hidden]) { scroll-padding-block-end: 0; }
+  #settings-actions:not([hidden]):has(> #settings-save-launch[hidden]) { position: static; padding-block-end: var(--space-2); }
 }
 @media (min-width: 744px) {
   #diagnostics-footer { grid-area: 4 / 2; padding-top: var(--space-2); border-top: 1px solid var(--line); }
@@ -1062,9 +1067,10 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #settings-status:empty, #settings-notice:not(:has(#settings-status:not(:empty), button:not([hidden]))) { display: none; }
 #settings-notice { padding-block-end: var(--space-2); }
 #settings-actions { margin-top: var(--space-2); }
-#settings-actions > #settings-status {
-  flex: 1 0 100%; margin: 0 0 var(--space-1); color: var(--muted); font-size: 13px; overflow-wrap: anywhere;
+#settings-actions > #settings-notice {
+  flex: 1 0 100%; padding: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere;
 }
+#settings-actions > #settings-notice > #load-settings-current { margin-block-start: var(--space-1); }
 #settings-actions button { flex: 0 1 auto; }
 #settings-assignment-picker:not(:empty) {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
