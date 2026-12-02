@@ -63,6 +63,7 @@ impl Control {
             Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
             Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
             Self::Role | Self::ChooseRole(_) => Self::Role,
+            Self::CustomTemplate | Self::ChooseWidgetTemplate(_) => Self::CustomTemplate,
             Self::CustomOutput | Self::ChooseWidgetOutput(_) => Self::CustomOutput,
             Self::CustomPrimaryAction | Self::ChooseWidgetAction(_) => Self::CustomPrimaryAction,
             Self::ExecutablePreset | Self::ChooseExecutablePreset(_) => Self::ExecutablePreset,
@@ -86,6 +87,7 @@ impl SettingsDialog {
         self.open_picker.filter(|control| match control {
             Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
             Control::Role | Control::ExecutablePreset => self.page == Page::Assignments,
+            Control::CustomTemplate => self.widget_template_picker_available(),
             Control::CustomOutput | Control::CustomPrimaryAction => {
                 self.widget_editor_page() == Some(Control::CustomEditorDefinition)
             }
@@ -132,6 +134,15 @@ impl SettingsDialog {
             .into_iter()
             .map(Control::ChoosePreferenceAgent)
             .collect(),
+            Control::CustomTemplate => std::iter::once(None)
+                .chain(
+                    self.custom
+                        .widget_template_options()
+                        .enumerate()
+                        .map(|(index, _)| Some(index)),
+                )
+                .map(Control::ChooseWidgetTemplate)
+                .collect(),
             Control::CustomOutput => WidgetOutputChoice::ALL
                 .into_iter()
                 .map(Control::ChooseWidgetOutput)
@@ -222,6 +233,16 @@ impl SettingsDialog {
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
             Control::ChooseRole(role) => self.assignments.selected_role() == Some(role),
+            Control::ChooseWidgetTemplate(index) => match index {
+                Some(index) => self
+                    .custom
+                    .widget_template_options()
+                    .nth(index)
+                    .is_some_and(|template| {
+                        self.custom.selected_widget_template_id() == Some(template.id.as_str())
+                    }),
+                None => self.custom.selected_widget_template_id().is_none(),
+            },
             Control::ChooseWidgetOutput(choice) => self
                 .custom
                 .draft

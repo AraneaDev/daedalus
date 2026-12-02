@@ -246,6 +246,9 @@ impl SettingsDialog {
                 Some(self.profile_preferences.sidebar_panels[panel.index()])
             }
             Control::WorkspaceSplit if self.is_workspace_page() => Some(self.workspace_draft.split),
+            Control::CustomPin if self.widget_editor_page() == Some(CustomEditorDefinition) => {
+                self.custom.draft.as_ref().map(|draft| draft.widget.pinned)
+            }
             Control::LaunchAfterSaving if self.is_assignments_page() => {
                 self.assignment_launch_checked()
             }

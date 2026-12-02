@@ -261,6 +261,14 @@ impl TextRenderer {
             }
             if let Some(checked) = dialog.checkbox_checked(c) {
                 let square = modal_choice_box(r, scale);
+                let square = if c == Control::CustomPin {
+                    Rect {
+                        x: square.x + 9. * scale,
+                        ..square
+                    }
+                } else {
+                    square
+                };
                 if checked {
                     line(
                         self,
@@ -277,7 +285,7 @@ impl TextRenderer {
                         true,
                     );
                 }
-                let inset = square.width - 3. * scale;
+                let inset = square.x - r.x + square.width - 3. * scale;
                 let color = if dialog.enabled(c) {
                     theme.text_primary
                 } else {
@@ -657,7 +665,10 @@ impl TextRenderer {
             );
             let aligned_preferences =
                 matches!(c, Control::PreferenceTheme | Control::PreferenceAgent);
-            let aligned_widget = matches!(c, Control::CustomOutput | Control::CustomPrimaryAction);
+            let aligned_widget = matches!(
+                c,
+                Control::CustomTemplate | Control::CustomOutput | Control::CustomPrimaryAction
+            );
             let arrow_space = if picker.is_some() { 22. * scale } else { 0. };
             if (pane_caption.is_some()
                 || aligned_assignment
@@ -674,6 +685,8 @@ impl TextRenderer {
                     status_caption_width
                 } else if aligned_preferences {
                     preference_caption_width
+                } else if c == Control::CustomTemplate {
+                    (82. * scale).min(r.width * 0.48)
                 } else if aligned_widget {
                     (160. * scale).min(r.width * 0.48)
                 } else {
@@ -836,6 +849,7 @@ impl TextRenderer {
                 }
                 Control::ClearStatus => Some(WorkbenchIcon::Close),
                 Control::CustomPreview => Some(WorkbenchIcon::Search),
+                Control::LoadWidgetTemplate => Some(WorkbenchIcon::Copy),
                 Control::CustomReloadDefinition | Control::WorkspaceLoadCurrent => {
                     Some(WorkbenchIcon::History)
                 }

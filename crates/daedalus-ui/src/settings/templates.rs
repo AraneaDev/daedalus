@@ -228,6 +228,9 @@ impl SettingsDialog {
     pub fn template_library_disconnected(&mut self) {
         self.interrupt_template_write();
         self.template_library_needs_reload = true;
+        if self.open_picker == Some(CustomTemplate) {
+            self.finish_picker_choice(CustomTemplate);
+        }
         if let Some(edit) = &mut self.template_edit {
             edit.review_required = true;
         }
@@ -248,7 +251,11 @@ impl SettingsDialog {
             _ => None,
         };
         if self.custom.library.templates != library.templates {
-            self.revision = self.revision.wrapping_add(1);
+            if self.open_picker == Some(CustomTemplate) {
+                self.finish_picker_choice(CustomTemplate);
+            } else {
+                self.revision = self.revision.wrapping_add(1);
+            }
         }
         self.custom.accept_template_library(library);
         if let Some(id) = focused {

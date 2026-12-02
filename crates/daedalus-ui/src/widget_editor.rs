@@ -10,8 +10,8 @@ mod fields;
 mod import_review;
 
 pub(crate) use draft::AppearanceInputError;
-use draft::PendingWidgetSave;
 pub use draft::WidgetDraft;
+use draft::{PendingWidgetSave, TemplateChoice};
 use import_review::ImportReview;
 
 #[cfg(test)]
@@ -347,20 +347,120 @@ impl WidgetEditor {
         ));
     }
 
-    pub fn choose_template(&mut self) {
-        let Some(draft) = &mut self.draft else { return };
-        if self.library.templates.is_empty() {
-            return;
-        }
-        let index = self
-            .library
-            .templates
+    pub(crate) fn widget_template_options(&self) -> impl Iterator<Item = &WidgetTemplate> {
+        // Keep the workspace's embedded definition when the same template is also in the library.
+        let embedded = self
+            .state
+            .as_ref()
+            .map_or(&[][..], |state| state.document.templates.as_slice());
+        let library = &self.library.templates;
+        library
             .iter()
-            .position(|template| Some(template.id.as_str()) == draft.widget.template.as_deref())
-            .map_or(0, |index| (index + 1) % self.library.templates.len());
-        let template = self.library.templates[index].clone();
-        draft.set_template(&template);
+            .map(|template| {
+                embedded
+                    .iter()
+                    .find(|local| local.id == template.id)
+                    .unwrap_or(template)
+            })
+            .chain(
+                embedded
+                    .iter()
+                    .filter(|local| !library.iter().any(|template| template.id == local.id)),
+            )
+    }
+
+    pub(crate) fn selected_widget_template_id(&self) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        match draft.template_choice.as_ref() {
+            Some(TemplateChoice::Selected(template)) => Some(&template.id),
+            Some(TemplateChoice::Blank) => None,
+            None => draft.widget.template.as_deref(),
+        }
+    }
+
+    pub(crate) fn selected_widget_template_name(&self) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        if let Some(TemplateChoice::Selected(template)) = draft.template_choice.as_ref() {
+            return Some(&template.name);
+        }
+        let id = self.selected_widget_template_id()?;
+        Some(
+            self.widget_template_options()
+                .find(|template| template.id == id)
+                .or(draft.template.as_ref())
+                .map_or(id, |template| template.name.as_str()),
+        )
+    }
+
+    pub(crate) fn stage_widget_template(&mut self, index: Option<usize>) {
+        let choice = match index {
+            Some(index) => self
+                .widget_template_options()
+                .nth(index)
+                .cloned()
+                .map(Box::new)
+                .map(TemplateChoice::Selected),
+            None => Some(TemplateChoice::Blank),
+        };
+        if let Some(draft) = &mut self.draft {
+            draft.template_choice = choice;
+        }
+    }
+
+    pub(crate) fn can_load_widget_template(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| match draft.template_choice {
+                Some(TemplateChoice::Selected(_)) => true,
+                Some(TemplateChoice::Blank) => draft.widget.template.is_some(),
+                None => self
+                    .selected_widget_template_id()
+                    .is_some_and(|id| self.widget_template_options().any(|option| option.id == id)),
+            })
+    }
+
+    pub(crate) fn load_widget_template(&mut self) -> Result<&'static str, &'static str> {
+        let draft = self
+            .draft
+            .as_ref()
+            .ok_or("Open a widget to load a template.")?;
+        let selected = match draft.template_choice.as_ref() {
+            Some(TemplateChoice::Selected(template)) => {
+                if !self
+                    .widget_template_options()
+                    .any(|option| option == template.as_ref())
+                {
+                    return Err("The selected template changed. Select it again before loading.");
+                }
+                Some(template.as_ref().clone())
+            }
+            Some(TemplateChoice::Blank) => None,
+            None => {
+                let id = draft
+                    .widget
+                    .template
+                    .as_deref()
+                    .ok_or("Select a template first.")?;
+                Some(
+                    self.widget_template_options()
+                        .find(|option| option.id == id)
+                        .cloned()
+                        .ok_or("The selected template is unavailable.")?,
+                )
+            }
+        };
+        let draft = self.draft.as_mut().expect("open widget");
+        draft.template_choice = None;
+        let notice = if let Some(template) = selected {
+            draft.set_template(&template);
+            "Template loaded. Review the draft before saving."
+        } else {
+            draft.template = None;
+            draft.widget.template = None;
+            "Template link removed."
+        };
         self.clear_preview();
+        Ok(notice)
     }
 
     pub fn update(

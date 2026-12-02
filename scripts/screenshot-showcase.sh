@@ -700,6 +700,15 @@ capture_settings template-output-menu 852
 settings_control "Output · Exit status" activate
 settings_control "Back to Settings" activate
 settings_control "Custom widgets" activate
+xdotool windowsize --sync "$window" 1380 852
+settings_control "+ New widget" activate
+settings_control "Template · No template" activate
+settings_control "Git Worktree"
+capture_settings widget-template-menu 852 1380
+settings_control "Git Worktree" activate
+settings_control "Load template"
+capture_settings widget-template-choice 852 1380
+settings_control "Back to Settings" activate
 xdotool windowsize --sync "$window" 600 960
 settings_control "Close" focus
 settings_control "Deployment readiness" scroll

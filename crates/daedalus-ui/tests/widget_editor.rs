@@ -256,6 +256,8 @@ fn settings_saves_ordered_elements_through_advanced_and_template_edits() {
     dialog.activate(CustomBack);
     dialog.activate(CustomNew);
     dialog.activate(CustomTemplate);
+    dialog.activate(ChooseWidgetTemplate(Some(0)));
+    dialog.activate(LoadWidgetTemplate);
     let SettingsAction::Workbench { request, .. } = dialog.activate(CustomSave) else {
         panic!("expected the workspace update")
     };
@@ -368,6 +370,8 @@ fn appearance_form_validates_and_preserves_widget_edits() {
     dialog.activate(CustomBack);
     dialog.activate(CustomNew);
     dialog.activate(CustomTemplate);
+    dialog.activate(ChooseWidgetTemplate(Some(0)));
+    dialog.activate(LoadWidgetTemplate);
     dialog.activate(appearance);
     assert_eq!(dialog.value(accent), Some("#3e62ff"));
     assert_eq!(dialog.value(width), Some("232"));

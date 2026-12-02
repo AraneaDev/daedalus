@@ -11,6 +11,12 @@ pub(crate) enum AppearanceInputError {
     Width,
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum TemplateChoice {
+    Blank,
+    Selected(Box<WidgetTemplate>),
+}
+
 impl std::fmt::Display for AppearanceInputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -33,6 +39,7 @@ pub struct WidgetDraft {
     pub existing: bool,
     pub widget: WidgetInstance,
     pub template: Option<WidgetTemplate>,
+    pub(super) template_choice: Option<TemplateChoice>,
     pub definition: WidgetDefinition,
     pub executable: String,
     pub arguments: String,
@@ -73,6 +80,7 @@ impl WidgetDraft {
             existing,
             widget,
             template: None,
+            template_choice: None,
             definition,
             executable: String::new(),
             arguments: String::new(),

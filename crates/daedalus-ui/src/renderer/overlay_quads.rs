@@ -291,7 +291,19 @@ impl OverlayQuads<'_> {
                 continue;
             }
             if let Some(checked) = state.settings.checkbox_checked(control) {
-                let square = modal_choice_box(rect, unit);
+                let focused = state.settings.focus == control;
+                if control == Control::CustomPin {
+                    let border = if focused {
+                        theme.text_muted
+                    } else {
+                        theme.border_unfocused
+                    };
+                    push_control(quads, rect, theme.bg_header, border, border_w, 4. * unit);
+                }
+                let mut square = modal_choice_box(rect, unit);
+                if control == Control::CustomPin {
+                    square.x += 9. * unit;
+                }
                 let (fill, edge) = if checked {
                     let accent = if state.settings.enabled(control) {
                         theme.border_focused
@@ -303,7 +315,7 @@ impl OverlayQuads<'_> {
                     (theme.bg_pane, theme.border_unfocused)
                 };
                 push_control(quads, square, fill, edge, border_w, 3. * unit);
-                if state.settings.focus == control {
+                if focused && control != Control::CustomPin {
                     let ring = Rect::new(
                         square.x - 2. * unit,
                         square.y - 2. * unit,

@@ -26,7 +26,7 @@ impl DaedalusApp {
         }
         if previous == ConnectionState::Reconnecting
             && self.state.settings.open
-            && self.state.settings.is_templates_page()
+            && (self.state.settings.is_templates_page() || self.state.settings.is_custom_page())
             && let Some(id) = self.state.settings.widget_workspace
         {
             self.request_workbench(id, daedalus_proto::ClientMessage::ListWidgetTemplates);

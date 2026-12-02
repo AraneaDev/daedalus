@@ -293,6 +293,7 @@ impl SettingsDialog {
         };
         let guidance_height = if self.is_workspace_page()
             || self.is_templates_page()
+            || self.widget_editor_page() == Some(Control::CustomEditorDefinition)
             || (self.is_preferences_page() && self.profile_preferences.agent_override.is_none())
         {
             0.
@@ -325,7 +326,9 @@ impl SettingsDialog {
         let show_first_picker_option = (self.is_preferences_page() && picker.is_some())
             || matches!(
                 picker,
-                Some(Control::CustomOutput | Control::CustomPrimaryAction)
+                Some(
+                    Control::CustomTemplate | Control::CustomOutput | Control::CustomPrimaryAction
+                )
             );
         let min_rail_height = if wide {
             header
@@ -382,12 +385,14 @@ impl SettingsDialog {
         let stack_pane_widgets = self.is_pane_widgets_page() && width / unit < 420.;
         let stack_status_actions = self.is_status_page() && width / unit < 560.;
         let stack_widget_source = widget_editor && width / unit < 520.;
+        let stack_widget_template = widget_editor && modal.width / unit < 816.;
         let stack_widget_choices =
             (self.is_widget_chooser() || self.is_templates_page()) && modal.width <= 396. * dpi;
         let stacked_rows = (split_preset_shortcuts
             || stack_pane_widgets
             || stack_status_actions
             || stack_widget_source
+            || stack_widget_template
             || stack_widget_choices)
             .then(|| {
                 content
@@ -395,6 +400,12 @@ impl SettingsDialog {
                     .flat_map(|row| match row.as_slice() {
                         [Control::Add, ..] if split_preset_shortcuts => {
                             row.chunks(2).map(<[_]>::to_vec).collect()
+                        }
+                        [Control::CustomTemplate, ..]
+                        | [Control::LoadWidgetTemplate, Control::CustomPin]
+                            if stack_widget_template =>
+                        {
+                            row.iter().map(|&control| vec![control]).collect()
                         }
                         [first, second]
                             if (stack_pane_widgets && first.pane_widget_group().is_some())
@@ -1082,6 +1093,7 @@ impl SettingsDialog {
                 | Control::ExecutablePreset
                 | Control::PreferenceTheme
                 | Control::PreferenceAgent
+                | Control::CustomTemplate
                 | Control::CustomOutput
                 | Control::CustomPrimaryAction),
             ) = self.picker_trigger()
@@ -1196,6 +1208,8 @@ fn push_row(
         CustomBack if row.len() == 3 => 1.2,
         CustomPreview if row.len() == 3 => 1.07,
         CustomSave if row.len() == 3 => 0.93,
+        CustomTemplate if row.len() == 3 => 2.5,
+        CustomPin if row.contains(&CustomTemplate) => 1.3,
         _ => 1.,
     };
     let total = row.iter().copied().map(weights).sum::<f32>();

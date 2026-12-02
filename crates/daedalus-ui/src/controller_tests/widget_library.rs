@@ -714,6 +714,8 @@ fn widget_conflict_recovery_loads_the_latest_definition_or_keeps_a_deleted_draft
 
 #[test]
 fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
     let mut w = Workbench::new();
     daemon_capabilities(&mut w, true);
     let ws = workspace("Widgets");
@@ -758,20 +760,66 @@ fn templates_can_be_saved_applied_reordered_and_shared_from_the_editor() {
     activate(&mut w, Control::CustomWidgetsPage);
     activate(&mut w, Control::CustomNew);
     activate(&mut w, Control::CustomTemplate);
+    assert_eq!(
+        w.app
+            .state
+            .settings
+            .picker_expanded(Control::CustomTemplate),
+        Some(true)
+    );
     assert!(
         w.app
             .state
             .settings
             .label(Control::CustomTemplate)
-            .contains("First")
+            .contains("No template")
     );
+    let settings = &mut w.app.state.settings;
+    for key in [NamedKey::ArrowDown, NamedKey::ArrowDown, NamedKey::Enter] {
+        settings.key(&Key::Named(key), ModifiersState::empty());
+    }
+    assert_eq!(
+        settings.picker_expanded(Control::CustomTemplate),
+        Some(false)
+    );
+    assert_eq!(settings.focus, Control::CustomTemplate);
+    assert_eq!(settings.checkbox_checked(Control::CustomPin), Some(true));
+    assert_eq!(w.app.state.settings.value(Control::CustomName), Some(""));
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("First")
+    );
+    w.app
+        .state
+        .settings
+        .set_value(Control::CustomName, "Retained name");
     activate(&mut w, Control::CustomTemplate);
+    activate(&mut w, Control::ChooseWidgetTemplate(None));
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Retained name")
+    );
+    assert!(!w.app.state.settings.enabled(Control::LoadWidgetTemplate));
+
+    activate(&mut w, Control::CustomTemplate);
+    activate(&mut w, Control::ChooseWidgetTemplate(Some(1)));
     assert!(
         w.app
             .state
             .settings
             .label(Control::CustomTemplate)
             .contains("Second")
+    );
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Retained name")
+    );
+    activate(&mut w, Control::LoadWidgetTemplate);
+    assert_eq!(
+        w.app.state.settings.value(Control::CustomName),
+        Some("Second")
     );
     w.app
         .state

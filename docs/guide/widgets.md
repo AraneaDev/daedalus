@@ -55,8 +55,10 @@ import file. **Review template file** opens the definition in the editor for rev
 choose **Save template**. **Export template TOML** saves a copy of the selected definition.
 
 Open **Settings → Custom widgets → New widget** to start from a blank widget or an
-editable template. The built-in templates include Git Worktree, Cargo Test, Cargo
-Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
+editable template. Select a template and choose **Load template** to copy its definition
+into the draft. To unlink the current template and keep your draft, select **No template**
+and choose **Load template**. The built-in templates include Git Worktree, Cargo Test,
+Cargo Check, Clippy, Dev Server, Docker Compose, and Custom Status. Use **Preview widget**
 to check the result, then pin the widget to the bottom bar or leave it in Settings.
 In **Custom widgets**, scroll through the saved widgets or use **Tab** to move between them.
 Select a widget to see **Edit widget**, **Duplicate**, and **Pin to bar** or **Unpin** together.

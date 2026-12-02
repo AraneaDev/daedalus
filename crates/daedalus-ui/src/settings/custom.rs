@@ -10,6 +10,15 @@ mod sharing;
 
 impl SettingsDialog {
     pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
+        if self.open_picker == Some(CustomTemplate)
+            && self
+                .custom
+                .state
+                .as_ref()
+                .is_none_or(|previous| previous.document.templates != snapshot.document.templates)
+        {
+            self.finish_picker_choice(CustomTemplate);
+        }
         let detail_session = self.custom.detail_session();
         let conflict = self.custom.widget_draft_conflicted();
         let widget_targets_changed = self.custom.state.as_ref().is_some_and(|previous| {
@@ -138,12 +147,9 @@ impl SettingsDialog {
             CustomRemove => "Remove widget".into(),
             CustomMove => "Move earlier".into(),
             CustomMoveLater => "Move later".into(),
+            CustomPin if draft.is_some() => "Pin to workspace".into(),
             CustomPin => {
-                if draft
-                    .map(|draft| draft.widget.pinned)
-                    .or_else(|| self.custom.selected().map(|widget| widget.pinned))
-                    .unwrap_or(false)
-                {
+                if self.custom.selected().is_some_and(|widget| widget.pinned) {
                     "Unpin".into()
                 } else {
                     "Pin to bar".into()
@@ -183,7 +189,16 @@ impl SettingsDialog {
                 .state
                 .as_ref()
                 .is_some_and(|state| index < state.document.widgets.len()),
-            CustomTemplate => !self.custom.library.templates.is_empty(),
+            CustomTemplate => self.widget_template_picker_available(),
+            ChooseWidgetTemplate(index) => {
+                self.picker_trigger() == Some(CustomTemplate)
+                    && index.is_none_or(|index| {
+                        self.custom.widget_template_options().nth(index).is_some()
+                    })
+            }
+            LoadWidgetTemplate => {
+                self.widget_template_picker_available() && self.custom.can_load_widget_template()
+            }
             CustomImportTemplate | CustomSaveTemplate => self.custom.can_update_template_library(),
             CustomEdit | CustomInspect | CustomDuplicate | CustomRemove | CustomExportTemplate => {
                 self.custom.selected().is_some()
@@ -605,6 +620,8 @@ impl SettingsDialog {
                 }));
             }
             CustomTemplate
+            | ChooseWidgetTemplate(_)
+            | LoadWidgetTemplate
             | CustomAdvanced
             | CustomDiscardDefinition
             | CustomApplyDefinition

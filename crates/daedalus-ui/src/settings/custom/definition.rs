@@ -8,6 +8,19 @@ use daedalus_proto::workbench::{
 use daedalus_proto::{ClientMessage, WorkspaceId};
 
 impl SettingsDialog {
+    pub(in crate::settings) fn widget_template_picker_available(&self) -> bool {
+        self.template_edit.is_none()
+            && self.widget_editor_page() == Some(CustomEditorDefinition)
+            && self.template_library_current()
+            && (self.custom.widget_template_options().next().is_some()
+                || self.custom.selected_widget_template_id().is_some()
+                || self
+                    .custom
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.widget.template.is_some()))
+    }
+
     pub(super) fn definition_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
         if let Some(draft) = &self.custom.draft
             && draft.editing_element.is_some()
@@ -56,7 +69,13 @@ impl SettingsDialog {
         }
         let mut rows = vec![pages];
         if self.template_edit.is_none() {
-            rows.push(vec![CustomTemplate, CustomPin]);
+            if self.picker_trigger() == Some(CustomTemplate) {
+                rows.push(vec![CustomTemplate]);
+                self.append_picker_options(&mut rows, CustomTemplate);
+                rows.push(vec![LoadWidgetTemplate, CustomPin]);
+            } else {
+                rows.push(vec![CustomTemplate, LoadWidgetTemplate, CustomPin]);
+            }
         }
         rows.extend([
             vec![CustomName],
@@ -103,13 +122,21 @@ impl SettingsDialog {
         let appearance = draft.map(|draft| &draft.definition.display.appearance);
         Some(match control {
             CustomTemplate => format!(
-                "Template · {} ↻",
-                draft
-                    .and_then(|draft| draft.template.as_ref())
-                    .map(|template| template.name.as_str())
-                    .or_else(|| draft.and_then(|draft| draft.widget.template.as_deref()))
-                    .unwrap_or("Blank")
+                "Template · {}",
+                self.custom
+                    .selected_widget_template_name()
+                    .unwrap_or("No template")
             ),
+            ChooseWidgetTemplate(index) => match index {
+                Some(index) => self
+                    .custom
+                    .widget_template_options()
+                    .nth(index)?
+                    .name
+                    .clone(),
+                None => "No template".into(),
+            },
+            LoadWidgetTemplate => "Load template".into(),
             CustomOutput => format!(
                 "Output · {}",
                 draft
@@ -272,7 +299,14 @@ impl SettingsDialog {
             CustomSave if self.template_edit.is_some() => {
                 return self.template_save_request().map(Some);
             }
-            CustomTemplate => editor.choose_template(),
+            CustomTemplate => self.toggle_picker(control),
+            ChooseWidgetTemplate(index) => {
+                editor.stage_widget_template(index);
+                self.finish_picker_choice(CustomTemplate);
+            }
+            LoadWidgetTemplate => {
+                self.template_notice = Some(editor.load_widget_template()?);
+            }
             StyleChoice(style) => {
                 if let Some(draft) = &mut editor.draft {
                     draft.definition.display.style = style;

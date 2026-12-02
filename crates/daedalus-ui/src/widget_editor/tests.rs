@@ -22,6 +22,57 @@ fn snapshot(revision: u64, ids: &[&str]) -> WorkbenchState {
 }
 
 #[test]
+fn widget_template_selection_checks_the_reviewed_definition_and_unlinks_without_losing_edits() {
+    let template = WidgetTemplate {
+        id: "health".into(),
+        name: "Library health".into(),
+        definition: WidgetDefinition::default(),
+    };
+    let mut embedded = template.clone();
+    embedded.name = "Workspace health".into();
+    let mut state = snapshot(1, &[]);
+    state.document.templates.push(embedded.clone());
+    let mut editor = WidgetEditor::default();
+    editor.accept_snapshot(state.clone());
+    editor.accept_template_library(WidgetLibrary {
+        revision: 1,
+        templates: vec![template],
+    });
+    editor.create();
+    assert_eq!(
+        editor.widget_template_options().collect::<Vec<_>>(),
+        [&embedded]
+    );
+    editor.stage_widget_template(Some(0));
+    state.revision += 1;
+    state.document.templates[0].name = "Updated workspace health".into();
+    editor.accept_snapshot(state);
+    assert!(
+        editor
+            .load_widget_template()
+            .unwrap_err()
+            .contains("changed")
+    );
+    let draft = editor.draft.as_ref().unwrap();
+    assert!(draft.widget.template.is_none());
+    assert!(draft.widget.name.is_empty());
+
+    editor.stage_widget_template(Some(0));
+    editor.load_widget_template().unwrap();
+    let draft = editor.draft.as_mut().unwrap();
+    assert_eq!(draft.widget.name, "Updated workspace health");
+    assert_eq!(draft.widget.template.as_deref(), Some("health"));
+    draft.summary = "scope=Current scope".into();
+    let summary = draft.summary.clone();
+    editor.stage_widget_template(None);
+    editor.load_widget_template().unwrap();
+    let draft = editor.draft.as_ref().unwrap();
+    assert!(draft.widget.template.is_none());
+    assert!(draft.template.is_none());
+    assert_eq!(draft.summary, summary);
+}
+
+#[test]
 fn widget_chooser_scrolls_directly_to_later_entries_and_keeps_focus_by_identity() {
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 

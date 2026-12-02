@@ -5011,8 +5011,9 @@ test("Settings and Sharing keep full-size fields and actions on wide touch scree
 
 test("the widget Definition form aligns captions on wide screens and groups template controls", async (t) => {
   const { page } = await start(t, userWorkspace, (_, state) => {
-    state.library.templates = [{ id: "health", name: "Team health", definition: { display: {} } }];
-  });
+    state.library.templates = [{ id: "git-worktree", name: "Git Worktree", definition: { display: {} } }];
+  }, { deviceScaleFactor: 1.5, ignoreDefaultArgs: ["--hide-scrollbars"] });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
@@ -5028,7 +5029,7 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   const picker = editor.getByRole("combobox", { name: "Template", exact: true });
   const load = editor.getByRole("button", { name: "Load template", exact: true });
   const pin = editor.getByRole("checkbox", { name: "Pin to workspace", exact: true }).locator("..");
-  await picker.selectOption("health");
+  await picker.selectOption("git-worktree");
   assert(Math.abs((await pin.boundingBox()).y - (await load.boundingBox()).y) <= 1);
   assert((await pin.boundingBox()).x > (await load.boundingBox()).x);
 
@@ -5037,6 +5038,14 @@ test("the widget Definition form aligns captions on wide screens and groups temp
   assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
   await page.setViewportSize({ width: 816, height: 720 });
   assert.equal((await executable.boundingBox()).y, (await published.boundingBox()).y);
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    await page.setViewportSize({ width: 920, height: 568 });
+    await pin.getByRole("checkbox").check();
+    await picker.focus();
+    await editor.screenshot({ path: join(capture, "browser-widget-template-choice.png") });
+    await pin.getByRole("checkbox").uncheck();
+  }
   await page.setViewportSize({ width: 744, height: 720 });
   assert((await published.boundingBox()).y >= (await executable.boundingBox()).y + (await executable.boundingBox()).height);
   assert(await definition.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));

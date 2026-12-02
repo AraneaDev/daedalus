@@ -139,6 +139,8 @@ pub enum Control {
     CustomSharing,
     CustomBack,
     CustomTemplate,
+    ChooseWidgetTemplate(Option<usize>),
+    LoadWidgetTemplate,
     CustomName,
     CustomExecutable,
     CustomArguments,
@@ -1081,10 +1083,7 @@ impl SettingsDialog {
                     "Preview changes as you make them.",
                     "Save widget to apply them here.",
                 ],
-                Some(_) => [
-                    "Set the source, look and actions.",
-                    "Preview checks the widget source.",
-                ],
+                Some(_) => ["", ""],
                 None => [
                     "Add or edit widgets in this workspace.",
                     "Pin widgets to show in the bottom bar.",
