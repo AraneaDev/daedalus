@@ -407,12 +407,52 @@ function populatePaneWidgetSettings(value = {}) {
     const label = textInput();
     label.value = config.label ?? "";
     paneWidgetField(field, "Label", id + "-label", label, true);
-    paneWidgetField(field, "Show duration", id + "-duration", selectOptions(triStateOptions, String(config.show_duration ?? "default")));
-    paneWidgetField(field, "Show warnings", id + "-warnings", selectOptions(triStateOptions, String(config.show_warnings ?? "default")));
+    const duration = selectOptions(triStateOptions, String(config.show_duration ?? "default"));
+    const warnings = selectOptions(triStateOptions, String(config.show_warnings ?? "default"));
+    paneWidgetField(field, "Show duration", id + "-duration", duration);
+    paneWidgetField(field, "Show warnings", id + "-warnings", warnings);
+
+    const isPresent = () => {
+      if (enabled.value !== "default") return enabled.value === "true";
+      const saved = browserSettings.baseline?.document.pane_widgets?.[role];
+      return activeWorkspace?.panes.some((pane) => pane.role === role) ||
+        Object.values(saved ?? {}).some((item) => item != null);
+    };
+    const action = button("", () => {
+      const remove = isPresent();
+      enabled.value = remove ? "false" : "true";
+      if (remove) {
+        preset.value = "";
+        customPreset.value = "";
+        label.value = "";
+        duration.value = "default";
+        warnings.value = "default";
+        syncCustom();
+      }
+      field.syncWidgetAction();
+    }, null, "add");
+    action.classList.add("pane-widget-full-width");
+    field.syncWidgetAction = () => {
+      const remove = isPresent();
+      const title = (remove ? "Remove " : "Add ") + role + " widget";
+      if (action.textContent !== title) {
+        action.textContent = title;
+        action.dataset.icon = remove ? "close" : "add";
+      }
+    };
+    enabled.addEventListener("change", field.syncWidgetAction);
+    field.syncWidgetAction();
+    field.append(action);
     parent.append(field);
   }
   byId("show-cargo-test").checked = !value.hide_cargo_test;
   byId("show-cargo-check").checked = !value.hide_cargo_check;
+}
+
+function syncPaneWidgetActions() {
+  const view = browserSettings.view;
+  if (!view || !isCurrentSettingsView(view)) return;
+  for (const field of byId("pane-widget-fields").children) field.syncWidgetAction();
 }
 
 function readPaneWidgets() {
@@ -440,8 +480,11 @@ function buildSettingsDraft() {
   if (width !== currentSplitPercent(document.layout)) document.layout.splits.column = Math.round(width * 10);
   document.layout.split_view = byId("settings-split-view").checked;
   const paneWidgets = readPaneWidgets();
-  if (document.pane_widgets || Object.values(paneWidgets).some((value) =>
-    value && (typeof value !== "object" || Object.values(value).some((item) => item !== null)))) document.pane_widgets = paneWidgets;
+  if (document.pane_widgets || paneWidgets.service_enabled != null || paneWidgets.runner_enabled != null ||
+      paneWidgets.hide_cargo_test || paneWidgets.hide_cargo_check ||
+      [paneWidgets.service, paneWidgets.runner].some((role) => Object.values(role).some((item) => item != null))) {
+    document.pane_widgets = paneWidgets;
+  }
   const launch = [];
   document.assignments = [...byId("assignment-settings").children].map((field) => {
     const { name, role, readExecutable, args, launch: selected } = field.inputs;
@@ -463,6 +506,7 @@ function adoptSettingsReply(result, owner, conflictMessage) {
   const state = rpc(result, "Workbench");
   recordSettings(owner, state);
   browserSettings.baseline = state;
+  syncPaneWidgetActions();
   return state;
 }
 function currentSettingsWorkspace() {
@@ -1447,6 +1491,7 @@ async function refreshWorkspaceSurface(workspace, force = false) {
 }
 document.addEventListener("workbench:workspace", ({ detail }) => {
   renderPaneWidgetSummary();
+  syncPaneWidgetActions();
   void refreshWorkspaceSurface(detail?.id ?? null);
 });
 document.addEventListener("workbench:events", ({ detail }) => {

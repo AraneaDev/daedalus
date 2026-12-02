@@ -7592,6 +7592,97 @@ test("pane widget settings offer desktop presets and preserve custom values", as
   assert.equal(state.settings.document.pane_widgets.runner_enabled, false);
 });
 
+test("Pane widgets can remove a widget in the draft while Hide preserves its settings", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.pane_widgets = {
+      service: { preset: "my-service", label: "Preview server", show_duration: false, show_warnings: true },
+      runner: { preset: "cargo-check", label: "Checks" },
+      hide_cargo_test: true,
+    };
+  });
+  const opener = page.getByRole("button", { name: "Workspace settings", exact: true });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const pane = settings.getByRole("button", { name: "Pane widgets", exact: true });
+  const service = settings.getByRole("group", { name: "Service", exact: true });
+  const remove = service.getByRole("button", { name: "Remove service widget", exact: true });
+  const add = service.getByRole("button", { name: "Add service widget", exact: true });
+  const enabled = service.getByRole("combobox", { name: "Enabled", exact: true });
+  const preset = service.getByRole("combobox", { name: "Preset", exact: true });
+  const custom = service.getByRole("textbox", { name: "Custom preset", exact: true });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await opener.click();
+  await pane.click();
+  assert((await remove.boundingBox()).height >= 44);
+  await page.setViewportSize({ width: 1100, height: 800 });
+  assert.equal((await remove.boundingBox()).height, 36);
+  await page.setViewportSize({ width: 320, height: 720 });
+
+  await enabled.selectOption("false");
+  assert.equal(await custom.inputValue(), "my-service");
+  assert.equal(await add.getAttribute("data-icon"), "add");
+  await add.press("Enter");
+  assert.equal(await enabled.inputValue(), "true");
+  assert.equal(await custom.inputValue(), "my-service");
+
+  assert.equal(await remove.getAttribute("data-icon"), "close");
+  await remove.press("Enter");
+  assert(await add.evaluate((node) => document.activeElement === node));
+  assert.equal(await enabled.inputValue(), "false");
+  assert.equal(await preset.inputValue(), "");
+  assert.equal(await service.getByRole("textbox", { name: "Label", exact: true }).inputValue(), "");
+  assert.equal(await service.getByRole("combobox", { name: "Show duration", exact: true }).inputValue(), "default");
+  assert.equal(await service.getByRole("combobox", { name: "Show warnings", exact: true }).inputValue(), "default");
+  await preset.selectOption({ label: "Custom" });
+  assert.equal(await custom.inputValue(), "");
+  await settings.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(calls.filter(({ request }) => request.action === "settings.update").length, 0);
+
+  await opener.click();
+  await pane.click();
+  assert.equal(await custom.inputValue(), "my-service");
+  await remove.press("Enter");
+  state.settingsConflict = true;
+  const save = settings.getByRole("button", { name: "Save shared settings" });
+  await save.press("Enter");
+  const loadCurrent = settings.getByRole("button", { name: "Load current settings", exact: true });
+  await loadCurrent.waitFor();
+  assert.equal(await enabled.inputValue(), "false");
+  assert.equal(await preset.inputValue(), "");
+  assert.equal(state.settings.document.pane_widgets.service.preset, "my-service");
+
+  await loadCurrent.click();
+  assert.equal(await custom.inputValue(), "my-service");
+  await remove.press("Enter");
+  await save.press("Enter");
+  await settings.getByText("Shared settings saved.").waitFor();
+  const saved = state.settings.document.pane_widgets;
+  assert.equal(saved.service_enabled, false);
+  assert.deepEqual(saved.service, { preset: null, label: null, show_duration: null, show_warnings: null });
+  assert.equal(saved.runner.preset, "cargo-check");
+  assert.equal(saved.runner.label, "Checks");
+  assert.equal(saved.hide_cargo_test, true);
+});
+
+test("removing an automatic Runner saves Hide when no pane widget settings exist", async (t) => {
+  const { page, state } = await start(t);
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  await settings.getByRole("button", { name: "Pane widgets", exact: true }).click();
+  const runner = settings.getByRole("group", { name: "Runner", exact: true });
+  const remove = runner.getByRole("button", { name: "Remove runner widget", exact: true });
+  await remove.waitFor();
+  state.workspace = { ...userWorkspace, panes: userWorkspace.panes.filter((pane) => pane.role !== "runner") };
+  await page.evaluate(() => refreshWorkspace(true));
+  await runner.getByRole("button", { name: "Add runner widget", exact: true }).waitFor();
+  state.workspace = userWorkspace;
+  await page.evaluate(() => refreshWorkspace(true));
+  await remove.press("Enter");
+  await settings.getByRole("button", { name: "Save shared settings" }).press("Enter");
+  await settings.getByText("Shared settings saved.").waitFor();
+  assert.equal(state.settings.document.pane_widgets?.runner_enabled, false);
+  assert.equal(state.settings.document.pane_widgets?.service_enabled, null);
+});
+
 test("focused pane summaries apply saved presets, manifest defaults and current status", async (t) => {
   const workspace = {
     ...userWorkspace,
