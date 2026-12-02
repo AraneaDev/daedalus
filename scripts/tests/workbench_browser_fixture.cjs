@@ -5073,19 +5073,19 @@ test("Workspace settings stack labels on phones and align fields at wider widths
         target: Math.min(rect.width, rect.height),
         inset: dialog.right - rect.x - rect.width / 2,
         verticalOffset: rect.y + rect.height / 2 - header.y - header.height / 2,
-        usesCloseIcon: icon.maskImage.includes("/workbench-icons/close.svg") && icon.height === "16px",
+        usesCloseIcon: icon.maskImage.includes("/workbench-icons/close.svg") && icon.height === "14px",
         focusUnderlined: node.matches(":focus-visible") && underline.width === "10px" &&
           style.outlineStyle === "none" && style.borderTopWidth === "0px" &&
           style.backgroundColor === "rgba(0, 0, 0, 0)",
       };
     });
-    assert(button.target >= (compact ? 44 : 32));
-    assert(Math.abs(button.inset - 24) <= 1, JSON.stringify(button));
+    assert.equal(button.target, compact ? 44 : 29);
+    assert(Math.abs(button.inset - (compact ? 35 : 27.5)) <= 1, JSON.stringify(button));
     assert(Math.abs(button.verticalOffset) <= 1, JSON.stringify(button));
     assert(button.usesCloseIcon && button.focusUnderlined, JSON.stringify(button));
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture && !compact) {
-      await settings.screenshot({ path: join(capture, "browser-workspace-settings-close.png") });
+      await page.screenshot({ path: join(capture, "browser-workspace-settings-close.png") });
     }
   }
   await close.press("Enter");

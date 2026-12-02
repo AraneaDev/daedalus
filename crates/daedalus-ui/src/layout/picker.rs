@@ -1,4 +1,4 @@
-use super::{BUTTON_HEIGHT, FIELD_HEIGHT, Rect, overlays::sanitize_scale};
+use super::{BUTTON_HEIGHT, FIELD_HEIGHT, Rect, modal_header_action, overlays::sanitize_scale};
 use crate::state::AgentPreset;
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
@@ -23,11 +23,13 @@ impl ChoicePickerLayout {
     }
 
     pub fn close(&self) -> Rect {
-        let inset = (PICKER_PAD_LOGICAL + 1.) * self.unit;
-        let size = BUTTON_HEIGHT * self.unit;
-        let x = self.modal.right() - inset - size;
-        let y = self.modal.y + (PICKER_TITLE_HEIGHT * self.unit - size) / 2.;
-        Rect::new(x, y, size, size)
+        modal_header_action(
+            Rect {
+                height: PICKER_TITLE_HEIGHT * self.unit,
+                ..self.modal
+            },
+            self.unit,
+        )
     }
 
     pub fn query(&self) -> Rect {

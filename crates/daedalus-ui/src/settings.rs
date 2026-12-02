@@ -1963,8 +1963,10 @@ mod tests {
                         *rect == close
                             && rect.y >= layout.title.y
                             && rect.bottom() <= layout.title.bottom()
-                            && (layout.modal.right() - rect.x - rect.width / 2. - 24. * layout.unit)
-                                .abs()
+                            && (rect.height - crate::layout::BUTTON_HEIGHT * layout.unit).abs()
+                                < 0.001
+                            && (rect.width - rect.height).abs() < 0.001
+                            && (layout.modal.right() - rect.right() - 13. * layout.unit).abs()
                                 < 0.001
                     } else if control.is_settings_navigation() {
                         rect.right() <= layout.section.x || rect.bottom() <= layout.section.y

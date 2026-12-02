@@ -159,8 +159,7 @@ a:focus-visible { text-decoration: underline 2px; text-underline-offset: .25em; 
   :where(button, input:not([type="checkbox"], [type="radio"]), select, textarea, summary, [tabindex="0"]):focus-visible {
     border-block-end-color: Highlight; text-decoration: underline; text-underline-offset: .25em;
   }
-  #terminals .terminal-tab-close:focus-visible, button.terminal-icon-button:focus-visible,
-  dialog > header > button:focus-visible {
+  #terminals .terminal-tab-close:focus-visible, button.terminal-icon-button:focus-visible {
     border-block-end: 2px solid Highlight;
   }
 }
@@ -867,18 +866,31 @@ dialog > :is(header, h2) {
 }
 dialog > h2, dialog > h2.dialog-icon { display: flex; align-items: center; }
 dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; overflow-wrap: anywhere; }
-dialog > header > .dialog-icon {
-  flex: none; justify-content: center; min-width: 32px; min-height: 30px;
-  padding: 0; border: 0; background: transparent;
+dialog > header { padding-inline: var(--space-3); }
+dialog > header > button.dialog-icon {
+  position: relative; flex: none; justify-content: center;
+  inline-size: var(--button-min-height); min-height: var(--button-min-height);
+  padding: 0; border: 0; background: transparent; color: var(--muted);
 }
-dialog > header > .dialog-icon:hover { background: var(--tint); }
+dialog > header > button.dialog-icon:is(:hover, :focus-visible) {
+  color: var(--text); box-shadow: none;
+}
+dialog > header > button.dialog-icon:focus-visible::after {
+  content: ""; position: absolute; inset: calc(50% + 9px) auto auto 50%;
+  width: 10px; height: 1px; transform: translateX(-50%); background: currentColor;
+}
+@media (forced-colors: active) {
+  dialog > header > button.dialog-icon:focus-visible::after {
+    forced-color-adjust: none; background: ButtonText;
+  }
+}
+@media (max-width: 780px), (pointer: coarse) {
+  dialog > header > button.dialog-icon { inline-size: var(--control-touch-height); min-height: var(--control-touch-height); }
+}
 @media (min-width: 781px) and (pointer: fine) {
   :where(dialog) :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
     min-height: 34px; padding-block: var(--space-1);
   }
-}
-@media (max-width: 780px), (pointer: coarse) {
-  dialog > header > .dialog-icon { min-width: 44px; min-height: 44px; }
 }
 #commands {
   --dialog-inset: 12px;
@@ -888,28 +900,7 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 #commands > :is(header, .command-query-row) { flex: none; }
 #commands > header { min-height: 32px; padding-block: 0; margin-bottom: 0; border: 0; }
 #commands h2, #settings h2, #widget-editor h2, #create-workspace h2 { font-weight: 400; }
-#commands > header > button {
-  min-width: var(--button-height); min-height: var(--button-min-height); justify-content: center; padding: 0; border: 0; background: transparent;
-}
-#commands > header > button:hover { background: var(--tint); }
-#settings > header { min-height: 54px; padding-inline-end: 7px; }
-:is(#settings, #widget-result-dialog) > header > button {
-  position: relative; min-width: 32px; min-height: 32px;
-  color: var(--muted); justify-content: center; padding: 0; border: 0; background: transparent;
-}
-:is(#settings, #widget-result-dialog) > header > button::before { flex-basis: 16px; height: 16px; }
-:is(#settings, #widget-result-dialog) > header > button:is(:hover, :focus-visible) {
-  color: var(--text); background: transparent; box-shadow: none;
-}
-:is(#settings, #widget-result-dialog) > header > button:focus-visible::after {
-  content: ""; position: absolute; inset: calc(50% + 9px) auto auto 50%;
-  width: 10px; height: 1px; transform: translateX(-50%); background: currentColor;
-}
-@media (forced-colors: active) {
-  #commands > header > button:focus-visible { border-block-end: 2px solid Highlight; }
-  :is(#settings, #widget-result-dialog) > header > button:focus-visible { border: 0; }
-  :is(#settings, #widget-result-dialog) > header > button:focus-visible::after { forced-color-adjust: none; background: ButtonText; }
-}
+#settings > header { min-height: 54px; }
 .command-query-row { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .command-query-row #command-query {
   min-width: 0; padding: 0 4px; background: transparent; border-color: transparent;
@@ -937,6 +928,9 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   #commands:has(#command-query:focus) #command-results button:first-child { border-inline-start-color: Highlight; }
 }
 #commands #command-results p { color: var(--muted); font-size: 13px; }
+@media (max-width: 780px), (pointer: coarse) {
+  #commands #command-results button { min-height: var(--control-touch-height); }
+}
 #create-workspace {
   max-width: min(520px, calc(100vw - 24px)); --dialog-inset: 12px; border-radius: 6px;
 }
@@ -949,11 +943,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   min-height: 38px; padding-block: 0; margin-block-end: 8px; font-size: 14px; font-weight: 400;
 }
 #terminal-menu > header { position: sticky; inset-block-start: calc(-1 * var(--dialog-inset)); z-index: 1; }
-#terminal-menu > header > button {
-  justify-content: center; min-width: var(--button-height); min-height: var(--button-min-height);
-  padding: 0; border-color: transparent; background: transparent; color: var(--muted);
-}
-#terminal-menu > header > button:hover { color: var(--text); background: var(--tint); }
 #terminal-menu .button-list { display: grid; gap: var(--space-1); margin: 0; }
 #terminal-menu .button-list button {
   min-height: var(--button-min-height); margin: 0; padding: 2px 8px; border-color: transparent; background: transparent;
@@ -992,7 +981,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
 @media (max-width: 780px), (pointer: coarse) {
   :is(#terminal-menu .button-list, #pane-form .dialog-actions, #terminal-input-form) button,
   #pane-form summary { min-height: 44px; }
-  #terminal-menu > header > button { min-width: 44px; min-height: 44px; }
   #pane-preset option { min-height: 44px; align-content: center; }
 }
 .workspace-composer { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
@@ -1139,12 +1127,6 @@ dialog > header > .dialog-icon:hover { background: var(--tint); }
   .workspace-composer-field:has(:focus-visible) { border-block-end-color: Highlight; }
   #status-agent-display { display: none; }
   #status-agent-pane { position: static; height: auto; opacity: 1; }
-}
-@media (max-width: 780px), (pointer: coarse) {
-  #commands #command-results button,
-  :is(#commands, #settings, #widget-result-dialog) > header > button { min-height: 44px; }
-  :is(#commands, #settings, #widget-result-dialog) > header > button { min-width: 44px; }
-  #settings > header { padding-inline-end: 1px; }
 }
 @media (max-width: 780px), (pointer: coarse) {
   .workspace-composer :is(summary, .checkbox) { min-height: 44px; }
@@ -1551,10 +1533,6 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   border-bottom: 0; margin-bottom: 0; background: var(--panel); flex: none;
 }
 .workspace-action-picker > header h2 { font-weight: 400; }
-.workspace-action-picker > header button {
-  min-width: var(--button-height); min-height: var(--button-min-height); justify-content: center; padding: 0; border: 0; background: transparent;
-}
-.workspace-action-picker > header button:hover { background: var(--tint); }
 .workspace-picker-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .workspace-action-picker .button-list { display: grid; align-content: start; gap: var(--space-1); }
 #workspace-menu-content .button-list { margin: 0; }
@@ -1600,14 +1578,12 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   #review-fields .assignment-argument textarea,
   .review-assignment-command .checkbox { min-height: 44px; }
   #setup-installers a { display: inline-flex; align-items: center; min-height: 44px; }
-  .workspace-action-picker .button-list button, .workspace-action-picker > header button { min-height: 44px; }
-  .workspace-action-picker > header button { min-width: 44px; }
+  .workspace-action-picker .button-list button { min-height: var(--control-touch-height); }
 }
 .tool-output-dialog { --dialog-inset: 18px; max-width: min(940px, calc(100vw - 24px)); }
 .tool-output-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 .tool-output-dialog > header {
   flex: none; min-height: 44px; margin-block-end: 8px;
-  padding-inline: calc(var(--dialog-inset) + 10px) var(--dialog-inset);
 }
 .tool-output-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 :is(.tool-output-dialog, .tool-output-details) h3 { margin: 3px 10px 2px; font-size: 14px; font-weight: 400; }
@@ -2227,7 +2203,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #board-timeline-list li, #inbox-list li { margin-block-end: var(--space-2); }
 #workspace-journal { max-width: min(700px, calc(100vw - 24px)); }
 #workspace-journal > header h2 { flex: 1; }
-#refresh-journal { justify-content: center; min-width: 30px; min-height: 30px; padding: 0; }
 #journal-status:empty { display: none; }
 #journal-list { list-style: none; margin-block: 0; padding: 0; }
 #journal-list li {
@@ -2235,9 +2210,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 }
 #journal-list time { color: var(--muted); font: 11px var(--mono); }
 #journal-list button { margin-inline-start: var(--space-2); }
-@media (max-width: 780px), (pointer: coarse) {
-  #refresh-journal { min-width: 44px; min-height: 44px; }
-}
 @container workbench (width < 560px) {
   #terminal-layout[data-split="true"] {
     --split-stacked: 1;

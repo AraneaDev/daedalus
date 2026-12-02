@@ -98,11 +98,25 @@ pub fn relative_rect(parent: Rect, x: f32, y: f32, width: f32, height: f32) -> R
 }
 
 pub(crate) const MODAL_HEADER_HEIGHT: f32 = 38.;
+pub(crate) const MODAL_HEADER_INSET: f32 = 13.;
 pub(crate) const BUTTON_HEIGHT: f32 = 29.;
 pub(crate) const FIELD_HEIGHT: f32 = 34.;
 
 pub(crate) fn button_in(slot: Rect, scale: f32) -> Rect {
     control_in(slot, BUTTON_HEIGHT * scale)
+}
+
+pub(crate) fn modal_header_action(header: Rect, scale: f32) -> Rect {
+    let size = BUTTON_HEIGHT * scale;
+    button_in(
+        Rect::new(
+            header.right() - MODAL_HEADER_INSET * scale - size,
+            header.y,
+            size,
+            header.height,
+        ),
+        scale,
+    )
 }
 
 pub(crate) fn field_in(slot: Rect, scale: f32) -> Rect {

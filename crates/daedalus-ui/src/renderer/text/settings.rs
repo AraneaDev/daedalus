@@ -48,7 +48,7 @@ impl TextRenderer {
             WorkbenchIcon::Settings
         };
         let title_end = if (output && !runner_output) || dialog.has_header_close() {
-            modal.right() - layout.title.right() + 32. * scale
+            crate::layout::BUTTON_HEIGHT * scale
         } else {
             0.
         };
@@ -1078,9 +1078,7 @@ impl TextRenderer {
             } else {
                 theme.text_primary
             };
-            if header_close {
-                self.modal_icon(icon, rect, 16. * scale, color);
-            } else if control == Control::Cancel {
+            if header_close || control == Control::Cancel {
                 self.modal_icon(icon, rect, 14. * scale, color);
             } else {
                 self.modal_icon_button(&dialog.label(control), rect, icon, scale, color);

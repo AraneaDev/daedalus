@@ -159,7 +159,7 @@ impl TextRenderer {
         trailing_width: f32,
     ) {
         // Match the browser's 12 px header padding inside the 1 px dialog border.
-        let inset = 13. * scale;
+        let inset = crate::layout::MODAL_HEADER_INSET * scale;
         let icon_size = 14. * scale;
         let gap = 7. * scale;
         let line_height = MODAL_TITLE_LINE_HEIGHT_LOGICAL * scale;

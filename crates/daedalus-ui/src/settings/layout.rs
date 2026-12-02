@@ -2,7 +2,7 @@ use super::{
     ARGUMENT_FIELD_HEIGHT, Control, DEFINITION_CAPTION_HEIGHT, OutputRow, PaneWidgetGroup,
     SettingsDialog, WidgetAppearanceGroup,
 };
-use crate::layout::{Rect, footer::WidgetFooterPreview};
+use crate::layout::{Rect, footer::WidgetFooterPreview, modal_header_action};
 use daedalus_proto::StatusLevel;
 use daedalus_proto::workbench::{WidgetDisplay, WidgetResult};
 use std::collections::HashMap;
@@ -674,14 +674,14 @@ impl SettingsDialog {
 
         let mut controls = Vec::new();
         if self.has_header_close() {
-            let size = 32. * unit;
             controls.push((
                 Control::CloseSettings,
-                Rect::new(
-                    modal.right() - 8. * unit - size,
-                    title.y + (title.height - size) / 2.,
-                    size,
-                    size,
+                modal_header_action(
+                    Rect {
+                        height: title.height,
+                        ..modal
+                    },
+                    unit,
                 ),
             ));
         }
@@ -1070,11 +1070,12 @@ impl SettingsDialog {
         } else {
             controls.push((
                 Control::Cancel,
-                Rect::new(
-                    title.right() - 32. * unit,
-                    title.y + 7. * unit,
-                    32. * unit,
-                    crate::layout::BUTTON_HEIGHT * unit,
+                modal_header_action(
+                    Rect {
+                        height: title.height,
+                        ..modal
+                    },
+                    unit,
                 ),
             ));
         }
