@@ -96,7 +96,9 @@ impl TextRenderer {
             Appearance::Button if item.action == Some(Action::CheckBoard) => {
                 (13., theme.text_muted, false)
             }
-            Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
+            Appearance::Muted | Appearance::Notice | Appearance::EditorFeedback => {
+                (12., theme.text_muted, false)
+            }
             Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
             Appearance::Button if compact_navigation => (12., theme.text_primary, false),
             Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {

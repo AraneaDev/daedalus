@@ -417,6 +417,18 @@ impl DaedalusApp {
             }
         }
         if succeeded {
+            if !failed_refresh {
+                let notice = match active {
+                    Some(Request::Approve { .. }) => Some("Task approved."),
+                    Some(Request::Reject { .. }) => Some("Task rejected."),
+                    Some(Request::Cancel { .. }) => Some("Task canceled."),
+                    Some(Request::Finish { .. }) => Some("Task finished."),
+                    _ => None,
+                };
+                if let Some(notice) = notice {
+                    panel.notice = Some(notice.into());
+                }
+            }
             if matches!(active, Some(Request::Join { .. })) && panel.plans_supported {
                 panel.plans.refresh_at = Some(Instant::now());
             }
@@ -443,11 +455,11 @@ impl DaedalusApp {
                     Some(Request::Cancel { .. } | Request::Approve { .. } | Request::Reject { .. })
                 )
             {
-                panel.details = None;
-                panel.attention_return = None;
                 if panel.editor.is_none() {
-                    panel.focused = Some(Action::Tab(panel.tab));
-                    panel.first = 0;
+                    panel.dismiss_details(roster_ready);
+                } else {
+                    panel.details = None;
+                    panel.attention_return = None;
                 }
             }
             if same_selection

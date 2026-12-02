@@ -2302,6 +2302,183 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
 }
 
 #[test]
+fn task_inspector_returns_focus_and_announces_successful_approval() {
+    use accesskit::{Live, Role};
+    use daedalus_ui::agent_board::{Tab, layout};
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Task review");
+    let id = ws.id;
+    let proposal = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Review readiness".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: false,
+    };
+    let mut proposals = (0..20)
+        .map(|index| Task {
+            id: uuid::Uuid::new_v4(),
+            goal: format!("Earlier proposal {index}"),
+            ..proposal.clone()
+        })
+        .collect::<Vec<_>>();
+    proposals.push(proposal.clone());
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            proposals: proposals.clone(),
+            ..Default::default()
+        },
+    );
+    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    w.app.activate_agent_board(Action::CloseDetails);
+    let focus = Some(Action::TaskDetails(proposal.id));
+    assert_eq!(w.app.state.agent_board.focused, focus);
+    let compact = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.);
+    assert!(compact.items.iter().any(|item| item.action == focus));
+
+    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    w.app.activate_agent_board(Action::Approve(proposal.id));
+    let ticket = board_request(&w, id, Request::Approve { task: proposal.id });
+    proposals.pop();
+    board_reply(
+        &mut w,
+        id,
+        ticket,
+        Ok(Board {
+            proposals,
+            tasks: vec![proposal.clone()],
+            ..Default::default()
+        }),
+    );
+    assert!(w.app.state.agent_board.details.is_none());
+    assert_eq!(w.app.state.agent_board.focused, focus);
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(440, 560),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        440.,
+        560.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Status
+                && node.live() == Some(Live::Polite)
+                && node.label() == Some("Task approved."))
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| { *id == tree.focus && node.label() == Some("Review readiness") })
+    );
+
+    w.app.activate_agent_board(Action::TaskDetails(proposal.id));
+    w.app.activate_agent_board(Action::CheckBoard);
+    let refresh = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, refresh, Ok(Board::default()));
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Tab(Tab::Tasks))
+    );
+}
+
+#[test]
+fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
+    use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::layout;
+    use daedalus_ui::layout::Rect;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Offline review");
+    let id = ws.id;
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder".into(),
+        goal: "Verify the workspace".into(),
+        done_when: "Checks pass".into(),
+        artifacts: vec![],
+        claimed: true,
+    };
+    let mut snapshot = Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![
+            Participant {
+                name: "lead".into(),
+                pane: ws.panes[0].id,
+                online: true,
+            },
+            Participant {
+                name: "builder".into(),
+                pane: PaneId::new(),
+                online: false,
+            },
+        ],
+        tasks: vec![task.clone()],
+        ..Default::default()
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(&mut w, id, snapshot.clone());
+    w.app.activate_agent_board(Action::TaskDetails(task.id));
+    let render = |w: &Workbench| layout(&w.app.state, Rect::new(0., 0., 1200., 760.), 1.);
+    assert!(
+        render(&w)
+            .items
+            .iter()
+            .any(|item| item.label.contains("recipient is offline"))
+    );
+
+    w.app.activate_agent_board(Action::ConfirmCancel {
+        task: task.id,
+        redispatch: true,
+    });
+    let confirm = Action::CancelTask {
+        task: task.id,
+        redispatch: true,
+    };
+    assert!(
+        render(&w)
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&confirm))
+    );
+    w.app.activate_agent_board(Action::CheckBoard);
+    let refresh = board_request(&w, id, Request::Board);
+    snapshot.participants[1].online = true;
+    board_reply(&mut w, id, refresh, Ok(snapshot));
+    let inspector = render(&w);
+    assert!(
+        inspector
+            .items
+            .iter()
+            .any(|item| item.label.contains("participant reconnected"))
+    );
+    assert!(
+        !inspector
+            .items
+            .iter()
+            .any(|item| item.action.as_ref() == Some(&confirm))
+    );
+    w.app.activate_agent_board(confirm);
+    assert!(w.idle());
+}
+
+#[test]
 fn compact_accessible_dispatch_shows_its_validation_error() {
     use accesskit::{Action as AccessAction, ActionRequest, Live, Role, TreeId};
     use daedalus_proto::agent_bus::Participant;

@@ -101,6 +101,27 @@ pub fn stage(board: &Board, id: Uuid) -> Option<Stage> {
     }
 }
 
+pub fn cancellation_blocker(
+    board: &Board,
+    id: Uuid,
+    expected: Stage,
+    redispatch: bool,
+) -> Option<&'static str> {
+    if stage(board, id) != Some(expected) {
+        Some("The task changed. Return to review its current state.")
+    } else if redispatch && task(board, id).is_some_and(|task| online(board, &task.to)) {
+        Some("The participant reconnected. Review the current assignment.")
+    } else if !board
+        .orchestrator
+        .as_ref()
+        .is_some_and(|name| online(board, name))
+    {
+        Some("Select an online orchestrator in Participants before canceling.")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Inbox {
     pub tasks: Vec<Task>,
@@ -241,10 +262,49 @@ impl AgentBoard {
         }
     }
 
+    pub fn dismiss_details(&mut self, restore_entry: bool) {
+        let details = self.details.take();
+        self.first = 0;
+        if restore_entry && self.restore_attention_focus() {
+            return;
+        }
+        self.attention_return = None;
+        self.focused = Some(if restore_entry {
+            match details {
+                Some(Details::Task(id) | Details::Cancel { task: id, .. })
+                    if self.tab == Tab::Tasks
+                        && self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|board| task(board, id))
+                            .is_some_and(|task| {
+                                self.filter.as_ref().is_none_or(|name| task.to == *name)
+                            }) =>
+                {
+                    Action::TaskDetails(id)
+                }
+                Some(Details::Result(sequence))
+                    if self.tab == Tab::Activity && result_event(self, sequence).is_some() =>
+                {
+                    Action::ResultDetails(sequence)
+                }
+                _ => Action::Tab(self.tab),
+            }
+        } else {
+            Action::Tab(self.tab)
+        });
+    }
+
     pub fn focus_anchors_page(&self) -> bool {
         matches!(
             self.focused,
-            Some(Action::Attention(_) | Action::Inbox(_) | Action::RefreshInbox(_))
+            Some(
+                Action::Attention(_)
+                    | Action::Inbox(_)
+                    | Action::RefreshInbox(_)
+                    | Action::TaskDetails(_)
+                    | Action::ResultDetails(_)
+            )
         )
     }
 
@@ -315,6 +375,7 @@ pub enum Appearance {
     Context,
     Explanation,
     ActivityStatus { failed: bool },
+    Notice,
     DisabledRemove(ParticipantRemovalBlocker),
     InboxMeta,
     MessageBody,
@@ -1211,11 +1272,8 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
                     ..
                 } = details
                 {
-                    if stage(board, id) != Some(expected) {
-                        rows.push(vec![label(
-                            "The task changed. Return to review its current state.",
-                            Appearance::Muted,
-                        )]);
+                    if let Some(message) = cancellation_blocker(board, id, expected, redispatch) {
+                        append_wrapped_as(&mut rows, message, width, Appearance::Muted);
                         return rows;
                     }
                     append_wrapped(
@@ -1233,7 +1291,18 @@ fn details_rows(panel: &AgentBoard, board: &Board, details: Details, width: usiz
                             Appearance::Primary,
                         )]);
                     }
-                } else if !panel.needs_review && panel.pending.is_none() {
+                } else {
+                    if !online(board, &task.to) {
+                        append_wrapped_as(
+                            &mut rows,
+                            "The recipient is offline. Reconnect them in Participants to keep the assignment.",
+                            width,
+                            Appearance::Muted,
+                        );
+                    }
+                    if panel.needs_review || panel.pending.is_some() {
+                        return rows;
+                    }
                     if board.proposals.iter().any(|proposal| proposal.id == id) {
                         rows.push(vec![
                             control("Approve", Action::Approve(id), Appearance::Approval),
@@ -1784,7 +1853,17 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             append_wrapped(&mut rows, error, width);
         }
         if let Some(notice) = &panel.notice {
-            append_wrapped(&mut rows, notice, width);
+            let mut notice_rows = Vec::new();
+            append_wrapped_as(&mut notice_rows, notice, width, Appearance::Notice);
+            let reserved = top + notice_rows.len() + 2;
+            if reserved as f32 * row_height + context_extra <= bounds.height - pad * 2. {
+                for line in notice_rows {
+                    push(line, row_y(top) + context_extra, row_height, x, w);
+                    top += 1;
+                }
+            } else {
+                rows.extend(notice_rows);
+            }
         }
         if panel.checking || panel.refresh_queued {
             rows.push(vec![label("Refreshing board…", Appearance::Muted)]);

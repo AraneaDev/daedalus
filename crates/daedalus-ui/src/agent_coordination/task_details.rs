@@ -28,15 +28,12 @@ impl DaedalusApp {
 
     pub(super) fn close_task_details(&mut self) {
         let panel = &mut self.state.agent_board;
-        panel.details = match panel.details {
-            Some(Details::Cancel { task, .. }) => Some(Details::Task(task)),
-            _ => None,
-        };
-        panel.first = 0;
-        if panel.details.is_some() {
+        if let Some(Details::Cancel { task, .. }) = panel.details {
+            panel.details = Some(Details::Task(task));
+            panel.first = 0;
             panel.focused = Some(Action::CloseDetails);
-        } else if !panel.restore_attention_focus() {
-            panel.focused = Some(Action::Tab(panel.tab));
+        } else {
+            panel.dismiss_details(true);
         }
     }
 
@@ -61,12 +58,13 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         if let Some(Details::Cancel {
             task: reviewed,
+            redispatch: reviewed_redispatch,
             stage,
-            ..
         }) = panel.details
             && reviewed == task
+            && reviewed_redispatch == redispatch
             && let Some(board) = &panel.snapshot
-            && agent_board::stage(board, task) == Some(stage)
+            && agent_board::cancellation_blocker(board, task, stage, redispatch).is_none()
             && let Some(brief) = agent_board::task(board, task)
             && let Some(from) = &board.orchestrator
         {

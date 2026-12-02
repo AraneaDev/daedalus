@@ -469,6 +469,13 @@ capture agent-board-participant-removal-focus 480x900+0+0
 settings_control "Activity" activate
 settings_control "Check for new events"
 capture agent-board-activity 480x900+0+0
+xdotool windowsize --sync "$window" 1560 820
+settings_control "Tasks" activate
+settings_control "Check service restart handling" activate
+settings_control "Approve" activate
+settings_control "Task approved."
+settings_control "Check service restart handling" focused
+capture agent-board-task-approved 1560x820+0+0
 xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p

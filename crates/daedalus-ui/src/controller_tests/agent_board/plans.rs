@@ -722,12 +722,9 @@ fn attention_items_route_and_deduplicate() {
             .iter()
             .any(|item| item.action.as_ref() == Some(&other))
     );
-    w.app.activate_agent_board(other);
+    w.app.activate_agent_board(other.clone());
     click(&mut w, Action::CloseDetails);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(other));
 
     click(&mut w, reconnect);
     assert_eq!(

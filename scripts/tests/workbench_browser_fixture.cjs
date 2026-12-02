@@ -5543,6 +5543,7 @@ async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
 test("Agent Board makes approval explicit and lets the selected participant claim and finish", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, calls, state } = await start(t, workspace);
+  await page.emulateMedia({ colorScheme: "dark" });
   state.board.participants = [
     { name: "lead", pane: fixture.pane, online: true },
     { name: "worker", pane: secondPane, online: true },
@@ -5611,6 +5612,14 @@ test("Agent Board makes approval explicit and lets the selected participant clai
       && getComputedStyle(node).textDecorationLine === "underline"));
     await approve.press("Enter");
     await details.waitFor({ state: "hidden" });
+  }
+  await board.getByText("Task approved.", { exact: true }).waitFor();
+  const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
+  if (capture) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await board.screenshot({ path: join(capture, "browser-agent-board-task-approved.png") });
+    if (viewport) await page.setViewportSize(viewport);
   }
   assert(!calls.some(({ request }) => request.action === "agent.claim"));
   await board.getByRole("button", { name: "Claim next · worker", exact: true }).click();
